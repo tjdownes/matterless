@@ -43,7 +43,11 @@ mod categories;
 mod rowmenu;
 mod favorites;
 mod highlight;
+mod helper;
+mod helper_proto;
 mod latex;
+#[allow(dead_code)] // one half is for the helper
+mod latex_proto;
 mod history;
 mod files;
 mod forward;
@@ -3155,6 +3159,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        latex::forget(&self.ctx); // ends its helper process
         if !self.badge.is_empty() {
             desktop::set_badge(""); // a launcher count would otherwise outlive the app (Linux)
         }

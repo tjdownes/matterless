@@ -24,6 +24,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/matterless "$APP/Contents/MacOS/matterless"
 cp target/release/video-helper "$APP/Contents/MacOS/video-helper" # the app looks for it next to itself
+cp target/release/matterless-latex "$APP/Contents/MacOS/matterless-latex" # draws formulas; also next to the app
 cp assets/logo/app-icon.icns "$APP/Contents/Resources/matterless.icns"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 cp THIRD-PARTY-NOTICES.md "$APP/Contents/Resources/THIRD-PARTY-NOTICES.md"
@@ -80,6 +81,6 @@ bundle_libs "$APP/Contents/MacOS/video-helper"
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/video-helper"
 if otool -L "$APP/Contents/MacOS/"* "$FW"/* | grep -q /opt/homebrew; then echo "a library still points into /opt/homebrew" >&2; exit 1; fi
 for f in "$FW"/*; do codesign --force --sign - "$f"; done
-codesign --force --sign - "$APP/Contents/MacOS/video-helper"
+for f in video-helper matterless-latex; do codesign --force --sign - "$APP/Contents/MacOS/$f"; done
 codesign --force --sign - "$APP"
 echo "Built $APP (version $VERSION). Open it with: open $APP"

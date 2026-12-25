@@ -75,7 +75,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Markdown: headings, emphasis, lists, quotes, links, rules | have | | | | spec 007, 048; `src/markdown.rs` |
 | Markdown tables and task lists | have | | | | spec 048; help.md "Message formatting" |
 | Code blocks with copy; syntax colours | have | | | | copy, fold, language label, colours for common languages (`src/highlight.rs`) |
-| LaTeX (code block `latex`, inline) | have | client side (server flag `EnableLatex`, `EnableInlineLatex`) | | | `src/latex.rs`; help.md "Message formatting"; experimental, off by default (Settings > Display); not run against a server |
+| LaTeX (code block `latex`, inline) | have | client side (server flag `EnableLatex`, `EnableInlineLatex`) | | | `src/latex.rs`, `latex-helper/`; help.md "Message formatting"; experimental, off by default (Settings > Display); not run against a server |
 | Show more / Show less on long messages | have | | | | help.md "Message formatting" |
 | Large emoji-only messages | have | | | | spec 063; `src/jumbo.rs` |
 | Custom emoji inside message text (pictures) | have | `GET /emoji/{id}/image` | | | spec 037; help.md "Custom emoji"; `src/custom_emoji.rs` |

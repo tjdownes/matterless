@@ -261,6 +261,7 @@ impl App {
         self.clean_open_dir();
         self.close_youtube();
         // text box undo history, cached previews. shortcut: also forgets panel widths and folds egui keeps; keep those if it annoys
+        latex::forget(&self.ctx); // (its helper process and thread would outlive the memory cleared here)
         self.ctx.data_mut(|d| d.clear());
         self.ctx.forget_all_images();
         spell::forget();

@@ -1,0 +1,29 @@
+[package]
+name = "latex-helper"
+version = "0.5.0"
+edition = "2024"
+description = "Draws the LaTeX formulas of matterless in a process of its own with hard limits (not linked into the app); has unsafe code, in src/limits.rs only"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "matterless-latex"
+path = "src/main.rs"
+
+[dependencies]
+# Parser and layout only (RaTeX, MIT; the KaTeX fonts are OFL-1.1). No default features: they add chemistry (`\ce`) and two regex engines.
+ratex-parser = { version = "0.1.16", default-features = false } # the vendored copy, see the workspace's Cargo.toml
+ratex-layout = { version = "0.1.16", default-features = false }
+ratex-types = "0.1.16"
+ratex-font = "0.1.16"
+ratex-katex-fonts = "0.1.16"
+# they draw what the layout asks for; the same versions as in epaint, which draws all text of the app with them (MIT or Apache-2.0)
+skrifa = { version = "0.49", default-features = false, features = ["std"] }
+vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_pipeline"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["process", "time"] } # setrlimit without unsafe code; already in the tree (MIT or Apache-2.0)
+
+[target.'cfg(windows)'.dependencies]
+# already in the tree through wry (MIT or Apache-2.0)
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

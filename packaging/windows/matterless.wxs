@@ -34,6 +34,7 @@
           <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="matterless" WorkingDirectory="INSTALLFOLDER"
                     Icon="AppIcon.ico" Advertise="no" />
         </File>
+        <File Id="LatexExe" Source="$(Root)\target\release\matterless-latex.exe" />
         <File Id="License" Source="$(Root)\LICENSE" />
         <File Id="Notices" Source="$(Root)\THIRD-PARTY-NOTICES.md" />
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />

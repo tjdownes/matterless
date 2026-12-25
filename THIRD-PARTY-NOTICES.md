@@ -16,7 +16,7 @@ The macOS app also bundles FFmpeg and its libraries (copied from Homebrew) for t
 | Ubuntu-Light (egui default proportional font) | Ubuntu-font-1.0 | via epaint_default_fonts |
 | NotoEmoji-Regular (egui monochrome emoji fallback) | OFL-1.1 | via epaint_default_fonts |
 | emoji-icon-font and the egui-icons subset | MIT | via epaint_default_fonts |
-| KaTeX fonts (KaTeX_*.ttf, formulas) | OFL-1.1 | via ratex-katex-fonts, from KaTeX |
+| KaTeX fonts (KaTeX_*.ttf, formulas) | OFL-1.1 | in `matterless-latex`, via ratex-katex-fonts, from KaTeX |
 | matterless logo and app icon (assets/logo/) | GPL-3.0-or-later | original work of the project |
 
 ### Licence text for: Inter (InterVariable.ttf)
@@ -484,7 +484,7 @@ The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md
 
 ## Rust crates in the binaries (528)
 
-Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`), Linux (x86_64: `matterless`, `matterless-signin`) and Windows (x86_64: `matterless`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.
+Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`, `matterless-latex`), Linux (x86_64: `matterless`, `matterless-signin`, `matterless-latex`) and Windows (x86_64: `matterless`, `matterless-latex`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.
 
 | Crate | Version | Licence (as declared) | In |
 |---|---|---|---|
@@ -621,7 +621,7 @@ Everything reachable through normal dependencies of the programs each installer 
 | epaint | 0.38.1 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | epaint_default_fonts | 0.38.1 | (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0 | macOS, Linux, Windows |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT | macOS, Linux, Windows |
-| errno | 0.3.15 | MIT OR Apache-2.0 | Linux |
+| errno | 0.3.15 | MIT OR Apache-2.0 | macOS, Linux |
 | error-code | 3.4.0 | BSL-1.0 | Windows |
 | euclid | 0.22.14 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | event-listener | 5.4.2 | Apache-2.0 OR MIT | Linux |
@@ -838,7 +838,7 @@ Everything reachable through normal dependencies of the programs each installer 
 | rustc-hash | 1.1.0 | Apache-2.0/MIT | macOS, Linux, Windows |
 | rustc-hash | 2.1.5 | Apache-2.0 OR MIT | macOS, Linux, Windows |
 | rustix | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux |
-| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Linux |
+| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | macOS, Linux |
 | rustls | 0.23.49 | Apache-2.0 OR ISC OR MIT | macOS, Linux, Windows |
 | rustls-native-certs | 0.8.5 | Apache-2.0 OR ISC OR MIT | Linux |
 | rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 | macOS, Linux, Windows |

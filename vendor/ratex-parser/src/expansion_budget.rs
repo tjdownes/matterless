@@ -96,8 +96,8 @@ impl ExpansionBudget {
     ) -> Result<(), ResourceExceeded> {
         let mut s = self.0.lock().unwrap();
         if let Some(next) = cost.and_then(|c| s.used.checked_add(c)) {
-            if next.tokens <= s.limits.tokens
-                && next.bytes <= s.limits.bytes
+            if next.tokens <= crate::limit(s.limits.tokens)
+                && next.bytes <= crate::limit(s.limits.bytes)
                 && next.nodes <= s.limits.nodes
             {
                 s.used = next;

@@ -18,9 +18,9 @@ python3 -I - "$META" <<'PY'
 import hashlib, json, os, re, sys, glob, collections
 
 # platform -> (target, the workspace programs its installer ships: tools/bundle-macos.sh, packaging/linux, packaging/windows/build.ps1)
-SHIPPED = {"macOS": ("aarch64-apple-darwin", ["matterless", "video-helper"]),
-           "Linux": ("x86_64-unknown-linux-gnu", ["matterless", "signin-helper"]),
-           "Windows": ("x86_64-pc-windows-msvc", ["matterless"])}
+SHIPPED = {"macOS": ("aarch64-apple-darwin", ["matterless", "video-helper", "latex-helper"]),
+           "Linux": ("x86_64-unknown-linux-gnu", ["matterless", "signin-helper", "latex-helper"]),
+           "Windows": ("x86_64-pc-windows-msvc", ["matterless", "latex-helper"])}
 metas = {os_: json.load(open(os.path.join(sys.argv[1], t), encoding="utf-8")) for os_, (t, _) in SHIPPED.items()}
 pk = {p["id"]: p for m in metas.values() for p in m["packages"]}
 members = set(metas["macOS"]["workspace_members"])
@@ -215,7 +215,7 @@ ASSETS = [  # name, what, licence, text file
     ("Ubuntu-Light (egui default proportional font)", "via epaint_default_fonts", "Ubuntu-font-1.0", fd + "/UFL.txt"),
     ("NotoEmoji-Regular (egui monochrome emoji fallback)", "via epaint_default_fonts", "OFL-1.1", fd + "/OFL.txt"),
     ("emoji-icon-font and the egui-icons subset", "via epaint_default_fonts", "MIT", fd + "/emoji-icon-font-mit-license.txt"),
-    ("KaTeX fonts (KaTeX_*.ttf, formulas)", "via ratex-katex-fonts, from KaTeX", "OFL-1.1", os.path.dirname(katex["manifest_path"]) + "/fonts/OFL.txt"),
+    ("KaTeX fonts (KaTeX_*.ttf, formulas)", "in `matterless-latex`, via ratex-katex-fonts, from KaTeX", "OFL-1.1", os.path.dirname(katex["manifest_path"]) + "/fonts/OFL.txt"),
 ]
 LOGO = ("matterless logo and app icon (assets/logo/)", "original work of the project", "GPL-3.0-or-later", None)
 
@@ -248,7 +248,7 @@ for t, names in asset_texts.values():
 w("The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md`).\n")
 
 w("## Rust crates in the binaries (%d)\n" % len(binary))
-w("Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`), Linux (x86_64: `matterless`, `matterless-signin`) and Windows (x86_64: `matterless`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.\n")
+w("Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`, `matterless-latex`), Linux (x86_64: `matterless`, `matterless-signin`, `matterless-latex`) and Windows (x86_64: `matterless`, `matterless-latex`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.\n")
 w("| Crate | Version | Licence (as declared) | In |\n|---|---|---|---|")
 for p in binary:
     w("| %s | %s | %s | %s |" % (p["name"], p["version"], p["license"], ", ".join(seen[p["id"]])))

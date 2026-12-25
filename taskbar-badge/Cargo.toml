@@ -2,7 +2,7 @@
 name = "taskbar-badge"
 version = "0.5.0"
 edition = "2024"
-description = "Windows taskbar overlay badge (ITaskbarList3) for matterless; with url-handler and spell-win, the only crates with unsafe code"
+description = "Windows taskbar overlay badge (ITaskbarList3) for matterless; with url-handler, spell-win and latex-helper, the only crates with unsafe code"
 license = "GPL-3.0-or-later"
 publish = false
 

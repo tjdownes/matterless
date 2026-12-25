@@ -29,8 +29,7 @@ pub struct Window {
 
 /// The helper installed next to the app.
 pub fn helper() -> Option<PathBuf> {
-    let p = std::env::current_exe().ok()?.parent()?.join("matterless-signin");
-    p.is_file().then_some(p)
+    crate::helper::beside_app("matterless-signin")
 }
 
 /// Start `command` and give it `page`. `wake` is called (from another thread) when `poll` has something.

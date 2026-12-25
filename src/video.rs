@@ -36,14 +36,9 @@ pub fn helper_path() -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    let exe = std::env::current_exe().ok()?;
-    let mut dir = exe.parent()?;
-    if dir.file_name().is_some_and(|n| n == "deps") {
-        dir = dir.parent()?; // `cargo test` runs from target/debug/deps
-    }
-    let p = dir.join("video-helper").canonicalize().ok()?;
+    let p = crate::helper::beside_app("video-helper")?.canonicalize().ok()?;
     // the path goes into the sandbox profile text: refuse anything that could end the quoted string
-    (p.is_file() && !p.to_string_lossy().contains(['"', '\\', '\n'])).then_some(p)
+    (!p.to_string_lossy().contains(['"', '\\', '\n'])).then_some(p)
 }
 
 /// Deny everything, then allow only what the dynamic loader and the FFmpeg libraries need, read-only. The libraries are Homebrew's (a

@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! A long-lived helper process that does risky work, one request at a time (`src/helper_proto.rs`). It limits itself; here it is started
+//! when it is first needed, ended when an answer takes too long, and started again for the next request, but not without end. Nothing in
+//! this file knows what the requests are about.
+
+use crate::helper_proto::{read, write};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::channel;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// For the start of the process, which is not the fault of any request (the system may check a new program first).
+const START_TIME: Duration = Duration::from_secs(10);
+/// A helper that ended this often within `WINDOW` is not started again until it is over.
+const MAX_ENDS: usize = 5;
+pub const WINDOW: Duration = Duration::from_secs(60);
+
+/// A program that is installed next to the app.
+pub fn beside_app(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let mut dir = exe.parent()?;
+    if dir.file_name().is_some_and(|n| n == "deps") {
+        dir = dir.parent()?; // `cargo test` runs from target/debug/deps
+    }
+    let p = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    p.is_file().then_some(p)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Answer {
+    Reply(Vec<u8>),
+    /// The helper ended, or was ended, while it worked on this request: do not ask it again.
+    Fatal,
+    /// The request was not worked on: there is no helper, it ended too often, or `stop` was called.
+    Unavailable,
+}
+
+type Pipes = (ChildStdin, ChildStdout);
+
+pub struct Helper {
+    command: fn() -> Option<Command>,
+    limit: Duration,
+    max_reply: usize,
+    /// None: not running. Held during a whole request, so there is one at a time.
+    pipes: Mutex<Option<Pipes>>,
+    /// Never held for long.
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    child: Option<Child>,
+    /// When it ended without being asked to.
+    ends: VecDeque<Instant>,
+    stopped: bool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ends the process at once; a thread waits for what is left of it.
+fn end(mut child: Child) {
+    let _ = child.kill();
+    let _ = std::thread::Builder::new().name("helper end".into()).spawn(move || child.wait());
+}
+
+impl Helper {
+    /// Nothing is started yet. `limit`: the longest time for one request; `max_reply`: the most bytes in an answer.
+    pub fn new(command: fn() -> Option<Command>, limit: Duration, max_reply: usize) -> Helper {
+        Helper { command, limit, max_reply, pipes: Mutex::default(), state: Mutex::default() }
+    }
+
+    /// Blocks, for `limit` and the start of the process at most: never call it from the UI thread.
+    pub fn ask(&self, request: Vec<u8>) -> Answer {
+        let mut pipes = lock(&self.pipes);
+        if lock(&self.state).child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
+            *pipes = None; // it ended while it had nothing to do: not the fault of this request
+            self.ended();
+        }
+        let Some(ready) = pipes.take().or_else(|| self.start()) else { return Answer::Unavailable };
+        match self.exchange(ready, Some(request), self.limit) {
+            Some((still, reply)) => {
+                *pipes = Some(still);
+                Answer::Reply(reply)
+            }
+            None if self.ended() => Answer::Fatal,
+            None => Answer::Unavailable,
+        }
+    }
+
+    /// Ends the process at once, also in the middle of a request, for good. Does not block.
+    pub fn stop(&self) {
+        let mut s = lock(&self.state);
+        s.stopped = true;
+        if let Some(child) = s.child.take() {
+            end(child);
+        }
+    }
+
+    fn start(&self) -> Option<Pipes> {
+        let mut s = lock(&self.state);
+        s.ends.retain(|t| t.elapsed() < WINDOW);
+        if s.stopped || s.ends.len() >= MAX_ENDS {
+            return None;
+        }
+        drop(s); // (starting a process takes a moment, and `stop` must not wait)
+        let mut command = (self.command)()?;
+        let mut child = command.env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let pipes = child.stdin.take().zip(child.stdout.take());
+        let mut s = lock(&self.state);
+        if s.stopped {
+            end(child);
+            return None;
+        }
+        s.child = Some(child);
+        drop(s);
+        let ready = self.exchange(pipes?, None, START_TIME);
+        if ready.is_none() {
+            self.ended();
+        }
+        ready.map(|(pipes, _)| pipes)
+    }
+
+    /// The process is of no more use. False: it was `stop`.
+    fn ended(&self) -> bool {
+        let mut s = lock(&self.state);
+        let Some(child) = s.child.take() else { return false };
+        s.ends.push_back(Instant::now());
+        end(child);
+        true
+    }
+
+    /// Sends `request`, if any, and waits for one message. On a thread, which ends when the pipes break: neither writing nor reading has a
+    /// time limit of its own.
+    fn exchange(&self, (mut to, mut from): Pipes, request: Option<Vec<u8>>, limit: Duration) -> Option<(Pipes, Vec<u8>)> {
+        let (tx, rx) = channel();
+        let max = self.max_reply;
+        let work = move || {
+            let reply = request.map_or(Ok(()), |r| write(&mut to, &r)).and_then(|()| read(&mut from, max));
+            let _ = tx.send(reply.ok().map(|r| ((to, from), r)));
+        };
+        std::thread::Builder::new().name("helper pipes".into()).spawn(work).ok()?;
+        rx.recv_timeout(limit).ok()?
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+impl Helper {
+    pub fn pid(&self) -> Option<u32> {
+        lock(&self.state).child.as_ref().map(Child::id)
+    }
+}
+
+/// Whether process `pid` is gone, soon.
+#[cfg(all(test, unix))]
+pub fn gone(pid: u32) -> bool {
+    let there = || Command::new("/bin/ps").args(["-p", &pid.to_string()]).stdout(Stdio::null()).status().unwrap().success();
+    (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        !there()
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_millis(500);
+
+    fn sh(script: &str) -> Option<Command> {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", script]);
+        Some(c)
+    }
+
+    /// Says it is ready, then sends back what it gets.
+    fn echo() -> Helper {
+        Helper::new(|| sh(r"printf '\000\000\000\000'; exec cat"), LIMIT, 100)
+    }
+
+    fn hangs() -> Helper {
+        Helper::new(|| sh(r"printf '\000\000\000\000'; exec sleep 60"), LIMIT, 100)
+    }
+
+    #[test]
+    fn one_process_answers_all_and_is_started_with_the_first() {
+        let h = echo();
+        assert_eq!(h.pid(), None);
+        assert_eq!(h.ask(b"one".to_vec()), Answer::Reply(b"one".to_vec()));
+        let pid = h.pid().unwrap();
+        assert_eq!((h.ask(vec![]), h.pid()), (Answer::Reply(vec![]), Some(pid)));
+        // more than may be answered: not read
+        assert_eq!(h.ask(vec![0; 101]), Answer::Fatal);
+        assert!(gone(pid));
+        assert_eq!(h.ask(b"two".to_vec()), Answer::Reply(b"two".to_vec()));
+        let pid = h.pid().unwrap();
+        drop(h);
+        assert!(gone(pid));
+    }
+
+    #[test]
+    fn one_that_takes_too_long_is_ended_and_started_again_but_not_without_end() {
+        let h = hangs();
+        for n in 0..MAX_ENDS {
+            let begun = Instant::now();
+            assert_eq!(h.ask(vec![1]), Answer::Fatal, "{n}");
+            assert!(begun.elapsed() >= LIMIT && h.pid().is_none());
+        }
+        assert_eq!(h.ask(vec![1]), Answer::Unavailable);
+        assert_eq!(h.pid(), None);
+        // the first one is over
+        lock(&h.state).ends[0] -= WINDOW;
+        assert_eq!((h.ask(vec![1]), h.ask(vec![1])), (Answer::Fatal, Answer::Unavailable));
+    }
+
+    #[test]
+    fn stopped_it_ends_in_the_middle_of_a_request_and_for_good() {
+        let h = hangs();
+        std::thread::scope(|s| {
+            let asked = s.spawn(|| h.ask(vec![1]));
+            let pid = loop {
+                if let Some(p) = h.pid() {
+                    break p;
+                }
+                std::thread::yield_now();
+            };
+            let begun = Instant::now();
+            h.stop();
+            assert!(begun.elapsed() < Duration::from_millis(100), "the UI thread calls it");
+            assert_eq!(asked.join().unwrap(), Answer::Unavailable); // (not the fault of the request)
+            assert!(gone(pid));
+        });
+        assert_eq!((h.ask(vec![1]), h.pid()), (Answer::Unavailable, None));
+    }
+
+    #[test]
+    fn the_request_is_not_blamed_for_what_it_did_not_do() {
+        // killed while it had nothing to do
+        let h = echo();
+        h.ask(vec![]);
+        let pid = h.pid().unwrap();
+        Command::new("/bin/kill").args(["-9", &pid.to_string()]).status().unwrap();
+        while lock(&h.state).child.as_mut().unwrap().try_wait().unwrap().is_none() {
+            std::thread::yield_now();
+        }
+        assert_eq!(h.ask(vec![7]), Answer::Reply(vec![7]));
+        // never ready, or not there
+        for command in [|| sh("exit 1"), || Some(Command::new("/no/such/program")), || None] {
+            assert_eq!(Helper::new(command, LIMIT, 100).ask(vec![1]), Answer::Unavailable);
+        }
+    }
+
+    #[test]
+    fn it_gets_nothing_of_the_apps_environment() {
+        let h = Helper::new(|| sh(r#"[ -z "$HOME$CARGO_MANIFEST_DIR" ] && printf '\000\000\000\000'; exec cat"#), LIMIT, 100);
+        assert_eq!(h.ask(vec![1]), Answer::Reply(vec![1]));
+    }
+}
