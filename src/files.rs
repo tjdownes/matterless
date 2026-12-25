@@ -307,6 +307,9 @@ pub(crate) const OPEN_COPY_MAX_AGE: std::time::Duration = std::time::Duration::f
 
 /// At startup: remove open folders in the temp folder that are over an hour old and half-written downloads in Downloads over a day old.
 pub fn sweep_stale() {
+    if cfg!(test) {
+        return; // a test run never cleans up the user's real temp folder or Downloads (tests call `sweep` with their own folder)
+    }
     let day = std::time::Duration::from_secs(24 * 3600);
     #[cfg(unix)]
     let uid = dirs::home_dir().and_then(|h| std::fs::metadata(h).ok()).map(|m| std::os::unix::fs::MetadataExt::uid(&m));

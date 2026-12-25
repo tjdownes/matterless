@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed (developers): a test run no longer runs the app's start-up cleanup on the real temp folder, Downloads and paste folder.** Tests that built the app outside demo mode could remove the running app's own hour-old open-file folders, day-old half-written downloads and day-old pasted pictures.
 - **Less work per frame: the names that messages are styled with** (bead mtl-51a): they are compared only after a list of people or channels was touched (5,000 names and 3,500 channels: 0.06-0.09 ms a frame before, under 0.001 now).
 - **Less work per frame: long message lists** (bead mtl-l6kg): the ids of all thread starts are no longer hashed in every frame, and row heights are found faster (10,000 posts: 1.3-1.8 ms a frame before, 0.7-1.0 now; 3,000, the most the app keeps: 0.64-0.71 before, 0.38-0.48 now).
 - **Less work per frame: the quick switcher** (bead mtl-m7zf) searches again only when its text, a channel, a name or the people found changed (3,500 channels: 0.86-1.05 ms a frame before, 0.43-0.48 now).
