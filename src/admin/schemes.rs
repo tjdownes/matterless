@@ -477,17 +477,15 @@ fn role_question(server: &str, s: &Scheme, changes: &Changes) -> Confirm {
     let lines = changes.iter().map(|(&(c, perm), &on)| format!("{}: {} {}", edit::COLUMNS[c], words(perm), if on { "No -> Yes" } else { "Yes -> No" })).collect();
     let c = Confirm::new(server, "Change", &format!("permissions of the {}", s.title), effect).button("Change permissions").details(lines);
     let grants_roles = changes.iter().any(|(&(column, perm), &on)| on && column == 1 && edit::ROLE_GRANTS.contains(&perm));
-    let c = if changes.values().all(|&on| on) {
-        c.risk("You are giving people more rights.")
-    } else {
-        c.risk("You are taking rights away: people lose them at once. System administrators are not affected and can put them back.")
-    };
+    let takes = changes.values().any(|&on| !on);
+    let mut risk = if takes { "You are taking rights away: people lose them at once. System administrators are not affected and can put them back." } else { "You are giving people more rights." }.to_string();
     if grants_roles {
-        c.risk("Every member will be able to manage other people's roles.").typed("GRANT")
+        risk.push_str(" Every member will be able to manage other people's roles.");
+        c.risk(&risk).typed("GRANT")
     } else if changes.iter().any(|(&(column, _), &on)| !on && column <= 1) {
-        c.typed("REMOVE")
+        c.risk(&risk).typed("REMOVE")
     } else {
-        c
+        c.risk(&risk)
     }
 }
 
