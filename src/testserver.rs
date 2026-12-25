@@ -694,7 +694,7 @@ fn a_revoked_session_ends_the_server_on_screen() {
     };
     let open = start(carol.c.clone());
     told(&open, "connection", |e| matches!(e, Evt::Retry(0)));
-    assert!(!carol.c.session_refused());
+    assert_eq!(carol.c.session_refused(), Some(false));
     revoke_sessions(&admin, &carol.id);
     let revoked = Instant::now();
     let new = start(Client::from_token(&s.url, carol.c.token()).unwrap());
@@ -706,7 +706,7 @@ fn a_revoked_session_ends_the_server_on_screen() {
     assert!(rx.try_iter().any(|e| matches!(e, Evt::ResumeFailed { expired: true, .. })), "the saved session was not found to be over");
     // what the app asks every minute, or any other request
     assert!(carol.c.statuses(std::slice::from_ref(&carol.id)).is_empty() && carol.c.refused.load(Ordering::Relaxed));
-    assert!(carol.c.session_refused(), "the version header or the error's id is not what the app looks for");
+    assert_eq!(carol.c.session_refused(), Some(true), "the version header or the error's id is not what the app looks for");
     let ended = |e: &Evt| matches!(e, Evt::SessionEnded);
     told(&open, "end of the open connection", ended);
     eprintln!("open connection: signed out {:?} after the revocation", revoked.elapsed());

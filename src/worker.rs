@@ -418,11 +418,15 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
         if hint.is_some_and(|h| checked.elapsed() >= if h { hinted } else { idle }) {
             // shortcut: asked on this thread, so live events wait: up to 5 s for a server that hangs, and 30 s more after a first yes. Move it to
             // a thread of its own if that is ever noticed.
-            let over = c.session_refused() && pause(again, || gate.load(Ordering::Relaxed)) && c.session_refused();
+            let mut over = c.session_refused();
+            if over == Some(true) && pause(again, || gate.load(Ordering::Relaxed)) {
+                over = c.session_refused();
+            }
             checked = Instant::now();
-            c.refused.store(false, Ordering::Relaxed); // after asking: the answer itself is no hint
+            // set after asking, since the answer itself is no hint; not answered: ask again soon
+            c.refused.store(over.is_none(), Ordering::Relaxed);
             // (the user may have signed out while this was asked)
-            if over && !gate.swap(true, Ordering::Relaxed) {
+            if over == Some(true) && !gate.swap(true, Ordering::Relaxed) {
                 out.send(Evt::SessionEnded);
             }
         }
@@ -466,7 +470,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             if let Err(e) = c.as_ref().map_err(|e| e.to_string().into()).and_then(|c| start(c.clone(), false, pat, attempt, sess, out)) {
                 let refused = is_unauthorized(e.as_ref()) || (pat && e.to_string().starts_with(TOKEN_REJECTED));
                 // a gateway's 401 is no reason to forget the saved sign-in
-                let expired = refused && c.is_ok_and(|c| c.session_refused());
+                let expired = refused && c.is_ok_and(|c| c.session_refused() == Some(true));
                 let error = if refused && !expired { "it, or a gateway in front of it, answered 401 without saying that your session is over".into() } else { e.to_string() };
                 out.send(Evt::ResumeFailed { url, pat, expired, unreachable: is_unreachable(e.as_ref()), error });
             }

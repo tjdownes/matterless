@@ -1187,14 +1187,14 @@ impl Client {
         Ok((v["status"].as_str().ok_or("no status in the answer")?.to_string(), v["dnd_end_time"].as_i64()))
     }
 
-    /// Whether Mattermost itself says that my session is over; any failure to find out is a no. Asked of my status and not of `/users/me`,
+    /// Whether Mattermost itself says that my session is over; None when it could not be asked. Asked of my status and not of `/users/me`,
     /// which counts as activity: an unattended app would never reach the server's idle timeout. Statuses switched off is a 404.
-    pub fn session_refused(&self) -> bool {
+    pub fn session_refused(&self) -> Option<bool> {
         let ask = || -> R<bool> {
             let mut r = self.agent.get(format!("{}/api/v4/users/me/status", self.base)).config().http_status_as_error(false).timeout_global(Some(Duration::from_secs(5))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
-            Ok(own_401(&r) && r.body_mut().read_json::<Value>()?["id"] == "api.context.session_expired.app_error")
+            Ok(own_401(&r) && r.body_mut().read_json::<Value>().unwrap_or_default()["id"] == "api.context.session_expired.app_error")
         };
-        ask().unwrap_or(false)
+        ask().ok()
     }
 
     /// My drafts in a team (and in direct and group messages). Entries that do not check out are left out.
@@ -2735,6 +2735,7 @@ pub(crate) mod tests {
 
     #[test]
     fn only_mattermosts_own_401_is_about_my_session() {
+        assert_eq!(super::Client::from_token("http://127.0.0.1:1", "t").unwrap().session_refused(), None);
         let answer = |status: &str, header: &str, body: &str| format!("HTTP/1.1 {status}\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
         let (own, expired) = ("X-Version-Id: 12.2.1\r\n", r#"{"id":"api.context.session_expired.app_error"}"#);
         for (reply, noted, over) in [
@@ -2746,7 +2747,7 @@ pub(crate) mod tests {
             (answer("404 Not Found", own, expired), false, false),
         ] {
             let ask = || super::Client::from_token(&serve(reply.clone()), "t").unwrap();
-            assert_eq!(ask().session_refused(), over);
+            assert_eq!(ask().session_refused(), Some(over));
             let c = ask();
             assert!(c.statuses(&["me".into()]).is_empty()); // (its error is swallowed)
             assert_eq!(c.clone().refused.load(super::Ordering::Relaxed), noted);
