@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Larger LaTeX formulas are drawn** (bead mtl-yavp): a 12x12 matrix with a wide accent in each cell, large matrices around a `\middle` and lines of up to about 240 em stayed as typed. The limits of the parser are three times as high, now that a process with hard limits holds whatever gets past them; the worst formula found uses 67 of its 256 MB.
 - **Large downloads are no longer cut off after ten minutes** (saving and playing files): the limit grows with the size (a minute for each 15 MB on top), and a server that sends nothing for a minute ends it.
 - **When a helper program cannot start in its sandbox, the app says so** in the player, the PDF viewer and on the line of a video without a preview, and asks for the macOS version. Before, the file was blamed. When an update replaced a helper under a running app, the message says to restart.
 - **Tighter sandbox for the helper programs on macOS** (bead mtl-oh3). The video helper now gives up opening files, sockets and processes before it reads anything, checks that this holds and otherwise stops, as the PDF helper does; one step may take 10 s of processor time. The sandbox of all three helpers no longer lets them read sizes and dates of files, `/dev/null`, the account lookup service or any system value but those about the hardware. In a release the video helper reads only the FFmpeg inside the app, in a build from source only the libraries of Homebrew.

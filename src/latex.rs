@@ -212,7 +212,8 @@ fn draw_waiting(ctx: &egui::Context, all: &Shared, helper: &Arc<Helper>) {
         if answer == Answer::Fatal {
             note_bad(&mut lock(&BAD.1), BAD.0.hash_one(key.source.as_str()));
         }
-        let drawn = if let Answer::Reply(r) = &answer { image(r).map(|i| ctx.load_texture("latex", i, egui::TextureOptions::LINEAR)) } else { None };
+        let side = ctx.input(|i| i.max_texture_side); // (egui panics on a larger one)
+        let drawn = if let Answer::Reply(r) = &answer { image(r).filter(|i| i.resolution().iter().all(|s| *s <= side)).map(|i| ctx.load_texture("latex", i, egui::TextureOptions::LINEAR)) } else { None };
         let Some(mut s) = mine() else { return };
         s.forbidden |= answer == Answer::Forbidden; // (only this formula stays as typed: others may well work)
         if answer == Answer::Unavailable {

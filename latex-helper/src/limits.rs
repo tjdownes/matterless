@@ -155,6 +155,12 @@ pub fn time_used() -> std::time::Duration {
     START.elapsed()
 }
 
+/// The memory in use.
+#[cfg(test)]
+pub fn memory() -> usize {
+    USED.load(Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

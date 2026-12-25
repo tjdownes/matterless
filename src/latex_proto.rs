@@ -5,8 +5,8 @@
 
 /// Longest source, in bytes.
 pub const MAX_SOURCE: usize = 4_000;
-/// Largest picture, in pixels: a side, and all of it (8 MB).
-pub const MAX_SIDE: usize = 4_096;
+/// Largest picture, in pixels: a side (a line of 160 em on a Retina screen fits), and all of it (8 MB).
+pub const MAX_SIDE: usize = 8_192;
 pub const MAX_PIXELS: usize = 2_000_000;
 /// The longest messages, each way.
 pub const MAX_REQUEST: usize = 9 + MAX_SOURCE;
@@ -66,7 +66,7 @@ mod tests {
         assert_eq!(decode_picture(&p), Some(([2, 1], &[[1, 2, 3, 4], [5, 6, 7, 8]][..])));
         let sized = |w: u32, h: u32, n: usize| [&w.to_le_bytes()[..], &h.to_le_bytes(), &vec![0; n]].concat();
         assert!(decode_picture(&sized(2000, 1000, 8_000_000)).is_some());
-        for (w, h, n) in [(0, 0, 0), (0, 5, 0), (2, 1, 7), (2, 1, 9), (2, 1, 12), (4097, 1, 4 * 4097), (2001, 1000, 4 * 2_001_000), (u32::MAX, u32::MAX, 4)] {
+        for (w, h, n) in [(0, 0, 0), (0, 5, 0), (2, 1, 7), (2, 1, 9), (2, 1, 12), (8193, 1, 4 * 8193), (2001, 1000, 4 * 2_001_000), (u32::MAX, u32::MAX, 4)] {
             assert!(decode_picture(&sized(w, h, n)).is_none(), "{w} {h} {n}");
         }
         assert!(decode_picture(&[]).is_none() && decode_picture(&[1; 7]).is_none());

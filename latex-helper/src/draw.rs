@@ -260,7 +260,7 @@ mod tests {
         };
         assert!(draw(&shapes(200, 0.01, 100.0), 34.0, true, later()).is_some());
         assert!(draw(&shapes(400, 0.01, 100.0), 34.0, true, later()).is_none(), "length of the edges");
-        assert!(draw(&shapes(1, 1.0, 121.0), 34.0, true, later()).is_none(), "one shape");
+        assert!(draw(&shapes(1, 1.0, 241.0), 34.0, true, later()).is_none(), "one shape");
         assert!(draw(&squares(1, 1.0), 34.0, true, Duration::ZERO).is_none(), "time");
         // little for the parser: refused before its list is made
         assert!(ratex_parser::parse(&dashes()).is_ok() && lay_out(&key(&dashes())).is_none());
@@ -275,39 +275,101 @@ mod tests {
         // (ordinary nesting passes)
         assert!(ratex_parser::parse(&nest_in(r"\left(a\middle|\frac{b}{", r"}\right)", 7, "x+y")).is_ok());
         let name = "Z".repeat(1200);
-        let long_link = |n: usize| format!(r"\def\u{{\href{{\verb|{}|}}{{}}}}{}", "x".repeat(2000), r"\u ".repeat(n));
+        let long_link = |n: usize| format!(r"\def\u{{\href{{\verb|{}|}}{{}}}}{}", "x".repeat(2000), nest_in("{", "}", 9, &r"\u ".repeat(n))); // (nine levels: charged three times)
         assert!(ratex_parser::parse(&long_link(100)).is_ok());
         for (what, over) in [
             ("text of macros", format!(r"\let\{name}\relax\def\b{{\{name}}}{}", r"\b ".repeat(450))),
-            ("wide accents", many(r"\widehat x", 100, 3)),
-            ("wide accents below", many(r"\utilde x", 100, 3)),
+            ("wide accents", many(r"\widehat x", 100, 8)),
+            ("wide accents below", many(r"\utilde x", 100, 8)),
             ("long links", long_link(140)),
-            ("long styles", format!(r"\def\u{{\htmlStyle{{\verb|{}|}}{{}}}}{}", "x".repeat(2000), r"\u ".repeat(140))),
-            ("middles", format!(r"\def\b{{{}}}{}", "y".repeat(100), nest_in(r"\left({\middle|}", r"\right)", 8, r"\b"))),
-            ("levels", format!(r"\def\b{{{}}}{}", "y".repeat(1000), nest_in(r"\text{", "}", 20, r"\b\b"))),
-            ("levels of proofs", format!(r"\def\b{{{}}}{}", "y".repeat(1000), nest_in(r"\begin{prooftree}\AxiomC{", r"}\end{prooftree}", 20, r"\b\b"))),
-            ("columns", format!(r"\def\b{{\begin{{array}}{{{}}}\end{{array}}}}{}", "c".repeat(900), r"\b ".repeat(10))),
+            ("long styles", format!(r"\def\u{{\htmlStyle{{\verb|{}|}}{{}}}}{}", "x".repeat(2000), nest_in("{", "}", 9, &r"\u ".repeat(140)))),
+            ("middles", format!(r"\def\b{{{}}}{}", "y".repeat(100), nest_in(r"\left({\middle|}", r"\right)", 9, r"\b"))),
+            ("levels", format!(r"\def\b{{{}}}{}", "y".repeat(1000), nest_in(r"\text{", "}", 20, r"\b\b\b\b\b"))),
+            ("levels of proofs", format!(r"\def\b{{{}}}{}", "y".repeat(1000), nest_in(r"\begin{prooftree}\AxiomC{", r"}\end{prooftree}", 20, r"\b\b\b\b\b"))),
+            ("columns", format!(r"\def\b{{\begin{{array}}{{{}}}\end{{array}}}}{}", "c".repeat(900), nest_in("{", "}", 9, &r"\b ".repeat(10)))),
             ("middles in proofs", format!(r"\def\b{{{}}}{}", "y".repeat(100), nest_in(r"\left(", r"\right)", 7, r"\begin{prooftree}\AxiomC{\left(\middle|\b\right)}\end{prooftree}"))),
-            ("nodes", many("x", 1000, 9)), ("long paths", many(r"\overbrace x", 40, 10)), ("macro output", many("x ", 500, 14)), ("diagrams in diagrams", nested(14, r"\begin{CD}A@>\@>>B\end{CD}")),
+            ("nodes", format!(r"\def\b{{{}}}{}", "x".repeat(1000), nest_in("{", "}", 9, &r"\b ".repeat(9)))), ("long paths", many(r"\overbrace x", 40, 20)), ("macro output", many("x ", 500, 14)), ("diagrams in diagrams", nested(14, r"\begin{CD}A@>\@>>B\end{CD}")),
         ] {
-            let e = ratex_parser::parse(&over).expect_err(what).to_string();
-            assert!(e.contains("resource limit"), "{what}: {e}");
+            let e = ratex_parser::parse(&over).map(drop).expect_err(what).to_string();
+            assert!(e.contains(if what.contains("macro") { "Macro expansion resource limit" } else { "Layout resource limit" }), "{what}: {e}");
         }
+    }
+
+    /// Large formulas of an ordinary kind, which must be drawn.
+    fn large() -> Vec<(&'static str, String)> {
+        let matrix = |kind: &str, n: usize, cell: &dyn Fn(usize, usize) -> String| {
+            let rows: Vec<String> = (1..=n).map(|i| (1..=n).map(|j| cell(i, j)).collect::<Vec<_>>().join("&")).collect();
+            format!(r"\begin{{{kind}}}{}\end{{{kind}}}", rows.join(r"\\"))
+        };
+        let hat = |i, j| format!(r"\widehat{{x}}_{{{i}{j}}}");
+        let middle = |n| format!(r"\left({}\middle|{}\right)", matrix("matrix", n, &|i, j| format!(r"\widehat{{x}}_{{{i}{j}}}")), matrix("matrix", n, &|i, _| format!("b_{i}")));
+        vec![
+            ("hats 12x12", matrix("pmatrix", 12, &hat)),
+            ("middle 8x8", middle(8)),
+            ("middle 10x10", middle(10)),
+            ("line of 131 em", (0..156).map(|i| ["a", "+", "b", "-"][i % 4]).collect()),
+            ("diagram of 30 rows", format!(r"\begin{{CD}}{}\end{{CD}}", vec![r"A@>f>>B@>g>>C"; 30].join(r"\\@VVV@VVV@VVV\\"))),
+            ("overbraces", matrix("aligned", 12, &|i, j| if j < 4 { format!(r"\overbrace{{a_{i}+b_{j}}}^{{n}}") } else { String::new() })),
+            ("fractions 15x15", matrix("bmatrix", 15, &|i, j| format!(r"\frac{{{i}}}{{{j}}}"))),
+        ]
+    }
+
+    #[test]
+    fn large_ordinary_formulas_are_drawn() {
+        for (name, s) in large() {
+            assert!(render(&key(&s)).is_some(), "{name}");
+        }
+    }
+
+    /// For each way to make work, the most of it that the parser lets through.
+    fn fullest() -> Vec<(String, String)> {
+        let mut out = vec![];
+        let mut add = |name: String, make: &dyn Fn(usize) -> String| {
+            let fits = |n: usize| { let s = make(n); s.len() <= MAX_SOURCE && ratex_parser::parse(&s).is_ok() };
+            let (mut lo, mut hi) = (0, 4096);
+            while lo + 1 < hi {
+                let mid = (lo + hi) / 2;
+                if fits(mid) { lo = mid } else { hi = mid }
+            }
+            if lo > 0 {
+                out.push((format!("{name} x{lo}"), make(lo)));
+            }
+        };
+        let pieces = [r"x ", r"\cong ", r"\frac ab", r"\sqrt x", r"\boxed x", r"\overbrace x", r"\underbrace x", r"\xrightarrow x", r"\xtofrom x", r"\overleftrightarrow x", r"\underleftrightarrow x", r"\utilde x", r"\widehat{xx}", r"\widetilde x", r"\pmb x", r"\Bigg\|", r"\Bigg\{", r"\left(\middle|x\right)", r"\left\{\rule{0em}{50em}\right\}", r"\cancel x", r"\overline x", r"\sum_a^b ", r"\text{x}", r"\phase x", r"\begin{CD}A@>f>>B\end{CD}", r"\begin{alignat*}{100}\end{alignat*}", r"\begin{array}{|c|c|}\hline a\\\hline\end{array}"];
+        for p in pieces {
+            for around in ["", r"\pmb{", r"\text{", r"\left("] {
+                let close = if around.is_empty() { "" } else if around == r"\left(" { r"\right)" } else { "}" };
+                for (each, depth) in [(10, 0), (100, 0), (10, 1), (10, 4), (100, 4), (10, 12), (10, 28)] {
+                    if depth == 0 || !around.is_empty() {
+                        add(format!("{around}{depth} {each} {p}"), &|n| format!(r"\def\b{{{}}}{}", p.repeat(each), nest_in(around, close, depth, &r"\b ".repeat(n))));
+                    }
+                }
+            }
+            add(format!("cells {p}"), &|n| format!(r"\def\b{{{}\\}}\begin{{matrix}}{}\end{{matrix}}", format!("{p}&").repeat(20), r"\b ".repeat(n)));
+        }
+        out
     }
 
     #[test]
     #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
     fn perf_latex() {
-        let median = |s: &str| {
-            let mut t: Vec<f64> = (0..15).map(|_| { let t = std::time::Instant::now(); std::hint::black_box(render(&key(s))); t.elapsed().as_secs_f64() * 1e3 }).collect();
-            t.sort_by(f64::total_cmp);
-            (t[7], t[14], render(&key(s)).and_then(|i| Some(decode_picture(&i)?.0)))
-        };
+        use crate::limits::memory;
+        use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
+        let (peak, over) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let watch = std::thread::spawn({
+            let (peak, over) = (peak.clone(), over.clone());
+            move || while !over.load(Relaxed) { peak.fetch_max(memory(), Relaxed); }
+        });
+        let small = [("small", "x^2".to_string()), ("typical", r"\int_0^\infty e^{-x^2}\,dx = \frac{-b \pm \sqrt{b^2-4ac}}{2a}".into())];
         std::thread::Builder::new().stack_size(16 << 20).spawn(move || {
-            for (name, s) in [("small", "x^2".to_string()), ("typical", r"\int_0^\infty e^{-x^2}\,dx = \frac{-b \pm \sqrt{b^2-4ac}}{2a}".into())].into_iter().chain(hostile()) {
-                let (mid, max, size) = median(&s);
-                println!("{name:<16} median {mid:7.2} ms, max {max:7.2} ms, {size:?}");
+            for (name, s) in small.into_iter().chain(large()).chain(hostile()).map(|(n, s)| (n.to_string(), s)).chain(fullest()) {
+                peak.store(0, Relaxed);
+                let mut t: Vec<f64> = (0..5).map(|_| { let t = std::time::Instant::now(); std::hint::black_box(render(&key(&s))); t.elapsed().as_secs_f64() * 1e3 }).collect();
+                t.sort_by(f64::total_cmp);
+                println!("{name:<28} median {:7.2} ms, max {:7.2} ms, {:4} MB, {:?}", t[2], t[4], peak.load(Relaxed) >> 20, render(&key(&s)).and_then(|i| Some(decode_picture(&i)?.0)));
             }
         }).unwrap().join().unwrap();
+        over.store(true, Relaxed);
+        watch.join().unwrap();
     }
 }
