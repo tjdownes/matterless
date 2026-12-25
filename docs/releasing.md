@@ -10,6 +10,15 @@ Status: the macOS pipeline has run (dry run and the v0.5.0 tag). The Windows and
 4. The `publish` job creates a **draft** release for the tag (or fills an existing draft) with the dmg, `SHA256SUMS`, `SOURCE-OFFER.md` and the third-party source archive; the notes of a draft it creates mention the source offer (a draft you made yourself keeps your notes: add the sentence from the FFmpeg checklist). It refuses to touch an already published release.
 5. You read the draft, check the files against `SHA256SUMS`, then press Publish. Nothing publishes by itself.
 
+## Scripts the workflows share
+
+`release.yml`, `package-windows.yml`, `package-linux.yml` and `manifest.yml` share the tag check, the first three also the upload, so a rule cannot hold in one and be missing in another:
+
+- `tools/check-tag.sh` stops a build unless the tag is `v` plus the `Cargo.toml` version and its commit is on `main`.
+- `tools/attach-release.sh` checks the files against their checksums, creates the draft release if it is missing, stops if the release is published, and uploads. Its job checks out the tag's own source for the script, without keeping the credentials.
+
+`tools/test-release.sh` runs both against a scratch repository and a stand-in for `gh`, and fails when a workflow uses an action that is not pinned by its full commit SHA. `tools/check.sh` and CI run it.
+
 ## Windows (`.github/workflows/package-windows.yml`, spec 072 phase 1b)
 
 It builds `matterless-<version>-windows-x86_64.msi`, the portable `.zip` (`matterless.exe`, `matterless-latex.exe`, LICENSE, THIRD-PARTY-NOTICES.md) and `SHA256SUMS-windows` (its own name, so it does not overwrite the macOS `SHA256SUMS`). It uses no secrets and has no `release` environment. On a pull request that touches `packaging/windows/**`, `latex-helper/**`, the workflow, `Cargo.toml` or `Cargo.lock`, and on a manual run, it builds, test-installs and uploads the files as a workflow artifact (14 days). On a `v*` tag it also checks the tag against `Cargo.toml` and `main`, then a separate job (the only one with `contents: write`) attaches the files to the DRAFT release, creating the draft if missing and refusing a published one. Publishing stays yours.

@@ -42,6 +42,9 @@ jobs:
         run: tools/check-secrets.sh --all
       - name: No merge leftovers in the documents
         run: tools/check-docs.sh
+      - name: The release scripts, against a stand-in for GitHub
+        if: runner.os == 'Linux' # where they run in a release
+        run: tools/test-release.sh
       - name: FFmpeg for the video helper
         if: runner.os == 'macOS'
         run: brew install ffmpeg pkgconf
