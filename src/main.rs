@@ -4167,13 +4167,13 @@ mod tests {
                     assert_eq!(btns.len(), 7, "{scene}: at full width every icon fits beside the menu");
                 }
                 let side = 64.0;
-                let account_bottom = 800.0 - SIDEBAR_FOOT + 47.0;
+                let account_right = side + 260.0 - 102.0;
                 let foot: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| ["Sign out", "Settings", "Desktop alerts"].contains(&l.as_str())).cloned().collect();
                 assert_eq!(foot.len(), 3, "{scene} {width}: footer buttons {foot:?}");
                 assert!(foot.windows(2).all(|w| w[0].1.left() < w[1].1.left()), "footer buttons are not created left to right (Tab order)");
                 for (i, (name, r)) in foot.iter().enumerate() {
                     assert_eq!((r.width(), r.height()), (28.0, 28.0), "{name}");
-                    assert!(r.top() >= account_bottom && r.bottom() <= 800.0, "{scene} {width}: {name} is not in the footer's second row: {r:?}");
+                    assert!(r.top() >= 800.0 - SIDEBAR_FOOT && r.bottom() <= 800.0 && r.left() >= account_right, "{scene} {width}: {name} is not in the footer, right of the account button: {r:?}");
                     assert!(r.left() >= side && r.right() <= side + 260.0 - 4.0, "{scene} {width}: {name} leaves the sidebar: {r:?}");
                     for (n2, r2) in &foot[..i] {
                         assert!(!r.intersects(*r2), "{name} overlaps {n2}");

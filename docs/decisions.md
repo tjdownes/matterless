@@ -164,3 +164,4 @@
 - **A keychain delete nobody answered before quitting is not retried (mtl-wk81):** it needs a list of pending deletes in the settings file; until then the help says so.
 - **Tab order of dialog footers (mtl-p4d9):** the shared footer moves the focus itself instead of every dialog listing Cancel first. Why: about 40 places would change, and a dialog written the old way on another branch would silently get its buttons swapped. Undo: `tab_left_to_right` in `src/dialog.rs`.
 - **Enter in an integration's form (mtl-p4d9)** submits only after the form has been open for 1 s. Why: it opens when the server answers, perhaps while you type a message and press Enter. Undo: `SETTLE` in `src/interact.rs`.
+- **Sidebar footer (mtl-coxq):** the icons moved up beside the account row instead of a status text filling the empty half. Why: it removes a row and code, a status text would add both. Undo: `sidebar_foot` in `src/ui_sidebar.rs` and `SIDEBAR_FOOT`.
