@@ -35,7 +35,7 @@ mod spaces;
 mod stats;
 mod teams;
 #[cfg(test)]
-mod testserver;
+pub(crate) mod testserver;
 mod users;
 pub use actions::Secret;
 pub use accounts::{Ans as AccountsAns, Req as AccountsReq, fetch as fetch_accounts};
