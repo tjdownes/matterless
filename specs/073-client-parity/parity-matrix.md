@@ -164,7 +164,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Messages that arrived while offline notify | partial | member counts after reconnect | | P3 | one summary, open team only, after a dropped connection; spec 074 |
 | Live update of notification settings from other devices | partial | `WS preferences_changed` | | P3 | re-read at each channel refresh; `mtl-ukk` |
 | Detect blocked system notifications | partial | | | P3 | best effort hint only; `mtl-kel` |
-| Tray icon, start at login | missing | | | P3 | `mtl-dm6` |
+| Tray icon, start at login | have | spec 076 | not tried on Windows or Linux | P3 | `mtl-dm6` |
 | Mobile push, email notifications | out | | | | not a desktop feature (server sends them) |
 
 ## 7. Profile and account

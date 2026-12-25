@@ -161,6 +161,8 @@ impl App {
         // A click on a notification of an earlier sign-in (another account) must do nothing.
         if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
             let same = self.current.as_deref() == Some(&channel);
+            // the window comes up first: it is no longer hidden, so opening a channel reads it
+            self.show_window(&self.ctx.clone());
             if self.chat_hidden() {
                 // the Admin console leaves (or asks first); with a window over it, the usual refusal
                 if self.over_admin() {
@@ -181,8 +183,6 @@ impl App {
                 self.open_thread(root);
                 self.thread_jump = true;
             }
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
 
