@@ -21,8 +21,8 @@ pub const KEY_PREFIX: &str = "preview:";
 pub enum Embed {
     /// An OpenGraph card. `image` is the address of the preview picture (never fetched by us directly), with the size the server saw.
     Card { site: String, title: String, text: String, url: Option<String>, image: Option<(String, i64, i64)> },
-    /// A linked picture.
-    Image { url: String, width: i64, height: i64 },
+    /// A linked picture. `readable`: the server did not say that it is in a format this app cannot read (SVG, BMP, TIFF…).
+    Image { url: String, width: i64, height: i64, readable: bool },
     /// A message linked by its permalink: who wrote it (user id), in which channel, and its first line.
     Quote { user: String, channel: String, text: String, bot: BotProps },
 }
@@ -91,7 +91,7 @@ fn one(e: &Value, images: Option<&Value>) -> Option<Embed> {
             let raw = s(e, "url");
             let url = web(raw)?;
             let dims = images.and_then(|m| m.get(raw)).unwrap_or(&Value::Null);
-            Some(Embed::Image { url, width: int(dims, "width"), height: int(dims, "height") })
+            Some(Embed::Image { url, width: int(dims, "width"), height: int(dims, "height"), readable: matches!(s(dims, "format"), "" | "png" | "jpeg" | "gif" | "webp") })
         }
         "permalink" => {
             let post = data.get("post")?;
@@ -158,10 +158,11 @@ fn key(url: &str) -> String {
 
 // ---- drawing ----
 
-/// At most this many pictures may be marked "load" in one session (a click each; this only stops a runaway).
+/// At most this many clicks on "Load" are remembered; then the older ones are forgotten (a picture already loaded stays).
 const MAX_ALLOWED: usize = 256;
 
-pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
+/// The previews of a message. An unknown author of a quoted message is pushed to `ask`.
+pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>) {
     // YouTube videos get their own card (spec 039); the server's plain preview of the same link is not drawn twice
     // a burn-on-read post loads no picture from elsewhere (the sender picks the address)
     let burn = crate::priority::is_burn(p);
@@ -219,11 +220,18 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                     }
                 });
             }
-            Embed::Image { url, width: w, height: h } => {
+            Embed::Image { url, width: w, height: h, readable } => {
                 ui.label(RichText::new(clean_to(url, 90)).size(11.5).color(pal().faint));
-                picture(ui, v, url, *w, *h, false);
+                if *readable {
+                    picture(ui, v, url, *w, *h, false);
+                } else {
+                    ui.label(RichText::new("A picture in a format this app cannot show: open the link to see it.").size(11.0).color(pal().faint));
+                }
             }
             Embed::Quote { user, channel, text, bot } => {
+                if !v.names.contains_key(user) {
+                    ask.push(user.clone());
+                }
                 frame().show(ui, |ui| {
                     ui.set_max_width(width - 20.0);
                     let who = bot.name(v.caps).map_or_else(|| v.names.get(user).map_or_else(|| "Someone".to_string(), |n| clean_name(n)), str::to_string);
@@ -566,11 +574,15 @@ fn ask(ui: &mut egui::Ui, v: &PostView, url: &str, direct: bool, size: Option<(f
         }).inner,
     };
     if clicked && !v.modal_open {
-        let mut set = v.previews.borrow_mut();
-        if set.len() < MAX_ALLOWED {
-            set.insert(if direct { direct_key(url) } else { url.to_string() });
-        }
+        allow(&mut v.previews.borrow_mut(), if direct { direct_key(url) } else { url.to_string() });
     }
+}
+
+fn allow(clicks: &mut HashSet<String>, key: String) {
+    if clicks.len() >= MAX_ALLOWED {
+        clicks.clear();
+    }
+    clicks.insert(key);
 }
 
 /// The plan for a webhook's override picture, which loads by itself: through the server's proxy ONLY when it has one (a failure never
@@ -719,7 +731,7 @@ mod tests {
         assert!(matches!(&e[0], Embed::Card { url: None, image: None, .. }));
         // wrong types for width, height and images are ignored
         let m = json!({"embeds":[{"type":"image","url":"https://a.com/x.png"}],"images":{"https://a.com/x.png":{"width":"big","height":-1}}});
-        assert_eq!(parse(&m), [Embed::Image { url: "https://a.com/x.png".into(), width: 0, height: -1 }]);
+        assert_eq!(parse(&m), [Embed::Image { url: "https://a.com/x.png".into(), width: 0, height: -1, readable: true }]);
     }
 
     #[test]
@@ -727,7 +739,32 @@ mod tests {
         let many: Vec<Value> = (0..50).map(|i| json!({"type":"image","url":format!("https://a.com/{i}.png")})).collect();
         assert_eq!(parse(&json!({"embeds": many})).len(), MAX_EMBEDS);
         let m = json!({"embeds":[{"type":"image","url":"https://a.com/x.png"}],"images":{"https://a.com/x.png":{"width":640,"height":480,"format":"png"}}});
-        assert_eq!(parse(&m), [Embed::Image { url: "https://a.com/x.png".into(), width: 640, height: 480 }]);
+        assert_eq!(parse(&m), [Embed::Image { url: "https://a.com/x.png".into(), width: 640, height: 480, readable: true }]);
+        for (format, reads) in [("jpeg", true), ("gif", true), ("webp", true), ("svg", false), ("tiff", false)] {
+            let m = json!({"embeds":[{"type":"image","url":"https://a.com/x"}],"images":{"https://a.com/x":{"format":format}}});
+            assert!(matches!(parse(&m)[..], [Embed::Image { readable, .. }] if readable == reads), "{format}");
+        }
+    }
+
+    #[test]
+    fn the_click_after_the_last_remembered_one_still_counts() {
+        let mut clicks: HashSet<String> = (0..MAX_ALLOWED).map(|i| i.to_string()).collect();
+        allow(&mut clicks, "new".into());
+        assert_eq!(clicks, ["new".to_string()].into());
+    }
+
+    #[test]
+    fn the_unknown_author_of_a_quoted_message_is_looked_up() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let frame = |app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        };
+        frame(&mut app);
+        app.posts.last_mut().unwrap().metadata.embeds = parse(&json!({"embeds":[{"type":"permalink","data":{"post":{"user_id":"stranger","message":"hi"}}}]}));
+        frame(&mut app);
+        assert!(app.asked.contains("stranger"));
     }
 
     #[test]

@@ -691,7 +691,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             }
             draw_files(ui, p, v, &mut action);
             action.card = cards::draw_post_cards(ui, p, v);
-            embeds::draw(ui, p, v);
+            embeds::draw(ui, p, v, ask);
             draw_reactions(ui, p, v, ask, &mut action);
             draw_acks(ui, p, v, ask, &mut action);
             if threads
