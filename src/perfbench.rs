@@ -1227,3 +1227,86 @@ fn perf_drafts() {
         println!("threads window, {rows} rows, {channels} channels: {:.2} ms/frame", steady(&ctx, &mut app, &mut t, 100));
     }
 }
+
+/// The per-frame costs of the lists (audit backlog): the message list with replies in it, the names check, the Scheduled list, the Files and
+/// Threads windows, thread drafts, and the frame after a burned message.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_lists() {
+    let ctx = egui::Context::default();
+    let mut t = 1.0;
+    let plain = |posts| app_with(&ctx, posts);
+    // every third post answers the one before it: with its root loaded it lives in the thread
+    let replies = |app: &mut App| {
+        for i in (1..app.posts.len()).filter(|i| i % 3 == 2) {
+            app.posts[i].root_id = app.posts[i - 1].id.clone();
+        }
+    };
+    for posts in [500usize, 3000, 10_000] {
+        for with_replies in [false, true] {
+            let mut app = plain(posts);
+            if with_replies {
+                replies(&mut app);
+            }
+            let ms = steady(&ctx, &mut app, &mut t, 200);
+            let one = median((0..200).map(|_| { let t0 = Instant::now(); std::hint::black_box(channel_posts(&app.posts, None)); t0.elapsed().as_secs_f64() * 1e3 }).collect());
+            println!("message list, {posts} posts, replies {with_replies}: {ms:.3} ms/frame, channel_posts {one:.4} ms");
+        }
+    }
+    for channels in [800usize, 3500] {
+        let mut app = plain(10);
+        many_channels(&mut app, 800, channels);
+        for n in 800..5000 {
+            app.names.insert(id("u", n), format!("user{n}"));
+        }
+        app.refresh_known();
+        let one = median((0..200).map(|_| { let t0 = Instant::now(); app.refresh_known(); t0.elapsed().as_secs_f64() * 1e3 }).collect());
+        println!("refresh_known, 5000 names, {channels} channels, nothing changed: {one:.4} ms");
+    }
+    for n in [0usize, 200] {
+        let mut app = plain(500);
+        many_channels(&mut app, 800, 3500);
+        let last: Vec<String> = app.channels.iter().rev().take(100).map(|c| c.id.clone()).collect();
+        if n > 0 {
+            scheduled::tests::fill(&mut app, n, &last);
+        }
+        println!("Scheduled list, {n} rows: {:.3} ms/frame", steady(&ctx, &mut app, &mut t, 200));
+    }
+    for posts in [500usize, 3000] {
+        let mut app = plain(posts);
+        println!("Files window closed, {posts} posts: {:.3} ms/frame", steady(&ctx, &mut app, &mut t, 200));
+        app.open_files();
+        app.demo_files((0..500).map(|n| files::Row { id: id("f", n), raw_name: format!("report {n}.pdf"), name: format!("report {n}.pdf"), size: 12_345, user_id: id("u", n), create_at: 1_700_000_000_000, thumb: false }).collect());
+        println!("Files window, 500 rows, {posts} posts: {:.3} ms/frame", steady(&ctx, &mut app, &mut t, 200));
+    }
+    for channels in [800usize, 3500] {
+        let mut app = plain(10);
+        many_channels(&mut app, 800, channels);
+        let end = app.channels.len();
+        let rows = (0..200).map(|i| threads::Row { id: id("p", i), channel: app.channels[end - 1 - i % 100].id.clone(), author: id("u", i), text: LONG.into(), replies: 3, last_reply_at: 1_700_000_000_000, unread: 1, mentions: 0 }).collect();
+        app.threads.open = true;
+        app.demo_threads(threads::Page { rows, ..Default::default() });
+        println!("Threads window, 200 unread rows, {channels} channels: {:.3} ms/frame", steady(&ctx, &mut app, &mut t, 200));
+    }
+    for n in [0usize, 50, 500] {
+        let mut app = plain(10);
+        (app.stay, app.server) = (true, "https://x.test".into());
+        for k in 0..n {
+            app.thread_drafts.insert(id("r", k), "x".repeat(2000));
+        }
+        app.sync_drafts();
+        let one = median((0..200).map(|_| { let t0 = Instant::now(); app.sync_drafts(); t0.elapsed().as_secs_f64() * 1e3 }).collect());
+        println!("sync_drafts, {n} thread drafts, nothing changed: {one:.4} ms");
+    }
+    // a burned message among heavy ones: what the next frame costs
+    let mut app = plain(500);
+    let after: Vec<f64> = (0..60).map(|k| {
+        steady(&ctx, &mut app, &mut t, 1);
+        let mut p = app.posts[0].clone();
+        (p.id, p.kind) = (format!("burn{k}"), "burn_on_read".into());
+        app.scrub_burn(&p);
+        t += 0.016;
+        frame(&ctx, &mut app, t, 1280.0)
+    }).collect();
+    println!("frame after a burn: {}; steady {:.3} ms", stats(&after), steady(&ctx, &mut app, &mut t, 60));
+}
