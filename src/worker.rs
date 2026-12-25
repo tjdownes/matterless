@@ -901,7 +901,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         // in the pool, best effort: a failure just leaves the local suggestions
         Cmd::Complete { seq, kind, team, channel, prefix } => {
-            // at most 2 at once; a request over that is answered empty at once (the next pause in typing asks again for the newer word)
+            // at most 2 at once; a request over that fails at once (the next pause in typing asks for the newer word)
             struct Slot(Arc<AtomicUsize>);
             impl Drop for Slot {
                 fn drop(&mut self) {
@@ -910,19 +910,18 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             }
             let slot = Slot(c.busy.completions.clone()); // given to the job, so it is released whether the job runs, is skipped or is refused
             if slot.0.fetch_add(1, Ordering::SeqCst) >= 2 {
-                out.send(Evt::Completed { seq, first: Vec::new(), second: Vec::new() });
+                out.send(Evt::Completed { seq, found: None });
                 return Ok(());
             }
-            bg(c, out, fail!(; |_e| Evt::Completed { seq, first: Vec::new(), second: Vec::new() }), move |c, out| {
+            bg(c, out, fail!(; |_e| Evt::Completed { seq, found: None }), move |c, out| {
                 let _slot = slot;
                 let people = |l: Vec<Me>| l.iter().filter_map(|u| complete::person_item(&u.username, &format!("{} {}", u.first_name, u.last_name))).collect::<Vec<_>>();
-                let (first, second) = match kind {
+                let found = match kind {
                     complete::Kind::Mention => c.autocomplete_users(&team, &channel, &prefix).map(|(a, b)| (people(a), people(b))),
                     complete::Kind::Channel => c.autocomplete_channels(&team, &prefix).map(|l| (l.iter().filter_map(|ch| complete::channel_item(&ch.name, &ch.display_name)).collect(), Vec::new())),
                     _ => Ok(Default::default()),
-                }
-                .unwrap_or_default();
-                out.send(Evt::Completed { seq, first, second });
+                };
+                out.send(Evt::Completed { seq, found: found.ok() });
             });
         }
         Cmd::SuggestPeople(prefix) => {

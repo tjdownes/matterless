@@ -4,6 +4,10 @@
 //! Events about people and small things: presence, typing, the recent emoji, name lookups, suggestions and message search.
 
 use super::*;
+use crate::proto::CompRows;
+
+/// How long after a failed completion the same word, still at the cursor, is asked for again (seconds).
+const COMP_AGAIN: f64 = 3.0;
 
 impl App {
     pub(crate) fn on_recent(&mut self, l: Vec<(String, u32)>) {
@@ -77,11 +81,15 @@ impl App {
         }
     }
 
-    pub(crate) fn on_completed(&mut self, seq: u64, first: Vec<(String, String)>, second: Vec<(String, String)>) {
+    /// `found`: None for a failure, which is no answer: the same word is asked for again when it is typed again, or after a moment.
+    pub(crate) fn on_completed(&mut self, seq: u64, found: Option<(CompRows, CompRows)>) {
         if self.comp_sent.as_ref().is_some_and(|s| s.0 == seq)
             && let Some((_, key)) = self.comp_sent.take()
         {
-            self.comp_remote = Some(Remote { key, first, second });
+            match found {
+                Some((first, second)) => self.comp_remote = Some(Remote { key, first, second }),
+                None => self.comp_due = Some((key, self.now + COMP_AGAIN)),
+            }
         }
     }
 
@@ -144,5 +152,40 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_completion_is_no_answer_and_the_same_word_is_asked_for_again() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        (app.me, app.channels, app.teams, app.team) = (Some(demo::me()), demo::channels().into(), demo::teams(), 0);
+        app.current = Some("c-engineering".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let ctx = app.ctx.clone();
+        let at = |app: &mut App, now: f64, typing: bool| {
+            app.now = now;
+            app.comp_refresh(&ctx, typing.then(|| (complete::token_at("@al", 3).unwrap(), 3)), false);
+            rx.try_iter().find_map(|c| if let Cmd::Complete { seq, .. } = c { Some(seq) } else { None })
+        };
+        assert_eq!(at(&mut app, 10.0, true), None, "after a pause in typing");
+        let first = at(&mut app, 10.2, true).expect("asked");
+        app.on_completed(first, None);
+        assert!(app.comp_remote.is_none(), "a failure is not kept as an empty answer");
+        assert_eq!(at(&mut app, 10.5, true), None, "not in a loop");
+        // typed again: asked at once, not answered from the failure
+        assert_eq!(at(&mut app, 10.6, false), None);
+        assert_eq!(at(&mut app, 10.7, true), None);
+        let second = at(&mut app, 10.9, true).expect("asked again");
+        app.on_completed(second, None);
+        assert_eq!(at(&mut app, 13.0, true), None);
+        let third = at(&mut app, 14.0, true).expect("the word is still there: once more after a moment");
+        app.on_completed(third, Some((vec![], vec![])));
+        assert!(app.comp_remote.is_some());
+        assert_eq!([at(&mut app, 20.0, true), at(&mut app, 21.0, true)], [None, None], "a real empty answer is one");
     }
 }
