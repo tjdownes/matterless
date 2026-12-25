@@ -8,6 +8,10 @@ use eframe::egui::{self, RichText};
 
 /// Longest word the admin is asked to type.
 const WORD_MAX: usize = 60;
+/// Most detail lines shown: a change with more differences must not be offered.
+pub const DETAILS_MAX: usize = 60;
+/// Longest detail line: a scheme's description (1024) with its label.
+const DETAIL_LEN: usize = 1100;
 /// What is asked for when the object's own name cannot be used.
 const FIXED_WORD: &str = "DELETE";
 
@@ -59,7 +63,7 @@ impl Confirm {
     }
 
     pub fn details(mut self, lines: Vec<String>) -> Confirm {
-        self.details = lines.iter().take(60).map(|l| tidy(l, 1000)).collect();
+        self.details = lines.iter().take(DETAILS_MAX).map(|l| tidy(l, DETAIL_LEN)).collect();
         self
     }
 
@@ -79,6 +83,11 @@ impl Confirm {
     /// The lines under the title.
     pub fn lines(&self) -> [String; 3] {
         [format!("Server: {}", self.server), format!("Object: {}", self.object), format!("Effect: {}", self.effect)]
+    }
+
+    #[cfg(test)]
+    pub fn risk_text(&self) -> &str {
+        self.risk.as_deref().unwrap_or_default()
     }
 
     pub fn prompt(&self) -> Option<String> {

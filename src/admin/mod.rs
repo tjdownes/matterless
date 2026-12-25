@@ -6,7 +6,8 @@
 //! The pages are filled in by their own beads; each placeholder says what will be there. The only changes made to the server are the
 //! confirmed ones to a user (`actions.rs`), to a team or channel (`spaces.rs`), to webhooks and slash commands (`hooks.rs`),
 //! to bots, new users and sessions (`accounts.rs`), to the server's configuration (`config.rs`), to roles and channel moderation
-//! (`schemes_edit.rs`), and the user report export (`reports.rs`).
+//! (`schemes_edit.rs`), to team override schemes (`schemes_team.rs`), to OAuth apps and plugins (`oauth_apps.rs`, `plugins.rs`), and the user report
+//! export (`reports.rs`).
 mod accounts;
 mod accounts_ui;
 mod actions;
@@ -15,16 +16,20 @@ mod config;
 mod config_fields;
 mod config_ui;
 mod confirm;
+mod crud;
 mod env_actions;
 mod hooks;
 mod hooks_ui;
 mod list;
 mod member;
+mod oauth_apps;
 mod pages;
 mod perms;
+mod plugins;
 mod reports;
 mod schemes;
 mod schemes_edit;
+mod schemes_team;
 mod screen;
 mod spaces;
 mod stats;
@@ -48,6 +53,8 @@ pub use channels::{Ans as ChannelsAns, Req as ChannelsReq, fetch as fetch_channe
 pub use config::{Ans as ConfigAns, Req as ConfigReq, fetch as fetch_config};
 pub use confirm::{Answer, Confirm};
 pub use hooks::{Ans as HooksAns, Req as HooksReq, fetch as fetch_hooks};
+pub use oauth_apps::{Ans as OauthAns, Req as OauthReq, fetch as fetch_oauth};
+pub use plugins::{Ans as PluginsAns, Req as PluginsReq, fetch as fetch_plugins};
 pub use spaces::{Ans as MembersAns, Fresh as SpaceFresh, Req as MembersReq, Space, Write as SpaceWrite, fetch as fetch_members, write as write_space};
 pub use reports::{Ans as ReportsAns, Req as ReportsReq, fetch as fetch_reports};
 pub use schemes::{Ans as SchemesAns, Req as SchemesReq, fetch as fetch_schemes};
@@ -115,6 +122,8 @@ pub struct AdminState {
     channels: channels::ChannelsState,
     /// Incoming and outgoing webhooks and slash commands.
     hooks: hooks_ui::State,
+    oauth: oauth_apps::State,
+    plugins: plugins::State,
     /// Bot accounts, the new-user form and "revoke everyone".
     accounts: accounts_ui::State,
     /// Edition and License, Site and Team Statistics.
@@ -152,6 +161,8 @@ impl AdminState {
         self.channels.reset();
         self.stats.reset();
         self.hooks.reset();
+        self.oauth.reset();
+        self.plugins.page.reset();
         self.accounts.reset();
         self.reports.reset();
         self.schemes.reset();
@@ -274,7 +285,7 @@ impl App {
         if self.demo.is_some() {
             let answer = match req {
                 ConfigReq::Load => Ok(ConfigAns::Loaded(Box::new(config::demo()))),
-                ConfigReq::Save(_) | ConfigReq::Run(_) => Err("Demo mode: nothing was sent.".into()),
+                ConfigReq::Save(_) | ConfigReq::Run(_) | ConfigReq::CountTokens | ConfigReq::RevokeTokens(_) => Err("Demo mode: nothing was sent.".into()),
             };
             self.admin.config.apply(seq, answer);
         } else {
@@ -289,6 +300,36 @@ impl App {
             self.admin.hooks.apply(seq, answer);
         } else {
             self.cmd(Cmd::AdminHooks { epoch: self.admin.epoch, seq, req });
+        }
+    }
+
+    pub fn on_admin_oauth(&mut self, epoch: u64, seq: u64, r: Result<OauthAns, String>) {
+        if epoch == self.admin.epoch && self.admin.oauth.apply(seq, r) {
+            self.load_admin_access(); // my permissions may have changed
+        }
+    }
+
+    /// Demo mode sends nothing: the request is answered here.
+    fn send_admin_oauth(&mut self, seq: u64, req: OauthReq) {
+        if self.demo.is_some() {
+            self.admin.oauth.apply(seq, oauth_apps::demo_answer(&req));
+        } else {
+            self.cmd(Cmd::AdminOauth { epoch: self.admin.epoch, seq, req });
+        }
+    }
+
+    pub fn on_admin_plugins(&mut self, epoch: u64, seq: u64, r: Result<PluginsAns, String>) {
+        if epoch == self.admin.epoch && self.admin.plugins.apply(seq, r) {
+            self.load_admin_access(); // my permissions may have changed
+        }
+    }
+
+    /// Demo mode sends nothing: the request is answered here.
+    fn send_admin_plugins(&mut self, seq: u64, req: PluginsReq) {
+        if self.demo.is_some() {
+            self.admin.plugins.apply(seq, plugins::demo_answer(&req));
+        } else {
+            self.cmd(Cmd::AdminPlugins { epoch: self.admin.epoch, seq, req });
         }
     }
 
@@ -366,7 +407,7 @@ impl App {
 
     /// The console (or its confirmation) is open: it counts as a modal for the keyboard shortcuts and the composer.
     pub fn admin_modal(&self) -> bool {
-        self.admin.open.is_some() || self.admin.ask_leave.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open() || self.admin.accounts.confirm_open() || self.admin.reports.confirm_open() || self.admin.config.confirm_open() || self.admin.schemes.confirm_open()
+        self.admin.open.is_some() || self.admin.ask_leave.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open() || self.admin.oauth.page.confirm_open() || self.admin.plugins.page.confirm_open() || self.admin.accounts.confirm_open() || self.admin.reports.confirm_open() || self.admin.config.confirm_open() || self.admin.schemes.confirm_open()
     }
 
     /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
@@ -398,6 +439,8 @@ impl App {
             "outgoing_hooks" => self.admin.hooks.demo(hooks::Kind::Outgoing, true),
             "commands" => self.admin.hooks.demo(hooks::Kind::Command, true),
             "bots" => self.admin.accounts.demo(),
+            "oauth_apps" => self.admin.oauth.page.demo(oauth_apps::demo_answer),
+            "plugins" => self.admin.plugins.page.demo(plugins::demo_answer),
             "logs" => self.admin.reports.demo(),
             "permissions" => {} // asked for and answered over its first frames
             _ if config_ui::draws(page) => {}
@@ -437,6 +480,12 @@ impl App {
         if let Some((seq, req)) = self.admin.hooks.show_confirm(ui, may) {
             self.send_admin_hooks(seq, req);
         }
+        if let Some((seq, req)) = self.admin.oauth.page.show_confirm(ui, may) {
+            self.send_admin_oauth(seq, req);
+        }
+        if let Some((seq, req)) = self.admin.plugins.page.show_confirm(ui, may) {
+            self.send_admin_plugins(seq, req);
+        }
         if self.admin.accounts.confirm_open() {
             let access = self.admin.access.clone().unwrap_or_default();
             let bots = pages::find("bots").is_some_and(|p| access.can_write(p));
@@ -457,9 +506,14 @@ impl App {
         }
         let access = self.admin.access.clone().unwrap_or_default();
         let may_on = |page| self.admin.open.is_some() && pages::find(page).is_some_and(|p| access.can_write(p));
-        let edit = may_on("permissions") && (!self.admin.schemes.on_override() || access.may("sysconsole_write_user_management_system_roles"));
+        let write = may_on("permissions");
+        let edit = write && (!self.admin.schemes.on_override() || access.may("sysconsole_write_user_management_system_roles"));
         let moderate = may_on("channels");
-        if let Some((seq, req)) = self.admin.schemes.show_confirm(ui, |r| if matches!(r, SchemesReq::SaveModerations(..)) { moderate } else { edit }) {
+        if let Some((seq, req)) = self.admin.schemes.show_confirm(ui, |r| match r {
+            SchemesReq::SaveModerations(..) => moderate,
+            SchemesReq::Team(_) => write,
+            _ => edit,
+        }) {
             self.send_admin_schemes(seq, req);
         }
     }

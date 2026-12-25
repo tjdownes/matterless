@@ -167,6 +167,13 @@ impl<Q: Paged, R: Item, D> Pager<Q, R, D> {
         }
     }
 
+    /// After a change: show this entry (none: the list). A detail answer still on its way is older, so it is ignored.
+    pub(super) fn show(&mut self, now: Option<(R, D)>) {
+        self.seq += 1;
+        self.detail_seq = self.seq;
+        (self.open, self.detail) = now.map_or((None, None), |(r, d)| (Some(r), Some(Ok(d))));
+    }
+
     /// Fixture rows for the screenshot harness.
     pub(super) fn fill(&mut self, rows: Vec<R>) {
         self.rows = rows;
