@@ -8,7 +8,7 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 - No personal data, secrets or license details are recorded here: only feature and field names.
 - Bead column: existing bead id, or the new one made by this plan (`mtl-...`, filled in the "Beads" section of `spec.md`).
 
-**Total: 100 have, 20 partial, 5 missing, 21 out. Score 88.0% of the 125 rows in scope.**
+**Total: 101 have, 19 partial, 5 missing, 21 out. Score 88.4% of the 125 rows in scope.**
 
 Score = (have + half of partial) / rows in scope, over sections 1 and 2; `built` counts as `have`. `tools/check-docs.sh` recounts it.
 
@@ -63,7 +63,7 @@ Score = (have + half of partial) / rows in scope, over sections 1 and 2; `built`
 | Channel member roles (make channel admin) | have | `PUT /channels/{c}/members/{u}/schemeRoles` | manage_channel_roles | 061, mtl-7c6 (verify) |
 | Channel notification preferences | have | `PUT /channels/{c}/members/{u}/notify_props` | | 044 |
 | Team menu: Invite people (email, invite link) | have: email, link, and people of the server by name | `POST /teams/{t}/invite/email`, `POST /teams/{t}/members/batch`, `POST /teams/{t}/invite-guests/email` (guests: enterprise), `GET /teams/{t}` (invite_id) | invite_user, add_user_to_team | 069, mtl-yab0.10 |
-| Team menu: Team settings (name, description, icon, open invite, allowed domains) | partial: no icon upload | `PUT /teams/{t}/patch`, `POST /teams/{t}/image` | manage_team | 069, mtl-yab0.12 |
+| Team menu: Team settings (name, description, icon, open invite, allowed domains) | have | `PUT /teams/{t}/patch`, `POST/DELETE /teams/{t}/image` | manage_team | 069, mtl-yab0.12 |
 | Team menu: Manage members (roles, remove) | have | `GET /teams/{t}/members`, `PUT /teams/{t}/members/{u}/schemeRoles`, `DELETE /teams/{t}/members/{u}` | manage_team_roles, remove_user_from_team | 069, mtl-wbm |
 | Team menu: Leave team, create team, join with invite link | have | `DELETE /teams/{t}/members/{u}`, `POST /teams`, `POST /teams/members/invite` | | 053, 069 |
 | Teams rail, badges, order | have | `/users/me/teams/unread` | | 053, mtl-vvrt |

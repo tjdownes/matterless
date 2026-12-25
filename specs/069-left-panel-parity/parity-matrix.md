@@ -8,7 +8,7 @@ Companion to `spec.md`; same format as `specs/060-admin-console/parity-matrix.md
 - **What was seen** is from the owner's server (Entry edition, one team). Labels only; no names, emails or codes are recorded.
 - **Phase**: P1 first, P2, P3. **Bead**: `mtl-yab0.N` = child of epic `mtl-yab0`.
 
-**Total: 86 have, 4 partial, 0 missing, 7 out. Score 97.8% of the 90 rows in scope.**
+**Total: 87 have, 3 partial, 0 missing, 7 out. Score 98.3% of the 90 rows in scope.**
 
 Score = (have + half of partial) / rows in scope; `built` and `done` count as `have`. `tools/check-docs.sh` recounts it.
 
@@ -24,7 +24,7 @@ Score = (have + half of partial) / rows in scope; `built` and `done` count as `h
 | Rail right-click / hover menu | rail | built (Team settings for admins, Leave team) | | | P2 | `.11` |
 | Create a team (name, URL, open invite) | team menu / rail | built in feat/left-panel-teams | `POST /teams` | create_team | P2 | `.11` (supersedes mtl-bil) |
 | Invite people: To box (name or email), Invite, Copy invite link | team menu, "Invite Members" row, header "+" | have (email, link, and people of the server by name; not run against a real server) | `POST /teams/{t}/invite/email`, `POST /teams/{t}/members/batch`, team `invite_id` | invite_user, add_user_to_team | P2 | `.10` |
-| Team settings: Info (name, description max 50, team icon, remove image) | team menu | built in feat/left-panel-teams (no icon upload; initials shown) | `PUT /teams/{t}/patch`, `POST/DELETE /teams/{t}/image` | manage_team | P2 | `.12` |
+| Team settings: Info (name, description max 50, team icon, remove image) | team menu | have (icon upload and removal not run against a real server) | `PUT /teams/{t}/patch`, `POST/DELETE /teams/{t}/image` | manage_team | P2 | `.12` |
 | Team settings: Access (Public or Private team, allowed email domains, Invite code + Regenerate) | team menu | built in feat/left-panel-teams (open invite, allowed domains, regenerate with confirm) | `PUT /teams/{t}/patch`, `POST /teams/{t}/regenerate_invite_id` | manage_team | P2 | `.12`; invite code is secret-equivalent |
 | Manage members (list, roles, remove) | team menu | built in feat/left-panel-teams (list, search, role toggle, remove) | `GET /teams/{t}/members`, `PUT /teams/{t}/members/{u}/schemeRoles`, `DELETE ...` | manage_team, manage_roles, remove_user_from_team | P3 | mtl-wbm (narrowed) |
 | Leave team (confirm) | team menu | have | `DELETE /teams/{t}/members/{me}` | | | 053 |
@@ -131,7 +131,7 @@ Menu seen on a DM: **Open in new window**, **Mark as Unread**, **Favorite**, **M
 | **Browse Channels** | Title, "Create New Channel" button, search, "N Results", Channel Type: All / Public / Private / Archived, Hide Archived (default on), Hide Joined, rows: icon, name, Joined tick, member count; **Join** button on hover | built in feat/browse-parity (was: partial); Join is always shown (not only on hover), archived list is the first 200; not run against a real server | `GET /teams/{t}/channels`, `POST /teams/{t}/channels/search`, `GET /teams/{t}/channels/deleted`, `POST /channels/stats/member_count` | | P2 | `.8` |
 | **Find Channels** (Cmd+K) | "Type to find a channel. Use up/down, enter, esc.", Recent list; results mix channels, DMs, Threads | have | | | | 018 |
 | **Invite people to <team>** | To: "Enter a name or email address", Copy invite link, Invite | have | see section 1 | | P2 | `.10` |
-| **Team Settings** | left tabs Info and Access (see section 1) | partial: no team icon upload | | manage_team | P2 | `.12` |
+| **Team Settings** | left tabs Info and Access (see section 1) | have | | manage_team | P2 | `.12` |
 | **Create a team** | web page flow: name, then URL, then open-invite choice (not opened; docs) | have | `POST /teams` | create_team | P2 | `.11` |
 | **Leave team** confirm | | have | | | | 053 |
 

@@ -15,23 +15,33 @@ const PICTURE_MAX: u64 = 10 << 20;
 /// Channels listed under "Add to channel".
 const ADDABLE_MAX: usize = 50;
 
-/// The bytes of a file to upload as my picture: a PNG or JPEG of at most `PICTURE_MAX` bytes. Runs off the UI thread.
+/// Most pixels of a picture I upload: what a server takes unless it was set up otherwise (`MaxImageResolution`, 7680 x 4320).
+const PIXELS_MAX: u64 = 7680 * 4320;
+
+/// The bytes of a file to upload as my picture or a team's icon: a PNG or JPEG of at most `PICTURE_MAX` bytes and `PIXELS_MAX` pixels. The
+/// size is checked before reading, and only the header is decoded. Runs off the UI thread.
 pub fn read_picture(path: &std::path::Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let unreadable = |e: std::io::Error| format!("The file could not be read: {e}");
-    // checked before opening: opening a pipe would wait for ever
-    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
-        return Err("Choose a picture file.".into());
+    let too_big = || format!("The picture is bigger than {}.", media::human_size(PICTURE_MAX as i64));
+    let (file, len) = attach::open_file(path)?;
+    if len > PICTURE_MAX {
+        return Err(too_big());
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(path).map_err(unreadable)?.take(PICTURE_MAX + 1).read_to_end(&mut bytes).map_err(unreadable)?;
+    file.take(PICTURE_MAX + 1).read_to_end(&mut bytes).map_err(|e| format!("The file could not be read: {e}"))?;
     if bytes.len() as u64 > PICTURE_MAX {
-        return Err(format!("The picture is bigger than {}.", media::human_size(PICTURE_MAX as i64)));
+        return Err(too_big()); // it grew meanwhile
     }
-    match image::guess_format(&bytes) {
-        Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg) => Ok(bytes),
-        _ => Err("Choose a PNG or JPEG picture.".into()),
+    let Ok(format @ (image::ImageFormat::Png | image::ImageFormat::Jpeg)) = image::guess_format(&bytes) else { return Err("Choose a PNG or JPEG picture.".into()) };
+    match image::ImageReader::with_format(std::io::Cursor::new(&bytes), format).into_dimensions() {
+        Ok((w, h)) if too_many_pixels(w, h) => Err(format!("The picture has too many pixels ({w} x {h}). Make it smaller first.")),
+        Ok(_) => Ok(bytes),
+        Err(_) => Err("That file is not a readable picture.".into()),
     }
+}
+
+fn too_many_pixels(w: u32, h: u32) -> bool {
+    u64::from(w) * u64::from(h) > PIXELS_MAX
 }
 
 /// Text from the server or from a text box, made safe to show and to send: control and invisible characters dropped, trimmed, cut to `max`.
@@ -642,11 +652,18 @@ mod tests {
             std::fs::write(d.join(name), bytes).unwrap();
             read_picture(&d.join(name))
         };
-        let png = b"\x89PNG\r\n\x1a\nrest";
-        assert_eq!(file("a", png).unwrap(), png);
-        assert!(file("b", b"\xff\xd8\xffrest").is_ok());
+        let encoded = |format| {
+            let mut out = std::io::Cursor::new(vec![]);
+            image::DynamicImage::new_rgb8(3, 2).write_to(&mut out, format).unwrap();
+            out.into_inner()
+        };
+        let png = encoded(image::ImageFormat::Png);
+        assert_eq!(file("a", &png).unwrap(), png);
+        assert!(file("b", &encoded(image::ImageFormat::Jpeg)).is_ok());
+        assert!(file("e", b"\x89PNG\r\n\x1a\nrest").unwrap_err().contains("not a readable picture"));
+        assert!(!too_many_pixels(7680, 4320) && too_many_pixels(7681, 4320) && too_many_pixels(u32::MAX, u32::MAX));
         assert!(file("c.png", b"GIF89a").unwrap_err().contains("PNG or JPEG"), "the content decides, not the name");
-        let mut big = png.to_vec();
+        let mut big = png;
         big.resize(PICTURE_MAX as usize + 1, 0);
         assert!(file("d", &big).unwrap_err().contains("bigger"));
         assert!(read_picture(&d).is_err(), "a folder");

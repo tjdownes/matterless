@@ -2834,6 +2834,12 @@ impl App {
                 }
                 continue;
             }
+            if let Dest::TeamIcon(team) = &d.dest {
+                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                    self.team_icon_picked(team, p);
+                }
+                continue;
+            }
             if d.dest == Dest::Emoji {
                 if d.epoch == self.attach_gen && let Some(m) = &mut self.emoji_mgr {
                     m.file = paths.into_iter().next().or_else(|| m.file.take()); // cancelled: the earlier choice stays
@@ -2851,7 +2857,7 @@ impl App {
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
-                Dest::Avatar | Dest::Emoji | Dest::Bookmark(_) => (None, String::new()), // handled above
+                Dest::Avatar | Dest::Emoji | Dest::TeamIcon(_) | Dest::Bookmark(_) => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),

@@ -1326,10 +1326,19 @@ impl Client {
 
     /// Replace my profile picture (`POST /users/{id}/image`, a multipart field called `image`). The caller has checked type and size.
     pub fn set_picture(&self, my_id: &str, bytes: &[u8]) -> R<()> {
+        self.send_image(&format!("/users/{}/image", safe_id(my_id)?), bytes)
+    }
+
+    /// Replace a team's icon (`POST /teams/{id}/image`, the same field). The caller has checked type and size.
+    pub fn set_team_icon(&self, team: &str, bytes: &[u8]) -> R<()> {
+        self.send_image(&format!("/teams/{}/image", safe_id(team)?), bytes)
+    }
+
+    fn send_image(&self, path: &str, bytes: &[u8]) -> R<()> {
         const EDGE: &str = "matterless-picture-3f9c1d7a5b8e42f6";
         let r = self
             .agent
-            .post(format!("{}/api/v4/users/{}/image", self.base, safe_id(my_id)?))
+            .post(format!("{}/api/v4{path}", self.base))
             .config()
             .timeout_global(Some(Duration::from_secs(120)))
             .http_status_as_error(false)

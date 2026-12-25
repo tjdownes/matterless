@@ -164,3 +164,4 @@
 - **A keychain delete nobody answered before quitting is not retried (mtl-wk81):** it needs a list of pending deletes in the settings file; until then the help says so.
 - **Invite people opens on Add people, and people are added at most 20 at a time (mtl-yab0.10):** the question before it names everyone, and a longer list would not be read; the server takes 256. Undo: `PICK_MAX` in `src/teamadd.rs`, `#[default]` of `InvTab` in `src/teamdlg.rs`.
 - **A team managed by groups takes nobody by hand here (mtl-yab0.10):** the server would accept members of the team's groups, but the group sync adds those itself. Undo: `Add::closed` in `src/teamadd.rs`.
+- **A team icon is uploaded as soon as it is chosen (mtl-yab0.12):** like your own picture, and the window says so; only removing asks. The web app waits for Save. Undo: keep the path in `Settings` and send `TeamReq::SetIcon` with the patch.
