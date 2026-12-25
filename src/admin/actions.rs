@@ -304,7 +304,18 @@ impl Actions {
     /// Something typed for user `d` that is not sent: a password, or changed profile fields.
     pub fn drafts(&self, d: Option<&Detail>) -> bool {
         let Some(d) = d.filter(|d| d.row.id == self.for_id) else { return false };
-        !self.password.0.is_empty() || self.edit.as_ref().is_some_and(|(_, typed)| !changes(d, typed).is_empty())
+        self.password_typed() || self.edit.as_ref().is_some_and(|(_, typed)| !changes(d, typed).is_empty())
+    }
+
+    pub fn password_typed(&self) -> bool {
+        !self.password.0.is_empty()
+    }
+
+    /// Page `id` is showing: a password typed for a user does not outlive the Users page (the user and profile edits do).
+    pub fn shown_page(&mut self, id: &str) {
+        if id != "users" && self.password_typed() {
+            self.password = Secret::default();
+        }
     }
 
     #[cfg(test)]

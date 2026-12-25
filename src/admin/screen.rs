@@ -76,7 +76,7 @@ impl App {
     fn drafts_behind_page(&self, from: &str) -> bool {
         let a = &self.admin;
         match from {
-            "users" => a.accounts.user_draft() || a.accounts.token_shown(),
+            "users" => a.accounts.user_draft() || a.accounts.token_shown() || a.user_actions.password_typed(),
             "teams" => a.spaces.drafts(a.teams.shown().map(team_target)),
             "channels" => a.spaces.drafts(a.channels.shown().map(channel_target)),
             "bots" => a.accounts.bot_draft() || a.accounts.token_shown(),
@@ -240,6 +240,7 @@ impl App {
 
     /// The pages that keep something only while shown drop it.
     fn after_page(&mut self, at: &'static str) {
+        self.admin.user_actions.shown_page(at);
         self.admin.hooks.shown_page(at);
         self.admin.accounts.shown_page(at);
         self.admin.oauth.shown_page(at);
@@ -754,17 +755,19 @@ mod tests {
     }
 
     #[test]
-    fn a_users_typed_password_does_not_hold_up_other_pages() {
+    fn a_users_typed_password_does_not_outlive_the_page() {
         let ctx = egui::Context::default();
         let mut app = app(&ctx, "user");
         let user = app.admin.users.open.as_ref().unwrap().id.clone();
         app.admin.user_actions.type_password(&user, "secret");
         app.admin_go(Leave::Page("teams"));
-        assert!(app.admin.open == Some("teams") && app.admin.ask_leave.is_none());
+        assert_eq!((app.admin.open, app.admin.ask_leave), (Some("users"), Some(Leave::Page("teams"))), "asks first");
+        // however the page changes
+        (app.admin.open, app.admin.ask_leave) = (Some("teams"), None);
         frame(&mut app, &ctx, (1280.0, 800.0), vec![]);
-        // Esc on the Teams list is about leaving, and discarding there does leave
+        assert!(!app.admin.user_actions.password_typed() && app.admin.users.open.is_some(), "the user stays open");
         app.admin_escape();
-        assert_eq!(app.admin.ask_leave, Some(Leave::Close));
+        assert!(app.admin.open.is_none(), "and nothing is asked about it on another page");
     }
 
     #[test]
