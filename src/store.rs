@@ -176,7 +176,7 @@ impl Default for Config {
 }
 
 /// Write `data` to `p` so that a crash never leaves half a file and nobody else can read it: parent folder 0700, temp file 0600, fsync, rename.
-fn write_private(p: &Path, data: &[u8], durable: bool) -> io::Result<()> {
+pub(crate) fn write_private(p: &Path, data: &[u8], durable: bool) -> io::Result<()> {
     use std::io::Write;
     if let Some(d) = p.parent() {
         let mut b = fs::DirBuilder::new();
