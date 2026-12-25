@@ -516,6 +516,8 @@ pub struct State {
     seq: u64,
     /// The text shown in the viewer, and the number of the newest public link asked for.
     pub(crate) preview: Option<preview::Text>,
+    /// The PDF in the viewer.
+    pub(crate) pdf: Option<crate::pdf::View>,
     pub(crate) link_seq: u64,
 }
 
@@ -728,7 +730,7 @@ impl App {
         let Some(dlg) = self.fl.dlg.take() else { return };
         let mut act: Option<(String, String, bool)> = None;
         let mut save_as: Option<(String, String)> = None;
-        let (mut view, mut link): (Option<FileInfo>, Option<String>) = (None, None);
+        let (mut view, mut play, mut link): (Option<FileInfo>, Option<FileInfo>, Option<String>) = (None, None, None);
         let public_link = self.caps.public_link;
         let (mut more, mut retry, mut show, mut close_note) = (false, false, false, false);
         let twelve = self.settings.is_12h(&self.lang);
@@ -757,8 +759,10 @@ impl App {
                                     return;
                                 }
                                 let info = preview::row_info(r);
-                                if (preview::is_picture(&info) || preview::can_text(&info)) && crate::kit::secondary_tip(ui, "Preview", true, "See it here") {
+                                if preview::can_view(&info) && crate::kit::secondary_tip(ui, "Preview", true, "See it here") {
                                     view = Some(info);
+                                } else if self.video_ok && preview::is_sound(&info) && crate::kit::secondary_tip(ui, "Play", true, "Listen to it here") {
+                                    play = Some(info);
                                 }
                                 if public_link && crate::kit::secondary_tip(ui, "Copy public link", true, preview::LINK_HINT) {
                                     link = Some(r.id.clone());
@@ -824,6 +828,9 @@ impl App {
             self.drop_still(&f);
             self.viewer = Some(f);
             ui.ctx().request_repaint();
+        }
+        if let Some(f) = play {
+            self.play_media(ui.ctx(), &f);
         }
         if let Some(id) = link {
             self.copy_public_link(&id);

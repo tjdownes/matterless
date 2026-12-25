@@ -436,8 +436,11 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(pal().muted));
             // viewing is allowed for a burn-on-read file too; `image` opens the viewer, which shows text for a text file
-            if crate::preview::can_text(f) && ui.small_button("Preview").on_hover_text("Read it here").clicked() {
+            if crate::preview::can_view(f) && ui.small_button("Preview").on_hover_text("Read it here").clicked() {
                 action.image = Some(f.clone());
+            }
+            if v.video_ok && crate::preview::is_sound(f) && ui.small_button("Play").on_hover_text("Listen to it here").clicked() {
+                action.video = Some(f.clone());
             }
             if burn {
                 ui.label(RichText::new("view only").size(11.0).color(pal().faint));

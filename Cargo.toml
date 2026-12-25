@@ -9,7 +9,7 @@ publish = false
 
 # video-helper needs FFmpeg to build, so it is a separate crate: `cargo build` of the app never needs it
 [workspace]
-members = ["video-helper", "url-handler", "update-core", "update-tool", "taskbar-badge", "signin-helper", "spell-win"]
+members = ["video-helper", "url-handler", "update-core", "update-tool", "taskbar-badge", "signin-helper", "spell-win", "pdf-helper"]
 
 [features]
 # The offline demo and the screenshot harness (MATTERLESS_DEMO, MATTERLESS_SCREENSHOT*, see docs/dev-screenshots.md). Off in release and bundle builds:

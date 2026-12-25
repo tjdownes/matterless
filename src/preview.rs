@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The file viewer (spec 073): a picture (with next and previous) or the plain text of a file, and copying a public link. The rules at
+//! The file viewer (spec 073): a picture (with next and previous), the plain text of a file or the pages of a PDF (`pdf.rs`), and copying a public link. The rules at
 //! the top are pure and tested. A file's bytes, name, type and size are hostile; its text is only ever drawn as plain labels.
 
 use super::*;
@@ -35,6 +35,16 @@ pub fn row_info(r: &files::Row) -> FileInfo {
     let gif = r.raw_name.to_ascii_lowercase().ends_with(".gif");
     let mime = if gif { "image/gif" } else if r.thumb { "image/*" } else { "" };
     FileInfo { id: r.id.clone(), name: r.raw_name.clone(), size: r.size, mime_type: mime.into(), has_preview_image: r.thumb, ..Default::default() }
+}
+
+/// Has the viewer something to show for this file?
+pub fn can_view(f: &FileInfo) -> bool {
+    is_picture(f) || can_text(f) || crate::pdf::can_pdf(f)
+}
+
+/// A sound file for the player (where the video helper runs): by its name, up to the size a video may have.
+pub fn is_sound(f: &FileInfo) -> bool {
+    (1..=video::MAX_PREVIEW_BYTES as i64).contains(&f.size) && ["mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac"].contains(&files::ext_of(&files::safe_name(&f.name)).as_str())
 }
 
 /// The lines to draw: bounded in number and length, without control or reordering characters. A zero byte means it is not text.
@@ -135,10 +145,15 @@ impl App {
     pub(crate) fn show_viewer(&mut self, ui: &mut egui::Ui) {
         let Some(f) = self.viewer.clone() else {
             self.fl.preview = None;
+            self.close_pdf();
             return;
         };
         let screen = ui.ctx().content_rect().size();
         let picture = is_picture(&f);
+        let pdf = !picture && crate::pdf::can_pdf(&f);
+        if self.fl.pdf.as_ref().is_some_and(|v| !pdf || v.id() != f.id) {
+            self.close_pdf();
+        }
         // ask for what is shown, when it is not here or on its way
         if picture {
             self.fl.preview = None;
@@ -147,6 +162,9 @@ impl App {
                 self.want_files.borrow_mut().push((f.id.clone(), if animated { Want::Gif } else { Want::Picture }));
             }
             self.seen_files.borrow_mut().push(f.id.clone());
+        } else if pdf {
+            self.fl.preview = None;
+            self.fl.pdf.get_or_insert_with(|| crate::pdf::View::new(&f.id));
         } else if self.fl.preview.as_ref().is_none_or(|t| t.id != f.id) {
             let ok = can_text(&f);
             self.fl.preview = Some(Text { id: f.id.clone(), lines: (!ok).then(|| Err("This file cannot be shown here.".into())) });
@@ -192,6 +210,7 @@ impl App {
                     ui.set_width((screen.x * 0.8).min(900.0));
                     ui.add_space(crate::kit::CONTROL_H); // the close button must not cover the text's scroll bar
                     match text.as_ref().and_then(|t| t.lines.as_ref()) {
+                        _ if pdf => self.pdf_ui(ui, screen.y * 0.7),
                         None => drop(ui.label(RichText::new("Loading…").color(pal().muted))),
                         Some(Err(e)) => drop(ui.label(RichText::new(e).color(pal().muted))),
                         Some(Ok(lines)) if lines.is_empty() => drop(ui.label(RichText::new("The file is empty.").color(pal().muted))),
@@ -249,6 +268,7 @@ impl App {
         if close || resp.should_close() {
             self.viewer = None;
             self.fl.preview = None;
+            self.close_pdf();
         } else if go.is_some() {
             self.viewer = go;
             ui.ctx().request_repaint();
@@ -282,6 +302,13 @@ mod tests {
         assert!(!can_text(&file("a", "x.pdf", "text/plain", false)) && !can_text(&file("a", "x.txt.exe", "text/plain", false)));
         assert!(!can_text(&FileInfo { size: TEXT_MAX as i64 + 1, ..file("a", "x.txt", "", false) }));
         assert!(!can_text(&file("a", "shot.svg", "image/svg+xml", true)), "a picture is shown as a picture");
+    }
+
+    #[test]
+    fn sound_files_are_known_by_name_and_bounded() {
+        assert!(is_sound(&file("a", "Song.MP3", "", false)) && is_sound(&file("a", "x.opus", "text/plain", false)));
+        assert!(!is_sound(&file("a", "x.mp3.exe", "audio/mpeg", false)) && !is_sound(&file("a", "x.mid", "audio/midi", false)));
+        assert!(!is_sound(&FileInfo { size: video::MAX_PREVIEW_BYTES as i64 + 1, ..file("a", "x.mp3", "", false) }) && !is_sound(&FileInfo { size: 0, ..file("a", "x.mp3", "", false) }));
     }
 
     #[test]

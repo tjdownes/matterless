@@ -75,6 +75,7 @@ mod icons;
 mod jumbo;
 mod kit;
 mod composer;
+mod pdf;
 mod pins;
 mod savedlist;
 mod scheduled;

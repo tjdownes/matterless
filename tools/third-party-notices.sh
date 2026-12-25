@@ -18,9 +18,9 @@ python3 -I - "$META" <<'PY'
 import hashlib, json, os, re, sys, glob, collections
 
 # platform -> (target, the workspace programs its installer ships: tools/bundle-macos.sh, packaging/linux, packaging/windows/build.ps1)
-SHIPPED = {"macOS": ("aarch64-apple-darwin", ["matterless", "video-helper"]),
-           "Linux": ("x86_64-unknown-linux-gnu", ["matterless", "signin-helper"]),
-           "Windows": ("x86_64-pc-windows-msvc", ["matterless"])}
+SHIPPED = {"macOS": ("aarch64-apple-darwin", ["matterless", "video-helper", "pdf-helper"]),
+           "Linux": ("x86_64-unknown-linux-gnu", ["matterless", "signin-helper", "pdf-helper"]),
+           "Windows": ("x86_64-pc-windows-msvc", ["matterless", "pdf-helper"])}
 metas = {os_: json.load(open(os.path.join(sys.argv[1], t), encoding="utf-8")) for os_, (t, _) in SHIPPED.items()}
 pk = {p["id"]: p for m in metas.values() for p in m["packages"]}
 members = set(metas["macOS"]["workspace_members"])
@@ -200,6 +200,9 @@ nofile = []
 for p in list(missing):
     atoms = [a for a in re.findall(r"[A-Za-z0-9.+\-]+", p["j"][1]) if a != "AND"]
     got = [(a, std_text(a)) for a in atoms]
+    if not all(t for _, t in got):  # a sibling crate of the same repository and licence carries the text
+        same = ["%s %s" % (q["name"], q["version"]) for q in binary if q is not p and q.get("repository") and (q["repository"], q["license"]) == (p.get("repository"), p["license"])]
+        got = [(None, next((t for t, labels in texts.values() if set(labels) & set(same)), None))]
     if all(t for _, t in got):
         for a, t in got:
             add_text("%s %s" % (p["name"], p["version"]), t)
@@ -214,6 +217,12 @@ ASSETS = [  # name, what, licence, text file
     ("Ubuntu-Light (egui default proportional font)", "via epaint_default_fonts", "Ubuntu-font-1.0", fd + "/UFL.txt"),
     ("NotoEmoji-Regular (egui monochrome emoji fallback)", "via epaint_default_fonts", "OFL-1.1", fd + "/OFL.txt"),
     ("emoji-icon-font and the egui-icons subset", "via epaint_default_fonts", "MIT", fd + "/emoji-icon-font-mit-license.txt"),
+]
+hayro = {os.path.basename(d).rsplit("-", 1)[0]: d for d in (os.path.dirname(p["manifest_path"]) for p in binary) if "/hayro-" in d}
+ASSETS += [  # what the PDF helper falls back on when a file does not carry its own
+    ("Foxit fonts (14 PDF standard fonts)", "via hayro-font, in matterless-pdf", "BSD-3-Clause", hayro["hayro-font"] + "/assets/LICENSE_FOXIT"),
+    ("Adobe character maps (cmap-resources)", "via hayro-cmap, in matterless-pdf", "BSD-3-Clause", hayro["hayro-cmap"] + "/assets/LICENSE.txt"),
+    ("CMYK and Lab colour profiles", "via hayro-interpret, in matterless-pdf", "CC0-1.0", hayro["hayro-interpret"] + "/assets/CGATS_LICENSE.txt"),
 ]
 LOGO = ("matterless logo and app icon (assets/logo/)", "original work of the project", "GPL-3.0-or-later", None)
 
@@ -246,7 +255,7 @@ for t, names in asset_texts.values():
 w("The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md`).\n")
 
 w("## Rust crates in the binaries (%d)\n" % len(binary))
-w("Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`), Linux (x86_64: `matterless`, `matterless-signin`) and Windows (x86_64: `matterless`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.\n")
+w("Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`, `matterless-pdf`), Linux (x86_64: `matterless`, `matterless-signin`, `matterless-pdf`) and Windows (x86_64: `matterless`, `matterless-pdf`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.\n")
 w("| Crate | Version | Licence (as declared) | In |\n|---|---|---|---|")
 for p in binary:
     w("| %s | %s | %s | %s |" % (p["name"], p["version"], p["license"], ", ".join(seen[p["id"]])))

@@ -1,0 +1,20 @@
+[package]
+name = "pdf-helper"
+version = "0.5.0"
+edition = "2024"
+description = "Draws one page of an untrusted PDF for matterless (a separate, locked-down process, not linked into the app)"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "matterless-pdf"
+path = "src/main.rs"
+
+[dependencies]
+hayro = "0.10" # the PDF renderer: pure Rust, no C, no downloads (MIT or Apache-2.0; its built-in fonts and character maps are BSD-3-Clause)
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2" # setrlimit; already in the tree (MIT or Apache-2.0)
+
+[dev-dependencies]
+miniz_oxide = "0.8" # compresses the hostile files of the tests; already in the tree

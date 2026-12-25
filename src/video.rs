@@ -10,7 +10,7 @@ use crate::audio::{self, Push, Ring};
 use crate::media::Rgba;
 use crate::video_proto::*;
 use std::io::{BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel};
@@ -30,37 +30,58 @@ pub struct Poster {
     pub duration_ms: i64,
 }
 
-/// The helper is expected next to the app binary. Only macOS has a sandbox for it (`sandbox-exec`): elsewhere video is off (None), and
-/// ffmpeg is never run unsandboxed. Windows and Linux sandboxes are tracked in mtl-ff4v.1.
-pub fn helper_path() -> Option<PathBuf> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
+/// A helper program next to the app binary.
+pub(crate) fn beside(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let mut dir = exe.parent()?;
     if dir.file_name().is_some_and(|n| n == "deps") {
         dir = dir.parent()?; // `cargo test` runs from target/debug/deps
     }
-    let p = dir.join("video-helper").canonicalize().ok()?;
+    let p = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    if !cfg!(target_os = "macos") {
+        return p.is_file().then_some(p);
+    }
+    let p = p.canonicalize().ok()?;
     // the path goes into the sandbox profile text: refuse anything that could end the quoted string
     (p.is_file() && !p.to_string_lossy().contains(['"', '\\', '\n'])).then_some(p)
 }
 
-/// Deny everything, then allow only what the dynamic loader and the FFmpeg libraries need, read-only. The libraries are Homebrew's (a
-/// development build) or the app bundle's `Contents/Frameworks` (a release: `tools/bundle-macos.sh` copies them there).
-fn profile(helper: &str) -> String {
+/// Only macOS has a sandbox for the video helper (`sandbox-exec`): elsewhere video is off (None), and ffmpeg is never run unsandboxed.
+/// Windows and Linux sandboxes are tracked in mtl-ff4v.1.
+pub fn helper_path() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") { beside("video-helper") } else { None }
+}
+
+/// The folders FFmpeg's libraries are read from: Homebrew's (a development build) or the app bundle's `Contents/Frameworks` (a release:
+/// `tools/bundle-macos.sh` copies them there).
+fn ffmpeg_dirs(helper: &str) -> String {
     // no grandparent folder: no Frameworks rule at all (an empty subpath would be a rule for nothing sensible)
     let frameworks = std::path::Path::new(helper).parent().and_then(|d| d.parent()).map(|c| format!("(subpath \"{}\")", c.join("Frameworks").display())).unwrap_or_default();
+    format!(
+        "(subpath \"/opt/homebrew/lib\") (subpath \"/opt/homebrew/opt\") (subpath \"/opt/homebrew/Cellar\") {frameworks} \
+         (literal \"/opt\") (literal \"/opt/homebrew\")"
+    )
+}
+
+/// Deny everything, then allow only what the dynamic loader needs, and `dirs` (sandbox filters), read-only.
+fn profile(helper: &str, dirs: &str) -> String {
     format!(
         "(version 1)(deny default)\
          (allow process-exec (literal \"{helper}\"))\
          (allow file-read* (subpath \"/usr/lib\") (subpath \"/System/Library\") (subpath \"/System/Volumes/Preboot/Cryptexes\") \
-          (subpath \"/private/var/db/dyld\") (subpath \"/opt/homebrew/lib\") (subpath \"/opt/homebrew/opt\") (subpath \"/opt/homebrew/Cellar\") \
-          {frameworks} (literal \"/\") (literal \"/opt\") (literal \"/opt/homebrew\") (literal \"/dev/null\"))\
+          (subpath \"/private/var/db/dyld\") {dirs} (literal \"/\") (literal \"/dev/null\"))\
          (allow file-read-metadata)(allow sysctl-read)\
          (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))\
          (allow signal (target self))"
     )
+}
+
+/// `helper` under the macOS sandbox, which may also read `dirs`. Nothing of ours reaches it: a clean environment here, and Rust opens its
+/// own descriptors close-on-exec, so only the three pipes pass.
+pub(crate) fn sandboxed(helper: &Path, dirs: &str) -> Process {
+    let mut cmd = Process::new("/usr/bin/sandbox-exec");
+    cmd.env_clear().arg("-p").arg(profile(&helper.to_string_lossy(), dirs)).arg(helper);
+    cmd
 }
 
 /// Resident memory of a process in KiB, from `ps` (no unsafe code needed). None if it cannot be read.
@@ -73,38 +94,48 @@ fn meta_value(text: &str, key: &str) -> Option<i64> {
     text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
 }
 
-/// Read the helper's answer: metadata, one frame, then the end marker. Anything else is an error.
-fn read_replies<R: Read>(r: &mut R) -> Result<Poster, String> {
-    let (mut duration_ms, mut frame) = (0, None);
+/// Read a single-use helper's answer: metadata, one picture of at most `side` pixels a side, then the end marker. Anything else is an
+/// error. Returns the picture and the number the metadata has for `key` (0 without one).
+fn read_replies<R: Read>(r: &mut R, side: u32, key: &str) -> Result<(Rgba, i64), String> {
+    let (mut number, mut frame) = (0, None);
     for _ in 0..4 {
-        let (ty, p) = read_msg(r).map_err(|e| format!("the video helper stopped: {e}"))?;
-        validate_reply(ty, &p, POSTER_SIDE, POSTER_SIDE)?;
+        let (ty, p) = read_msg(r).map_err(|e| format!("the helper stopped: {e}"))?;
+        validate_reply(ty, &p, side, side)?;
         match ty {
-            R_META => duration_ms = meta_value(&String::from_utf8_lossy(&p), "duration_ms").unwrap_or(0).clamp(0, 24 * 3600 * 1000),
+            R_META => number = meta_value(&String::from_utf8_lossy(&p), key).unwrap_or(0),
             R_FRAME if frame.is_none() => {
                 let (w, h) = (u32::from_le_bytes([p[0], p[1], p[2], p[3]]) as usize, u32::from_le_bytes([p[4], p[5], p[6], p[7]]) as usize);
                 frame = Some(Rgba { width: w, height: h, data: p[16..].to_vec() });
             }
             R_ERROR => return Err(String::from_utf8_lossy(&p).into_owned()),
-            R_DONE => return frame.map(|picture| Poster { picture, duration_ms }).ok_or_else(|| "the video helper sent no picture".into()),
+            R_DONE => return frame.map(|picture| (picture, number)).ok_or_else(|| "the helper sent no picture".into()),
             _ => return Err("unexpected reply".into()),
         }
     }
-    Err("the video helper did not finish".into())
+    Err("the helper did not finish".into())
 }
 
-/// Start the helper in `mode` under the sandbox. Nothing of ours reaches it: a clean environment, no stderr, and Rust opens its own
-/// descriptors close-on-exec, so only 0, 1, 2 pass.
-fn spawn_helper(mode: &[&str]) -> Result<Child, String> {
+/// The video helper in `mode`, under the sandbox.
+fn video_helper(mode: &[&str]) -> Result<Process, String> {
     let helper = helper_path().ok_or("video previews are not available")?;
-    let mut cmd = Process::new("/usr/bin/sandbox-exec");
-    cmd.env_clear().arg("-p").arg(profile(&helper.to_string_lossy())).arg(&helper).args(mode);
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    cmd.spawn().map_err(|e| format!("cannot start the video helper: {e}"))
+    let mut cmd = sandboxed(&helper, &ffmpeg_dirs(&helper.to_string_lossy()));
+    cmd.args(mode);
+    Ok(cmd)
+}
+
+fn spawn(cmd: &mut Process) -> Result<Child, String> {
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("cannot start the helper: {e}"))
 }
 
 fn too_big(media: &[u8]) -> bool {
     media.is_empty() || media.len() as u64 > MAX_MEDIA
+}
+
+/// What a single-use helper may take before it is killed.
+pub(crate) struct Limits {
+    pub time: Duration,
+    /// Resident memory (KiB), looked at a few times a second.
+    pub rss_kib: u64,
 }
 
 /// Decode a poster frame from `media` in a sandboxed helper process. Blocking: call from a worker thread.
@@ -112,27 +143,33 @@ pub fn poster(media: Arc<Vec<u8>>) -> Result<Poster, String> {
     if too_big(&media) {
         return Err("the video is too big to preview".into());
     }
-    let mut child = spawn_helper(&["poster", &POSTER_SIDE.to_string()])?;
+    let (picture, ms) = run_once(&mut video_helper(&["poster", &POSTER_SIDE.to_string()])?, media, &Limits { time: TIMEOUT, rss_kib: MAX_RSS_KIB }, POSTER_SIDE, "duration_ms")?;
+    Ok(Poster { picture, duration_ms: ms.clamp(0, 24 * 3600 * 1000) })
+}
+
+/// Start `cmd` (a single-use helper), give it `file` and wait for its one picture (see `read_replies`) within `limits`. Blocking.
+pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, side: u32, key: &'static str) -> Result<(Rgba, i64), String> {
+    let mut child = spawn(cmd)?;
     let (mut stdin, mut stdout) = (child.stdin.take().ok_or("no pipe")?, child.stdout.take().ok_or("no pipe")?);
     std::thread::spawn(move || {
-        let _ = stdin.write_all(&(media.len() as u64).to_le_bytes()).and_then(|()| stdin.write_all(&media)); // a helper that exits early is reported by the reader
+        let _ = stdin.write_all(&(file.len() as u64).to_le_bytes()).and_then(|()| stdin.write_all(&file)); // a helper that exits early is reported by the reader
     });
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let _ = tx.send(read_replies(&mut stdout));
+        let _ = tx.send(read_replies(&mut stdout, side, key));
     });
     // wait in short steps so memory can be watched: av_max_alloc limits one allocation, not the total
     let start = Instant::now();
     let result = loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(r) => break r,
-            Err(RecvTimeoutError::Disconnected) => break Err("the video helper stopped".into()),
+            Err(RecvTimeoutError::Disconnected) => break Err("the helper stopped".into()),
             Err(RecvTimeoutError::Timeout) => {
-                if start.elapsed() > TIMEOUT {
-                    break Err("the video took too long to read".into());
+                if start.elapsed() > limits.time {
+                    break Err("it took too long to read".into());
                 }
-                if rss_kib(child.id()).is_some_and(|k| k > MAX_RSS_KIB) {
-                    break Err("the video needs too much memory".into());
+                if rss_kib(child.id()).is_some_and(|k| k > limits.rss_kib) {
+                    break Err("it needs too much memory".into());
                 }
             }
         }
@@ -204,7 +241,7 @@ impl Session {
         if too_big(&media) {
             return Err("the video is too big to play".into());
         }
-        let mut child = spawn_helper(&["play"])?;
+        let mut child = spawn(&mut video_helper(&["play"])?)?;
         let (mut stdin, stdout) = (child.stdin.take().ok_or("no pipe")?, child.stdout.take().ok_or("no pipe")?);
         let (shared, t0) = (Arc::new(Shared::default()), Instant::now());
         let (cmd, cmd_rx) = channel::<Command>();
@@ -468,38 +505,49 @@ mod tests {
         let mut s = msg(R_META, &[b"duration_ms=3000\nwidth=4\nheight=2\n"]);
         s.extend(msg(R_FRAME, &[&frame(4, 2, 0)]));
         s.extend(msg(R_DONE, &[]));
-        let p = read_replies(&mut s.as_slice()).unwrap();
-        assert_eq!((p.picture.width, p.picture.height, p.picture.data.len(), p.duration_ms), (4, 2, 32, 3000));
+        let (p, ms) = read_replies(&mut s.as_slice(), 640, "duration_ms").unwrap();
+        assert_eq!((p.width, p.height, p.data.len(), ms), (4, 2, 32, 3000));
+        assert_eq!(read_replies(&mut s.as_slice(), 640, "pages").unwrap().1, 0); // no such number
+        assert!(read_replies(&mut s.as_slice(), 3, "pages").is_err()); // bigger than asked for
     }
 
     #[test]
     fn rejects_a_lying_helper() {
         for bad in [frame(4, 2, 1), frame(0, 2, 0), frame(MAX_SIDE + 1, 1, 0), vec![1, 2, 3]] {
             let s = msg(R_FRAME, &[&bad]);
-            assert!(read_replies(&mut s.as_slice()).is_err());
+            assert!(read_replies(&mut s.as_slice(), 640, "x").is_err());
         }
-        assert!(read_replies(&mut msg(99, &[]).as_slice()).is_err()); // unknown type
-        assert!(read_replies(&mut msg(R_DONE, &[]).as_slice()).is_err()); // finished without a picture
-        assert!(read_replies(&mut [R_FRAME, 0xff, 0xff, 0xff, 0xff].as_slice()).is_err()); // huge announced length
-        assert_eq!(read_replies(&mut msg(R_ERROR, &[b"nope"]).as_slice()).err().as_deref(), Some("nope"));
+        assert!(read_replies(&mut msg(99, &[]).as_slice(), 640, "x").is_err()); // unknown type
+        assert!(read_replies(&mut msg(R_DONE, &[]).as_slice(), 640, "x").is_err()); // finished without a picture
+        assert!(read_replies(&mut [R_FRAME, 0xff, 0xff, 0xff, 0xff].as_slice(), 640, "x").is_err()); // huge announced length
+        assert_eq!(read_replies(&mut msg(R_ERROR, &[b"nope"]).as_slice(), 640, "x").err().as_deref(), Some("nope"));
         let mut many = Vec::new();
         for _ in 0..6 {
             many.extend(msg(R_META, &[b"x=1"]));
         }
-        assert!(read_replies(&mut many.as_slice()).is_err()); // never ends
+        assert!(read_replies(&mut many.as_slice(), 640, "x").is_err()); // never ends
     }
 
     #[test]
-    fn duration_is_clamped() {
-        let s = [msg(R_META, &[b"duration_ms=99999999999999\n"]), msg(R_FRAME, &[&frame(2, 2, 0)]), msg(R_DONE, &[])].concat();
-        assert_eq!(read_replies(&mut s.as_slice()).unwrap().duration_ms, 24 * 3600 * 1000);
+    #[cfg(unix)]
+    fn a_helper_that_hangs_or_dies_is_ended_and_reported() {
+        let ask = |cmd: &mut Process, ms| run_once(cmd, Arc::new(vec![0; 1 << 20]), &Limits { time: Duration::from_millis(ms), rss_kib: u64::MAX }, 640, "pages").err().unwrap();
+        let t = Instant::now();
+        assert!(ask(Process::new("/bin/sleep").arg("60"), 300).contains("too long"));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(ask(Process::new("/bin/sh").args(["-c", "exit 3"]), 10_000).contains("stopped"));
+        assert!(ask(&mut Process::new("/no/such/helper"), 300).contains("cannot start"));
+        // more memory than allowed: any process has more than 1 KiB
+        let tight = Limits { time: Duration::from_secs(20), rss_kib: 1 };
+        assert!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &tight, 640, "pages").err().unwrap().contains("memory"));
     }
 
     #[test]
     #[cfg(unix)] // the profile is only used on macOS and the test paths are Unix-style
     fn profile_has_no_write_or_network() {
-        let p = profile("/A.app/Contents/MacOS/video-helper");
-        assert!(p.contains("(subpath \"/A.app/Contents/Frameworks\")"));
+        let helper = "/A.app/Contents/MacOS/video-helper";
+        let p = profile(helper, &ffmpeg_dirs(helper));
+        assert!(p.contains("(subpath \"/A.app/Contents/Frameworks\")") && !profile(helper, "").contains("homebrew"));
         assert!(p.starts_with("(version 1)(deny default)") && !p.contains("network") && !p.contains("file-write") && !p.contains("process-fork"));
     }
 
@@ -741,5 +789,25 @@ mod tests {
         std::thread::sleep(Duration::from_millis(800));
         let alive = Process::new("/usr/bin/pgrep").args(["-f", "video-helper play"]).output().unwrap();
         assert!(alive.stdout.is_empty(), "the helper is still running: {}", String::from_utf8_lossy(&alive.stdout));
+    }
+
+    /// Needs `cargo build -p video-helper` first and a folder of short sound files; run with --ignored.
+    #[test]
+    #[ignore]
+    fn real_helper_plays_sound_files() {
+        for f in std::fs::read_dir(std::env::var("AUDIO_TEST_DIR").expect("set AUDIO_TEST_DIR")).unwrap() {
+            let f = f.unwrap().path();
+            let ring = Arc::new(Mutex::new(Ring::new(48000)));
+            let s = Session::start(Arc::new(std::fs::read(&f).unwrap()), Some((ring.clone(), 48000)), || {}).unwrap();
+            let mut meta = None;
+            let end = loop {
+                match s.events.recv_timeout(Duration::from_secs(15)).unwrap() {
+                    Event::Meta { duration_ms, has_audio } => meta = Some((duration_ms, has_audio)),
+                    Event::Eof(_) => break "played".to_string(),
+                    Event::Failed(e) => break e,
+                }
+            };
+            println!("{}: {end}, {meta:?}, {} ms of sound, {} pictures", f.file_name().unwrap().display(), audio::lock(&ring).buffered_frames() / 48, s.frames.try_iter().count());
+        }
     }
 }

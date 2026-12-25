@@ -24,8 +24,8 @@ use std::sync::mpsc::{self, TryRecvError};
 mod session;
 
 // Whitelists match both codec ids and decoder implementation names (libdav1d); the container list must name every alias.
-const FORMATS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm";
-const CODECS: &str = "h264,hevc,vp8,vp9,av1,libdav1d,aac,opus,vorbis,mp3,mp3float";
+const FORMATS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,aac,ogg,wav,flac";
+const CODECS: &str = "h264,hevc,vp8,vp9,av1,libdav1d,aac,opus,vorbis,mp3,mp3float,flac,alac,pcm_u8,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le";
 const MAX_DIM: i32 = 8192;
 const MAX_PIXELS: i64 = 8192 * 4608;
 const MAX_STREAMS: u32 = 16;
@@ -38,6 +38,15 @@ struct Meta {
     width: i32,
     height: i32,
     look: Look,
+}
+
+/// The stream with the moving picture. The cover of a sound file is a video stream too, to FFmpeg: it is never decoded.
+pub(crate) fn picture_stream(ic: &Input) -> Option<ff::Stream<'_>> {
+    ic.streams().best(Type::Video).filter(|s| !is_cover(s))
+}
+
+fn is_cover(s: &ff::Stream) -> bool {
+    s.disposition().contains(ff::format::stream::Disposition::ATTACHED_PIC)
 }
 
 /// Open from memory with every demuxer feature that could reach outside the data switched off.
@@ -63,7 +72,7 @@ fn open(data: Vec<u8>) -> Result<Input, String> {
         let res = ffi::avformat_open_input(&mut ps, std::ptr::null(), std::ptr::null(), &mut opts);
         drop(Dictionary::own(opts));
         if res < 0 {
-            return Err(format!("not a supported video: {}", ff::Error::from(res)));
+            return Err(format!("not a supported file: {}", ff::Error::from(res)));
         }
         let n = (*ps).nb_streams as usize;
         let mut per: Vec<*mut ffi::AVDictionary> = (0..n)
@@ -80,7 +89,7 @@ fn open(data: Vec<u8>) -> Result<Input, String> {
         }
         if r < 0 {
             ffi::avformat_close_input(&mut ps);
-            return Err(format!("cannot read the video: {}", ff::Error::from(r)));
+            return Err(format!("cannot read the file: {}", ff::Error::from(r)));
         }
         Ok(Input::wrap_with_custom_io(ps, io))
     }
@@ -94,8 +103,7 @@ fn validate(ic: &Input) -> Result<Meta, String> {
     if dur as f64 / 1e6 > 24.0 * 3600.0 {
         return Err("duration is absurd".into());
     }
-    let mut video = None;
-    for s in ic.streams() {
+    for s in ic.streams().filter(|s| !is_cover(s)) {
         let p = s.parameters();
         if matches!(p.medium(), Type::Video | Type::Audio) && !CODECS.split(',').any(|c| c == p.id().name()) {
             return Err(format!("codec {} is not allowed", p.id().name()));
@@ -107,18 +115,20 @@ fn validate(ic: &Input) -> Result<Meta, String> {
             }
         }
     }
-    if let Some(s) = ic.streams().best(Type::Video) {
+    // no picture (0 x 0) is fine as long as there is sound
+    let (mut width, mut height) = (0, 0);
+    if let Some(s) = picture_stream(ic) {
         let fr = s.avg_frame_rate();
         let fps = if fr.denominator() != 0 { f64::from(fr.numerator()) / f64::from(fr.denominator()) } else { 0.0 };
         if fps.is_nan() || fps > MAX_FPS {
             return Err(format!("absurd frame rate {fps}"));
         }
-        let p = s.parameters();
-        video = Some(dims(&p));
+        (width, height) = dims(&s.parameters());
+    } else if ic.streams().best(Type::Audio).is_none() {
+        return Err("no picture and no sound".into());
     }
-    let (width, height) = video.ok_or("no video stream")?;
     let mut look = Look { rotation: 0, sar: (1, 1) };
-    if let Some(s) = ic.streams().best(Type::Video) {
+    if let Some(s) = picture_stream(ic) {
         let sar = unsafe { (*s.parameters().as_ptr()).sample_aspect_ratio }; // a plain struct read, like `dims`
         look.sar = (sar.num, sar.den);
         for sd in s.side_data() {
@@ -150,7 +160,7 @@ fn fit(w: u32, h: u32, max: u32) -> (u32, u32) {
 
 /// One frame near `at_ms`, scaled to fit `max` pixels per side, as tightly packed RGBA.
 fn poster(mut ic: Input, at_ms: i64, max: u32) -> Result<(u32, u32, i64, Vec<u8>), String> {
-    let st = ic.streams().best(Type::Video).ok_or("no video stream")?;
+    let st = picture_stream(&ic).ok_or("no video stream")?;
     let (idx, tb) = (st.index(), st.time_base());
     let tb = f64::from(tb.numerator()) / f64::from(tb.denominator().max(1));
     let mut opts = Dictionary::new();
@@ -291,6 +301,7 @@ fn play_main() -> Result<(), String> {
             Ok(Some(_)) => {}
         }
     }
+    // (without a picture `preview` stays set after a seek while paused: sound is then decoded ahead until the app stops reading, which is harmless)
     let (mut paused, mut preview, mut at_eof) = (false, false, false);
     loop {
         // while paused (but not owing a picture after a seek) or at the end, only a command can make progress

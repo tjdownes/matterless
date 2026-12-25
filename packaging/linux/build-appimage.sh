@@ -13,7 +13,8 @@ set -euo pipefail
 cd -P "$(dirname "$0")/../.."
 bin=target/release/matterless
 helper=target/release/matterless-signin
-[ -x "$bin" ] && [ -x "$helper" ] || { echo "build first: cargo build --release -p matterless -p signin-helper --locked"; exit 1; }
+pdf=target/release/matterless-pdf # draws PDF pages (pdf-helper)
+[ -x "$bin" ] && [ -x "$helper" ] && [ -x "$pdf" ] || { echo "build first: cargo build --release -p matterless -p signin-helper -p pdf-helper --locked"; exit 1; }
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out=target/linux
 # appimagetool 1.9.1, release asset read with `gh api repos/AppImage/appimagetool/releases` on 2026-12-21 and hashed after download
@@ -35,6 +36,8 @@ install -m 0755 "$bin" "$dir/usr/bin/matterless"
 strip --strip-unneeded "$dir/usr/bin/matterless"
 install -m 0755 "$helper" "$dir/usr/bin/matterless-signin"
 strip --strip-unneeded "$dir/usr/bin/matterless-signin"
+install -m 0755 "$pdf" "$dir/usr/bin/matterless-pdf"
+strip --strip-unneeded "$dir/usr/bin/matterless-pdf"
 install -m 0644 packaging/linux/matterless.desktop "$dir/matterless.desktop"
 install -m 0644 assets/logo/app-icon-256.png "$dir/matterless.png"
 ln -s matterless.png "$dir/.DirIcon"
