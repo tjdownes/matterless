@@ -112,8 +112,9 @@ impl App {
         }
         match result {
             Ok(link) => {
+                let host = embeds::host_of(&link); // the server chose the address: say whose it is
                 self.ctx.copy_text(link);
-                self.note(format!("Public link copied. {LINK_HINT}."), None);
+                self.note(format!("Public link to {host} copied. {LINK_HINT}."), None);
             }
             Err(e) => self.note(format!("Could not get a public link: {}", clean_to(&e, 200)), None),
         }
@@ -369,6 +370,8 @@ mod tests {
         assert_eq!(app.fl.note.as_ref().map(|n| n.text().to_string()), waiting);
         app.on_public_link(app.fl.life, app.fl.link_seq, Err("refused".into()));
         assert!(app.fl.note.as_ref().is_some_and(|n| n.text().contains("refused")));
+        app.on_public_link(app.fl.life, app.fl.link_seq, Ok("https://files.example.net/files/x/public?h=1".into()));
+        assert!(app.fl.note.as_ref().is_some_and(|n| n.text().contains("to files.example.net copied")));
     }
 
     #[test]

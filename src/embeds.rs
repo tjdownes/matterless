@@ -39,7 +39,7 @@ pub(crate) fn plain(t: &str, max: usize) -> String {
 const HOST_MAX: usize = 60;
 
 /// The host of `url` for the user to judge ("" when there is none). A long one loses its start, never its end: the end says whose it is.
-fn host_of(url: &str) -> String {
+pub(crate) fn host_of(url: &str) -> String {
     let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, usize::MAX))).unwrap_or_default();
     match host.chars().rev().nth(HOST_MAX) {
         Some(_) => format!("…{}", host.chars().skip(host.chars().count() - HOST_MAX).collect::<String>()),

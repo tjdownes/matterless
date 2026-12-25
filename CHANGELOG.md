@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **The note after Copy public link names the site the link points to** (bead mtl-vaex): the server chooses that address, so look before you share it. Reading the text of an X post no longer takes quadratic time on text full of `&`.
 - **Docs: contradictions left by merges are gone** (beads mtl-uc4p, mtl-ui9p, mtl-fiyt): README and help no longer say that several servers, the tray icon or live notifications are missing, help says which Admin pages were run against a test server, and each parity matrix has one total. `tools/check-docs.sh` (hooks and CI) now fails on conflict markers, doubled lines, list items and table rows, wrong matrix totals and a few outdated claims.
 - **Fixed: signing in or out, or an expired session, could freeze the window while macOS asked for permission to use the keychain** (bead mtl-08rl). The app now waits in the background; switching servers waits until it is done. Quitting waits up to 10 seconds for your answer, and also finishes removing a server (its session is ended).
 - **The list of formulas that ended the helper program holds at most 1000** (bead mtl-ghgr); then it starts again.
