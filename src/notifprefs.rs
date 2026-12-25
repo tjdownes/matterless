@@ -90,7 +90,7 @@ impl App {
         }
         let mut found: Vec<(i64, String)> = ms
             .iter()
-            .filter(|m| !(self.window_focused && !self.chat_hidden() && self.current.as_deref() == Some(&m.channel_id)))
+            .filter(|m| !(self.window_focused && self.on_screen(&m.channel_id)))
             .filter(|m| self.last_notified.get(&m.channel_id).is_none_or(|t| *t < since)) // told live already
             .filter_map(|m| {
                 let total = self.channels.iter().find(|c| c.id == m.channel_id)?.total_msg_count;
