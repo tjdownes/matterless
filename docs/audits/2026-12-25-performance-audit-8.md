@@ -172,3 +172,6 @@ One of the 8 threads is the measurement's own. Audit 7 had 7 threads and 110 MB.
 - Windows and Linux: helpers, sound, tray, spell checkers.
 - The old commit in a real window, a real hide through the close button, and servers that are slow or offline.
 - Which modules made the binary grow (`cargo-bloat` is not installed).
+
+## Fixed since
+All five findings are fixed on `fix/performance-8`; the numbers are in the changelog. One correction to finding 1: videos were affected too, when they have fewer than about 6 pictures a second (the picture queue holds 46, the sound ring 8 s). A 5 fps file lost its sound after about a second, with frames of up to 507 ms. That is in 0.3.0 to 0.5.0; sound files were never in a release.
