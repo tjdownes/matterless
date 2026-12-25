@@ -61,7 +61,10 @@ impl App {
                 Evt::Recent(l) if self.logged_in => self.on_recent(l),
                 Evt::Recent(_) => {}
                 Evt::StatusFailed(e) => self.on_status_failed(e),
-                Evt::UserProps(id, c) => self.on_user_props(id, c),
+                Evt::UserProps(id, c, me) => {
+                    self.on_my_props(me);
+                    self.on_user_props(id, c);
+                }
                 Evt::CustomDone { result, set } => self.on_custom_result(result, set),
                 Evt::Statuses(list) => self.on_statuses(list),
                 Evt::Typing(channel, user, arrived) => self.on_typing(channel, user, arrived),

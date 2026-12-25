@@ -385,7 +385,7 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
             _ => None,
         };
         match e {
-            WsEvent::Post(p, kind, _) => out.send(Evt::PostedLive(*p, kind)),
+            WsEvent::Post(p, kind, data) => out.send(Evt::PostedLive(p.told_by(&data), kind)),
             WsEvent::PostEdited(p) => out.send(Evt::PostEdited(*p)),
             WsEvent::Ephemeral(p) => out.send(Evt::Ephemeral(*p)),
             WsEvent::PostDeleted(id, root) => out.send(Evt::PostDeleted(id, root)),
@@ -394,8 +394,8 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
             WsEvent::BurnRead(id, who) => out.send(Evt::BurnRead(id, who)),
             WsEvent::BurnAllRead(id, at) => out.send(Evt::BurnAllRead(id, at)),
             WsEvent::Status(u, s, e) => out.send(Evt::Statuses(vec![(u, s, e)])),
-            WsEvent::UserProps(u, c) => out.send(Evt::UserProps(u, c)),
-            WsEvent::MemberMuted(c, u, on) => out.send(Evt::MemberMuted(c, u, on)),
+            WsEvent::UserProps(u, c, me) => out.send(Evt::UserProps(u, c, me)),
+            WsEvent::MemberMuted(c, u, p) => out.send(Evt::MemberMuted(c, u, p)),
             WsEvent::EmojiAdded(e) => out.send(Evt::EmojiLive(e)),
             WsEvent::Unread(c, at) => out.send(Evt::UnreadAt(c, at)),
             WsEvent::Prefs(list, deleted) => out.send(Evt::PrefsLive(list, deleted)),
@@ -956,6 +956,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 let r = c.me().map_err(|e| e.to_string()).and_then(|m| serverprefs::notify_body(&m, &key, &value).ok_or_else(|| "the server did not give your current notification settings".to_string())).and_then(|body| c.patch_me(serde_json::json!({"notify_props": body})).map_err(|e| e.to_string()));
                 out.send(Evt::NotifyPatched { epoch, result: r });
             });
+        }
+        Cmd::Away => {
+            bg(c, out, fail!(; |_e| Evt::Away(None)), move |c, out| out.send(Evt::Away(c.away().ok())));
         }
         Cmd::Flags => {
             bg(c, out, fail!(; |e| Evt::Flags(Err(e))), move |c, out| out.send(Evt::Flags(c.flagged_ids().map_err(|e| e.to_string()))));

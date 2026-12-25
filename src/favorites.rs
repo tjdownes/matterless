@@ -200,13 +200,6 @@ impl App {
         }
     }
 
-    /// A live membership change. My own click still in flight wins: its answer settles it.
-    pub fn on_member_muted(&mut self, id: &str, user: &str, on: bool) {
-        if user == self.my_id() && !self.fav.is_busy(&format!("mute:{id}")) {
-            self.set_muted_here(id, on);
-        }
-    }
-
     pub fn on_mute_result(&mut self, id: String, on: bool, error: Option<String>) {
         if !self.fav.busy.remove(&format!("mute:{id}")) {
             return;

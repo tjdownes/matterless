@@ -339,6 +339,9 @@ pub type OnClick = Box<dyn FnOnce() + Send + 'static>;
 /// lifting that needs an app id and a COM activator, registered by the installer.
 pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + Send + 'static) {
     use std::sync::{OnceLock, mpsc};
+    if cfg!(test) {
+        return; // a test run shows nothing on the developer's desktop
+    }
     static TX: OnceLock<mpsc::Sender<(String, String, bool, OnClick)>> = OnceLock::new();
     let tx = TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<(String, String, bool, OnClick)>();

@@ -215,7 +215,7 @@ impl Live {
             }
             WsEvent::Unread(..) | WsEvent::Viewed | WsEvent::Threads => self.dirty = true,
             WsEvent::Status(u, s, end) if mine(&u) => self.dnd = Some((s == "dnd", dnd_end_after(&s, end))),
-            WsEvent::UserProps(u, _) if mine(&u) => (self.me_stale, self.dirty) = (true, true),
+            WsEvent::UserProps(u, ..) if mine(&u) => (self.me_stale, self.dirty) = (true, true),
             WsEvent::MemberMuted(c, u, _) if mine(&u) => {
                 self.props.remove(&c);
                 self.unreadable.remove(&c);

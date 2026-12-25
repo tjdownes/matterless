@@ -20,4 +20,4 @@
 
 ## Out of scope
 
-Push settings, "only when away", @here being online-only, live updates from other devices, channels of other teams, thread-level (collapsed reply threads) notification settings.
+Push settings, "only when away", @here being online-only, thread-level (collapsed reply threads) notification settings.

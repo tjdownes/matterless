@@ -36,7 +36,7 @@ impl App {
     pub(crate) fn settings_window(&mut self, ui: &mut egui::Ui) {
         if let Some(mut tab) = self.settings_open {
             let before = self.settings;
-            let o = settings::show(ui, &mut self.settings, &mut tab, &settings::Account { me: self.me.as_ref(), saving: self.sp.notify_busy });
+            let o = settings::show(ui, &mut self.settings, &mut tab, &settings::Account { me: self.me.as_ref(), saving: self.sp.notify_busy, no_push: self.caps.no_push, no_email: self.caps.no_email });
             let (changed, close) = (o.changed, o.close);
             // the demo writes nothing outside itself
             if before.start_at_login != self.settings.start_at_login && self.demo.is_none() && let Err(e) = autostart::set(self.settings.start_at_login) {

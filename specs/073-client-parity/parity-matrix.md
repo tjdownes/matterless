@@ -162,7 +162,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Click opens the channel | have: on Windows while the banner is on the screen | | | | not tried on Windows or Linux; `src/notify.rs`; `mtl-gty` |
 | Dock, taskbar, launcher and title unread badge | have | | | | spec 072; `src/launcher.rs`, `src/desktop.rs` |
 | Messages that arrived while offline notify | partial | member counts after reconnect | | P3 | one summary, open team only, after a dropped connection; spec 074 |
-| Live update of notification settings from other devices | partial | `WS preferences_changed` | | P3 | re-read at each channel refresh; `mtl-ukk` |
+| Live update of notification settings from other devices | have | `WS user_updated`, `channel_member_updated` | | | `src/notifprefs.rs`; `mtl-ukk` |
 | Detect blocked system notifications | partial | | | P3 | best effort hint only; `mtl-kel` |
 | Tray icon, start at login | have | spec 076 | not tried on Windows or Linux | P3 | `mtl-dm6` |
 | Mobile push, email notifications | out | | | | not a desktop feature (server sends them) |
@@ -289,7 +289,7 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 3. Channel view | 16 | 0 | 0 | 2 | 16 | 100% |
 | 4. Threads view, mentions, saved, pinned, recent | 10 | 0 | 0 | 0 | 10 | 100% |
 | 5. Presence and custom status | 6 | 2 | 0 | 2 | 8 | 88% |
-| 6. Notifications | 7 | 3 | 0 | 1 | 10 | 85% |
+| 6. Notifications | 8 | 2 | 0 | 1 | 10 | 90% |
 | 7. Profile and account | 11 | 2 | 0 | 0 | 13 | 92% |
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
 | 9. Keyboard shortcuts | 12 | 0 | 0 | 1 | 12 | 100% |
@@ -300,6 +300,6 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
 | 15. Performance and offline behaviour | 6 | 1 | 0 | 0 | 7 | 93% |
 
-**Total: 163 have, 13 partial, 3 missing, 12 out. Score 94.7% of the 179 rows in scope.**
+**Total: 164 have, 12 partial, 3 missing, 12 out. Score 95.0% of the 179 rows in scope.**
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

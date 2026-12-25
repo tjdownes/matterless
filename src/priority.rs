@@ -126,6 +126,9 @@ pub struct Caps {
     pub inline_latex: bool,
     /// The server says its own (custom) emoji are switched off: it refuses uploads.
     pub no_custom_emoji: bool,
+    /// The server says it sends no push notifications / no email notifications to anyone.
+    pub no_push: bool,
+    pub no_email: bool,
 }
 
 impl Caps {
@@ -155,6 +158,8 @@ impl Caps {
             latex: on("EnableLatex"),
             inline_latex: on("EnableLatex") && on("EnableInlineLatex"),
             no_custom_emoji: v["EnableCustomEmoji"].as_str() == Some("false"),
+            no_push: v["SendPushNotifications"].as_str() == Some("false"),
+            no_email: v["SendEmailNotifications"].as_str() == Some("false"),
         }
     }
 }
@@ -712,6 +717,8 @@ mod tests {
         assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() });
         assert_eq!(Caps::parse(&json!({})), Caps { interval_min: 1, ..Default::default() }); // nothing offered
         assert!(Caps::parse(&json!({"EnableCustomEmoji": "false"})).no_custom_emoji && !Caps::parse(&json!({"EnableCustomEmoji": "true"})).no_custom_emoji && !Caps::parse(&json!({})).no_custom_emoji);
+        let mail = Caps::parse(&json!({"SendPushNotifications": "true", "SendEmailNotifications": "false"}));
+        assert!(!mail.no_push && mail.no_email);
         let latex = |a: &str, b: &str| { let c = Caps::parse(&json!({"EnableLatex": a, "EnableInlineLatex": b})); (c.latex, c.inline_latex) };
         assert_eq!([latex("true", "true"), latex("true", "false"), latex("false", "true")], [(true, true), (true, false), (false, false)]); // inline needs both
         assert!(Caps::parse(&json!({"HasImageProxy": "false"})).no_image_proxy && !Caps::parse(&json!({"HasImageProxy": "true"})).no_image_proxy);

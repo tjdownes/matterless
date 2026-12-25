@@ -152,6 +152,7 @@ impl App {
         self.retry_commands();
         self.custom.reconnected();
         self.flags_resync();
+        self.ask_away();
         self.presence_asked = -1000.0; // events may have been missed: ask again now
         if let Some(t) = self.team_id().map(String::from) {
             self.cmd(Cmd::Channels(t));
@@ -175,7 +176,7 @@ impl App {
 
     pub(crate) fn on_open_channel(&mut self, user: String, channel: String, root: String) {
         // A click on a notification of an earlier sign-in (another account) must do nothing.
-        if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
+        if click_applies(&user, self.my_id()) && (self.channels.iter().any(|c| c.id == channel) || self.away_link(&channel).is_some()) {
             let same = self.current.as_deref() == Some(&channel);
             // the window comes up first: it is no longer hidden, so opening a channel reads it
             self.show_window(&self.ctx.clone());
@@ -184,14 +185,14 @@ impl App {
                 if self.over_admin() {
                     self.status = "A notification was clicked: close this window first to open that channel.".into();
                 } else if self.leave_admin(same) && !same {
-                    self.open_channel(channel.clone());
+                    self.go_to_channel(channel.clone());
                 }
             } else if !same {
                 // a window with edits in it (details, delete, forward, bookmark, forms, pickers, files, notification settings, settings) is not thrown away by a click elsewhere
                 if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.confirm_post.is_some() || self.picker.is_some() || self.pickers > 0 || self.post_dlg.is_some() || self.bm.modal() || self.emoji_mgr.is_some() {
                     self.status = "A notification was clicked: close this window first to open that channel.".into();
                 } else {
-                    self.open_channel(channel.clone());
+                    self.go_to_channel(channel.clone());
                 }
             }
             // collapsed reply threads: the reply is only in its thread
@@ -223,6 +224,15 @@ impl App {
         self.status = if self.status.is_empty() { note.into() } else { format!("{note} ({})", self.status) };
     }
 
+    /// Open a channel of the open team, or of another one by its link (which switches the team).
+    fn go_to_channel(&mut self, channel: String) {
+        if self.channels.iter().any(|c| c.id == channel) {
+            self.open_channel(channel);
+        } else if let Some(l) = self.away_link(&channel) {
+            self.open_link(l);
+        }
+    }
+
     pub(crate) fn on_me(&mut self, m: Me) {
         self.asked.insert(m.id.clone());
         self.names.insert(m.id.clone(), m.username.clone());
@@ -240,6 +250,7 @@ impl App {
         self.teams = t;
         self.boot.teams(!self.teams.is_empty());
         self.load_flags();
+        self.ask_away();
         self.load_favs();
         self.load_prefs();
         self.load_admin_access();

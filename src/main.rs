@@ -2478,7 +2478,7 @@ impl App {
         };
         let title = match channel {
             Some(c) if !is_dm => format!("{who} in # {}", self.label(c)),
-            _ => who,
+            _ => self.away_title(&p.channel_id).map_or(who.clone(), |place| format!("{who} in # {place}")),
         };
         let (out, channel, user, root) = (self.events.clone(), p.channel_id.clone(), self.my_id().to_string(), p.root_id.clone());
         notify::show(title, priority::alert_text(p).map_or_else(|| notify::preview(p.preview_text(), 120), String::from), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel, root }));
@@ -2674,7 +2674,12 @@ impl App {
         match e {
             Evt::Posts(_, v) | Evt::Older(_, _, v) => list(v),
             Evt::ThreadPosts(_, _, f) => list(&mut f.posts),
-            Evt::Posted(p, _) | Evt::PostedLive(p, _) | Evt::PostEdited(p) => seal(p),
+            Evt::PostedLive(p, _) => {
+                p.names = if p.names.contains(&me) { vec![me.clone()] } else { vec![] };
+                p.followers = if p.followers.contains(&me) { vec![me.clone()] } else { vec![] };
+                seal(p);
+            }
+            Evt::Posted(p, _) | Evt::PostEdited(p) => seal(p),
             Evt::Resolved { result: Ok(p), .. } => seal(p),
             Evt::SearchResults { result: Ok((v, _)), .. } | Evt::PinnedList { result: Ok(v), .. } | Evt::SavedList { result: Ok(v), .. } => list(v),
             _ => {}
@@ -2719,10 +2724,7 @@ impl App {
         let Some(channel) = self.channels.iter().find(|c| c.id == p.channel_id).cloned() else {
             // Another team's channel, or a new DM/channel we have not loaded: reload the list soon (see ui()).
             // The server tells us a post's channel type even for channels we do not know, so a first DM still notifies.
-            if matches!(channel_type.as_deref(), Some("D" | "G")) && !p.is_system() {
-                let v = self.verdict(&p, true);
-                self.maybe_notify(&p, None, true, v);
-            }
+            self.posted_away(&p, matches!(channel_type.as_deref(), Some("D" | "G")));
             self.team_unread_soon |= !matches!(channel_type.as_deref(), Some("D" | "G")) && p.user_id != self.my_id(); // maybe another team's post
             // a direct message is in every team's list, so one still missing after a reload is worth asking for again
             let again = if matches!(channel_type.as_deref(), Some("D" | "G")) { drain_posts::UNKNOWN_RETRIES } else { 0 };
@@ -3599,7 +3601,7 @@ mod tests {
         assert_eq!(pick_team("t2", &teams), 1);
         assert_eq!(pick_team("gone", &teams), 0);
         assert_eq!(pick_team("", &teams), 0);
-        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: 0 };
+        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: 0, team_id: String::new() };
         let list = [chan("c1", "general", "O"), chan("c2", "town-square", "O"), chan("c3", "secret", "P")];
         assert_eq!(pick_channel(Some("c3"), &list).as_deref(), Some("c3"));
         assert_eq!(pick_channel(Some("gone"), &list).as_deref(), Some("c2")); // the default channel

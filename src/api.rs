@@ -134,6 +134,9 @@ pub struct Channel {
     /// When the channel was archived (milliseconds), 0 while it is live.
     #[serde(default)]
     pub delete_at: i64,
+    /// Empty for a direct or group message.
+    #[serde(default)]
+    pub team_id: String,
 }
 
 /// A channel member as the list shows them: user id, channel admin, guest.
@@ -339,6 +342,11 @@ pub struct Post {
     /// What the app reads from `props` (burn-on-read numbers, who a join/leave notice is about); anything odd reads as absent.
     #[serde(default, deserialize_with = "post_props")]
     pub props: crate::priority::PostProps,
+    /// Whom the live event says it names, and which followers of its thread it is for. Only me is kept (`App::seal_event`).
+    #[serde(skip)]
+    pub names: Vec<String>,
+    #[serde(skip)]
+    pub followers: Vec<String>,
 }
 
 fn participants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
@@ -351,6 +359,13 @@ fn post_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority:
 }
 
 impl Post {
+    /// With what the `posted` event says beside the post.
+    pub fn told_by(mut self, data: &Value) -> Post {
+        let ids = |k: &str| data[k].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+        (self.names, self.followers) = (ids("mentions"), ids("followers"));
+        self
+    }
+
     /// A notice drawn as one line. An automatic reply is not one: it is a person's message.
     pub fn is_system(&self) -> bool {
         self.kind.starts_with("system_") && self.kind != "system_auto_responder"
@@ -727,6 +742,22 @@ impl Client {
     /// Per-channel read state for one team: how many messages I've seen and how many mentioned me.
     pub fn members(&self, team: &str) -> R<Vec<Member>> {
         self.get_rooted(&format!("/users/me/teams/{}/channels/members", safe_id(team)?))
+    }
+
+    /// My channels of all teams and my part in each (without direct and group messages, which every team's list has).
+    pub fn away(&self) -> R<std::collections::HashMap<String, crate::notifprefs::Away>> {
+        const PER_PAGE: usize = 200; // the server's maximum
+        let channels = self.get_rooted("/users/me/channels")?;
+        let mut members: Vec<Member> = vec![];
+        for page in 0..FLAGS_MAX / PER_PAGE {
+            let ms: Vec<Member> = self.get_rooted(&format!("/users/me/channel_members?page={page}&per_page={PER_PAGE}"))?;
+            let last = ms.len() < PER_PAGE;
+            members.extend(ms);
+            if last {
+                break;
+            }
+        }
+        Ok(crate::notifprefs::Away::join(channels, members))
     }
 
     /// A list of channels or memberships; with collapsed reply threads its counts are replaced by the root ones (`rooted`).
@@ -1739,7 +1770,8 @@ pub enum WsEvent {
     /// Someone's presence changed: (user id, status text).
     Status(String, String, Option<i64>),
     /// A user object with `props` arrived (`user_updated`): the user's id and custom status.
-    UserProps(String, Option<crate::custom_status::CustomStatus>),
+    /// ... and the whole user when it brings notification settings (only my own does).
+    UserProps(String, Option<crate::custom_status::CustomStatus>, Option<Box<Me>>),
     /// Someone is typing: (`typing_scope` of the channel and thread, user id).
     Typing(String, String),
     /// My read mark of a channel moved back ("mark as unread", here or on another device): the channel and where it stands now.
@@ -1759,7 +1791,7 @@ pub enum WsEvent {
     /// The bookmarks of this channel changed.
     Bookmarks(String),
     /// My settings for a channel changed (`channel_member_updated`; muted here, by a muted category or on another device): (channel id, user id, muted).
-    MemberMuted(String, String, bool),
+    MemberMuted(String, String, crate::notify::ChannelProps),
     /// Somebody added a custom emoji (`emoji_added`).
     EmojiAdded(crate::custom_emoji::Emoji),
     /// I was added to or removed from a channel, or one was deleted (`user_added`, `user_removed`, `channel_deleted`): refetch the list. Carries the user and the team the event names (`None` when it names none).
@@ -1922,7 +1954,8 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     if v["event"] == "channel_member_updated" {
         let m: Value = serde_json::from_str(v["data"]["channelMember"].as_str()?).ok()?;
         let (channel, user) = (m["channel_id"].as_str()?, m["user_id"].as_str()?);
-        return (safe_id(channel).is_ok() && safe_id(user).is_ok() && m["notify_props"].is_object()).then(|| WsEvent::MemberMuted(channel.to_string(), user.to_string(), m["notify_props"]["mark_unread"] == "mention"));
+        let props = serde_json::from_value(m["notify_props"].clone()).ok().filter(|_| m["notify_props"].is_object())?;
+        return (safe_id(channel).is_ok() && safe_id(user).is_ok()).then(|| WsEvent::MemberMuted(channel.to_string(), user.to_string(), crate::notify::ChannelProps::from_map(Some(&props))));
     }
     if matches!(v["event"].as_str(), Some("user_added" | "user_removed")) {
         let key = |k: &str| v["data"][k].as_str().map(String::from);
@@ -1970,7 +2003,11 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
         // only a user object that carries `props` says anything about the custom status (a trimmed one must not clear it)
         let u = v["data"]["user"].as_object()?;
         let (id, props) = (u.get("id")?.as_str()?, u.get("props")?);
-        return (safe_id(id).is_ok() && props.is_object()).then(|| WsEvent::UserProps(id.to_string(), crate::custom_status::from_props(props)));
+        return (safe_id(id).is_ok() && props.is_object()).then(|| {
+            let mine = u.get("notify_props").and_then(Value::as_object).is_some_and(|p| !p.is_empty());
+            let me = mine.then(|| serde_json::from_value(v["data"]["user"].clone()).ok()).flatten();
+            WsEvent::UserProps(id.to_string(), crate::custom_status::from_props(props), me)
+        });
     }
     if v["event"] == "typing" {
         let (user, channel) = (v["data"]["user_id"].as_str()?, v["broadcast"]["channel_id"].as_str()?);
@@ -2666,8 +2703,8 @@ pub(crate) mod tests {
     #[test]
     fn a_member_update_says_whether_the_channel_is_muted() {
         let ev = |m: &str| super::post_change_event(&serde_json::json!({"event": "channel_member_updated", "data": {"channelMember": m}}));
-        assert!(matches!(ev(r#"{"channel_id":"c1","user_id":"u1","notify_props":{"mark_unread":"mention"}}"#), Some(super::WsEvent::MemberMuted(c, u, true)) if c == "c1" && u == "u1"));
-        assert!(matches!(ev(r#"{"channel_id":"c1","user_id":"u1","notify_props":{"mark_unread":"all"}}"#), Some(super::WsEvent::MemberMuted(_, _, false))));
+        assert!(matches!(ev(r#"{"channel_id":"c1","user_id":"u1","notify_props":{"mark_unread":"mention"}}"#), Some(super::WsEvent::MemberMuted(c, u, p)) if c == "c1" && u == "u1" && p.muted()));
+        assert!(matches!(ev(r#"{"channel_id":"c1","user_id":"u1","notify_props":{"mark_unread":"all","desktop":"none"}}"#), Some(super::WsEvent::MemberMuted(_, _, p)) if p == crate::notify::ChannelProps { desktop: crate::notify::Level::Nothing, ..Default::default() }));
         assert!(ev(r#"{"channel_id":"c1","user_id":"u1"}"#).is_none(), "no settings says nothing");
         assert!(ev(r#"{"channel_id":"../x","user_id":"u1","notify_props":{}}"#).is_none());
         assert!(ev("not json").is_none());
@@ -2677,10 +2714,13 @@ pub(crate) mod tests {
     fn user_updated_carries_a_custom_status_only_with_props() {
         let ev = |j: &str| super::post_change_event(&serde_json::from_str(j).unwrap());
         match ev(r#"{"event":"user_updated","data":{"user":{"id":"u1","props":{"customStatus":"{\"emoji\":\"calendar\",\"text\":\"Busy\"}"}}}}"#) {
-            Some(super::WsEvent::UserProps(u, Some(c))) => assert_eq!((u.as_str(), c.text.as_str()), ("u1", "Busy")),
+            Some(super::WsEvent::UserProps(u, Some(c), None)) => assert_eq!((u.as_str(), c.text.as_str()), ("u1", "Busy")),
             _ => panic!("expected UserProps"),
         }
-        assert!(matches!(ev(r#"{"event":"user_updated","data":{"user":{"id":"u1","props":{}}}}"#), Some(super::WsEvent::UserProps(_, None))), "props without a status clears it");
+        assert!(matches!(ev(r#"{"event":"user_updated","data":{"user":{"id":"u1","props":{}}}}"#), Some(super::WsEvent::UserProps(_, None, None))), "props without a status clears it");
+        let user = |p: &str| ev(&format!(r#"{{"event":"user_updated","data":{{"user":{{"id":"u1","username":"a","props":{{}},"notify_props":{p}}}}}}}"#));
+        assert!(matches!(user(r#"{"desktop":"none"}"#), Some(super::WsEvent::UserProps(_, _, Some(m))) if m.notify_props.as_ref().unwrap()["desktop"] == "none"));
+        assert!(matches!(user("{}"), Some(super::WsEvent::UserProps(_, _, None))) && matches!(user("null"), Some(super::WsEvent::UserProps(_, _, None))), "a trimmed copy says nothing");
         assert!(ev(r#"{"event":"user_updated","data":{"user":{"id":"u1"}}}"#).is_none(), "a trimmed user says nothing");
         assert!(ev(r#"{"event":"user_updated","data":{"user":{"id":"../","props":{}}}}"#).is_none());
         let me: super::Me = serde_json::from_str(r#"{"id":"u1","username":"a","props":{"customStatus":"{\"text\":\"x\"}"}}"#).unwrap();

@@ -28,8 +28,38 @@ pub struct NotifState {
     member: HashMap<String, ChannelProps>,
     /// Channels whose settings are known (every channel of the last member list, or one asked for), so "not in `member`" can tell defaults from unknown.
     known: HashSet<String>,
+    /// My channels of all teams, for those not open (see `Away`). Empty with one team, and until the server has answered.
+    away: HashMap<String, Away>,
+    /// When they were last asked for.
+    away_asked: Option<f64>,
     dialog: Option<Dialog>,
 }
+
+/// A channel of a team that may not be open: what a notification about it needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Away {
+    pub team: String,
+    /// Its name in links, and the one shown.
+    pub name: String,
+    pub title: String,
+    pub props: ChannelProps,
+}
+
+impl Away {
+    pub fn join(channels: Vec<Channel>, members: Vec<Member>) -> HashMap<String, Away> {
+        let mut props: HashMap<String, ChannelProps> = members.into_iter().map(|m| (m.channel_id, ChannelProps::from_map(m.notify_props.as_ref()))).collect();
+        channels
+            .into_iter()
+            .filter(|c| !c.team_id.is_empty() && c.delete_at == 0 && safe_id(&c.id).is_ok())
+            .filter_map(|c| Some((props.remove(&c.id)?, c)))
+            .take(FLAGS_MAX)
+            .map(|(props, c)| (c.id, Away { team: c.team_id, name: c.name, title: c.display_name, props }))
+            .collect()
+    }
+}
+
+/// An unknown channel makes the list of all teams stale; it is asked for again at most this often (seconds).
+const AWAY_EVERY: f64 = 600.0;
 
 fn level_name(l: Level) -> &'static str {
     match l {
@@ -56,6 +86,9 @@ fn thread_of(posts: &[Post], root: &str, me: &str) -> Thread {
 impl App {
     /// My settings for a channel. The mute state is the sidebar's (`fav.muted`), the one source for `mark_unread`.
     fn props_of(&self, id: &str) -> ChannelProps {
+        if !self.notif.known.contains(id) && let Some(a) = self.notif.away.get(id) {
+            return a.props;
+        }
         ChannelProps { mark_mentions_only: self.fav.muted.contains(id), ..self.notif.member.get(id).copied().unwrap_or_default() }
     }
 
@@ -67,16 +100,81 @@ impl App {
         self.notif.member = fresh.filter(|(_, p)| *p != ChannelProps { mark_mentions_only: p.mark_mentions_only, ..Default::default() }).take(FLAGS_MAX).chain(keep).collect();
     }
 
+    /// Ask for my channels of all teams, when there is more than the open one.
+    pub(crate) fn ask_away(&mut self) {
+        if self.teams.len() > 1 {
+            self.notif.away_asked = Some(self.now);
+            self.cmd(Cmd::Away);
+        }
+    }
+
+    pub(crate) fn on_away(&mut self, r: Option<HashMap<String, Away>>) {
+        if let Some(all) = r {
+            self.notif.away = all;
+        }
+    }
+
+    /// A live message in a channel that is not in the open team's list: it notifies when it is a direct one (`direct`) or the channel is known.
+    pub(crate) fn posted_away(&mut self, p: &Post, direct: bool) {
+        if p.is_system() {
+            return;
+        }
+        if direct || self.notif.away.contains_key(&p.channel_id) {
+            let v = self.verdict(p, direct);
+            self.maybe_notify(p, None, direct, v);
+        } else if self.notif.away_asked.is_none_or(|t| self.now - t >= AWAY_EVERY) {
+            self.ask_away(); // perhaps I joined it since: the next message there can notify
+        }
+    }
+
+    /// "channel (team)" of a channel of another team, for a notification.
+    pub(crate) fn away_title(&self, channel: &str) -> Option<String> {
+        let a = self.notif.away.get(channel)?;
+        let team = self.teams.iter().find(|t| t.id == a.team)?;
+        Some(format!("{} ({})", clean_to(&a.title, 64), clean_to(&team.display_name, 64)))
+    }
+
+    /// The link to a channel of another team, for a click on its notification.
+    pub(crate) fn away_link(&self, channel: &str) -> Option<permalink::Link> {
+        let a = self.notif.away.get(channel)?;
+        let team = self.teams.iter().find(|t| t.id == a.team)?;
+        Some(permalink::Link::Channel { team: team.name.clone(), name: a.name.clone() })
+    }
+
+    /// My account changed (here or on another device): the names and settings that decide what mentions me.
+    pub(crate) fn on_my_props(&mut self, new: Option<Box<Me>>) {
+        let Some((new, me)) = new.zip(self.me.as_mut()).filter(|(n, m)| n.id == m.id) else { return };
+        (me.username, me.first_name, me.notify_props) = (new.username, new.first_name, new.notify_props);
+        self.notif.prefs = Prefs::of(me);
+    }
+
+    /// My settings for a channel changed (live). A change of mine still in flight wins: its answer settles it.
+    pub(crate) fn on_member_props(&mut self, id: &str, user: &str, p: ChannelProps) {
+        if user != self.my_id() || self.fav.is_busy(&format!("mute:{id}")) {
+            return;
+        }
+        if let Some(a) = self.notif.away.get_mut(id) {
+            a.props = p;
+        }
+        if self.notif.known.contains(id) {
+            self.notif.member.insert(id.to_string(), p);
+            self.set_muted_here(id, p.muted());
+        }
+    }
+
     /// What a live post does for me, by my channel and global settings.
     pub fn verdict(&self, p: &Post, direct: bool) -> Verdict {
         let me = self.my_id();
         let mut thread = thread_of(&self.posts, &p.root_id, me);
         // collapsed reply threads: the channel list holds no replies, so a thread I follow counts as one I took part in
-        // shortcut: follow states are known for the newest listed and the opened threads; a post's `followers` would cover the rest
+        // follow states are known for the newest listed and the opened threads; the event's `followers` cover the rest
         if thread == Thread::None && self.caps.crt && self.threads.follow_label(&p.root_id) == Some(true) {
             thread = Thread::Joined;
         }
-        let (incoming, props) = (Incoming { message: &p.message, mine: p.user_id == me, direct, thread, named: false }, self.props_of(&p.channel_id));
+        if thread == Thread::None && self.caps.crt && !p.followers.is_empty() {
+            thread = Thread::Joined; // (only me is left in it)
+        }
+        let (incoming, props) = (Incoming { message: &p.message, mine: p.user_id == me, direct, thread, named: !p.names.is_empty() }, self.props_of(&p.channel_id));
         notify::apply_mode(notify::decide(&incoming, &props, &self.notif.prefs), self.settings.notify, &incoming, &props)
     }
 
@@ -285,6 +383,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn post(id: &str, root: &str, user: &str) -> Post {
         serde_json::from_value(serde_json::json!({"id": id, "root_id": root, "user_id": user, "channel_id": "c", "message": "", "create_at": 1})).unwrap()
@@ -298,6 +397,97 @@ mod tests {
         assert_eq!(thread_of(&posts, "r2", "me"), Thread::Joined);
         assert_eq!(thread_of(&posts, "r3", "me"), Thread::None);
         assert_eq!(thread_of(&posts, "unloaded", "me"), Thread::None);
+    }
+
+    /// Signed in to two teams, the first open; "ops-1" is a channel of the other one.
+    fn two_teams() -> App {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        (app.teams, app.team, app.me) = (demo::teams(), 0, Some(demo::me()));
+        *app.channels = demo::channels();
+        app.notif = NotifState::default();
+        app.on_away(Some(ops(json!({}))));
+        app
+    }
+
+    fn ops(props: serde_json::Value) -> HashMap<String, Away> {
+        let channel = |id: &str, team: &str, gone: i64| serde_json::from_value(json!({"id": id, "team_id": team, "type": "O", "name": "alarms", "display_name": "Al\u{202E}arms", "total_msg_count": 10, "delete_at": gone})).unwrap();
+        let member = |id: &str| serde_json::from_value(json!({"channel_id": id, "msg_count": 10, "mention_count": 0, "notify_props": props})).unwrap();
+        Away::join(vec![channel("ops1", "t-ops", 0), channel("dm", "", 0), channel("gone", "t-ops", 5), channel("nomember", "t-ops", 0), channel("../x", "t-ops", 0)], ["ops1", "dm", "gone", "../x"].map(member).into())
+    }
+
+    fn said(channel: &str, text: &str, data: serde_json::Value) -> Evt {
+        let p: Post = serde_json::from_value(json!({"id": "p1", "user_id": "u-ann", "channel_id": channel, "message": text})).unwrap();
+        Evt::PostedLive(p.told_by(&data), "O".into())
+    }
+
+    fn told(app: &mut App, e: Evt) -> bool {
+        app.last_notified.clear();
+        app.events.send(e);
+        app.drain();
+        !app.last_notified.is_empty()
+    }
+
+    #[test]
+    fn a_mention_in_another_team_notifies_by_that_channels_settings() {
+        let mut app = two_teams();
+        assert_eq!(app.notif.away.len(), 1, "{:?}", app.notif.away);
+        assert_eq!(app.away_title("ops1").as_deref(), Some("Alarms (Operations)"));
+        assert!(!told(&mut app, said("ops1", "chatter", json!({}))));
+        assert!(told(&mut app, said("ops1", "look @tj", json!({}))));
+        // the server's word counts too (a group mention, a reply to a thread that is not loaded), but only about me
+        let me = app.my_id().to_string();
+        assert!(told(&mut app, said("ops1", "chatter", json!({"mentions": json!([me]).to_string()}))));
+        assert!(!told(&mut app, said("ops1", "chatter", json!({"mentions": r#"["someone"]"#}))));
+        assert!(!told(&mut app, said("ops1", "chatter", json!({"mentions": "junk"}))));
+        // changed on another device
+        app.on_member_props("ops1", &me, ChannelProps { mark_mentions_only: true, ..Default::default() });
+        assert!(!told(&mut app, said("ops1", "look @tj", json!({}))), "muted");
+        app.on_member_props("ops1", "someone", ChannelProps::default());
+        assert!(!told(&mut app, said("ops1", "look @tj", json!({}))), "not my settings");
+        // a click goes to the other team
+        assert!(matches!(app.away_link("ops1"), Some(permalink::Link::Channel { team, name }) if team == "ops" && name == "alarms"));
+        app.logged_in = true;
+        app.on_open_channel(me, "ops1".into(), String::new());
+        assert_eq!(app.team, 1);
+    }
+
+    #[test]
+    fn an_unknown_channel_asks_for_the_list_again_now_and_then() {
+        let mut app = two_teams();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let asked = || rx.try_iter().filter(|c| matches!(c, Cmd::Away)).count();
+        assert!(!told(&mut app, said("new", "@tj", json!({}))) && !told(&mut app, said("new", "@tj", json!({}))));
+        assert_eq!(asked(), 1);
+        app.now += AWAY_EVERY;
+        told(&mut app, said("new", "@tj", json!({})));
+        assert_eq!(asked(), 1);
+        app.teams.truncate(1);
+        app.ask_away();
+        assert_eq!(asked(), 0, "one team: every channel is in the list");
+    }
+
+    #[test]
+    fn my_settings_changed_elsewhere_apply_at_once() {
+        let mut app = two_teams();
+        let me = |id: &str, props: serde_json::Value| Some(Box::new(serde_json::from_value::<Me>(json!({"id": id, "username": "tj2", "notify_props": props})).unwrap()));
+        app.on_my_props(me("someone", json!({"desktop": "none"})));
+        app.on_my_props(None);
+        assert_eq!(app.notif.prefs.desktop(), Level::Mention);
+        let id = app.my_id().to_string();
+        app.on_my_props(me(&id, json!({"desktop": "all", "mention_keys": "deploy"})));
+        assert_eq!((app.notif.prefs.desktop(), app.me.as_ref().unwrap().username.as_str()), (Level::All, "tj2"));
+        assert_eq!(app.me.as_ref().unwrap().email, "tj@example.com", "the rest of me stays");
+        assert_eq!(serverprefs::notify_get(app.me.as_ref(), "mention_keys", [], ""), "deploy", "what Settings shows, and sends back whole");
+        // a channel of the open team, while a change of mine is on its way and after
+        let quiet = ChannelProps { desktop: Level::Nothing, ..Default::default() };
+        app.notif.known.insert("c-design".into());
+        app.fav.begin("mute:c-design".into());
+        app.on_member_props("c-design", &id, quiet);
+        assert_eq!(app.props_of("c-design").desktop, Level::Default);
+        app.fav.end("mute:c-design");
+        app.on_member_props("c-design", &id, quiet);
+        assert_eq!(app.props_of("c-design").desktop, Level::Nothing);
     }
 
     #[test]

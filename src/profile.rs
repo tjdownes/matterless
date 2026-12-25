@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn only_live_channels_can_be_added_to() {
-        let ch = |id: &str, kind: &str, name: &str, gone: i64| Channel { id: id.repeat(26), kind: kind.into(), display_name: name.into(), name: name.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: gone };
+        let ch = |id: &str, kind: &str, name: &str, gone: i64| Channel { id: id.repeat(26), kind: kind.into(), display_name: name.into(), name: name.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: gone, team_id: String::new() };
         let (v, more) = addable(&[ch("a", "O", "Zed", 0), ch("b", "P", "alpha", 0), ch("c", "D", "dm", 0), ch("d", "O", "old", 5), ch("e", "G", "grp", 0)], 10);
         assert_eq!(more, 0);
         assert_eq!(v.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), ["alpha", "Zed"]);
