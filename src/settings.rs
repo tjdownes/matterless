@@ -178,6 +178,9 @@ pub struct Settings {
     /// Off by default: start when the user signs in to the computer (see `autostart`; the entry is written when this changes).
     #[serde(deserialize_with = "lenient")]
     pub start_at_login: bool,
+    /// Off by default: LaTeX stays as typed. The library that reads it is young, see `latex`.
+    #[serde(deserialize_with = "lenient")]
+    pub show_latex: bool,
 }
 
 /// The numbers the "Show" menu of the Direct messages section offers.
@@ -610,12 +613,12 @@ pub fn still() -> bool {
 }
 
 thread_local! {
-    static VIEW: Cell<(bool, bool, SendMode)> = const { Cell::new((false, false, SendMode::Enter)) };
+    static VIEW: Cell<(bool, bool, SendMode, bool)> = const { Cell::new((false, false, SendMode::Enter, false)) };
 }
 
-/// Mirrors the two "hide" switches for the drawing code, like `set_still`.
+/// Mirrors the switches for the drawing code, like `set_still`.
 pub fn set_view(s: &Settings) {
-    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode));
+    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode, s.show_latex));
     crate::spell::set_enabled(!s.no_spell_check);
 }
 
@@ -625,6 +628,10 @@ pub fn hide_link_previews() -> bool {
 
 pub fn hide_inline_images() -> bool {
     VIEW.get().1
+}
+
+pub fn show_latex() -> bool {
+    VIEW.get().3
 }
 
 /// The send key setting, for the editors that have no `Settings` at hand.
@@ -851,6 +858,7 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         s.hide_inline_images = !pics;
         *c = true;
     }
+    *c |= ui.checkbox(&mut s.show_latex, "Show LaTeX formulas (experimental)").on_hover_text("Where your server allows them. Off: formulas stay as typed. A message made to do harm could use a lot of memory.").changed();
     let mut joins = !s.hide_join_leave;
     if ui.checkbox(&mut joins, "Show join and leave messages (account)").on_hover_text("Off: who joined, left, was added or removed is not listed, except when it is about you.").changed() {
         s.hide_join_leave = !joins;
@@ -1091,6 +1099,15 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) ->
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn latex_is_off_unless_the_config_says_on() {
+        let on = |json: &str| serde_json::from_str::<Settings>(json).unwrap().show_latex;
+        for off in ["{}", r#"{"hide_latex": false}"#, r#"{"hide_latex": true}"#, r#"{"show_latex": false}"#, r#"{"show_latex": "true"}"#, r#"{"show_latex": 1}"#, r#"{"show_latex": null}"#, r#"{"show_latex": [true]}"#] {
+            assert!(!on(off), "{off}");
+        }
+        assert!(on(r#"{"show_latex": true}"#));
+    }
+
     #[test]
     fn an_old_config_without_the_formatting_bar_loads_with_it_off() {
         let s: Settings = serde_json::from_str(r#"{"fold_mask": 3}"#).unwrap();

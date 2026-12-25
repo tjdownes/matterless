@@ -568,6 +568,9 @@ impl Image {
 /// matterless: the app's own colours for languages the built-in highlighter does not know (None: use the built-in one).
 pub static HIGHLIGHT: std::sync::OnceLock<fn(&Ui, &str, &str) -> Option<LayoutJob>> = std::sync::OnceLock::new();
 
+/// matterless: lets the app draw a block of a language itself: language, code, width (false: it is drawn as code).
+pub static BLOCK: std::sync::OnceLock<fn(&mut Ui, &str, &str, f32) -> bool> = std::sync::OnceLock::new();
+
 /// matterless: the language name of a fence's info string ("go {linenos}" is "go"). It comes from message text: short and plain only.
 fn language(info: &str) -> Option<&str> {
     info.split(|c: char| !(c.is_ascii_alphanumeric() || "+#-_.".contains(c))).next().filter(|s| !s.is_empty() && s.len() <= 20)
@@ -616,6 +619,13 @@ impl CodeBlock {
         want_scroll_to_active_match: bool,
         content_origin_y: f32,
     ) -> (bool, Vec<(usize, f32)>) {
+        // matterless: the app may draw this language itself
+        if let (Some(lang), Some(draw)) = (self.lang.as_deref().and_then(language), BLOCK.get())
+            && draw(ui, lang, &self.content, max_width)
+        {
+            return (false, vec![]);
+        }
+
         #[cfg(feature = "regex")]
         let intervals = {
             let vc = viewer_cache(cache, &options.source_id.unwrap_or(egui::Id::NULL));

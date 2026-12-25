@@ -52,10 +52,10 @@ fn tag_char(c: char) -> bool {
 }
 
 /// Longer messages (in characters) are drawn as plain text: layout of rich text is not free and every visible message is laid out each frame.
-const MAX_RICH: usize = 8_000;
+pub(crate) const MAX_RICH: usize = 8_000;
 
 /// The same parser options the viewer uses (egui_commonmark_backend::parser_options).
-fn opts() -> Options {
+pub(crate) fn opts() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES | Options::ENABLE_DEFINITION_LIST
 }
 
@@ -231,7 +231,8 @@ pub fn emoji_spots(prepared: &str, exists: impl Fn(&str) -> bool) -> Vec<(Range<
     spots
 }
 
-/// `prepared` with a picture in place of each spot for which `uri` has one (`![:name:](uri)`).
+/// `prepared` with a picture in place of each spot for which `uri` has one (`![:name:](uri)`). A name that starts with `$` is a formula
+/// (`latex::prepare`; no emoji name does): its alt text is the source as typed.
 pub fn pictured(prepared: &str, spots: &[(Range<usize>, String)], mut uri: impl FnMut(&str) -> Option<String>) -> String {
     let mut out = String::with_capacity(prepared.len() + spots.len() * 48);
     let mut pos = 0;
@@ -239,7 +240,8 @@ pub fn pictured(prepared: &str, spots: &[(Range<usize>, String)], mut uri: impl 
         if let Some(u) = uri(name) {
             out.push_str(&prepared[pos..r.start]);
             // the name is escaped: `_` in it must stay what was typed (it is the hover text)
-            out.push_str(&format!("![{}]({u})", escaped(&format!(":{name}:"))));
+            let alt = if name.starts_with('$') { crate::latex::escaped(name) } else { escaped(&format!(":{name}:")) };
+            out.push_str(&format!("![{alt}]({u})"));
             pos = r.end;
         }
     }
@@ -427,7 +429,7 @@ fn styled_names(text: &str, k: &Known) -> String {
 }
 
 /// The ranges of `text` nothing may be rewritten in (code, links, images, HTML, reference definitions), sorted by start.
-fn protected(text: &str) -> Vec<Range<usize>> {
+pub(crate) fn protected(text: &str) -> Vec<Range<usize>> {
     let mut skip: Vec<Range<usize>> = Parser::new_ext(text, opts())
         .into_offset_iter()
         .filter_map(|(ev, r)| {
@@ -448,7 +450,7 @@ fn protected(text: &str) -> Vec<Range<usize>> {
 
 /// The whitespace-free chunk around `i`: where it ends, and from which byte on it is inside a bare address (just after the first `://`
 /// or `www.`; `usize::MAX`: never). Looked up once per chunk, so many `#` in one long word stay cheap.
-fn address_chunk(text: &str, i: usize) -> (usize, usize) {
+pub(crate) fn address_chunk(text: &str, i: usize) -> (usize, usize) {
     #[cfg(test)]
     CHUNKS_READ.with(|n| n.set(n.get() + 1));
     let start = i - text[..i].rsplit(char::is_whitespace).next().map_or(0, str::len);
