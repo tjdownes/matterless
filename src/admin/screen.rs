@@ -362,9 +362,10 @@ impl App {
             "users" if a.accounts.adding_user() => accounts_ui::add_user(ui, &mut a.accounts, server),
             "users" => {
                 let (actions, accounts, reports) = (&mut a.user_actions, &mut a.accounts, &mut a.reports);
+                let filter = a.users.q.clone();
                 let tools = |ui: &mut egui::Ui| {
                     if access.is_admin() {
-                        reports.export_bar(ui, server);
+                        reports.export_bar(ui, server, &filter);
                     }
                     accounts_ui::users_tools(ui, accounts, server, access.is_admin());
                 };
@@ -406,10 +407,11 @@ impl App {
                 let can = schemes::Can { channels: channels.is_some_and(|p| access.can_read(p)), edit: can_write, edit_override: access.may("sysconsole_write_user_management_system_roles"), moderate: channels.is_some_and(|p| access.can_write(p)) };
                 schemes_ask = schemes::view(ui, &mut a.schemes, can, server);
             }
-            "edition" | "site_stats" | "team_stats" => {
+            "edition" | "site_stats" | "team_stats" | "workspace" => {
                 let view = match at {
                     "edition" => stats::edition,
                     "site_stats" => stats::site,
+                    "workspace" => stats::workspace,
                     _ => stats::team,
                 };
                 ask = view(ui, &mut a.stats).map(|(seq, req)| Cmd::AdminStats { epoch, seq, req });
@@ -419,6 +421,7 @@ impl App {
                     hooks_ask = hooks_ui::view(ui, &mut a.hooks, kind, server, can_write);
                 } else if config_ui::draws(at) {
                     ui.heading(page.title);
+                    a.config.brand.may = access.may("edit_brand");
                     config_ask = config_ui::view(ui, &mut a.config, at, page.title, server, can_write);
                 } else {
                     page_view(ui, page, can_write);
@@ -457,6 +460,10 @@ impl App {
         }
         if question.is_some() {
             self.admin.confirm = question;
+        }
+        if std::mem::take(&mut self.admin.config.brand.pick) {
+            self.pickers += 1;
+            crate::attach::pick(ui.ctx(), &self.attach_tx, crate::attach::Dest::Brand, self.attach_gen);
         }
         if let Some(row) = holder {
             ask = self.open_user(row, access);
@@ -604,7 +611,7 @@ mod tests {
         for size in [(900.0, 500.0), (692.0, 385.0), (1920.0, 1080.0)] {
             let ctx = egui::Context::default();
             let mut app = app(&ctx, "users");
-            for scene in ["users", "user", "teams", "team", "channels", "channel", "incoming_hooks", "outgoing_hooks", "commands", "bots", "oauth_apps", "plugins", "smtp", "all_settings", "edition", "site_stats", "team_stats", "logs", "permissions", "system_roles"] {
+            for scene in ["users", "user", "teams", "team", "channels", "channel", "incoming_hooks", "outgoing_hooks", "commands", "bots", "oauth_apps", "plugins", "smtp", "customization", "all_settings", "edition", "site_stats", "team_stats", "workspace", "logs", "permissions", "system_roles"] {
                 app.admin.open = None;
                 app.demo_admin(scene);
                 let mut texts = vec![];

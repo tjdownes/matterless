@@ -6,7 +6,8 @@
 use crate::api::{self, *};
 use crate::proto::{Evt, Key};
 use crate::worker::Out;
-use crate::{embeds, media, video};
+use crate::video::{self, Media};
+use crate::{embeds, media};
 use std::{
     error::Error,
     sync::{
@@ -23,8 +24,7 @@ pub(crate) type VideoCache = Arc<std::sync::Mutex<std::collections::VecDeque<(St
 const VIDEO_CACHE_LEN: usize = 2;
 
 /// Keep `bytes` for `id` (the newest `VIDEO_CACHE_LEN` are kept) and hand back the shared copy.
-fn cache_video(cache: &VideoCache, id: &str, bytes: &[u8]) -> Arc<Vec<u8>> {
-    let b = Arc::new(bytes.to_vec());
+fn cache_video(cache: &VideoCache, id: &str, b: Arc<Vec<u8>>) -> Arc<Vec<u8>> {
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
     c.retain(|(i, _)| i != id);
     c.push_back((id.to_string(), b.clone()));
@@ -34,26 +34,39 @@ fn cache_video(cache: &VideoCache, id: &str, bytes: &[u8]) -> Arc<Vec<u8>> {
     b
 }
 
-/// A thread that fetches the whole video for the player. Only the newest request matters: a click on another video while this one is
-/// still downloading replaces it.
-pub(crate) fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCache) -> Sender<String> {
-    let (tx, rx) = channel::<String>();
+pub(crate) struct Play {
+    pub id: String,
+    /// What the message says.
+    pub size: u64,
+    /// Of a burn-on-read message: never written to the disk.
+    pub burn: bool,
+    pub closed: Arc<Cancel>,
+}
+
+/// A thread that fetches the whole video for the player, one at a time: a player that closes, also because another file is played, ends its own.
+pub(crate) fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCache) -> Sender<Play> {
+    let (tx, rx) = channel::<Play>();
     thread::spawn(move || {
-        while let Ok(mut id) = rx.recv() {
-            while let Ok(newer) = rx.try_recv() {
-                id = newer;
-            }
+        while let Ok(Play { id, size, burn, closed }) = rx.recv() {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
             let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id).map(|(_, b)| b.clone());
-            let bytes = match hit {
-                Some(b) => Ok(b),
-                None => c.file_bytes(&id, video::MAX_PREVIEW_BYTES).map(|b| cache_video(&cache, &id, &b)).map_err(|e| e.to_string()),
+            let media = match hit {
+                Some(b) => Ok(Media::Memory(b)),
+                None if closed.is_on() => continue,
+                None if burn && size > video::MAX_PREVIEW_BYTES => Err("a file of a burn-on-read message is never written to the disk, and this one is too large for memory".into()),
+                // (never more than the message said: that was checked against the setting)
+                None if size > video::MAX_PREVIEW_BYTES => video::spool(|w| c.until(&closed).download_to(&id, size, w).map(drop).map_err(|e| e.to_string())),
+                None => c.until(&closed).file_bytes(&id, video::MAX_PREVIEW_BYTES).map(|b| Media::Memory(Arc::new(b))).map_err(|e| e.to_string()),
             };
-            if !stop.load(Ordering::Relaxed) {
-                out.send(Evt::VideoBytes(id, bytes));
+            if closed.is_on() || stop.load(Ordering::Relaxed) {
+                continue; // (what was read may be cut short)
             }
+            if let Ok(Media::Memory(b)) = &media {
+                cache_video(&cache, &id, b.clone());
+            }
+            out.send(Evt::VideoMedia(id, media));
         }
     });
     tx
@@ -199,12 +212,13 @@ pub(crate) fn load_picture(c: &Client, out: &Out, key: Key) {
 /// A video's poster frame (no second try: a second 30 MB download is not worth it); the whole file is kept for the player.
 pub(crate) fn load_poster(c: &Client, out: &Out, cache: &VideoCache, key: Key) {
     let Key::Video(id) = &key else { return };
-    let poster = |bytes: &[u8]| {
-        let p = video::poster(cache_video(cache, id, bytes))?;
+    let fetched = with_retry(false, || out.closed(), || c.file_bytes(id, video::MAX_PREVIEW_BYTES)).map_err(|e| e.to_string());
+    let poster = |bytes| {
+        let p = video::poster(cache_video(cache, id, Arc::new(bytes)))?;
         out.send(Evt::VideoLength(id.clone(), p.duration_ms));
         Ok(p.picture)
     };
-    let picture = decode_fetched(with_retry(false, || out.closed(), || c.file_bytes(id, video::MAX_PREVIEW_BYTES)), poster);
+    let picture = fetched.and_then(|bytes| guarded("the picture reader crashed on this file", || poster(bytes)));
     out.send(Evt::Picture(key, picture));
 }
 
@@ -223,6 +237,41 @@ pub(crate) fn load_emoji(c: &Client, out: &Out, key: Key) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_player_frees_the_download_thread_for_the_next_file() {
+        let (url, there) = crate::api::tests::stuck(b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\nsome");
+        let (tx, rx) = std::sync::mpsc::sync_channel(9);
+        let cache = VideoCache::default();
+        cache_video(&cache, "b", Arc::new(vec![1]));
+        let play = spawn_play_thread(Client::from_token(&url, "t").unwrap(), Out(tx, eframe::egui::Context::default(), None), Arc::default(), cache);
+        let a = Arc::new(Cancel::default());
+        play.send(Play { id: "a".into(), size: 999, burn: false, closed: a.clone() }).unwrap();
+        let _open = there.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        play.send(Play { id: "b".into(), size: 1, burn: true, closed: Arc::default() }).unwrap();
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(200)).is_err(), "the first still loads");
+        a.cancel();
+        let Ok(Evt::VideoMedia(id, Ok(Media::Memory(bytes)))) = rx.recv_timeout(std::time::Duration::from_secs(20)) else { panic!("nothing came") };
+        assert_eq!((id.as_str(), &bytes[..]), ("b", &[1][..])); // and nothing of the first
+    }
+
+    #[test]
+    #[cfg(unix)] // (the player runs nowhere else)
+    fn a_large_file_is_played_from_the_disk_and_never_grows_past_its_size() {
+        let n = video::MAX_PREVIEW_BYTES as usize + 1;
+        let get = |claimed: usize, burn| {
+            let reply = [format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n").into_bytes(), vec![b'x'; n]].concat();
+            let (tx, rx) = std::sync::mpsc::sync_channel(9);
+            let play = spawn_play_thread(Client::from_token(&crate::api::tests::serve(reply), "t").unwrap(), Out(tx, eframe::egui::Context::default(), None), Arc::default(), Default::default());
+            play.send(Play { id: "abc".into(), size: claimed as u64, burn, closed: Arc::default() }).unwrap();
+            let Ok(Evt::VideoMedia(_, media)) = rx.recv_timeout(std::time::Duration::from_secs(60)) else { panic!("nothing came") };
+            media
+        };
+        assert!(matches!(get(n, false), Ok(Media::File(f)) if f.metadata().unwrap().len() == n as u64));
+        assert!(get(n - 1, false).is_err() && get(1, false).is_err()); // more than it said, on either way
+        // burn-on-read: refused as too large for memory, and one that fits stays there
+        assert!(get(n, true).is_err_and(|e| e.contains("never written")) && get(1, true).is_err_and(|e| !e.contains("never written")));
+    }
 
     #[test]
     fn no_second_try_when_retry_is_off() {

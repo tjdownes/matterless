@@ -8,10 +8,19 @@
 //! to bots, new users and sessions (`accounts.rs`), to the server's configuration (`config.rs`), to roles and channel moderation
 //! (`schemes_edit.rs`), to team override schemes (`schemes_team.rs`), to OAuth apps and plugins (`oauth_apps.rs`, `plugins.rs`), and the user report
 //! export (`reports.rs`).
+//!
+//! Rules for every change made to the server (security audit 2026-12-20, finding 17). What the app shows follows from what the server says
+//! about your roles, so it protects nothing: the server decides. What the app owes the user:
+//! - an id from the server goes into a path only through `api::safe_id`, so a hostile one cannot turn the request into another;
+//! - a `Confirm` names the server, the object and the effect before anything is sent; what destroys something or gives power away also
+//!   asks for a typed word (`Confirm::typed`).
 mod accounts;
 mod accounts_ui;
 mod actions;
+mod brand;
 mod channels;
+mod charts;
+mod checks;
 mod config;
 mod config_fields;
 mod config_ui;
@@ -291,12 +300,20 @@ impl App {
         }
     }
 
+    /// A file was chosen for the brand image: ask before it is sent, unless the page was left meanwhile.
+    pub fn brand_picked(&mut self, path: std::path::PathBuf) {
+        if self.admin.open == Some("customization") {
+            self.admin.config.brand_picked(&self.server, path);
+        }
+    }
+
     /// Demo mode sends nothing: a read is answered with fixtures, a save is refused.
     fn send_admin_config(&mut self, seq: u64, req: ConfigReq) {
         if self.demo.is_some() {
             let answer = match req {
                 ConfigReq::Load => Ok(ConfigAns::Loaded(Box::new(config::demo()))),
-                ConfigReq::Save(_) | ConfigReq::Run(_) | ConfigReq::CountTokens | ConfigReq::RevokeTokens(_) => Err("Demo mode: nothing was sent.".into()),
+                ConfigReq::Brand(brand::Req::Load) => Ok(ConfigAns::Brand(Ok(brand::demo()))),
+                ConfigReq::Save(_) | ConfigReq::Brand(_) | ConfigReq::Run(_) | ConfigReq::CountTokens | ConfigReq::RevokeTokens(_) => Err("Demo mode: nothing was sent.".into()),
             };
             self.admin.config.apply(seq, answer);
         } else {

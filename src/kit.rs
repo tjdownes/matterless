@@ -38,9 +38,11 @@ pub fn rule(ui: &mut egui::Ui, width: f32) {
 }
 
 /// What the footer being drawn knows about its buttons (`dialog::Parts::footer` sets it up and reads it back).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Foot {
     pub primary: Option<egui::Id>,
+    /// Its enabled buttons in draw order: from the right to the left.
+    pub ids: Vec<egui::Id>,
     /// Enter was pressed in a one-line `Field` this frame: the primary button counts as clicked.
     pub submit: bool,
 }
@@ -53,11 +55,15 @@ fn submitted_id() -> egui::Id {
     egui::Id::NULL.with("dialog-submit")
 }
 
+/// Was a one-line text box just left with Enter? A held key is not a second decision: repeats do not count.
+fn entered(ui: &egui::Ui, r: &Response) -> bool {
+    let enter = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
+    r.lost_focus() && ui.input(|i| i.events.iter().any(enter))
+}
+
 /// Call after drawing a one-line text box: Enter in it presses the dialog's primary button.
 fn submits(ui: &egui::Ui, r: &Response) {
-    // a held key is not a second decision: repeats do not count
-    let enter = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
-    if r.lost_focus() && ui.input(|i| i.events.iter().any(enter)) {
+    if entered(ui, r) {
         let pass = ui.ctx().cumulative_pass_nr();
         ui.ctx().data_mut(|d| d.insert_temp(submitted_id(), pass));
     }
@@ -99,6 +105,13 @@ fn action(ui: &mut egui::Ui, label: &str, enabled: bool, fill: Color32, text: Co
         r.scroll_to_me(None); // Tab into a button inside a scroll area brings it into view
     }
     focus_ring(ui, &r);
+    if enabled {
+        ui.ctx().data_mut(|d| {
+            if let Some(f) = d.get_temp_mut_or_default::<Option<Foot>>(foot_id()) {
+                f.ids.push(r.id);
+            }
+        });
+    }
     if let Some(row) = ui.ctx().data(|d| d.get_temp::<String>(row_id())) {
         ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(format!("{label}, {row}")));
     }
@@ -140,6 +153,20 @@ pub fn secondary_tip(ui: &mut egui::Ui, label: &str, enabled: bool, tip: &str) -
 /// The main action when it destroys or sends something away (delete, leave, archive).
 pub fn danger(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
     action(ui, label, enabled, pal().badge_bg, pal().on_badge, Stroke::NONE, "").clicked()
+}
+
+/// A question with one action and Cancel, drawn in the dialog `d`: `Some(true)` for the action, `Some(false)` for Cancel, the x, Esc or a
+/// click outside, None while it is open. `body` draws the text and says whether the action may be pressed now.
+pub fn confirm(host: &egui::Ui, d: crate::dialog::Dialog, label: &str, destroys: bool, body: impl FnOnce(&mut egui::Ui) -> bool) -> Option<bool> {
+    let (mut ready, mut go, mut cancel) = (false, false, false);
+    let out = d.actions().show(host, |ui, dlg| {
+        dlg.body(ui, |ui, _| ready = body(ui));
+        dlg.footer(ui, |ui| {
+            go = if destroys { danger(ui, label, ready) } else { primary(ui, label, ready) };
+            cancel = secondary(ui, "Cancel", true);
+        });
+    });
+    if go { Some(true) } else { (cancel || out.close).then_some(false) }
 }
 
 /// A text box with its label above, an optional helper line and an error line (which replaces the helper and outlines the box).
@@ -273,7 +300,7 @@ pub fn switch_row(ui: &mut egui::Ui, label: &str, desc: &str, on: &mut bool) -> 
     let sub = (!desc.is_empty()).then(|| ui.painter().layout(desc.into(), FontId::proportional(CAPTION), p.muted, text_w));
     let h = (title.size().y + sub.as_ref().map_or(0.0, |s| s.size().y + 2.0) + 2.0 * sp::S2).max(36.0);
     let (rect, mut r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, *on, label));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *on, label));
     if r.clicked() {
         *on = !*on;
         r.mark_changed();
@@ -300,6 +327,15 @@ pub fn switch_row(ui: &mut egui::Ui, label: &str, desc: &str, on: &mut bool) -> 
         }
     }
     r
+}
+
+/// egui's own radio buttons and check boxes in `f` with a ring around the empty ones: its grey fill alone is hard to see, most of all on white.
+pub fn outlined<R>(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, ui.visuals().weak_text_color());
+        f(ui)
+    })
+    .inner
 }
 
 /// One of a few exclusive options as a row: a radio circle, the label, a description under it. The whole row is the hit area.
@@ -333,19 +369,19 @@ pub fn radio_row(ui: &mut egui::Ui, on: bool, label: &str, desc: &str) -> Respon
     r
 }
 
-/// 2 to 4 exclusive options in one raised capsule. Returns whether the value changed.
+/// A few exclusive options in one raised capsule (in lines when they are too wide). Returns whether the value changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let p = pal();
     let mut changed = false;
     egui::Frame::new().fill(p.raised).corner_radius(8).inner_margin(2).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
             for (v, label) in options {
                 let on = *value == *v;
                 let b = egui::Button::new(RichText::new(*label).color(if on { p.text } else { p.muted })).fill(if on { p.accent.gamma_multiply(0.22) } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(RADIUS).min_size(vec2(0.0, 28.0));
                 let r = ui.add(b);
                 focus_ring(ui, &r);
-                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *label));
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), on, *label));
                 if r.clicked() && !on {
                     *value = *v;
                     changed = true;
@@ -511,9 +547,9 @@ pub fn focus_open(ui: &egui::Ui, r: &Response, first: bool) {
 
 /// Enter in a box that is not the dialog's first: the focus stays there, or `focus_open` of the first would take it next frame.
 pub fn entered_keep(ui: &egui::Ui, r: &Response) -> bool {
-    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    if entered {
-        r.request_focus();
+    let entered = entered(ui, r);
+    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        r.request_focus(); // a held Enter too
     }
     entered
 }

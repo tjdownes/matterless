@@ -9,10 +9,11 @@
 //! header that is ours is `User-Agent: matterless/<version>`. It does not depend on a sign-in, so it also runs on the login screen.
 
 use crate::update_install::Staged;
+use jiff::{SignedDuration, Timestamp};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-use update_core::{MANIFEST_MAX, Offer, SIG_MAX, redirect_ok};
+use update_core::{Client, MANIFEST_MAX, Offer, SIG_MAX, redirect_ok};
 
 const RELEASES: &str = "https://github.com/tjdownes/matterless/releases";
 /// `releases/latest/download/<asset>` is GitHub's own address for an asset of the newest published release (it redirects to that tag).
@@ -44,6 +45,8 @@ pub struct State {
     pub last_check: i64,
     /// The version the user chose to skip. Kept in the config file.
     pub skipped: String,
+    /// `published_at` of the newest manifest that made an offer: an older one is a replay. Kept in the config file.
+    pub seen: String,
     /// The one line a manual check ends with (shown in About).
     pub line: String,
     /// Where "Install update" is.
@@ -58,6 +61,8 @@ pub enum Install {
     Busy(Arc<AtomicBool>),
     /// Checked and waiting for "Restart to update".
     Ready(Box<Staged>),
+    /// This version's `.deb` is in the Downloads folder as `file`, and the system's installer was asked to open it.
+    Opened { version: String, file: String },
     Failed(String),
 }
 
@@ -167,14 +172,24 @@ fn fetch(url: &str, max: usize) -> Result<Vec<u8>, String> {
     body.with_config().limit(max as u64).read_to_vec().map_err(|_| "the update information is too large or was cut off".into())
 }
 
-/// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses). `Ok(None)`: up to date.
+/// The latest date a manifest may carry: a day ahead of this computer's clock (its clock or the signing machine's may be off).
+fn latest(now: Timestamp) -> String {
+    (now + SignedDuration::from_hours(24)).strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses). `Ok(None)`: up to
+/// date. `seen` is `State::seen`.
 /// shortcut: the two files are two requests, so a release published between them fails the signature check (closed: nothing is offered,
 /// the next check works).
-pub fn check() -> Result<Option<Offer>, String> {
+pub fn check(seen: &str) -> Result<Option<Offer>, String> {
+    check_with(fetch, crate::update_key::UPDATE_PUBLIC_KEY, seen)
+}
+
+fn check_with(fetch: impl Fn(&str, usize) -> Result<Vec<u8>, String>, key: &str, seen: &str) -> Result<Option<Offer>, String> {
     let manifest = fetch(MANIFEST_URL, MANIFEST_MAX)?;
     let sig = fetch(SIG_URL, SIG_MAX)?;
     let (os, arch) = system();
-    update_core::evaluate(crate::update_key::UPDATE_PUBLIC_KEY, &manifest, &sig, env!("CARGO_PKG_VERSION"), os, arch)
+    update_core::evaluate(key, &manifest, &sig, &Client { version: env!("CARGO_PKG_VERSION"), os, arch, kind: crate::update_install::kind(), seen, latest: &latest(Timestamp::now()) })
 }
 
 /// The one line a manual check shows when it fails.
@@ -189,7 +204,7 @@ mod tests {
     fn offer(version: &str) -> Offer {
         let (os, arch) = system();
         let a = update_core::Asset { os: os.into(), arch: arch.into(), kind: "dmg".into(), url: format!("https://github.com/tjdownes/matterless/releases/download/v{version}/matterless-{version}-arm64.dmg"), sha256: "ab".repeat(32), size: 5 };
-        Offer { version: version.into(), notes: "n".into(), asset: a }
+        Offer { version: version.into(), published_at: String::new(), notes: "n".into(), asset: a }
     }
 
     #[test]
@@ -203,6 +218,30 @@ mod tests {
     fn the_check_urls_pass_their_own_allow_list() {
         assert!(redirect_ok(MANIFEST_URL) && redirect_ok(SIG_URL));
         assert!(url::Url::parse(RELEASES).is_ok_and(|u| u.host_str() == Some("github.com") && u.path() == "/tjdownes/matterless/releases"));
+    }
+
+    #[test]
+    fn a_manifest_may_be_a_day_ahead_of_this_clock() {
+        let now = Timestamp::from_second(1_798_761_599).unwrap();
+        assert_eq!((now.to_string().as_str(), latest(now).as_str()), ("2026-12-31T23:59:59Z", "2027-01-01T23:59:59Z"));
+    }
+
+    /// The whole check with a key of its own: what the app remembers, its clock and its key all reach the rules.
+    #[test]
+    fn the_check_refuses_a_replayed_a_future_and_a_foreign_manifest() {
+        let (private, public) = update_core::keypair([7; 32]);
+        let day = |days: i64| (Timestamp::now() + SignedDuration::from_hours(24 * days)).strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let check = |published_at: &str, key: &str, seen: &str| {
+            let m = update_core::Manifest { schema: 1, version: "99.0.0".into(), published_at: published_at.into(), release_notes: String::new(), assets: vec![offer("99.0.0").asset] };
+            let m = serde_json::to_vec(&m).unwrap();
+            let sig = update_core::sign(&private, &m).unwrap().into_bytes();
+            check_with(|url, _| Ok(if url == SIG_URL { sig.clone() } else { m.clone() }), key, seen)
+        };
+        let (old, new) = (day(-2), day(-1));
+        assert!(check(&old, &public, "").is_ok() && check(&new, &public, &old).is_ok() && check(&new, &public, &new).is_ok());
+        assert_eq!(check(&old, &public, &new).err().as_deref(), Some(update_core::OLDER));
+        assert!(check(&day(3), &public, "").is_err_and(|e| e.contains("future")));
+        assert!(check(&new, &update_core::keypair([8; 32]).1, "").is_err_and(|e| e.contains("signature")));
     }
 
     #[test]

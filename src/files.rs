@@ -336,7 +336,7 @@ pub fn make_open_dir() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
+pub(crate) fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
     use std::process::Stdio;
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     thread::spawn(move || {
@@ -772,7 +772,7 @@ impl App {
                                 let info = preview::row_info(r);
                                 if preview::can_view(&info) && crate::kit::secondary_tip(ui, "Preview", true, "See it here") {
                                     view = Some(info);
-                                } else if self.video_ok && preview::is_sound(&info) && crate::kit::secondary_tip(ui, "Play", true, "Listen to it here") {
+                                } else if self.video_ok && preview::can_play(&info, false) && crate::kit::secondary_tip(ui, "Play", true, "Play it here") {
                                     play = Some(info);
                                 }
                                 if public_link && crate::kit::secondary_tip(ui, "Copy public link", true, preview::LINK_HINT) {
@@ -807,9 +807,12 @@ impl App {
                                     None => self.want_files.borrow_mut().push((r.id.clone(), Want::Picture)),
                                     _ => {}
                                 }
+                            } else {
+                                icons::paint(ui.painter(), rect.shrink(12.0), Icon::File, pal().muted);
                             }
                             {
                                 ui.vertical(|ui| {
+                                    ui.add_space(8.0); // (a column starts at the top of the row: level with the picture)
                                     ui.add(egui::Label::new(RichText::new(&r.name).color(pal().text)).truncate());
                                     let who = if r.user_id.is_empty() { "someone".to_string() } else { self.names.get(&r.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)) };
                                     let date = when(r.create_at).map(|d| crate::settings::format_date_time(&d, twelve, true)).unwrap_or_default();

@@ -61,6 +61,7 @@ mod motion;
 mod mediathreads;
 mod navkeys;
 mod notify;
+mod osprefs;
 mod outbox;
 mod settings;
 mod sidebar;
@@ -365,6 +366,8 @@ const MAX_AVATARS: usize = 300;
 const NEW_AVATARS: usize = 20;
 /// Attached pictures kept as textures (about 4 MB each at most).
 const MAX_PICTURES: usize = 16;
+/// Video posters kept as textures, apart from the pictures (at most 1.6 MB each): a dropped one costs a download of up to 16 MB.
+const MAX_POSTERS: usize = 64;
 /// Webhook pictures kept as textures, apart from the attached ones: decoded at 96 px (36 KB each, about 9 MB in all).
 const MAX_ICONS: usize = 256;
 
@@ -519,7 +522,7 @@ struct App {
     avatars: HashMap<String, PicState>,
     /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
     team_icons: HashMap<String, (i64, PicState)>,
-    /// Attached pictures by file id; at most `MAX_PICTURES` kept (webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
+    /// Attached pictures by file id; at most `MAX_PICTURES` kept (posters: `MAX_POSTERS`, webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
     files: HashMap<String, PicState>,
     /// Pictures that failed for a passing reason: tries so far and when the next is due (`drain_media.rs`).
     picture_retry: HashMap<Key, (usize, f64)>,
@@ -1158,7 +1161,7 @@ impl App {
             announce_flip: false,
             last_tick: std::time::Instant::now(),
             events: out2,
-            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
+            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, seen: cfg.update_seen, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
             alerts: cfg.notifications,
             settings: cfg.settings,
             settings_open: None,
@@ -1377,7 +1380,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1450,12 +1453,15 @@ impl App {
         }
     }
 
-    /// Keep at most `MAX_PICTURES` attached and `MAX_ICONS` webhook pictures decoded in memory (see `pictures_to_evict`).
+    /// Keep at most `MAX_PICTURES` attached pictures, `MAX_POSTERS` video posters and `MAX_ICONS` webhook pictures decoded in memory (see
+    /// `pictures_to_evict`).
     fn evict_pictures(&mut self) {
         let ready = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0)));
-        let (icons, pictures): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
+        let (icons, files): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
+        let (posters, pictures): (Vec<_>, Vec<_>) = files.into_iter().partition(|(id, _)| self.video_len.contains_key(id)); // (known since the poster was made)
         let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
         let mut gone = pictures_to_evict(&pictures, MAX_PICTURES, self.frame, viewing);
+        gone.extend(pictures_to_evict(&posters, MAX_POSTERS, self.frame, None));
         gone.extend(pictures_to_evict(&icons, MAX_ICONS, self.frame, None));
         for id in gone {
             self.files.remove(&id);
@@ -1511,7 +1517,6 @@ impl App {
     /// The question before a message is deleted, or before my edit is saved over someone else's message.
     fn show_post_confirm(&mut self, ui: &mut egui::Ui) {
         let Some((id, save)) = self.confirm_post.clone() else { return };
-        let mut decision = None;
         let me = self.my_id().to_string();
         let post = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id);
         let burn = post.is_some_and(priority::is_burn);
@@ -1526,47 +1531,35 @@ impl App {
             (None, true) => "Delete for everyone?",
             (None, false) => "Delete this message?",
         };
-        let mut d = dialog::Dialog::new("confirm_delete", title).actions();
+        let mut d = dialog::Dialog::new("confirm_delete", title);
         if save.is_some() {
             d = d.no_default(); // asked by the Enter that saved the edit: a second one must not answer
         }
-        let out = d.show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                if let Some(who) = &author {
-                    ui.label(kit::muted(&format!("Written by {who}.")));
-                }
-                if let Some(text) = &preview {
-                    ui.label(RichText::new(format!("“{text}”")).color(pal().body));
-                }
-                ui.label(kit::muted(match (&save, burn) {
-                    (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
-                    (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
-                    (None, false) => "It is removed for everyone and cannot be undone.",
-                }));
-            });
-            dlg.footer(ui, |ui| {
-                if if save.is_some() { kit::primary(ui, "Save", true) } else { kit::danger(ui, "Delete", true) } {
-                    decision = Some(true);
-                }
-                if kit::secondary(ui, "Cancel", true) {
-                    decision = Some(false);
-                }
-            });
-        });
-        match decision {
-            Some(true) => {
-                if let Some(text) = save {
-                    self.finish_edit(id, text);
-                } else if !burn {
-                    self.cmd(Cmd::DeletePost(id));
-                } else if mine && self.begin_act(&id, "burn") {
-                    self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
-                }
-                self.confirm_post = None;
+        let answer = kit::confirm(ui, d, if save.is_some() { "Save" } else { "Delete" }, save.is_none(), |ui| {
+            if let Some(who) = &author {
+                ui.label(kit::muted(&format!("Written by {who}.")));
             }
-            Some(false) => self.confirm_post = None,
-            None if out.close => self.confirm_post = None,
-            None => {}
+            if let Some(text) = &preview {
+                ui.label(RichText::new(format!("“{text}”")).color(pal().body));
+            }
+            ui.label(kit::muted(match (&save, burn) {
+                (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
+                (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
+                (None, false) => "It is removed for everyone and cannot be undone.",
+            }));
+            true
+        });
+        if answer == Some(true) {
+            if let Some(text) = save {
+                self.finish_edit(id, text);
+            } else if !burn {
+                self.cmd(Cmd::DeletePost(id));
+            } else if mine && self.begin_act(&id, "burn") {
+                self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
+            }
+        }
+        if answer.is_some() {
+            self.confirm_post = None;
         }
     }
 
@@ -2872,6 +2865,12 @@ impl App {
                 }
                 continue;
             }
+            if d.dest == Dest::Brand {
+                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                    self.brand_picked(p);
+                }
+                continue;
+            }
             if let Dest::Bookmark(channel) = &d.dest {
                 if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
                     self.bookmark_file(channel.clone(), p);
@@ -2883,7 +2882,7 @@ impl App {
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
-                Dest::Avatar | Dest::Emoji | Dest::Bookmark(_) => (None, String::new()), // handled above
+                Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::Bookmark(_) => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
@@ -2998,7 +2997,9 @@ impl App {
                 }
                 ui.label(RichText::new("matterless").size(26.0).strong());
                 ui.add_space(14.0);
-                ui.add(egui::Spinner::new().size(18.0).color(pal().muted));
+                if !motion::reduced() {
+                    ui.add(egui::Spinner::new().size(18.0).color(pal().muted));
+                }
                 ui.add_space(8.0);
                 let r = ui.label(RichText::new(format!("Signing in to {host}…")).color(pal().muted));
                 a11y::live(&r, ui.ctx(), egui::accesskit::Live::Polite);
@@ -3049,8 +3050,8 @@ impl App {
                                 if pw.lost_focus() { pw } else { mf }
                             };
                             match store::storage() {
-                                store::Storage::Keychain => drop(ui.checkbox(&mut self.stay, "Stay signed in on this computer")),
-                                store::Storage::File => drop(ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)")),
+                                store::Storage::Keychain => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in on this computer"))),
+                                store::Storage::File => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)"))),
                                 store::Storage::Off => {
                                     let mut unavailable = false; // a disabled box must not look ticked
                                     ui.add_enabled(false, egui::Checkbox::new(&mut unavailable, "Stay signed in (unavailable: keychain off)"));
@@ -3173,6 +3174,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         notify::set_repaint(ui.ctx());
         away::note_input(ui.ctx());
+        if self.demo.is_none() {
+            osprefs::follow(ui.ctx());
+        }
         self.main_ui(ui);
         self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed);
         self.demo_tick(ui.ctx());
@@ -3238,12 +3242,15 @@ impl eframe::App for App {
         self.finish_servers(std::time::Duration::from_secs(10));
     }
 
-    /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says, every frame (the real pointer is ignored). Not in release builds.
+    /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says (the real pointer is ignored). Not in release builds.
     #[cfg(any(test, feature = "demo"))]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if let Some((x, y)) = self.demo.as_ref().and_then(|d| d.shot.as_ref()).and_then(|s| s.hover) {
             raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
-            raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            let at = egui::pos2(x, y);
+            if ctx.input(|i| i.pointer.latest_pos()) != Some(at) {
+                raw.events.push(egui::Event::PointerMoved(at)); // once: a tooltip waits until the pointer rests
+            }
         }
     }
 
@@ -3353,7 +3360,7 @@ fn main() -> eframe::Result {
     }
     let demo = demo::Run::from_env();
     let size = demo.as_ref().and_then(demo::Run::window_size).map_or([1280.0, 800.0], <[f32; 2]>::from);
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0f32.min(size[0]), 500.0f32.min(size[1])]);
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size(osprefs::MIN_WINDOW.min(size.into()));
     if let Some(icon) = about::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
@@ -3451,7 +3458,7 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn webhook_pictures_do_not_crowd_out_attached_ones() {
+    fn webhook_pictures_and_video_posters_do_not_crowd_out_attached_ones() {
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), None);
         let t = ctx.load_texture("t", egui::ColorImage::new([1, 1], vec![Color32::BLACK]), Default::default());
@@ -3459,10 +3466,15 @@ mod tests {
             app.files.insert(format!("icon:https://x.example/{i}"), PicState::Ready(t.clone()));
             app.files.insert(format!("file{i}"), PicState::Ready(t.clone()));
         }
+        for i in 0..MAX_POSTERS + 5 {
+            app.files.insert(format!("video{i}"), PicState::Ready(t.clone()));
+            app.video_len.insert(format!("video{i}"), 1000);
+        }
         app.frame = 100;
         app.evict_pictures();
         let icons = app.files.keys().filter(|k| embeds::is_icon_key(k)).count();
-        assert_eq!((icons, app.files.len() - icons), (30, MAX_PICTURES));
+        let posters = app.files.keys().filter(|k| k.starts_with("video")).count();
+        assert_eq!((icons, posters, app.files.len() - icons - posters), (30, MAX_POSTERS, MAX_PICTURES));
     }
 
     #[test]
@@ -3728,7 +3740,7 @@ mod tests {
         app.viewer = Some(file.clone());
         app.player = Some(player::Player::new(&file));
         app.files.insert("f-1".into(), PicState::Missing);
-        app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
+        app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
         let ctx = app.ctx.clone();
         assert!(latex::scrubbed_by(&ctx, || app.drop_post("a".into(), String::new())));
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
@@ -3739,7 +3751,7 @@ mod tests {
         assert!(latex::scrubbed_by(&ctx, || app.drop_post("another".into(), String::new())));
         assert!(latex::scrubbed_by(&ctx, || app.on_edited(burn_post("b", "u-ann", "x"))));
         assert!(!latex::scrubbed_by(&ctx, || { let same = app.settings; app.latex_switched(&same) }));
-        app.prepared.borrow_mut().insert("c".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
+        app.prepared.borrow_mut().insert("c".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
         let before = app.settings;
         app.settings.show_latex = !before.show_latex;
         assert!(latex::scrubbed_by(&ctx, || app.latex_switched(&before)) && app.prepared.borrow().is_empty());
@@ -3800,6 +3812,20 @@ mod tests {
             assert!(app.fl.note.is_some(), "no save dialog either");
         }
         assert_eq!(files::OPEN_COPY_MAX_AGE, std::time::Duration::from_secs(3600));
+    }
+
+    /// Whatever asks for it, the thread that downloads hears that this one must stay off the disk.
+    #[test]
+    fn a_file_of_a_burn_post_is_played_as_one() {
+        let mut app = burn_app();
+        let (tx, sent) = channel();
+        app.tx = tx;
+        app.posts.push(burn_post("b", "u-ann", "x"));
+        let ctx = app.ctx.clone();
+        for (id, is) in [("f-1", true), ("other", false)] {
+            app.play_media(&ctx, &api::FileInfo { id: id.into(), name: "a.mp4".into(), size: 1 << 25, ..Default::default() });
+            assert!(sent.try_iter().any(|c| matches!(c, Cmd::PlayVideo { id: i, burn, .. } if i == id && burn == is)), "{id}");
+        }
     }
 
     /// A file of a burn post that is not on screen (a Files-window row, a search hit) stays view only, because its id was recorded when the
@@ -4278,13 +4304,13 @@ mod tests {
                     assert_eq!(btns.len(), 7, "{scene}: at full width every icon fits beside the menu");
                 }
                 let side = 64.0;
-                let account_bottom = 800.0 - SIDEBAR_FOOT + 47.0;
+                let account_right = side + 260.0 - 102.0;
                 let foot: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| ["Sign out", "Settings", "Desktop alerts"].contains(&l.as_str())).cloned().collect();
                 assert_eq!(foot.len(), 3, "{scene} {width}: footer buttons {foot:?}");
                 assert!(foot.windows(2).all(|w| w[0].1.left() < w[1].1.left()), "footer buttons are not created left to right (Tab order)");
                 for (i, (name, r)) in foot.iter().enumerate() {
                     assert_eq!((r.width(), r.height()), (28.0, 28.0), "{name}");
-                    assert!(r.top() >= account_bottom && r.bottom() <= 800.0, "{scene} {width}: {name} is not in the footer's second row: {r:?}");
+                    assert!(r.top() >= 800.0 - SIDEBAR_FOOT && r.bottom() <= 800.0 && r.left() >= account_right, "{scene} {width}: {name} is not in the footer, right of the account button: {r:?}");
                     assert!(r.left() >= side && r.right() <= side + 260.0 - 4.0, "{scene} {width}: {name} leaves the sidebar: {r:?}");
                     for (n2, r2) in &foot[..i] {
                         assert!(!r.intersects(*r2), "{name} overlaps {n2}");

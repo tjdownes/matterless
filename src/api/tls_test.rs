@@ -112,7 +112,7 @@ fn self_signed_and_wrong_host_certificates_are_refused() {
         let get = |a: ureq::Agent, port| a.get(format!("https://localhost:{port}/")).call().map(drop).map_err(|e| e.to_string());
         let clients: [Client; 3] = [
             ("live connection", &|port| hello(live.clone(), port)),
-            ("requests", &|port| get(super::agent("https://localhost", Default::default()), port)),
+            ("requests", &|port| get(super::agent("https://localhost", Default::default(), None), port)),
             ("updates", &|port| get(crate::update::agent(std::time::Duration::from_secs(10)), port)),
         ];
         for (client, connect) in clients {

@@ -22,6 +22,9 @@ fn channel_texts(ui: &mut egui::Ui, c: &Channel, view: &PostView) {
     }
 }
 
+/// The most the header and purpose take above the oldest message.
+const INTRO_TEXT_H: f32 = 260.0;
+
 // shortcut: laid out every frame even when scrolled out of view (the texts are capped), cull it like a row if it shows in a profile.
 /// What is above the oldest message of a channel: where it begins, its header and purpose, and "Add people". True when that was clicked.
 fn channel_intro(ui: &mut egui::Ui, c: &Channel, name: &str, view: &PostView) -> bool {
@@ -33,7 +36,8 @@ fn channel_intro(ui: &mut egui::Ui, c: &Channel, name: &str, view: &PostView) ->
     ui.add_space(8.0);
     ui.add(egui::Label::new(RichText::new(title).size(20.0).strong().color(pal().text)).wrap());
     ui.add(egui::Label::new(RichText::new(about).color(pal().muted)).wrap());
-    channel_texts(ui, c, view);
+    // (1024 characters can be 1024 lines: they scroll in a box of their own instead of pushing the first message far down)
+    egui::ScrollArea::vertical().id_salt("intro").max_height(INTRO_TEXT_H).auto_shrink([false, true]).show(ui, |ui| channel_texts(ui, c, view));
     let add = (c.kind == "O" || c.kind == "P") && c.delete_at == 0 && {
         ui.add_space(8.0);
         crate::kit::secondary(ui, "Add people", true)
@@ -471,10 +475,69 @@ mod tests {
         icons::SEEN.with(|s| s.borrow().clone())
     }
 
+    fn press(at: egui::Pos2) -> Vec<egui::Event> {
+        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        vec![egui::Event::PointerMoved(at), click(true), click(false)]
+    }
+
+    #[test]
+    fn the_member_count_says_how_many_and_opens_the_details() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let seen = frames(&mut app, &ctx, vec![]);
+        let at = |name: &str| seen.iter().find(|(l, _)| l == name).map(|(_, r)| *r).unwrap_or_else(|| panic!("no {name}"));
+        assert!(at("title").right() < at("Members").left() && at("Members").right() < at("purpose").left(), "title, count, header text");
+        let nodes = ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, n)| n.role() == egui::Role::Button && n.label() == Some("4 members")));
+        assert!(app.details.is_none());
+        frames(&mut app, &ctx, press(at("Members").center()));
+        assert!(app.details.is_some());
+    }
+
+    /// Every icon button of the window's bars has a tooltip with its name.
+    #[test]
+    fn resting_on_an_icon_button_says_what_it_is() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let seen = frames(&mut app, &ctx, vec![]);
+        let mut t = 100.0;
+        for name in ["Notifications", "Mute", "Favorite", "Pinned messages", "Files", "Details", "More actions", "Members", "Settings", "Sign out", "Desktop alerts"] {
+            let at = seen.iter().find(|(l, _)| l == name).unwrap_or_else(|| panic!("no {name}")).1.center();
+            let mut top = None; // the text drawn last: a tooltip is above everything
+            for n in 0..8 {
+                t += 0.3;
+                let events = if n == 0 { vec![egui::Event::PointerMoved(at)] } else { vec![] };
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), time: Some(t), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+                out.textures_delta.clear();
+                top = out.shapes.iter().rev().find_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_lowercase()) } else { None });
+            }
+            assert!(top.as_ref().is_some_and(|t| t.contains(&name.to_lowercase())), "{name}: {top:?}");
+        }
+    }
+
     #[test]
     fn a_long_header_is_cut_before_it_is_laid_out() {
         assert_eq!(capped("short"), "short");
         assert_eq!(capped(&"é".repeat(5000)).chars().count(), details::HEADER_MAX);
+    }
+
+    #[test]
+    fn a_header_of_a_thousand_lines_leaves_the_first_message_near() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        frames(&mut app, &ctx, vec![]);
+        app.posts.truncate(1);
+        let mut height = |header: String| {
+            let id = app.current.clone();
+            app.channels.iter_mut().find(|c| Some(&c.id) == id.as_ref()).unwrap().header = header;
+            frames(&mut app, &ctx, vec![]);
+            let (_, _, h): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).unwrap();
+            h
+        };
+        let (short, long) = (height("one line".into()), height("x\n\n".repeat(340)));
+        assert!(long > short + 50.0 && long < short + INTRO_TEXT_H, "{short} {long}");
     }
 
     /// A click on the header text shows header and purpose as Markdown: images never, a disguised link is watched. The intro above the
@@ -488,12 +551,12 @@ mod tests {
         let id = app.current.clone().unwrap();
         let c = app.channels.iter_mut().find(|c| c.id == id).unwrap();
         (c.header, c.purpose) = ("![x](https://evil.example/p.png) [bank.com](https://evil.example/)".into(), "**bold**".into());
-        app.more_history = true; // no intro yet
+        app.more_history = true; // no intro any more
+        app.prepared.borrow_mut().clear();
         let seen = frames(&mut app, &ctx, vec![]);
         assert!(!app.prepared.borrow().contains_key(&format!("Header:{id}")), "intro shown with older messages left");
         let at = seen.iter().find(|(l, _)| l == "purpose").map(|(_, r)| r.center()).expect("the header text is drawn");
-        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        frames(&mut app, &ctx, vec![egui::Event::PointerMoved(at), click(true), click(false)]);
+        frames(&mut app, &ctx, press(at));
         let prepared = app.prepared.borrow().get(&format!("Header:{id}")).map(|p| p.out.clone()).expect("the popup drew the header");
         assert!(!prepared.contains("!["), "{prepared}");
         assert!(app.guard.borrow().contains_key("https://evil.example/"));

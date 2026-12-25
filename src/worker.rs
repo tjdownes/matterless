@@ -240,10 +240,10 @@ pub(crate) fn compute(ctx: egui::Context, f: impl FnOnce() + Send + 'static) {
 
 /// The update check (spec 072) on the app's pool. It needs no `Client`, so it has no session token and is not dropped at sign-out; `out`
 /// must be the app's own (ungated) channel. While one is already queued or running (started before a server switch) the answer is an error.
-pub(crate) fn check_for_updates(out: &Out, manual: bool) {
+pub(crate) fn check_for_updates(out: &Out, manual: bool, seen: String) {
     let o = out.clone();
     let run = once(&UPDATE_CHECK, Box::new(move || {
-        let result = crate::update::check();
+        let result = crate::update::check(&seen);
         if matches!(result, Ok(Some(_))) {
             crate::update_install::probe(); // the banner asks whether this copy can install it
         }
@@ -261,7 +261,7 @@ static UPDATE_CHECK: AtomicBool = AtomicBool::new(false);
 pub(crate) fn install_update(out: &Out, offer: update_core::Offer, job: Arc<AtomicBool>) {
     let (o, flag) = (out.clone(), job.clone());
     let run = move || {
-        let result = crate::update_install::prepare(&offer, &flag).map(Box::new);
+        let result = crate::update_install::prepare(&offer, &flag);
         o.send(Evt::UpdateStaged(flag, result));
     };
     submit(pool(), Lane::Asked, out, fail!(job; |e| Evt::UpdateStaged(job, Err(e))), Box::new(run));
@@ -349,7 +349,7 @@ struct Session {
     /// Custom emoji pictures: small, and never queued behind big pictures.
     media_emoji: Sender<Key>,
     /// The video the player wants (it must not wait behind posters).
-    play_video: Sender<String>,
+    play_video: Sender<crate::mediathreads::Play>,
     /// Pages of the PDF in the viewer.
     pdf: Sender<Option<crate::pdf::Job>>,
     /// Its own background threads and limits, so that a server that hangs delays nothing of the next one. The threads end with the session,
@@ -733,8 +733,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             };
             let _ = queue.send(key);
         }
-        Cmd::PlayVideo(id) => {
-            let _ = session.play_video.send(id);
+        Cmd::PlayVideo { id, size, burn, closed } => {
+            let _ = session.play_video.send(crate::mediathreads::Play { id, size, burn, closed });
         }
         Cmd::Pdf(job) => {
             let _ = session.pdf.send(job);
@@ -1390,7 +1390,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
         // user-triggered and as slow as the integration behind it: in the pool, and a refusal gives the text back like a failed send
         Cmd::Command { team, channel, root, command } => {
             bg(c, out, fail!(channel, root, command; |e| Evt::SendFailed { channel, root, msg: command, error: e, send_id: 0 }), move |c, out| match c.execute_command(&team, &channel, &root, &command) {
-                Ok(v) => out.send(Evt::CommandDone(team, channel, commands::trigger_of(&command).unwrap_or_default(), commands::outcome(&v))),
+                Ok(v) => out.send(Evt::CommandDone(team, (channel, root), commands::trigger_of(&command).unwrap_or_default(), commands::outcome(&v))),
                 Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, error: e.to_string(), send_id: 0 }),
             });
         }
@@ -1884,11 +1884,18 @@ mod tests {
         (Out(tx, egui::Context::default(), None), rx)
     }
 
+    /// A panic in a decoder or a job is caught (`catch_unwind`): with `panic = "abort"` it would end the app instead.
+    #[test]
+    fn the_release_profile_keeps_unwinding() {
+        let release = include_str!("../Cargo.toml").split("[profile.release]").nth(1).unwrap();
+        assert!(release.split("\n[").next().unwrap().lines().any(|l| l.starts_with("panic = \"unwind\"")));
+    }
+
     #[test]
     fn an_update_check_while_one_runs_is_answered() {
         let (o, rx) = out();
         UPDATE_CHECK.store(true, Ordering::SeqCst); // one started before a server switch
-        check_for_updates(&o, true);
+        check_for_updates(&o, true, String::new());
         UPDATE_CHECK.store(false, Ordering::SeqCst);
         assert!(matches!(rx.try_recv(), Ok(Evt::Update { manual: true, result: Err(_) })));
     }

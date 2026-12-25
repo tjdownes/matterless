@@ -688,25 +688,19 @@ impl App {
     /// Confirm leaving a team.
     pub fn team_confirm_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut c) = self.confirm_team.take() else { return };
-        let (mut go, mut cancel) = (false, false);
-        let out = crate::dialog::Dialog::new("confirm_team", &format!("Leave the team {}?", c.name)).actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                ui.label(crate::kit::muted("You lose access to all of its channels and their messages, and leave every channel in it. Your messages stay. You can come back only if the team is open or someone invites you."));
-                if !c.error.is_empty() {
-                    crate::kit::banner(ui, crate::kit::Tone::Error, &c.error);
-                }
-            });
-            dlg.footer(ui, |ui| {
-                go = crate::kit::danger(ui, "Leave team", !c.busy);
-                cancel = crate::kit::secondary(ui, "Cancel", true);
-            });
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_team", &format!("Leave the team {}?", c.name)), "Leave team", true, |ui| {
+            ui.label(kit::muted("You lose access to all of its channels and their messages, and leave every channel in it. Your messages stay. You can come back only if the team is open or someone invites you."));
+            if !c.error.is_empty() {
+                kit::banner(ui, kit::Tone::Error, &c.error);
+            }
+            !c.busy
         });
-        if go {
+        if answer == Some(true) {
             (c.busy, c.error) = (true, String::new());
             let user = self.my_id().to_string();
             self.cmd(Cmd::LeaveTeam { team: c.id.clone(), user });
         }
-        if !cancel && !out.close {
+        if answer != Some(false) {
             self.confirm_team = Some(c);
         }
     }

@@ -20,6 +20,25 @@ enum Act {
     Skip,
 }
 
+/// `found` is what is offered now. What was downloading or staged for a release that is gone or has been replaced is dropped; so is an older failure.
+fn replace_found(u: &mut update::State, manual: bool, found: Option<Offer>) {
+    let stale = match &u.install {
+        Install::Ready(s) => found.as_ref().is_none_or(|o| o.version != s.version),
+        Install::Opened { version, .. } => manual || found.as_ref().is_none_or(|o| o.version != *version),
+        Install::Busy(job) if found.as_ref().is_none_or(|o| Some(&o.version) != u.found.as_ref().map(|f| &f.version)) => {
+            job.store(true, Ordering::Relaxed);
+            true
+        }
+        // asking by hand is how a failed install is tried again
+        Install::Failed(_) => manual || u.found.is_some() && u.found.as_ref().map(|o| &o.version) != found.as_ref().map(|o| &o.version),
+        _ => false,
+    };
+    if stale {
+        u.install = Install::Idle;
+    }
+    u.found = found;
+}
+
 impl App {
     /// Before every frame: start the automatic check when it is due and ask egui to wake up for the next one (one timer, no polling).
     /// shortcut: `Instant` does not count the time a laptop sleeps, so after a sleep the next check is late by that long.
@@ -32,7 +51,7 @@ impl App {
         if now >= at && !self.update.checking {
             self.update.checking = true;
             self.update.next_at = Some(now + std::time::Duration::from_secs(update::INTERVAL));
-            worker::check_for_updates(&self.events, false);
+            worker::check_for_updates(&self.events, false, self.update.seen.clone());
         } else if now < at {
             ctx.request_repaint_after(at - now);
         }
@@ -50,7 +69,7 @@ impl App {
         } else {
             self.update.checking = true;
             self.update.manual = true;
-            worker::check_for_updates(&self.events, true);
+            worker::check_for_updates(&self.events, true, self.update.seen.clone());
             "Checking…".into()
         };
     }
@@ -65,6 +84,7 @@ impl App {
             Ok(mut found) => {
                 (u.last_check, u.next_at) = (update::now(), wait(update::INTERVAL));
                 if let Some(o) = &found {
+                    u.seen.clone_from(&o.published_at);
                     if manual {
                         u.skipped.clear(); // asking for it by hand shows it again
                         u.dismissed = false;
@@ -74,25 +94,14 @@ impl App {
                 }
                 u.line = found.as_ref().map_or("You have the newest version.".into(), |o| format!("matterless {} is available.", o.version));
                 u.dismissed = u.dismissed && found.as_ref().map(|o| &o.version) == u.found.as_ref().map(|o| &o.version); // a newer find shows again
-                // what was downloading or staged for a release that is gone or has been replaced is dropped; so is an older failure
-                let stale = match &u.install {
-                    Install::Ready(s) => found.as_ref().is_none_or(|o| o.version != s.version),
-                    Install::Busy(job) if found.as_ref().is_none_or(|o| Some(&o.version) != u.found.as_ref().map(|f| &f.version)) => {
-                        job.store(true, Ordering::Relaxed);
-                        true
-                    }
-                    // asking by hand is how a failed install is tried again
-                    Install::Failed(_) => manual || u.found.is_some() && u.found.as_ref().map(|o| &o.version) != found.as_ref().map(|o| &o.version),
-                    _ => false,
-                };
-                if stale {
-                    u.install = Install::Idle;
-                }
-                u.found = found;
+                replace_found(u, manual, found);
                 self.save_update_prefs();
             }
             Err(e) => {
                 u.next_at = wait(update::RETRY);
+                if e == update_core::OLDER {
+                    replace_found(u, manual, None); // what was offered is no longer the newest release: it may have been withdrawn
+                }
                 if manual {
                     u.line = update::failure_line(&e);
                 }
@@ -101,23 +110,23 @@ impl App {
     }
 
     /// "Install update" ended. The answer of a cancelled or replaced request is dropped (and with it what it staged).
-    pub(crate) fn on_update_staged(&mut self, job: Arc<AtomicBool>, result: Result<Box<update_install::Staged>, String>) {
+    pub(crate) fn on_update_staged(&mut self, job: Arc<AtomicBool>, result: Result<Install, String>) {
         if !matches!(&self.update.install, Install::Busy(current) if Arc::ptr_eq(current, &job)) {
             return;
         }
         self.update.dismissed = false;
         self.update.install = match result {
-            Ok(s) => Install::Ready(s),
+            Ok(done) => done,
             Err(e) => Install::Failed(clean_to(&e, 160)),
         };
     }
 
-    /// `last_check` and the skipped version go to the config file: through the app's own state when signed in, and as a change of the
-    /// file's two fields when signed out (the app's state then has no server, which must not replace the saved one).
+    /// `last_check`, the skipped version and `seen` go to the config file: through the app's own state when signed in, and as a change of the
+    /// file's three fields when signed out (the app's state then has no server, which must not replace the saved one).
     fn save_update_prefs(&mut self) {
         let saved = if self.server.is_empty() {
             let mut c = Config::load();
-            (c.last_check, c.skipped_version) = (self.update.last_check, self.update.skipped.clone());
+            (c.last_check, c.skipped_version, c.update_seen) = (self.update.last_check, self.update.skipped.clone(), self.update.seen.clone());
             c.save()
         } else {
             self.config(&self.server).save()
@@ -155,7 +164,7 @@ impl App {
         match act {
             Act::Whats => ctx.open_url(egui::OpenUrl::new_tab(update::release_page(&o.version))),
             Act::Download => {
-                // a Linux copy that is not the AppImage (.deb, built from source) picks its own file from the release page
+                // a Linux copy that is neither the AppImage nor the .deb (built from source) picks its own file from the release page
                 let other = cfg!(target_os = "linux") && o.asset.kind == "appimage" && !update_install::is_appimage();
                 ctx.open_url(egui::OpenUrl::new_tab(if other { update::release_page(&o.version) } else { update::download_page(&o) }));
             }
@@ -187,6 +196,7 @@ impl App {
         let (title, button) = match &u.install {
             Install::Busy(_) => ("Downloading and checking the update…".to_string(), None),
             Install::Ready(s) => (format!("matterless {} is ready to install", s.version), Some(("Restart to update", Act::Restart))),
+            Install::Opened { file, .. } => (format!("Install {file} from your Downloads folder, in the window that opens or with sudo apt install, then restart matterless"), None),
             Install::Failed(why) => (format!("Could not install the update: {why}"), found.map(|_| ("Download", Act::Download))),
             Install::Idle => {
                 let Some(o) = found else { return };
@@ -265,7 +275,7 @@ mod tests {
     fn offer(v: &str) -> Offer {
         let (os, arch) = update::system();
         let asset = update_core::Asset { os: os.into(), arch: arch.into(), kind: "dmg".into(), url: format!("https://github.com/tjdownes/matterless/releases/download/v{v}/m.dmg"), sha256: "ab".repeat(32), size: 3 };
-        Offer { version: v.into(), notes: "Fixes".into(), asset }
+        Offer { version: v.into(), published_at: format!("2026-12-21T10:00:00Z {v}"), notes: "Fixes".into(), asset }
     }
 
     fn app() -> App {
@@ -289,6 +299,7 @@ mod tests {
         assert!(a.update.found.is_some() && a.update.skipped.is_empty());
         a.on_update(false, Ok(None)); // up to date now (installed by hand)
         assert!(a.update.found.is_none());
+        assert_eq!(a.config("s").update_seen, offer("0.9.1").published_at, "kept, also of a skipped version, for the replay check");
     }
 
     #[test]
@@ -354,6 +365,37 @@ mod tests {
         assert!(matches!(a.update.install, Install::Failed(_)), "an automatic check keeps the line");
         a.on_update(true, Ok(Some(offer("0.9.1"))));
         assert!(matches!(a.update.install, Install::Idle), "a check by hand allows another try");
+        // the opened .deb: its line stays until a newer version, or a check by hand
+        let job: Arc<AtomicBool> = Arc::default();
+        for (manual, version, stays) in [(false, "0.9.1", true), (false, "0.9.2", false), (true, "0.9.2", false)] {
+            a.update.install = Install::Busy(job.clone());
+            a.on_update_staged(job.clone(), Ok(Install::Opened { version: a.update.found.as_ref().unwrap().version.clone(), file: "m (1).deb".into() }));
+            a.on_update(manual, Ok(Some(offer(version))));
+            assert_eq!(matches!(a.update.install, Install::Opened { .. }), stays, "{manual} {version}");
+        }
+    }
+
+    /// After a withdrawal the release before is the newest again, and its manifest is older than the one seen.
+    #[test]
+    fn a_withdrawn_release_is_neither_offered_nor_installed_any_more() {
+        let older = || Err(update_core::OLDER.to_string());
+        for manual in [false, true] {
+            let mut a = app();
+            a.on_update(false, Ok(Some(offer("0.9.0"))));
+            a.update.install = Install::Ready(Box::new(update_install::Staged::for_test("0.9.0")));
+            a.on_update(manual, Err("the update server answered 503".into()));
+            assert!(a.update.found.is_some() && matches!(a.update.install, Install::Ready(_)), "no answer says nothing about the release");
+            a.on_update(manual, older());
+            assert!(a.update.found.is_none() && matches!(a.update.install, Install::Idle));
+            assert_eq!((a.update.seen.as_str(), a.update.line.contains("older")), (offer("0.9.0").published_at.as_str(), manual));
+            // a running download stops, and its answer is not taken
+            a.on_update(false, Ok(Some(offer("0.9.0"))));
+            let job: Arc<AtomicBool> = Arc::default();
+            a.update.install = Install::Busy(job.clone());
+            a.on_update(manual, older());
+            a.on_update_staged(job.clone(), Ok(Install::Ready(Box::new(update_install::Staged::for_test("0.9.0")))));
+            assert!(job.load(Ordering::Relaxed) && matches!(a.update.install, Install::Idle));
+        }
     }
 
     #[test]
@@ -361,7 +403,7 @@ mod tests {
         let mut a = app();
         a.on_update(false, Ok(Some(offer("0.9.0"))));
         let ctx = egui::Context::default();
-        for install in [Install::Idle, Install::Busy(Arc::default()), Install::Failed("x".repeat(160))] {
+        for install in [Install::Idle, Install::Busy(Arc::default()), Install::Opened { version: "0.9.0".into(), file: "m.deb".into() }, Install::Failed("x".repeat(160))] {
             a.update.install = install;
             ctx.run_ui(Default::default(), |ui| a.update_banner(ui)).textures_delta.clear();
         }

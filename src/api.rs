@@ -476,6 +476,47 @@ pub struct Client {
     sent: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
+/// Most time to make a connection that `Cancel` cannot end yet.
+const CONNECT: Duration = Duration::from_secs(15);
+/// A download of any length goes on while something comes at least this often.
+const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+
+/// Most time for a download of up to `max` bytes, so that one that trickles ends too: ten minutes, and what 256 KB a second need.
+fn download_secs(max: u64) -> u64 {
+    600 + (max >> 18)
+}
+
+/// Ends the downloads made for it (`Client::until`) at once, whatever they wait for: also when the server sends nothing.
+/// shortcut: a connection that is still being made ends by `CONNECT`; ureq has no handle for it.
+#[derive(Default)]
+pub struct Cancel {
+    on: AtomicBool,
+    agent: Mutex<Option<ureq::Agent>>,
+}
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.on.store(true, Ordering::SeqCst);
+        if let Some(a) = self.agent.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            a.shutdown();
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::SeqCst)
+    }
+}
+
+/// Held by whatever wants a download: however it goes (closed, signed out, server switched), the download goes with it.
+#[derive(Default)]
+pub struct CancelOnDrop(pub Arc<Cancel>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
 /// Only https is accepted (http only for localhost), so the password and token never cross the network in the clear.
 pub fn normalize(input: &str) -> R<String> {
@@ -498,7 +539,7 @@ pub fn normalize(input: &str) -> R<String> {
 
 /// 30 s per request, and never follow redirects: the API does not redirect, and a redirect could move credentials to another URL.
 /// `refused` is set by every 401 of Mattermost's own, whichever thread asked: `worker::live_events` alone decides what it means.
-fn agent(base: &str, refused: Arc<AtomicBool>) -> ureq::Agent {
+fn agent(base: &str, refused: Arc<AtomicBool>, connect: Option<Duration>) -> ureq::Agent {
     let note = move |req: ureq::http::Request<ureq::SendBody>, next: ureq::middleware::MiddlewareNext| {
         // the image proxy passes the other site's status on, under Mattermost's own header (`imageproxy/local.go`, `ServeImage`)
         let third_party = req.uri().path().ends_with("/api/v4/image");
@@ -508,7 +549,7 @@ fn agent(base: &str, refused: Arc<AtomicBool>) -> ureq::Agent {
     };
     // Trust what the operating system trusts (including a company CA installed on this computer), not a built-in list.
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).middleware(note).build())
+    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).timeout_connect(connect).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).middleware(note).build())
 }
 
 /// A 401 from Mattermost, not from a gateway in front of it: it puts its version on every answer, also on a refusal (seen on 12.2.1).
@@ -634,6 +675,21 @@ impl std::fmt::Display for RateLimited {
 
 impl Error for RateLimited {}
 
+/// The server said no: its words, as every caller shows them, and its own name for the reason (`model.config.is_valid.site_url.app_error`).
+#[derive(Debug)]
+pub struct Refusal {
+    pub id: String,
+    text: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl Error for Refusal {}
+
 /// `Retry-After` (seconds or an HTTP date, read against the answer's `Date`), else `X-RateLimit-Reset`, else 5 s; 1..=`RETRY_AFTER_MAX`.
 fn retry_after(h: &ureq::http::HeaderMap) -> Duration {
     let text = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::trim);
@@ -707,7 +763,7 @@ impl Client {
     pub fn from_token(url: &str, token: &str) -> R<Self> {
         let base = normalize(url)?;
         let refused = Arc::<AtomicBool>::default();
-        Ok(Self { agent: agent(&base, refused.clone()), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default(), refused, sent: Default::default() })
+        Ok(Self { agent: agent(&base, refused.clone(), None), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default(), refused, sent: Default::default() })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -723,7 +779,7 @@ impl Client {
     fn sign_in(url: &str, path: &str, body: Value) -> R<Self> {
         let base = normalize(url)?;
         let refused = Arc::<AtomicBool>::default();
-        let agent = agent(&base, refused.clone());
+        let agent = agent(&base, refused.clone(), None);
         let mut resp = agent
             .post(format!("{base}/api/v4{path}"))
             .config()
@@ -743,7 +799,7 @@ impl Client {
     /// What a signed-out client may read of the server's settings (the sign-in services it offers).
     pub fn public_config(url: &str) -> R<(String, Value)> {
         let base = normalize(url)?;
-        let v = agent(&base, Default::default()).get(format!("{base}/api/v4/config/client?format=old")).config().timeout_global(Some(Duration::from_secs(SIGN_IN_SECS))).build().call()?.body_mut().read_json()?;
+        let v = agent(&base, Default::default(), None).get(format!("{base}/api/v4/config/client?format=old")).config().timeout_global(Some(Duration::from_secs(SIGN_IN_SECS))).build().call()?.body_mut().read_json()?;
         Ok((base, v))
     }
 
@@ -758,7 +814,7 @@ impl Client {
     }
 
     fn fetch_in(&self, url: String, limit: Duration) -> R<ureq::http::Response<ureq::Body>> {
-        checked(self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(limit)).build().header("Authorization", format!("Bearer {}", self.token)).call()?)
+        checked(self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(limit)).timeout_per_read(Some(SILENCE)).build().header("Authorization", format!("Bearer {}", self.token)).call()?)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> R<T> {
@@ -1439,13 +1495,30 @@ impl Client {
 
     /// Replace my profile picture (`POST /users/{id}/image`, a multipart field called `image`). The caller has checked type and size.
     pub fn set_picture(&self, my_id: &str, bytes: &[u8]) -> R<()> {
+        self.send_image(&format!("/users/{}/image", safe_id(my_id)?), bytes)
+    }
+
+    /// The server's brand image (`None`: it has none).
+    pub fn brand_image(&self) -> R<Option<Vec<u8>>> {
+        match self.fetch(format!("{}/api/v4/brand/image", self.base), 30) {
+            Ok(mut r) => Ok(Some(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)),
+            Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn set_brand_image(&self, bytes: &[u8]) -> R<()> {
+        self.send_image("/brand/image", bytes)
+    }
+
+    fn send_image(&self, path: &str, bytes: &[u8]) -> R<()> {
         use std::io::Read;
         const EDGE: &str = "matterless-picture-3f9c1d7a5b8e42f6";
         // sent in three pieces: no second copy of the picture in memory
         let (head, tail) = around_image(EDGE);
         let r = self
             .agent
-            .post(format!("{}/api/v4/users/{}/image", self.base, safe_id(my_id)?))
+            .post(format!("{}/api/v4{path}", self.base))
             .config()
             .timeout_global(Some(Duration::from_secs(120)))
             .http_status_as_error(false)
@@ -1563,26 +1636,21 @@ impl Client {
         Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
     }
 
-    /// The whole file, at most `max` bytes (a longer one is an error, never a truncated success).
-    pub fn file_bytes(&self, file: &str, max: u64) -> R<Vec<u8>> {
-        self.file_bytes_unless(file, max, &|| false)
+    /// The same sign-in on connections of its own, which `cancel` ends. What was read then may be cut short without an error: ask `is_on`.
+    pub fn until(&self, cancel: &Cancel) -> Client {
+        let c = Client { agent: agent(&self.base, self.refused.clone(), Some(CONNECT)), ..self.clone() };
+        *cancel.agent.lock().unwrap_or_else(PoisonError::into_inner) = Some(c.agent.clone());
+        if cancel.is_on() {
+            cancel.cancel(); // it came before there was anything to end
+        }
+        c
     }
 
-    /// `file_bytes`, given up between two reads once `cancelled` says so.
-    pub fn file_bytes_unless(&self, file: &str, max: u64, cancelled: &dyn Fn() -> bool) -> R<Vec<u8>> {
+    /// The whole file, at most `max` bytes (a longer one is an error, never a truncated success).
+    pub fn file_bytes(&self, file: &str, max: u64) -> R<Vec<u8>> {
         // a big file on a slow link needs more than the usual 30 s
         let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), 120)?;
-        let mut body = r.body_mut().with_config().limit(max).reader();
-        let (mut all, mut buf) = (Vec::new(), vec![0; 64 << 10]);
-        loop {
-            if cancelled() {
-                return Err("cancelled".into());
-            }
-            match std::io::Read::read(&mut body, &mut buf)? {
-                0 => return Ok(all),
-                n => all.extend_from_slice(&buf[..n]),
-            }
-        }
+        Ok(r.body_mut().with_config().limit(max).read_to_vec()?)
     }
 
     /// A link to the file that works without signing in (the server must allow public links).
@@ -1593,13 +1661,18 @@ impl Client {
 
     /// Stream a whole file into `w`, at most `max` bytes (a longer one is an error, never a truncated success); returns the bytes written.
     pub fn download_to(&self, file: &str, max: u64, w: &mut impl std::io::Write) -> R<u64> {
-        let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), 600)?;
+        let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), download_secs(max))?;
         Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), w)?)
     }
 
     /// `get_value` for an answer that may be larger than ureq's 10 MB default; one over `max` bytes is an error that says so.
-    pub fn get_large(&self, path: &str, max: u64) -> R<Value> {
-        let r = self.agent.get(format!("{}/api/v4{path}", self.base)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+    /// With a `body` it is a POST, and the server may take a while (a search through its log stops after 20 s on each node).
+    pub fn large(&self, path: &str, body: Option<Value>, max: u64) -> R<Value> {
+        let (url, auth, wait) = (format!("{}/api/v4{path}", self.base), format!("Bearer {}", self.token), Some(Duration::from_secs(60)));
+        let r = match body {
+            Some(b) => self.agent.post(url).config().http_status_as_error(false).timeout_global(wait).build().header("Authorization", auth).send_json(b)?,
+            None => self.agent.get(url).config().http_status_as_error(false).timeout_global(wait).build().header("Authorization", auth).call()?,
+        };
         Self::explain(r)?.body_mut().with_config().limit(max).read_json().map_err(|e| format!("could not read the answer (the most read is {} MB): {e}", max >> 20).into())
     }
 
@@ -1626,7 +1699,8 @@ impl Client {
             return Err(RateLimited(retry_after(r.headers())).into()); // the body is just "limit exceeded"
         }
         let v: Value = r.body_mut().read_json().unwrap_or_default();
-        Err(crate::clean_to(&format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")), ERR_MAX).into()) // the server's words: one clean line
+        let text = crate::clean_to(&format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")), ERR_MAX); // the server's words: one clean line
+        Err(Refusal { id: crate::clean_to(v["id"].as_str().unwrap_or(""), 200), text }.into())
     }
 
     /// Change the text of one of my posts.
@@ -2170,7 +2244,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
     let mut activity = crate::away::Activity::default();
     let up_since = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        if announced && let Some(active) = activity.report(std::time::Instant::now(), crate::away::idle()) {
+        if announced && let Some(active) = activity.look(std::time::Instant::now(), WS_TICK, crate::away::idle) {
             seq += 1;
             ws.send(Message::text(activity_message(seq, active)))?;
         }
@@ -2519,7 +2593,7 @@ pub(crate) mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("https://{}", l.local_addr().unwrap());
         std::thread::spawn(move || std::io::Write::write_all(&mut l.accept().unwrap().0, b"HTTP/1.1 400 Bad Request\r\n\r\n"));
-        let e = super::agent(&url, Default::default()).get(&url).call().unwrap_err().to_string();
+        let e = super::agent(&url, Default::default(), None).get(&url).call().unwrap_err().to_string();
         assert!(e.contains("InvalidContentType"), "{e}");
     }
 
@@ -2546,10 +2620,10 @@ pub(crate) mod tests {
         for bad in ["self-signed.badssl.com", "expired.badssl.com", "wrong.host.badssl.com", "untrusted-root.badssl.com"] {
             let e = handshake(bad).expect_err(bad);
             assert!(e.contains("invalid peer certificate"), "{bad}: expected a certificate error, got: {e}");
-            let e = super::agent("https://github.com", Default::default()).get(format!("https://{bad}")).call().expect_err(bad).to_string();
+            let e = super::agent("https://github.com", Default::default(), None).get(format!("https://{bad}")).call().expect_err(bad).to_string();
             assert!(e.contains("invalid peer certificate"), "{bad} over ureq: expected a certificate error, got: {e}");
         }
-        assert!(super::agent("https://github.com", Default::default()).get("https://github.com").call().is_ok());
+        assert!(super::agent("https://github.com", Default::default(), None).get("https://github.com").call().is_ok());
     }
 
     #[test]
@@ -2920,6 +2994,53 @@ pub(crate) mod tests {
             }
         });
         url
+    }
+
+    /// A server that begins to answer and then says nothing more, and a sign that it did.
+    pub(crate) fn stuck(reply: &'static [u8]) -> (String, std::sync::mpsc::Receiver<std::net::TcpStream>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                std::io::Write::write_all(&mut c, reply).unwrap();
+                if tx.send(c).is_err() {
+                    break;
+                }
+            }
+        });
+        (url, rx)
+    }
+
+    /// The limit for all of it grows with the size, and does not wait for a server that went silent.
+    #[test]
+    fn a_large_download_may_take_long_but_not_be_silent() {
+        assert_eq!((super::download_secs(0), super::download_secs(1 << 30)), (600, 4696));
+        let (url, there) = stuck(b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\nsome");
+        let t = std::time::Instant::now();
+        assert!(super::Client::from_token(&url, "t").unwrap().download_to("abc", 1 << 30, &mut vec![]).is_err());
+        assert!((super::SILENCE..super::SILENCE * 10).contains(&t.elapsed()) && there.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_cancelled_download_ends_at_once_even_if_the_server_is_silent() {
+        use super::{Arc, Cancel, CancelOnDrop, Client, Duration};
+        use std::time::Instant;
+        for reply in [&b""[..], b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\nsome"] {
+            let (url, there) = stuck(reply);
+            let cancel = Arc::new(Cancel::default());
+            let c = Client::from_token(&url, "t").unwrap().until(&cancel);
+            let get = std::thread::spawn(move || c.file_bytes("abc", 1000).map_err(|e| e.to_string()));
+            let _open = there.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!get.is_finished());
+            let t = Instant::now();
+            drop(CancelOnDrop(cancel.clone()));
+            assert!(get.join().unwrap().is_err() && t.elapsed() < Duration::from_secs(5) && cancel.is_on());
+            // too late to begin
+            assert!(Client::from_token(&url, "t").unwrap().until(&cancel).file_bytes("abc", 1000).is_err());
+            assert!(there.try_recv().is_err());
+        }
     }
 
     /// A local server that hands every request, with its body, to `handle` ("POST /api/v4/posts") and writes back the whole answer it gives.

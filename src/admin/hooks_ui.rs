@@ -490,8 +490,8 @@ mod tests {
             let ctx = egui::Context::default();
             let key = |key, pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Default::default() };
             let mut sent = None;
-            // Tab to Cancel, Tab to the button, Enter
-            for k in [None, Some(egui::Key::Tab), Some(egui::Key::Tab), Some(egui::Key::Enter)] {
+            // Tab to Close, Cancel and the button, Enter
+            for k in [None, Some(egui::Key::Tab), Some(egui::Key::Tab), Some(egui::Key::Tab), Some(egui::Key::Enter)] {
                 let events = k.map(|k| vec![key(k, true), key(k, false)]).unwrap_or_default();
                 let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| sent = st.show_confirm(ui, true));
                 out.textures_delta.clear();

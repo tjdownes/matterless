@@ -21,8 +21,9 @@ pub const OPTIONS_MAX: usize = 200;
 /// Choices of all fields together: radio buttons are all drawn in every frame.
 const OPTIONS_TOTAL: usize = 1000;
 /// A form that comes this long after the click does not take the keyboard: by then the user may be typing something else.
-/// shortcut: time stands in for "is typing"; track key presses if this proves wrong.
 const LATE: std::time::Duration = std::time::Duration::from_secs(3);
+/// Enter in a box does not send a form before it has been open this long without typing: it may have been meant for the message box behind it.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 /// Submits still on their way when their form was closed, remembered to report how they went.
 const LEFT_MAX: usize = 8;
 /// A dialog event longer than this is ignored.
@@ -328,6 +329,12 @@ pub struct Open {
     sending: Option<u64>,
     /// It came late: it does not take the keyboard.
     late: bool,
+    /// When it opened, or a box last changed before `SETTLE` was over.
+    opened: std::time::Instant,
+    /// Not drawn yet.
+    new: bool,
+    /// The message box I was typing in when it came: it keeps the keyboard until Tab or a click, and the form does not block the window.
+    pub typing: Option<egui::Id>,
     /// The text boxes drawn, whose egui state (undo history) is removed with the form.
     boxes: HashSet<egui::Id>,
 }
@@ -335,7 +342,7 @@ pub struct Open {
 impl Open {
     fn new(req: Request, late: bool) -> Self {
         let start = req.form.fields.iter().map(|f| f.value.clone()).collect();
-        Open { req, start, error: String::new(), errors: HashMap::new(), sending: None, late, boxes: HashSet::new() }
+        Open { req, start, error: String::new(), errors: HashMap::new(), sending: None, late, opened: std::time::Instant::now(), new: true, typing: None, boxes: HashSet::new() }
     }
 
     fn body(&self, submission: Map<String, Value>, cancelled: bool) -> Value {
@@ -545,27 +552,44 @@ impl App {
         self.interact.show_next();
     }
 
+    /// The message or reply box, if I am in the middle of a message there (after a command it has the focus too, but is empty).
+    fn typing_in(&self, ui: &egui::Ui) -> Option<egui::Id> {
+        let drafts = [Some(&self.draft), self.thread.as_ref().map(|t| &t.draft)];
+        let id = ui.memory(|m| m.focused())?;
+        self.box_ids.iter().zip(drafts).any(|(b, d)| *b == Some(id) && d.is_some_and(|d| !d.trim().is_empty())).then_some(id)
+    }
+
     pub fn interact_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut d) = self.interact.open.take() else { return };
         let dirty = d.req.form.fields.iter().map(|f| &f.value).ne(d.start.iter());
-        let (mut submit, mut cancel) = (false, false);
+        let (mut submit, mut cancel, mut enter) = (false, false, false);
         let title = d.req.form.title.clone();
+        if std::mem::replace(&mut d.new, false) {
+            d.typing = self.typing_in(ui);
+        }
+        let tab = ui.input(|i| i.key_pressed(egui::Key::Tab));
+        if d.typing.is_some() && (tab || ui.memory(|m| m.focused()) != d.typing) {
+            if tab {
+                // egui has moved the focus on to a button beside the message box: the form's first box takes it instead
+                ui.memory_mut(|m| {
+                    m.move_focus(egui::FocusDirection::None);
+                    m.focused().into_iter().for_each(|id| m.surrender_focus(id));
+                });
+                d.late = false;
+            }
+            (d.typing, d.opened) = (None, std::time::Instant::now());
+        }
+        let floating = d.typing.is_some();
         let out = crate::dialog::Dialog::new("interactive", &title)
             .subtitle("Sent by an integration. Never enter your Mattermost password here.")
             .size(crate::dialog::Size::Medium)
             .keep_on_backdrop()
             .no_default() // it arrives from the server while one may be typing
+            .floating(floating)
             .dirty(dirty)
             .actions()
             .show(ui, |ui, dlg| {
                 let first = dlg.first_frame;
-                if first && d.late {
-                    ui.memory_mut(|m| {
-                        if let Some(old) = m.focused() {
-                            m.surrender_focus(old);
-                        }
-                    });
-                }
                 dlg.body(ui, |ui, _| {
                     let f = &mut d.req.form;
                     if !f.intro.is_empty() {
@@ -574,7 +598,7 @@ impl App {
                     if let Some(why) = f.blocked {
                         crate::kit::banner(ui, crate::kit::Tone::Error, why);
                     }
-                    let mut focus = first && !d.late;
+                    let mut focus = first && !d.late && !floating;
                     for (i, x) in f.fields.iter_mut().enumerate() {
                         ui.add_space(crate::kit::sp::S2);
                         let name = if x.optional { format!("{} (optional)", x.label) } else { x.label.clone() };
@@ -583,9 +607,13 @@ impl App {
                             (Kind::Text { area, password, .. }, Entry::Text(t)) => {
                                 let edit = if *area { egui::TextEdit::multiline(t).desired_rows(4) } else { egui::TextEdit::singleline(t).password(*password) };
                                 let r = ui.add(edit.id_salt(("field", i)).char_limit(x.max).hint_text(&x.hint).desired_width(f32::INFINITY)).labelled_by(label.id);
-                                if !d.late {
+                                if !d.late && !floating {
                                     crate::kit::focus_open(ui, &r, std::mem::take(&mut focus));
                                 }
+                                if r.changed() && d.opened.elapsed() < SETTLE {
+                                    d.opened = std::time::Instant::now();
+                                }
+                                enter |= !*area && crate::kit::entered_keep(ui, &r) && d.opened.elapsed() >= SETTLE;
                                 // egui's undo history would keep what was typed: it is emptied in every frame
                                 if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
                                     state.clear_undoer();
@@ -594,7 +622,7 @@ impl App {
                             }
                             (Kind::Bool, Entry::Bool(b)) => {
                                 let text = if x.hint.is_empty() { x.label.as_str() } else { x.hint.as_str() };
-                                ui.checkbox(b, text);
+                                crate::kit::outlined(ui, |ui| ui.checkbox(b, text));
                             }
                             (Kind::Select { source, multi }, Entry::Chosen(c)) => {
                                 let hint = if x.hint.is_empty() { "Choose" } else { &x.hint };
@@ -611,7 +639,7 @@ impl App {
                             }
                             (Kind::Radio(o), Entry::Chosen(c)) => {
                                 for (text, v) in o.iter() {
-                                    if ui.radio(c.first() == Some(v), text).clicked() {
+                                    if crate::kit::outlined(ui, |ui| ui.radio(c.first() == Some(v), text)).clicked() {
                                         *c = vec![v.clone()];
                                     }
                                 }
@@ -631,7 +659,7 @@ impl App {
                 });
                 dlg.footer(ui, |ui| {
                     let ready = d.sending.is_none() && d.req.form.blocked.is_none();
-                    submit = crate::kit::primary(ui, if d.sending.is_some() { "Sending…" } else { &d.req.form.submit_label }, ready);
+                    submit = crate::kit::primary(ui, if d.sending.is_some() { "Sending…" } else { &d.req.form.submit_label }, ready) || (enter && ready);
                     cancel = crate::kit::secondary(ui, "Cancel", true);
                 });
             });
@@ -835,6 +863,112 @@ mod tests {
         (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
         frame(&ctx, &mut app, vec![egui::Event::Text("x".into())]);
         assert_eq!(app.interact.open.as_ref().unwrap().req.form.fields[0].value, Entry::Text(String::new()));
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]
+    }
+
+    #[test]
+    fn a_form_leaves_the_keyboard_to_a_message_being_typed_until_tab() {
+        for late in [false, true] {
+            let (ctx, mut app) = demo_app();
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            let composer = app.box_ids[0].unwrap();
+            ctx.memory_mut(|m| m.request_focus(composer));
+            frame(&ctx, &mut app, vec![egui::Event::Text("hel".into())]);
+            app.interact.asked("t".into(), "c".into(), "team".into());
+            if late {
+                app.interact.asked[0].at -= LATE * 2;
+            }
+            app.interact.arrived(password_event());
+            for ch in ["l", "o", " ", "you"] {
+                frame(&ctx, &mut app, vec![egui::Event::Text(ch.into())]);
+            }
+            assert_eq!(app.draft, "hello you");
+            frame(&ctx, &mut app, key(egui::Key::Enter));
+            frame(&ctx, &mut app, vec![egui::Event::Text("next".into())]);
+            assert_eq!(app.draft, "next", "Enter sent the message, not the form");
+            assert_eq!(app.interact.open.as_ref().unwrap().req.form.fields[0].value, Entry::Text(String::new()));
+            frame(&ctx, &mut app, key(egui::Key::Tab));
+            frame(&ctx, &mut app, vec![]);
+            let (focused, d) = (ctx.memory(|m| m.focused()).expect("Tab goes into the form"), app.interact.open.as_ref().unwrap());
+            assert!(d.boxes.contains(&focused), "late {late}");
+        }
+    }
+
+    #[test]
+    fn a_click_into_a_form_beside_a_message_being_typed_counts_at_once() {
+        let two = json!({"trigger_id": "t", "url": "http://x", "dialog": {"title": "Two", "elements": [{"name": "a", "type": "text", "optional": true}, {"name": "b", "type": "text", "optional": true}]}}).to_string();
+        for target in ["second box", "Submit"] {
+            let (ctx, mut app) = demo_app();
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            ctx.memory_mut(|m| m.request_focus(app.box_ids[0].unwrap()));
+            frame(&ctx, &mut app, vec![egui::Event::Text("hello".into())]);
+            app.interact.asked("t".into(), "c".into(), "team".into());
+            app.interact.arrived(parse_event(&two).unwrap());
+            (0..4).for_each(|_| frame(&ctx, &mut app, vec![]));
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            frame(&ctx, &mut app, vec![]);
+            let submit = crate::icons::SEEN.with(|s| s.borrow().iter().find(|(l, _)| l == "button Submit").unwrap().1);
+            let d = app.interact.open.as_ref().unwrap();
+            assert!(d.typing.is_some());
+            let low = d.boxes.iter().filter_map(|id| ctx.read_response(*id)).max_by(|a, b| a.rect.top().total_cmp(&b.rect.top())).unwrap();
+            let pos = if target == "Submit" { submit.center() } else { low.rect.center() };
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![], vec![button(false)], vec![], vec![egui::Event::Text("x".into())]] {
+                frame(&ctx, &mut app, events);
+            }
+            let d = app.interact.open.as_ref().unwrap();
+            assert_eq!((app.draft.as_str(), d.typing), ("hello", None), "{target}");
+            assert_eq!(d.sending.is_some(), target == "Submit", "{target}");
+            assert_eq!(d.req.form.fields[1].value == Entry::Text("x".into()), target != "Submit", "{target}");
+        }
+    }
+
+    #[test]
+    fn enter_sends_the_form_only_after_a_pause_in_the_typing() {
+        let (ctx, mut app) = demo_app();
+        (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+        app.interact.asked("t".into(), "c".into(), "team".into());
+        app.interact.arrived(password_event());
+        (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+        let ago = |app: &mut App| app.interact.open.as_mut().unwrap().opened -= SETTLE * 6 / 10;
+        ago(&mut app);
+        frame(&ctx, &mut app, vec![egui::Event::Text("x".into())]);
+        ago(&mut app); // 1.2 s after it opened, 0.6 s after the last letter
+        frame(&ctx, &mut app, key(egui::Key::Enter));
+        assert!(app.interact.open.as_ref().unwrap().sending.is_none());
+        frame(&ctx, &mut app, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE }]);
+        ago(&mut app);
+        frame(&ctx, &mut app, key(egui::Key::Enter));
+        assert!(app.interact.open.as_ref().unwrap().sending.is_some());
+    }
+
+    #[test]
+    fn enter_in_a_one_line_box_sends_the_form_once_it_has_been_open_a_moment() {
+        let enter = || vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
+        for (settled, area, held, sends) in [(true, false, false, true), (false, false, false, false), (true, true, false, false), (true, false, true, false)] {
+            let (ctx, mut app) = demo_app();
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            app.interact.asked("t".into(), "c".into(), "team".into());
+            let mut r = password_event();
+            r.form.fields[0].kind = Kind::Text { area, number: false, password: false };
+            app.interact.arrived(r);
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            frame(&ctx, &mut app, vec![egui::Event::Text("x".into())]);
+            if held {
+                frame(&ctx, &mut app, enter()); // too early, and never released: the next one is the system's key repeat
+            }
+            if settled {
+                app.interact.open.as_mut().unwrap().opened -= SETTLE;
+            }
+            frame(&ctx, &mut app, enter());
+            frame(&ctx, &mut app, vec![]);
+            let d = app.interact.open.as_ref().unwrap();
+            assert_eq!(d.sending.is_some(), sends, "settled {settled}, area {area}, held {held}");
+            assert!(ctx.memory(|m| m.focused()).is_some_and(|f| d.boxes.contains(&f)), "the box keeps the focus");
+        }
     }
 
     #[test]

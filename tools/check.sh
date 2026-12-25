@@ -11,6 +11,7 @@ cd -P "$(dirname "$0")/.."
 [ -d /opt/homebrew/opt/ffmpeg/lib/pkgconfig ] && export PKG_CONFIG_PATH="/opt/homebrew/opt/ffmpeg/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 tools/check-docs.sh
 tools/check-deps.sh
+tools/test-release.sh
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 echo "check: cargo clippy --all-targets --workspace -- -D warnings  and  cargo test --workspace  (parallel)"
 (cargo clippy --all-targets --workspace -- -D warnings >"$d/clippy" 2>&1; echo $? >"$d/clippy.rc") &

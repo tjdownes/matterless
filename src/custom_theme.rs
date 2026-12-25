@@ -4,6 +4,7 @@
 //! Custom colours: a theme pasted in the format Mattermost's web app copies out (a JSON object of colours), checked and turned into the
 //! app's palettes. The text is hostile input (people share themes in messages): only colours are taken from it.
 use crate::a11y::contrast;
+use crate::kit;
 use crate::settings::{Palette, Scheme, Settings, Theme, DARK, LIGHT, pal};
 use eframe::egui::{self, Color32, RichText};
 use serde::{Deserialize, Serialize};
@@ -267,9 +268,7 @@ pub fn buf_id() -> egui::Id {
 pub fn ui(ui: &mut egui::Ui, s: &mut Settings) -> bool {
     let mut changed = false;
     let (mut text, mut said): (String, String) = ui.data(|d| d.get_temp(buf_id())).unwrap_or_default();
-    ui.label(RichText::new("Custom colours").strong());
-    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(420.0).char_limit(MAX_LEN + 1).hint_text("Paste a Mattermost theme: {\"sidebarBg\":\"#1e325c\", ...}"));
-    crate::a11y::name(&r, "Custom colours: paste a Mattermost theme");
+    let r = kit::Field::new("Custom colours: paste a Mattermost theme", &mut text).max(MAX_LEN + 1).hint("{\"sidebarBg\":\"#1e325c\", ...}").error(&said).show(ui);
     if r.changed() {
         said = match Custom::parse(&text) {
             _ if text.trim().is_empty() => String::new(),
@@ -282,9 +281,6 @@ pub fn ui(ui: &mut egui::Ui, s: &mut Settings) -> bool {
             }
         };
         ui.data_mut(|d| d.insert_temp(buf_id(), (text, said.clone())));
-    }
-    if !said.is_empty() {
-        ui.add(egui::Label::new(RichText::new(said).size(12.0).color(pal().error)).wrap());
     }
     let Some(c) = s.custom_theme else { return changed };
     let low = if s.theme == Theme::Custom { c.warnings() } else { vec![] };

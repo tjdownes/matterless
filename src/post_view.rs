@@ -4,6 +4,7 @@
 //! Drawing a message: the `PostView` the list and the thread panel build, `draw_post` with its reaction chips, attachments and quick bar,
 //! and the helpers that clean text from other people for display.
 
+use crate::icons::Icon;
 use crate::api::*;
 use crate::botpost;
 use crate::cards;
@@ -119,6 +120,8 @@ pub(crate) struct Prepared {
     pub(crate) spots: Vec<(std::ops::Range<usize>, String)>,
     /// Images written in the message, offered as click-to-load pictures under it (`markdown::image_urls`).
     pub(crate) images: Vec<String>,
+    /// `youtube::in_text`
+    pub(crate) videos: Vec<youtube::Video>,
 }
 
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
@@ -167,7 +170,7 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostVi
         spots.extend(formulas);
         spots.sort_by_key(|(r, _)| r.start);
         let images = if plain { Vec::new() } else { markdown::image_urls(text) };
-        cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images });
+        cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images, videos: youtube::in_text(text) });
     }
     drop(guard);
     let p = &cache[key];
@@ -445,13 +448,19 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
         }
         let kind = if f.mime_type.starts_with("video/") { "Video" } else { "File" };
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(pal().muted));
+            let text = format!("{name} ({})", media::human_size(f.size));
+            mark(ui, Icon::File, pal().muted);
+            let r = ui.label(RichText::new(&text).size(12.5).color(pal().muted));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{kind}: {text}")));
             // viewing is allowed for a burn-on-read file too; `image` opens the viewer, which shows text for a text file
             if crate::preview::can_view(f) && ui.small_button("Preview").on_hover_text("Read it here").clicked() {
                 action.image = Some(f.clone());
             }
-            if v.video_ok && crate::preview::is_sound(f) && ui.small_button("Play").on_hover_text("Listen to it here").clicked() {
+            if v.video_ok && crate::preview::can_play(f, burn) && ui.small_button("Play").on_hover_text("Play it here").clicked() {
                 action.video = Some(f.clone());
+            }
+            if let Some(why) = embeds::why(&f.id) {
+                ui.label(RichText::new(format!("No preview: {why}")).size(11.0).color(pal().away));
             }
             if burn {
                 ui.label(RichText::new("view only").size(11.0).color(pal().faint));
@@ -463,6 +472,13 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
             }
         });
     }
+}
+
+/// The small icon in front of a marker or a file name; the text beside it says the same to a screen reader.
+fn mark(ui: &mut egui::Ui, icon: Icon, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+    crate::icons::paint(ui.painter(), rect, icon, color);
+    ui.add_space(-4.0);
 }
 
 /// Save (and, for safe types, Open) buttons for an attachment; a program or script gets a warning and only Save.
@@ -691,9 +707,11 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             if p.is_pinned || v.flags.contains(&p.id) {
                 ui.horizontal(|ui| {
                     if p.is_pinned {
+                        mark(ui, Icon::Pin, pal().accent);
                         ui.label(RichText::new("Pinned").size(11.0).color(pal().accent));
                     }
                     if v.flags.contains(&p.id) {
+                        mark(ui, Icon::Bookmark, pal().away);
                         ui.label(RichText::new("Saved").size(11.0).color(pal().away));
                     }
                 });

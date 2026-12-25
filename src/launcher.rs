@@ -16,7 +16,18 @@ static BUS: OnceLock<Option<Connection>> = OnceLock::new();
 
 /// The session bus (also asked by `tray` whether something shows tray icons).
 pub fn bus() -> Option<&'static Connection> {
-    BUS.get_or_init(|| Connection::session().ok()).as_ref()
+    BUS.get_or_init(|| zbus::blocking::connection::Builder::session().ok()?.method_timeout(std::time::Duration::from_secs(1)).build().ok()).as_ref()
+}
+
+/// Asks a service on the session bus and reads its answer; None when it is not there, refuses or takes over a second.
+pub fn ask<T: serde::de::DeserializeOwned + zbus::zvariant::Type>(service: &str, path: &str, interface: &str, method: &str, args: &(impl serde::Serialize + zbus::zvariant::DynamicType)) -> Option<T> {
+    bus()?.call_method(Some(service), path, Some(interface), method, args).ok()?.body().deserialize().ok()
+}
+
+/// A setting of the desktop, through the settings portal (GNOME, KDE and others).
+/// shortcut: `ReadOne` came with version 2 of the portal; on an older desktop nothing is read (`Read` nests its answer once more).
+pub fn setting(namespace: &str, key: &str) -> Option<zbus::zvariant::OwnedValue> {
+    ask("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "ReadOne", &(namespace, key))
 }
 
 /// Send the count to the launcher; `(0, false)` clears it. Quick (one socket write after the first call), made only when the label changes.

@@ -262,7 +262,9 @@ pub fn copy_button(ui: &mut Ui, frame_rect: egui::Rect, id: egui::Id) -> bool {
     let copied_icon = ui.memory(|m| m.data.get_temp::<bool>(persistent_id)).unwrap_or(false);
 
     // matterless: the stock button draws U+1F5D0, which no bundled font has (a missing-glyph box): draw the icon instead.
-    let copy_button = ui.put(egui::Rect::from_min_size(egui::pos2(button_area.right() - 28.0, button_area.top() - 2.0), egui::vec2(28.0, 28.0)), |ui: &mut Ui| {
+    // (in the middle of a block of one line, which is lower than the button)
+    let top = (button_area.top() - 2.0).min(frame_rect.center().y - 14.0);
+    let copy_button = ui.put(egui::Rect::from_min_size(egui::pos2(button_area.right() - 28.0, top), egui::vec2(28.0, 28.0)), |ui: &mut Ui| {
         let (rect, r) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if copied_icon { "Copied" } else { "Copy code" });
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Copy code"));
@@ -313,7 +315,9 @@ impl egui::Widget for ImmutableCheckbox<'_> {
         let mut desired_size = egui::vec2(icon_width, 0.0);
         desired_size = desired_size.at_least(Vec2::splat(spacing.interact_size.y));
         desired_size.y = desired_size.y.max(icon_width);
-        let (rect, response) = ui.allocate_exact_size(desired_size, Sense::click());
+        // matterless: it only shows a state, so it is no Tab stop, and a screen reader says the state
+        let (rect, response) = ui.allocate_exact_size(desired_size, Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, if *checked { "done:" } else { "to do:" }));
 
         if ui.is_rect_visible(rect) {
             let visuals = ui.style().visuals.noninteractive();
