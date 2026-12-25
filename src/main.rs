@@ -103,6 +103,7 @@ mod video_proto;
 mod widgets;
 mod webplayer;
 mod update;
+mod userdirs;
 mod update_download;
 mod update_install;
 mod update_key;
@@ -3370,6 +3371,7 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     {
         let (inbox, wake2) = (ext_inbox.clone(), wake.clone());
+        #[allow(clippy::disallowed_methods)] // the one place (this process only: the system-wide handler is what the installed app's Info.plist says)
         url_handler::install(move |u| {
             if std::env::var_os("MATTERLESS_DEBUG").is_some() {
                 eprintln!("[matterless] open-URL event received ({} bytes)", u.len());

@@ -287,6 +287,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/dm.rs` | The Direct Messages window: people search, 1 to 7 picks, recent conversations |
 | `src/jumbo.rs`, `src/motion.rs` | Large emoji-only messages; the one place for motion (and Reduce motion) |
 | `src/rowcache.rs` | Measured row heights and the cull for the long message lists |
+| `src/userdirs.rs`, `clippy.toml` | The user's folders, a scratch copy in a test run; the calls that are refused elsewhere ([docs/testing.md](docs/testing.md)) |
 | `src/testhttp.rs` | Tests: the one small HTTP server |
 | `src/testserver.rs` | Ignored integration tests against a local Mattermost ([docs/testing.md](docs/testing.md)) |
 | `src/perfbench.rs`, `src/demo.rs` | Developer tools: the headless frame-cost benchmark and its regression test; demo mode and the screenshot harness (`docs/dev-screenshots.md`) |

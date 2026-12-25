@@ -1,0 +1,24 @@
+# Calls that reach what belongs to the user. Each is allowed in one guarded place of the app, where a test run gets a scratch folder or
+# nothing (docs/testing.md, "What a test run may touch"); a new call anywhere else fails tools/check.sh and CI.
+disallowed-methods = [
+    { path = "dirs::cache_dir", reason = "use crate::userdirs" },
+    { path = "dirs::config_dir", reason = "use crate::userdirs" },
+    { path = "dirs::config_local_dir", reason = "use crate::userdirs" },
+    { path = "dirs::data_dir", reason = "use crate::userdirs" },
+    { path = "dirs::data_local_dir", reason = "use crate::userdirs" },
+    { path = "dirs::desktop_dir", reason = "use crate::userdirs" },
+    { path = "dirs::document_dir", reason = "use crate::userdirs" },
+    { path = "dirs::download_dir", reason = "use crate::userdirs" },
+    { path = "dirs::home_dir", reason = "use crate::userdirs" },
+    { path = "dirs::picture_dir", reason = "use crate::userdirs" },
+    { path = "dirs::preference_dir", reason = "use crate::userdirs" },
+    { path = "dirs::runtime_dir", reason = "use crate::userdirs" },
+    { path = "dirs::state_dir", reason = "use crate::userdirs" },
+    { path = "std::env::home_dir", reason = "use crate::userdirs" },
+    { path = "keyring::Entry::new", reason = "the keychain: only store::entry, behind store::storage" },
+    { path = "notify_rust::Notification::show", reason = "use notify::show" },
+    { path = "rfd::FileDialog::new", reason = "a system dialog: only attach::pick and files::download_as" },
+    { path = "tray_icon::TrayIconBuilder::new", reason = "only tray::build" },
+    { path = "arboard::Clipboard::new", reason = "read with attach::clipboard_files, write with egui's copy_text", allow-invalid = true },
+    { path = "url_handler::install", reason = "takes over the open-URL event: only main", allow-invalid = true },
+]

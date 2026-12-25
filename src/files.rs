@@ -252,7 +252,7 @@ fn quarantine(path: &Path) -> bool {
 
 /// Where "Save" puts files.
 pub fn downloads_dir() -> Option<PathBuf> {
-    dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+    crate::userdirs::downloads()
 }
 
 fn all_digits_dash(s: &str) -> bool {
@@ -309,10 +309,10 @@ pub(crate) const OPEN_COPY_MAX_AGE: std::time::Duration = std::time::Duration::f
 pub fn sweep_stale() {
     let day = std::time::Duration::from_secs(24 * 3600);
     #[cfg(unix)]
-    let uid = dirs::home_dir().and_then(|h| std::fs::metadata(h).ok()).map(|m| std::os::unix::fs::MetadataExt::uid(&m));
+    let uid = crate::userdirs::home().and_then(|h| std::fs::metadata(h).ok()).map(|m| std::os::unix::fs::MetadataExt::uid(&m));
     #[cfg(not(unix))]
     let uid = None;
-    sweep(&std::env::temp_dir(), true, OPEN_COPY_MAX_AGE, uid);
+    sweep(&crate::userdirs::temp(), true, OPEN_COPY_MAX_AGE, uid);
     if let Some(d) = downloads_dir() {
         sweep(&d, false, day, uid);
     }
@@ -321,7 +321,7 @@ pub fn sweep_stale() {
 /// A new private (owner only) folder for files that are opened, removed at sign-out and exit.
 pub fn make_open_dir() -> io::Result<PathBuf> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("matterless-open-{}-{nanos}", std::process::id()));
+    let dir = crate::userdirs::temp().join(format!("matterless-open-{}-{nanos}", std::process::id()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -334,6 +334,9 @@ pub fn make_open_dir() -> io::Result<PathBuf> {
 }
 
 fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
+    if cfg!(test) {
+        return Err(io::Error::other("a test run starts no program"));
+    }
     use std::process::Stdio;
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     thread::spawn(move || {
@@ -409,8 +412,12 @@ pub fn download(c: &Client, id: &str, raw_name: &str, dir: Option<&Path>, open: 
 
 /// "Save as…": ask where with the system's dialog (this blocks: call it on its own thread), then download there. A closed dialog is the
 /// error "" (nothing to report).
+#[allow(clippy::disallowed_methods)] // a test run opens no dialog: as if it was closed
 pub fn download_as(c: &Client, id: &str, raw_name: &str) -> Result<(PathBuf, bool), String> {
     safe_id(id).map_err(|e| e.to_string())?;
+    if cfg!(test) {
+        return Err(String::new());
+    }
     let d = rfd::FileDialog::new().set_title("Save as").set_file_name(safe_name(raw_name));
     let dest = downloads_dir().map_or(d.clone(), |dir| d.set_directory(dir)).save_file().ok_or_else(String::new)?;
     save_to(&dest, |f| c.download_to(id, MAX_SAVE, f).map(|_| ()).map_err(|e| io::Error::other(e.to_string()))).map_err(|e| e.to_string())

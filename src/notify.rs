@@ -335,9 +335,12 @@ pub type OnClick = Box<dyn FnOnce() + Send + 'static>;
 /// `on_click` runs when the user clicks the notification, on macOS only: notify-rust reports the click there through
 /// `wait_for_action`, which blocks until the notification is clicked or closed, so each such wait gets its own thread, at most
 /// `MAX_WAITERS` at once (beyond that the notification is still shown, just without the click). Elsewhere it is dropped unused: the
-/// Linux server would need an action button, and Windows toasts have no callback in this library.
-pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + Send + 'static) {
+/// Linux server would need an action button, and Windows toasts have no callback in this library. False: not queued (a test run).
+pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + Send + 'static) -> bool {
     use std::sync::{OnceLock, mpsc};
+    if cfg!(test) {
+        return false; // a test run does not notify the user
+    }
     static TX: OnceLock<mpsc::Sender<(String, String, bool, OnClick)>> = OnceLock::new();
     let tx = TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<(String, String, bool, OnClick)>();
@@ -351,7 +354,7 @@ pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + 
         });
         tx
     });
-    let _ = tx.send((title, body, sound, Box::new(on_click)));
+    tx.send((title, body, sound, Box::new(on_click))).is_ok()
 }
 
 static DELIVERY_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -416,6 +419,7 @@ fn build(title: &str, body: &str, sound: bool) -> notify_rust::Notification {
     n
 }
 
+#[allow(clippy::disallowed_methods)] // only `show` calls it
 #[cfg(target_os = "macos")]
 fn deliver(title: String, body: String, sound: bool, on_click: OnClick) {
     use std::sync::Mutex;
@@ -452,6 +456,7 @@ fn deliver(title: String, body: String, sound: bool, on_click: OnClick) {
     let _ = spawned;
 }
 
+#[allow(clippy::disallowed_methods)] // only `show` calls it
 #[cfg(not(target_os = "macos"))]
 fn deliver(title: String, body: String, sound: bool, _on_click: OnClick) {
     let _ = seen(build(&title, &body, sound).show());

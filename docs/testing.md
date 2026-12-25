@@ -1,3 +1,32 @@
+# Testing
+
+## What a test run may touch
+
+A test run never touches what belongs to the person who runs it: files, keychain, clipboard, Dock, tray, login items, notifications, dictionary, URL
+handler. Under `cfg!(test)` each of these is a scratch folder of the test process or does nothing:
+
+| Area | In a test run | Where |
+|---|---|---|
+| Home, config, cache, Downloads, runtime and swept temp folder | `matterless-testuser-<pid>` in the temp folder | `src/userdirs.rs` |
+| Login item | written to the scratch folder; on Windows (registry) nothing | `autostart::set` |
+| Pasted pictures, single-instance lock and port, own word list on Linux | in the scratch folder | `attach`, `instance`, `spell` |
+| Settings file, keychain | nothing is read or saved | `Config::load`, `Config::save`, `store::storage` |
+| System spell checker | not built into a test | `spell::open` |
+| Clipboard | files on it are not read; a copy stays in egui's output (only eframe hands it on, and no test runs eframe) | `attach::clipboard_files` |
+| File dialogs | as if closed | `attach::pick`, `files::download_as` |
+| Notifications, Dock badge, tray icon, Linux session bus | nothing | `notify::show`, `desktop::set_badge`, `tray::build`, `launcher::bus` |
+| Other programs (open, reveal), sign-in window | not started | `files::run_detached`, `signin_window::helper` |
+| Updates | no request, download, sweep or install | `update::fetch`, `update_download::download`, `update_install::startup` and `finish` |
+| `mattermost://` | only `main` takes the event, for its own process; the system-wide handler is what the installed app's `Info.plist` says | `url_handler::install` |
+
+- `clippy.toml` refuses the calls that reach these (`dirs::…`, the keychain, a notification, a dialog, a tray icon, the clipboard) outside their one
+  guarded place, so `tools/check.sh` and CI fail on a new one. The tests in `src/userdirs.rs` check the guards, and that a whole session (sign in,
+  save, copy, paste, download, start at login, sign out) changes nothing in the real folders.
+- **A test that needs a path** uses `crate::userdirs` through the code it tests, or passes its own folder under `std::env::temp_dir()` with the process
+  id in its name (`start_in`, `load_from`, `save_to` and `save_with` take one).
+- **A test that needs a server** uses `testhttp::serve`; one that needs the app uses `demo::app` and `demo::frame`.
+- Not guarded, because nothing is changed: the time since the last input (macOS) is read, and the sound device is opened by the ignored playback tests.
+
 # Testing against a local Mattermost server
 
 `cargo test` never needs a server. `src/testserver.rs` holds integration tests that drive the app's own client (`src/api.rs`), and
@@ -24,7 +53,7 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   `~/.matterless-testserver/seed.json`, the database's in `~/.matterless-testserver/env`: outside every checkout, because the one server is shared by all of them.
   `tools/check-secrets.sh` refuses to commit files with those names, and the script's `curl` calls never use a proxy.
 - The tests run only with `MATTERLESS_TEST_SERVER` set (`server.sh test` sets it) and refuse any address other than
-  `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files: any test build reads the saved sign-in store as switched off (`store::storage`), so no test can reach the real keychain. A test build also never reads or writes the user's settings file.
+  `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files (see "What a test run may touch").
 - A run takes about 3 to 4 minutes; two of them are the wait for a refused sign-in to be believed.
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
 - Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt

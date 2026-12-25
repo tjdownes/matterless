@@ -120,7 +120,11 @@ fn listen(signals: Arc<Signals>, ctx: egui::Context) {
     });
 }
 
+#[allow(clippy::disallowed_methods)]
 fn build(label: &str) -> Result<TrayIcon, String> {
+    if cfg!(test) {
+        return Err("a test run shows no icon".into());
+    }
     let menu = Menu::new();
     for (id, text) in [("open", "Open matterless"), ("quit", "Quit matterless")] {
         menu.append(&MenuItem::with_id(id, text, true, None)).map_err(|e| e.to_string())?;

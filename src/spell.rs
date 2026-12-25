@@ -454,7 +454,7 @@ mod hunspell {
         pub fn open() -> Option<Self> {
             let lang = language(|k| std::env::var(k).ok());
             let dirs = ["/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts"];
-            let own = dirs::config_dir().map(|d| d.join("matterless").join("dictionary.txt"));
+            let own = crate::userdirs::config().map(|d| d.join("matterless").join("dictionary.txt"));
             Self::find(&dirs.map(Path::new), &lang, own)
         }
 

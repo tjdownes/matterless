@@ -208,7 +208,7 @@ pub fn stamp(f: &File) -> Option<(u64, std::time::SystemTime)> {
 
 /// Where pasted images are kept until they are sent: a private folder in the user's cache (owner only).
 fn paste_dir() -> Option<PathBuf> {
-    dirs::cache_dir().map(|d| d.join("matterless").join("paste"))
+    crate::userdirs::cache().map(|d| d.join("matterless").join("paste"))
 }
 
 /// True for a file in the paste folder (the only files the app deletes by itself).
@@ -345,12 +345,16 @@ fn save_png(dir: &Path, stamp: &str, write: impl FnOnce(&mut File) -> Result<(),
 }
 
 /// Open the system's file picker on its own thread (it blocks); the chosen files (none when cancelled) come back as a `Done`.
+#[allow(clippy::disallowed_methods)] // a test run opens no dialog: as if it was closed
 pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         // an answer is always sent, even if the dialog panics: the window counts open pickers
         let (picture, emoji, one) = (dest == Dest::Avatar, dest == Dest::Emoji, matches!(dest, Dest::Bookmark(_)));
         let files = std::panic::catch_unwind(move || {
+            if cfg!(test) {
+                return None;
+            }
             let d = rfd::FileDialog::new();
             if emoji {
                 d.set_title("Choose an emoji picture").add_filter("Pictures (PNG, GIF, JPEG)", &["png", "gif", "jpg", "jpeg"]).pick_file().map(|p| vec![p])
@@ -373,9 +377,11 @@ pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
 /// The files on the clipboard (copied in Finder): absolute paths only, and at most one more than a message may carry (so the surplus is
 /// reported by `add`) before the disk is touched. Empty when there are none, and always elsewhere than macOS (Explorer sends no text, so
 /// no paste event arrives there).
+#[allow(clippy::disallowed_methods)] // a test run does not read the user's clipboard
 pub fn clipboard_files() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
-    if let Ok(list) = arboard::Clipboard::new().and_then(|mut c| c.get().file_list()) {
+    if !cfg!(test)
+        && let Ok(list) = arboard::Clipboard::new().and_then(|mut c| c.get().file_list()) {
         return only_absolute(list);
     }
     vec![]
