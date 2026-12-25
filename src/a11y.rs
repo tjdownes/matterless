@@ -80,6 +80,20 @@ pub fn follow(ui: &egui::Ui, r: &egui::Response) {
     }
 }
 
+/// The node a screen reader asks to see in this frame. Ask before drawing: the widget takes the request.
+pub fn asked_for(ctx: &egui::Context) -> Option<egui::accesskit::NodeId> {
+    ctx.input(|i| i.events.iter().find_map(|e| match e {
+        egui::Event::AccessKitActionRequest(r) if r.action == egui::accesskit::Action::ScrollIntoView => Some(r.target_node),
+        _ => None,
+    }))
+}
+
+/// The node that got the focus in this frame. Ask after drawing: Tab lands while drawing.
+pub fn focused_now(ctx: &egui::Context) -> Option<egui::accesskit::NodeId> {
+    let r = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id))?;
+    r.gained_focus().then(|| r.id.accesskit_id())
+}
+
 /// Is a screen reader connected?
 pub fn tree_on(ctx: &egui::Context) -> bool {
     ctx.has_accesskit_node(egui::accesskit_root_id())

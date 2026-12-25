@@ -132,7 +132,7 @@ use files::State as FileState;
 use notifprefs::NotifState;
 use pins::PinState;
 use proto::{Cmd, Evt, Key};
-use post_view::{PostAction, PostView, clean_name, clean_to, draw_notice, draw_post, skip_row};
+use post_view::{PostAction, PostView, clean_name, clean_to, draw_notice, draw_post, row_id, skip_row};
 use posts::{ReactionTracker, apply_delete, apply_edit, apply_reaction, apply_reply, channel_posts, edit_failure_message, gap_survivors, merge_posts, oldest_id, reconcile, set_message};
 use threads::ThreadsState;
 use profile::ProfileState;
@@ -1292,6 +1292,8 @@ impl App {
             self.ctx.data_mut(|d| d.remove::<(u64, String)>(id.with("prepared"))); // the cached preview of a draft
             self.ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id)); // undo history must not outlive the sign-in
         }
+        spell::forget();
+        embeds::forget_failures();
         self.preview = [false; 2];
         self.box_ids = [None; 2];
         self.reactions_in_flight = ReactionTracker::default();

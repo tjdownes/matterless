@@ -72,8 +72,6 @@ struct Target {
     suggestions: Vec<String>,
     /// Where the suggestions will come from, until they are here. A newer target (or none, after a sign-out) drops it, and a late answer with it.
     waiting: Option<Rc<mpsc::Receiver<Vec<String>>>>,
-    /// Opened with the keyboard: the first suggestion gets the focus when it is here.
-    focus: bool,
 }
 
 impl Target {
@@ -120,6 +118,11 @@ impl State {
         self.boxes.clear();
         self.target = None;
     }
+}
+
+/// Nothing typed may outlive the sign-in: the boxes' texts and the checked words go (the words the user chose to ignore stay until quit).
+pub fn forget() {
+    STATE.with_borrow_mut(State::forget_marks);
 }
 
 /// Why spell check cannot work here (the setting is greyed with it).
@@ -235,7 +238,7 @@ pub fn mark(ui: &mut egui::Ui, out: &TextEditOutput, text: &mut String) {
         let found = at.and_then(|at| misses.iter().find(|m| m.range.start <= at && at <= m.range.end));
         if r.secondary_clicked() || key {
             let waiting = |m: &Miss| Some(Rc::new(checker.suggest(&plain(&m.word), ui.ctx())));
-            s.target = found.map(|m| Target { id, range: m.range.clone(), word: m.word.clone(), suggestions: vec![], waiting: waiting(m), focus: key });
+            s.target = found.map(|m| Target { id, range: m.range.clone(), word: m.word.clone(), suggestions: vec![], waiting: waiting(m) });
         }
         if let Some(t) = &mut s.target {
             t.poll();
@@ -246,41 +249,39 @@ pub fn mark(ui: &mut egui::Ui, out: &TextEditOutput, text: &mut String) {
     let open = (key || r.secondary_clicked()).then_some(egui::SetOpenCommand::Bool(true));
     let at = origin + out.galley.pos_from_cursor(CCursor::new(t.range.start)).left_bottom().to_vec2();
     let mut chosen = None;
-    let (mut learn, mut ignore, mut answered) = (false, false, false);
+    let (mut learn, mut ignore, mut inside) = (false, false, false);
     egui::Popup::menu(r).id(id.with("spell")).open_memory(open).at_position(at).show(|ui| {
         for (n, s) in t.suggestions.iter().take(6).enumerate() {
             let b = ui.button(s);
-            if t.focus && n == 0 {
+            if key && n == 0 {
                 b.request_focus();
-                answered = true;
             }
             if b.clicked() {
                 chosen = Some(s.clone());
                 ui.close(); // (a key press does not close a menu by itself)
             }
         }
-        if t.waiting.is_some() {
-            // it holds the focus meanwhile: an early Enter closes the menu, and does not send the message
-            let b = ui.button("Looking for suggestions…");
+        if t.suggestions.is_empty() {
+            // A button, to hold the focus: Enter closes the menu and does not send the message. The first suggestion takes its place, its id
+            // and so its focus.
+            let b = ui.button(egui::RichText::new(if t.waiting.is_some() { "Looking for suggestions…" } else { "No suggestions" }).color(Color32::GRAY));
             if key {
                 b.request_focus();
             }
             if b.clicked() {
                 ui.close();
             }
-        } else if t.suggestions.is_empty() {
-            if t.focus {
-                r.request_focus(); // (back to the text)
-                answered = true;
-            }
-            ui.label(egui::RichText::new("No suggestions").color(Color32::GRAY));
         }
         ui.separator();
         learn = ui.button("Add to dictionary").clicked();
         ignore = ui.button("Ignore").clicked();
+        inside = ui.memory(|m| m.focused()).and_then(|f| ui.ctx().read_response(f)).is_some_and(|w| w.layer_id == ui.layer_id());
     });
-    if answered {
-        STATE.with_borrow_mut(|s| s.target.iter_mut().for_each(|t| t.focus = false));
+    if !egui::Popup::is_id_open(ui.ctx(), id.with("spell")) {
+        STATE.with_borrow_mut(|s| s.target = None);
+        if inside || ui.memory(|m| m.focused()).is_none() {
+            r.request_focus(); // the menu had it (Esc has already dropped it)
+        }
     }
     if let Some(new) = chosen
         && let Some(end) = replace(text, t.range.clone(), &t.word, &new)
@@ -295,6 +296,7 @@ pub fn mark(ui: &mut egui::Ui, out: &TextEditOutput, text: &mut String) {
             s.ignored.insert(plain(&t.word)); // also after learning: at once, whatever the checker does with it
             s.forget_marks();
         });
+        r.request_focus();
         ui.ctx().request_repaint();
     }
 }
@@ -675,6 +677,32 @@ mod tests {
     }
 
     #[test]
+    fn nothing_typed_is_kept_after_a_sign_out_or_a_server_switch() {
+        for switch in [false, true] {
+            STATE.with_borrow_mut(|s| *s = State { checker: Some(Some(Rc::new(Fake(Cell::new(0))))), ..Default::default() });
+            set_enabled(true);
+            let mut app = crate::App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+            app.drain();
+            app.ctx.run_ui(Default::default(), |ui| {
+                let mut text = "secret wrold".to_string();
+                let out = egui::TextEdit::multiline(&mut text).show(ui);
+                mark(ui, &out, &mut text);
+            }).textures_delta.clear();
+            STATE.with_borrow(|s| assert!(!s.boxes.is_empty() && s.words.contains_key("secret")));
+            if switch {
+                (app.logged_in, app.stay, app.server) = (true, true, "https://a.test".into());
+                app.switch_server(crate::servers::Act::Add);
+                assert!(!app.logged_in, "{}", app.status);
+            } else {
+                app.sign_out();
+            }
+            STATE.with_borrow(|s| assert!(s.boxes.is_empty() && s.words.is_empty() && s.target.is_none(), "switch: {switch}"));
+        }
+        set_enabled(false);
+        STATE.with_borrow_mut(|s| *s = State::default());
+    }
+
+    #[test]
     fn a_suggestion_can_be_taken_with_the_keyboard_and_with_the_pointer() {
         STATE.with_borrow_mut(|s| *s = State { checker: Some(Some(Rc::new(Fake(Cell::new(0))))), ..Default::default() });
         set_enabled(true);
@@ -774,17 +802,29 @@ mod tests {
         frame(enter(), &mut text);
         frame(vec![], &mut text);
         assert_eq!(text, "say world now");
-        // no answer at all (refused, or it died): "No suggestions", and the focus is back in the text
-        text = "say wrold now".into();
-        at_word(&mut text);
-        frame(open(), &mut text);
-        assert!(!ctx.memory(|m| m.has_focus(id)));
-        late.0.borrow_mut().clear();
-        frame(vec![], &mut text);
-        assert!(ctx.memory(|m| m.has_focus(id)));
+        // no answer at all (refused, or it died): "No suggestions" keeps the focus, and Enter or Esc gives it back to the text
+        for (waiting, close) in [(false, enter()), (true, enter()), (false, key(egui::Key::Escape, egui::Modifiers::NONE)), (true, key(egui::Key::Escape, egui::Modifiers::NONE))] {
+            text = "say wrold now".into();
+            at_word(&mut text);
+            frame(open(), &mut text);
+            for _ in 0..3 {
+                if !waiting {
+                    late.0.borrow_mut().clear();
+                }
+                frame(vec![], &mut text);
+                assert!(egui::Popup::is_id_open(&ctx, id.with("spell")) && !ctx.memory(|m| m.has_focus(id)), "Enter cannot reach the text");
+            }
+            STATE.with_borrow(|s| assert_eq!(s.target.as_ref().unwrap().waiting.is_some(), waiting));
+            frame(close, &mut text);
+            frame(vec![], &mut text);
+            assert!(!egui::Popup::is_id_open(&ctx, id.with("spell")) && ctx.memory(|m| m.has_focus(id)), "waiting: {waiting}");
+            assert_eq!(text, "say wrold now");
+        }
         // what was typed is forgotten (sign-out): a late answer too
         frame(open(), &mut text);
-        STATE.with_borrow_mut(State::forget_marks);
+        assert!(!late.0.borrow().is_empty());
+        forget();
+        STATE.with_borrow(|s| assert!(s.target.is_none()));
         assert!(late.0.borrow().iter().all(|tx| tx.send(vec![]).is_err()));
         set_enabled(false);
         STATE.with_borrow_mut(|s| *s = State::default());

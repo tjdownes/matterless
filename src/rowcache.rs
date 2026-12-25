@@ -166,6 +166,8 @@ pub fn bottom_window<'a>(clip: egui::Rect, top: f32, posts: impl Iterator<Item =
 pub struct Anchor {
     /// The row and its distance from the top of the list content, as of the last frame.
     at: Option<(String, f32)>,
+    /// A row that was brought into view on purpose in the last frame: it stays the anchor for one more.
+    pub hold: Option<String>,
     /// The scroll offset to apply at the start of the next frame.
     pub fix: Option<f32>,
 }
@@ -184,6 +186,7 @@ impl Anchor {
     pub fn reset(&mut self) {
         self.at = None;
         self.fix = None;
+        self.hold = None;
     }
 }
 

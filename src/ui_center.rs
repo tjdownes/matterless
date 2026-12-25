@@ -322,6 +322,8 @@ impl App {
                 #[cfg(test)]
                 ui.ctx().data_mut(|d| d.remove::<Vec<(String, f32)>>(egui::Id::NULL.with("t_rows"))); // one pass's rows only
                 let mut first_visible: Option<(String, f32)> = None;
+                let asked = a11y::asked_for(ui.ctx());
+                let mut tops = Vec::with_capacity(shown.len()); // where each row starts, from the top of the content
                 let scroll_to = self.jump.as_ref().and_then(|j| j.scroll(self.now));
                 let ids = (shown.last().map(|p| p.id.as_str()), shown.len().checked_sub(2).map(|i| shown[i].id.as_str()));
                 self.fresh.see(self.current.as_deref().unwrap_or(""), ids.0, ids.1, ui.input(|i| i.time));
@@ -347,9 +349,10 @@ impl App {
                     if let Some(d) = self.anchor.shift(&p.id, row_top - origin + comp) {
                         shift = d;
                     }
+                    tops.push(row_top - origin + comp);
                     let wanted = scroll_to == Some(p.id.as_str()) || (line_at == Some(n) && self.unread_state.scroll); // a jump needs its row drawn
                     if !wanted && self.row_heights.culled(old, row_top, clip, margin) {
-                        jumped |= skip_row(ui, p, old, named, &view, &mut fa.ask);
+                        skip_row(ui, p, old, named, &view, &mut fa.ask);
                         prev = Some(p);
                         continue;
                     }
@@ -407,7 +410,12 @@ impl App {
                     jumped = true;
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
-                match first_visible {
+                // a row brought into view by the focus or a screen reader is the one to hold in place while the rows around it are measured: in
+                // this frame and the next, since egui scrolls one frame later
+                let asked = asked.or_else(|| a11y::focused_now(ui.ctx())).and_then(|node| shown.iter().find(|p| row_id(ui, p).accesskit_id() == node)).map(|p| p.id.clone());
+                let hold = std::mem::replace(&mut self.anchor.hold, asked.clone());
+                let held = asked.or(hold).and_then(|id| shown.iter().position(|p| p.id == id)).map(|n| (shown[n].id.clone(), tops[n]));
+                match held.or(first_visible) {
                     Some((id, y)) if !jumped => self.anchor.set(&id, y),
                     _ => self.anchor.reset(), // a jump moves the view on purpose: no correction against the old place
                 }

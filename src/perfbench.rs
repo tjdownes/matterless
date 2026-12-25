@@ -415,6 +415,62 @@ fn a_screen_reader_reaches_every_message_without_laying_them_all_out() {
     }
 }
 
+/// A system notice is one node with one id, in and out of view.
+#[test]
+fn a_notice_stays_the_same_node_when_it_is_drawn() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = app_with(&ctx, 200);
+    app.posts[3].kind = "system_join_channel".into();
+    app.posts[3].message = "Ann joined the channel.".into();
+    let mut t = 1.0;
+    let mut notice = |app: &mut App, events: Vec<egui::Event>| {
+        t += 0.016;
+        let mut out = ctx.run_ui(egui::RawInput { events, ..input(t, 1280.0) }, |ui| app.main_ui(ui));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.expect("accesskit is on").nodes;
+        let mut found: Vec<_> = nodes.into_iter().filter(|(_, n)| n.role() != egui::Role::TextRun && [n.label(), n.value()].contains(&Some("Ann joined the channel."))).map(|(id, n)| (id, n.role(), n.bounds().unwrap())).collect();
+        assert_eq!(found.len(), 1, "one node");
+        found.remove(0)
+    };
+    for _ in 0..4 {
+        notice(&mut app, vec![]);
+    }
+    let before = notice(&mut app, vec![]);
+    assert!(before.2.y1 < 0.0 && app.row_heights.get(&app.posts[3].id).is_none(), "not drawn yet");
+    notice(&mut app, ask_node(egui::accesskit::Action::ScrollIntoView, before.0));
+    for _ in 0..4 {
+        notice(&mut app, vec![]);
+    }
+    let after = notice(&mut app, vec![]);
+    assert!(app.row_heights.get(&app.posts[3].id).is_some() && after.2.y0 >= 0.0 && after.2.y1 <= 800.0, "drawn, in view: {:?}", after.2);
+    assert_eq!((before.0, before.1), (after.0, after.1));
+}
+
+/// A row above the view, drawn already or not, that gets the focus (or is asked for) is put in place at once: neither the rows measured
+/// around it nor the scroll anchor move it again.
+#[test]
+fn a_row_brought_into_view_stays_put() {
+    for action in [egui::accesskit::Action::ScrollIntoView, egui::accesskit::Action::Focus] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app_with(&ctx, 400);
+        let mut t = 1.0;
+        for _ in 0..6 {
+            articles(&ctx, &mut app, &mut t, vec![]);
+        }
+        for step in 0..12 {
+            let all = articles(&ctx, &mut app, &mut t, vec![]);
+            let near = all.iter().position(|a| a.2.y1 > -390.0).expect("a drawn row above the view");
+            let id = all[near.saturating_sub([0, 0, 15, 1][step % 4])].0;
+            articles(&ctx, &mut app, &mut t, ask_node(action, id));
+            let ys: Vec<f64> = (0..6).map(|_| articles(&ctx, &mut app, &mut t, vec![]).iter().find(|a| a.0 == id).unwrap().2.y0).collect();
+            // (ys[0]: egui scrolls one frame later)
+            assert!(ys[1..].iter().all(|y| (y - ys[5]).abs() < 6.0 && (0.0..800.0).contains(y)), "{action:?}, step {step}: {ys:?}");
+        }
+    }
+}
+
 /// A list too long to be named in full: each step to the oldest message in the tree brings in older ones.
 #[test]
 fn a_screen_reader_walks_up_a_very_long_channel() {

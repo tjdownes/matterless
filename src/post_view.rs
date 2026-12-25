@@ -505,10 +505,13 @@ pub(crate) fn notice_text(p: &Post) -> String {
 
 /// A system notice (joined, left, header changed...): a muted line with its time, no avatar, no actions.
 pub(crate) fn draw_notice(ui: &mut egui::Ui, p: &Post, v: &PostView) {
+    let id = row_id(ui, p);
     let row = ui.horizontal_top(|ui| {
         time_label(ui, when(p.create_at), v.twelve, 10.0, Some(48.0));
-        let text = ui.add(egui::Label::new(RichText::new(notice_text(p)).color(pal().muted)).wrap());
-        crate::a11y::follow(ui, &text);
+        // a label in two steps, to give its text the id of the row
+        let (pos, galley, label) = egui::Label::new(RichText::new(notice_text(p)).color(pal().muted)).wrap().layout_in_ui(ui);
+        let text = notice_stop(ui, id, label.rect, label.sense, p);
+        egui::text_selection::LabelSelectionState::label_text_selection(ui, &text, pos, galley, pal().muted, Stroke::NONE);
     });
     if v.reveal.is_some_and(|(a, b)| p.id == a || p.id == b) {
         ui.painter().rect_filled(row.response.rect.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), pal().accent.gamma_multiply(0.16));
@@ -521,9 +524,17 @@ fn message_stop(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, p: &Post, v: &Pos
     stop.widget_info(|| {
         let who = clean_to(p.props.bot.name(v.caps).unwrap_or_else(|| v.names.get(&p.user_id).map_or("?", String::as_str)), 40);
         let who = if p.props.bot.bot { format!("{who} (bot)") } else { who };
-        let text: String = p.preview_text().chars().take(1000).collect(); // (cut first: this runs for every row while a screen reader is on)
+        let text: String = p.preview_text().chars().take(400).collect(); // (cut first: this runs for every row while a screen reader is on)
         egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", if priority::is_burn(p) { "burn-on-read message".to_string() } else { clean_to(&text, 160) }))
     });
+    crate::a11y::follow(ui, &stop);
+    stop
+}
+
+/// The screen reader stop of a system notice: its text.
+fn notice_stop(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, sense: Sense, p: &Post) -> egui::Response {
+    let stop = ui.interact(rect, id, sense);
+    stop.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, notice_text(p)));
     crate::a11y::follow(ui, &stop);
     stop
 }
@@ -532,29 +543,28 @@ fn stop_salt(p: &Post) -> (&'static str, &str) {
     ("msg-focus", &p.id)
 }
 
+/// The id of a row's stop, asked of the list's `Ui`; `draw_post` gets the same one inside its `push_id(&p.id)`.
+pub(crate) fn row_id(ui: &egui::Ui, p: &Post) -> egui::Id {
+    ui.make_persistent_id(egui::IdSalt::new(&p.id)).with(stop_salt(p))
+}
+
 /// A row out of view: a gap of height `h`. With a screen reader connected (`named`) it is still in the tree, by name only, under the id it
-/// has when `draw_post` draws it, so the reader and the focus stay on it as it scrolls into view. True when it was asked into view.
-pub(crate) fn skip_row(ui: &mut egui::Ui, p: &Post, h: f32, named: bool, v: &PostView, ask: &mut Vec<String>) -> bool {
+/// has when it is drawn, so the reader and the focus stay on it as it scrolls into view.
+pub(crate) fn skip_row(ui: &mut egui::Ui, p: &Post, h: f32, named: bool, v: &PostView, ask: &mut Vec<String>) {
     let (_, gap) = ui.allocate_space(vec2(1.0, (h - ui.spacing().item_spacing.y).max(0.0))); // allocate_space adds item spacing itself
     if !named {
-        return false;
+        return;
     }
     let rect = egui::Rect::from_min_size(gap.min, vec2(ui.available_width(), gap.height()));
-    // as in the `push_id(&p.id)` around `draw_post`
-    let id = ui.make_persistent_id(egui::IdSalt::new(&p.id)).with(stop_salt(p));
-    let asked = ui.input(|i| i.has_accesskit_action_request(id, egui::accesskit::Action::ScrollIntoView)); // before `interact`, which takes it
-    let r = if p.is_system() {
-        let r = ui.interact(rect, id, Sense::hover());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, notice_text(p)));
-        crate::a11y::follow(ui, &r);
-        r
-    } else {
-        if !v.names.contains_key(&p.user_id) {
-            ask.push(p.user_id.clone());
-        }
-        message_stop(ui, id, rect, p, v)
-    };
-    asked || r.gained_focus()
+    let id = row_id(ui, p);
+    if p.is_system() {
+        notice_stop(ui, id, rect, Sense::hover(), p);
+        return;
+    }
+    if !v.names.contains_key(&p.user_id) {
+        ask.push(p.user_id.clone());
+    }
+    message_stop(ui, id, rect, p, v);
 }
 
 /// A message's time; hovering it shows the full date. With `gutter`, it is centered in that width (the avatar column).
@@ -1078,7 +1088,7 @@ mod tests {
     /// The sender picks these addresses: opening a burn-on-read post must not tell them.
     #[test]
     fn a_burn_post_asks_for_no_picture_from_elsewhere() {
-        let asked = |kind: &str| {
+        let asked = |kind: &str, no_image_proxy: bool| {
             let post: Post = serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "me", "channel_id": "c1", "message": "x", "type": kind, "create_at": 1,
                 "props": {"from_webhook": "true", "override_icon_url": "https://evil.example/i.png", "attachments": [{"text": "t", "image_url": "https://evil.example/c.png"}]},
                 "metadata": {"embeds": [{"type": "image", "url": "https://evil.example/e.png"}, {"type": "opengraph", "url": "https://evil.example/", "data": {"title": "T", "images": [{"secure_url": "https://evil.example/o.png"}]}}]}}))
@@ -1091,7 +1101,7 @@ mod tests {
             let (avatars, files): (HashMap<String, PicState>, HashMap<String, PicState>) = Default::default();
             let (known, guard): (markdown::Known, std::cell::RefCell<HashMap<String, String>>) = Default::default();
             let (video_len, flags, recent, custom) = (Default::default(), Default::default(), Vec::new(), custom_emoji::State::default());
-            let caps = crate::priority::Caps { override_name: true, override_icon: true, ..Default::default() };
+            let caps = crate::priority::Caps { override_name: true, override_icon: true, no_image_proxy, ..Default::default() };
             let view = PostView { twelve: true, always_time: false, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, status: &Default::default(), my_status: None, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &caps, busy: &Default::default(), channels: &[] };
             let ctx = egui::Context::default();
             theme(&ctx);
@@ -1101,11 +1111,12 @@ mod tests {
             })
             .textures_delta
             .clear();
-            want_files.take().len()
+            want_files.take().into_iter().map(|w| w.0).collect::<Vec<_>>()
         };
-        let plain = asked("");
-        assert!(plain >= 4, "an ordinary post loads them: {plain}");
-        assert_eq!(asked("burn_on_read"), 0);
+        let (plain, direct) = (asked("", false), asked("", true));
+        assert!(plain.len() >= 4 && plain.iter().all(|k| embeds::direct_target(k).is_none()), "through this server's proxy: {plain:?}");
+        assert!(!direct.is_empty() && direct.iter().all(|k| embeds::direct_target(k).is_some()), "this server has none: {direct:?}");
+        assert!(asked("burn_on_read", false).is_empty() && asked("burn_on_read", true).is_empty());
     }
 
     fn hover_check(light: bool, grouped: bool, always_time: bool) {
