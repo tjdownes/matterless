@@ -8,7 +8,7 @@ Add, switch, rename and remove Mattermost servers, and see which of the others h
 - The login form lists the other servers, so you can leave a server you are not signed in to (or cancel **Add server**).
 
 ## Design: one session on screen at a time
-Switching builds a **new `App`** (new worker, channels and every cache), rather than resetting the old one field by field. State added later is isolated by construction. The old worker gets `Abandon` (or `Logout` when the sign-in is not kept) and its answers, live events and notification clicks go to a channel nobody applies. egui's own memory (text box undo history, image caches) is cleared.
+Switching builds a **new `App`** (new worker, channels and every cache), rather than resetting the old one field by field. State added later is isolated by construction. The old worker gets `Abandon` (or `Logout` when the sign-in is not kept: "Stay signed in" is off, or its token could not be saved) and its answers, live events and notification clicks go to a channel nobody applies. egui's own memory (text box undo history, image caches) is cleared.
 
 Carried over on purpose (device-wide, not server data): the link inbox, the quit hook's flag, the sign-in attempt counter, the update check, video volume, the app badge last sent, the tray icon with its signals (the tray menu, the Dock and Quit hold them), sign-outs that failed, the clicked notification, the other servers' last totals.
 
@@ -24,6 +24,8 @@ An older version ignores `others` and `name`: going back loses the other servers
 A switch is refused, with the reason on the status line, while: files are waiting or uploading, a message is unsent or being sent, a message is being edited, a scheduled message is being saved or was refused, burn-on-read text is typed (never saved), admin changes are typed, a file picker is open, an update is downloading, or text is typed and drafts are not kept. Unsaved edits left by a channel switch are warned about once; asking again discards them. The server button is off until the session is known.
 
 ## Removing
+The saved sign-in is read and deleted on a thread, since the system may ask for permission; until it answers no switch and no second removal starts.
+
 Deletes its saved sign-in (if there was one and that fails, the entry stays, so it can be tried again; a failed read only warns), removes the entry with its drafts, and ends the session on the server in the background (never for a personal access token). A sign-out the server did not confirm, here or on a switch, is told on the status line, once no sign-in is running. Only another server can be removed: switch away first.
 
 ## The other servers live (bead mtl-l5zh, `src/servers_live.rs`)

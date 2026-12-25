@@ -13,7 +13,7 @@ Status: wired = already honoured, now = implemented here, grey = shown greyed wi
 
 | Setting | Status |
 |---|---|
-| Theme | wired (app's own; Mattermost theme colours not used) |
+| Theme | wired (the app's own, Mattermost's presets, and a pasted custom theme; the account's theme is not read) |
 | Clock 12/24 (military_time) | now, account (System is local only) |
 | Message display (message_display) | now, account, maps to density |
 | Link previews (link_previews) | now, account |

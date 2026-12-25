@@ -100,7 +100,7 @@ Features newer than the last release are listed under Unreleased in the changelo
 **You**
 - Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row, the DM header and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (macOS).
 - A menu bar or tray icon with the unread badge, closing to it, and start at login (all off by default; the Windows and Linux parts are only built in CI).
-- Dark, light and Mattermost's Denim, Sapphire, Quartz and Indigo themes, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
+- Dark, light and Mattermost's Denim, Sapphire, Quartz, Indigo and Onyx themes, custom colours pasted from a Mattermost theme, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
 **Experimental or not finished**
 - Sidebar categories and the Admin console preview (a full screen beside the team icons; Edition, Statistics, Server Logs and Permissions pages read-only; Users can also add and change accounts, team memberships and sessions; teams and channels can be changed; bot accounts, webhooks and slash commands can be managed, server settings can be viewed and changed, and connection tests and maintenance actions (caches, config reload, database connections, email invites, public link salt) run, each confirmed; the rest placeholders) are off by default.
@@ -224,7 +224,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/spell.rs`, `spell-win/` | Spell check in the message, reply and edit boxes: the computer's own checker (macOS, Windows; the third crate with unsafe code) or its Hunspell dictionaries (Linux) |
 | `src/extlink.rs` | accept rules and the pending slot for such links |
 | `src/desktop.rs` | Badge text, window title and the setter for the app icon (Dock, Windows taskbar, Linux launcher), the rule for the connection banner |
-| `src/security.rs` | My account's security: password, email, multi-factor, signed-in sessions and personal access tokens |
+| `src/security.rs` | My account's security: password, email, username, multi-factor, signed-in sessions and personal access tokens |
 | `src/recall.rs` | Ctrl+Up / Ctrl+Down: bring back the messages sent from a box |
 | `src/wsproxy.rs` | The live connection through a web proxy (`CONNECT`, with the usual verified TLS to the server inside) |
 | `src/servers.rs` | Several servers: the list, switching (a new `App` per server), removing, unread marks of the others |
@@ -255,6 +255,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
 | `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader names and live regions, a test that every control in the demo scenes has a name |
 | `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings) and my notification settings |
+| `src/custom_theme.rs` | Custom colours: reads a pasted Mattermost theme, derives the palettes, contrast warnings |
 | `src/settings.rs` | Preferences (theme, clock, density, notifications), the theme palettes and the fixed-size Settings window |
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |

@@ -93,5 +93,5 @@ egui UI on the main thread; one worker thread does the ordered REST calls (send,
 - License: GPL-3.0-or-later, copyright TJ Downes. Every new source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later` and `// Copyright (C) 2026 TJ Downes`. Do not add a dependency whose license is incompatible with the GPL. The owner may offer separate commercial licenses, so all code must remain the owner's to relicense: no code copied from other projects without checking its license first.
 
 - Secrets: password and MFA code are never stored; the session token (or personal access token) lives in the OS keychain (`src/store.rs`), except in the explicit development opt-in `MATTERLESS_TOKEN_FILE=1` (owner-only `session.json`) or when `MATTERLESS_NO_KEYCHAIN=1` (nothing stored).
-- Palette and layout follow the design canvas; colors are constants at the top of the UI section of `src/main.rs`.
+- Palette and layout follow the design canvas; colors are the palettes in `src/settings.rs` (used through `pal()`); custom ones are derived in `src/custom_theme.rs`.
 - Pure logic gets unit tests next to it.

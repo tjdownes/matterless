@@ -371,13 +371,18 @@ fn file_get(p: &Path, server: &str) -> io::Result<Option<String>> {
     Ok(file_read(p)?.remove(server))
 }
 
+/// Held while the session file is read, changed and written back: a removal does that on a thread of its own.
+static FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn file_set(p: &Path, server: &str, value: &str) -> io::Result<()> {
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = file_read(p)?;
     all.insert(server.to_string(), value.to_string());
     write_private(p, serde_json::to_string_pretty(&all)?.as_bytes(), true)
 }
 
 fn file_clear(p: &Path, server: &str) -> io::Result<()> {
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = file_read(p)?;
     if all.remove(server).is_none() {
         return Ok(());

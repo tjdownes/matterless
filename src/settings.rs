@@ -25,6 +25,9 @@ pub enum Theme {
     Sapphire,
     Quartz,
     Indigo,
+    Onyx,
+    /// The colours in `Settings::custom_theme`.
+    Custom,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -79,6 +82,8 @@ pub enum NotifyMode {
 pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub theme: Theme,
+    #[serde(deserialize_with = "lenient")]
+    pub custom_theme: Option<crate::custom_theme::Custom>,
     #[serde(deserialize_with = "lenient")]
     pub clock: Clock,
     #[serde(deserialize_with = "lenient")]
@@ -225,22 +230,25 @@ pub fn in_code_fence(text: &str) -> bool {
     open.is_some()
 }
 
-/// Consumes the "send" key press of the composer. Shift+Enter is always a new line.
+/// Consumes the "send" key press of the composer. Shift+Enter is always a new line. A held key sends nothing: its first press may have
+/// closed a menu or sent the message before.
 pub fn send_pressed(i: &mut egui::InputState, mode: SendMode, draft: &str) -> bool {
     let plain = match mode {
         SendMode::Enter => true,
         SendMode::CtrlEnter => false,
         SendMode::CtrlEnterInCode => !in_code_fence(draft),
     };
+    let fresh = i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. }));
     let ctrl = !i.modifiers.shift && i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter); // sends in every mode
-    ctrl || (plain && !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+    let sent = ctrl || (plain && !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    sent && fresh
 }
 
 impl Theme {
     /// What egui is told. For "follow system" egui itself watches the OS, so a change is seen while the app runs.
     pub fn preference(self) -> egui::ThemePreference {
         match self {
-            Theme::Dark | Theme::Indigo => egui::ThemePreference::Dark,
+            Theme::Dark | Theme::Indigo | Theme::Onyx | Theme::Custom => egui::ThemePreference::Dark,
             Theme::Light | Theme::Denim | Theme::Sapphire | Theme::Quartz => egui::ThemePreference::Light,
             Theme::System => egui::ThemePreference::System,
         }
@@ -248,15 +256,38 @@ impl Theme {
 
     /// The palettes to draw with. `light` is what egui resolved, which only matters to "follow system".
     pub fn scheme(self, light: bool) -> Scheme {
-        let (main, side, side_light): (&Palette, &Palette, bool) = match self {
-            Theme::Denim => (&MM_LIGHT, &DENIM_SIDE, false),
-            Theme::Sapphire => (&MM_LIGHT, &SAPPHIRE_SIDE, false),
-            Theme::Quartz => (&MM_LIGHT, &QUARTZ_SIDE, true),
-            Theme::Indigo => (&INDIGO, &INDIGO_SIDE, false),
-            Theme::Dark | Theme::Light | Theme::System if light => (&LIGHT, &LIGHT, true),
-            Theme::Dark | Theme::Light | Theme::System => (&DARK, &DARK, false),
+        let (main, side, side_light) = match self {
+            Theme::Denim => (MM_LIGHT, DENIM_SIDE, false),
+            Theme::Sapphire => (MM_LIGHT, SAPPHIRE_SIDE, false),
+            Theme::Quartz => (MM_LIGHT, QUARTZ_SIDE, true),
+            Theme::Indigo => (INDIGO, INDIGO_SIDE, false),
+            Theme::Onyx => (ONYX, ONYX_SIDE, false),
+            Theme::Dark | Theme::Light | Theme::System if light => (LIGHT, LIGHT, true),
+            Theme::Dark | Theme::Light | Theme::System | Theme::Custom => (DARK, DARK, false),
         };
-        Scheme { main, side, side_light }
+        Scheme { main, side, side_light, link: None }
+    }
+}
+
+/// What decides the palettes: `Settings::theme` and `custom_theme`.
+pub type Look = (Theme, Option<crate::custom_theme::Custom>);
+
+impl Settings {
+    fn custom(&self) -> Option<crate::custom_theme::Custom> {
+        self.custom_theme.filter(|_| self.theme == Theme::Custom)
+    }
+
+    /// `Theme::preference`, also for the custom colours.
+    pub fn theme_preference(&self) -> egui::ThemePreference {
+        match self.custom() {
+            Some(c) if !c.is_dark() => egui::ThemePreference::Light,
+            _ => self.theme.preference(),
+        }
+    }
+
+    /// `Theme::scheme`, also for the custom colours. Worked out when the theme changes, not per frame.
+    pub fn scheme(&self, light: bool) -> Scheme {
+        self.custom().map_or_else(|| self.theme.scheme(light), |c| c.scheme())
     }
 }
 
@@ -351,7 +382,7 @@ pub fn format_date_time<T: Datelike + Timelike>(t: &T, twelve: bool, year: bool)
 }
 
 /// Every color the UI draws with.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Palette {
     pub ground: Color32,
     pub panel: Color32,
@@ -534,6 +565,37 @@ pub static INDIGO_SIDE: Palette = Palette {
     ..SIDE_DARK
 };
 
+pub static ONYX: Palette = Palette {
+    ground: rgb(0x19, 0x1b, 0x1f),
+    panel: rgb(0x21, 0x23, 0x28),
+    rail: rgb(0x13, 0x14, 0x17),
+    raised: rgb(0x2b, 0x2d, 0x33),
+    border: rgb(0x34, 0x36, 0x3c),
+    border_strong: rgb(0x47, 0x4a, 0x52),
+    text: rgb(0xe3, 0xe4, 0xe8),
+    body: rgb(0xe3, 0xe4, 0xe8),
+    muted: rgb(0xb0, 0xb2, 0xb8),
+    faint: rgb(0xa3, 0xa5, 0xac),
+    accent: rgb(0x6f, 0x97, 0xee),
+    on_accent: rgb(0x0b, 0x12, 0x20),
+    ..DARK
+};
+
+pub static ONYX_SIDE: Palette = Palette {
+    ground: rgb(0x20, 0x22, 0x28),
+    panel: rgb(0x20, 0x22, 0x28),
+    rail: rgb(0x29, 0x2c, 0x33),
+    raised: rgb(0x31, 0x34, 0x3b), // Mattermost's #25262a hardly shows which channel is open
+    border: rgb(0x3a, 0x3c, 0x42),
+    border_strong: rgb(0x55, 0x57, 0x5c),
+    muted: rgb(0xc6, 0xc7, 0xc9),
+    faint: rgb(0xba, 0xbb, 0xbd),
+    accent: rgb(0x6f, 0x97, 0xee),
+    on_accent: rgb(0x0b, 0x12, 0x20),
+    on_badge: rgb(0x20, 0x22, 0x28),
+    ..SIDE_DARK
+};
+
 thread_local! {
     static STILL: Cell<bool> = const { Cell::new(false) };
 }
@@ -573,52 +635,76 @@ pub fn send_mode() -> SendMode {
 /// What the frame draws with: the palette of the content, and the one of the sidebar and team rail (the same for Dark and Light).
 #[derive(Clone, Copy)]
 pub struct Scheme {
-    pub main: &'static Palette,
-    pub side: &'static Palette,
-    side_light: bool,
+    pub main: Palette,
+    pub side: Palette,
+    pub side_light: bool,
+    /// Custom colours only: the colour of links in messages (elsewhere the accent).
+    pub link: Option<Color32>,
+}
+
+impl Scheme {
+    /// egui's look for the content.
+    pub fn visuals(&self, light: bool) -> egui::Visuals {
+        let mut v = visuals_of(&self.main, light);
+        if let Some(link) = self.link {
+            let p = &self.main;
+            v.hyperlink_color = link;
+            // egui's own greys and blues suit only the built-in backgrounds
+            v.widgets.inactive.fg_stroke.color = p.muted;
+            v.widgets.inactive.bg_fill = p.raised;
+            v.widgets.inactive.weak_bg_fill = p.raised;
+            let selected = [p.ground, p.panel, p.raised].map(|bg| bg.blend(v.selection.bg_fill));
+            v.selection.stroke.color = crate::custom_theme::readable(p.text, &selected, 4.5);
+        }
+        v
+    }
 }
 
 // The UI runs on one thread; the switch keeps `pal()` callable from any drawing helper.
 // (per thread, so tests that draw in different themes do not disturb each other)
 thread_local! {
-    static SCHEME: Cell<Scheme> = const { Cell::new(Scheme { main: &DARK, side: &DARK, side_light: false }) };
-    static IN_SIDE: Cell<bool> = const { Cell::new(false) };
+    static SCHEME: Cell<Scheme> = Cell::new(Theme::Dark.scheme(false));
+    /// The one in use: `main`, or `side` inside `sidebar_colors`.
+    static PAL: Cell<Palette> = Cell::new(DARK);
 }
 
-pub fn set_scheme(theme: Theme, light: bool) {
-    SCHEME.set(theme.scheme(light));
+pub fn set_scheme(s: Scheme) {
+    SCHEME.set(s);
+    PAL.set(s.main);
 }
 
 /// The plain Dark or Light look (tests).
 #[cfg(test)]
 pub fn set_light(light: bool) {
-    set_scheme(if light { Theme::Light } else { Theme::Dark }, light);
+    set_scheme(if light { Theme::Light } else { Theme::Dark }.scheme(light));
 }
 
-pub fn pal() -> &'static Palette {
-    let s = SCHEME.get();
-    if IN_SIDE.get() { s.side } else { s.main }
+pub fn pal() -> Palette {
+    PAL.get()
 }
 
 /// Draws `f` (the sidebar, the team rail) in the theme's sidebar colours, `pal()` and egui's widgets both. Popups opened in there
 /// keep the content colours, so their bodies must take colours from `ui.visuals()`, not from `pal()`.
 pub fn sidebar_colors(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui)) {
     let s = SCHEME.get();
-    if std::ptr::eq(s.main, s.side) {
+    if s.main == s.side {
         return f(ui);
     }
     let before = ui.visuals().clone();
     let p = s.side;
-    let mut v = visuals_of(p, s.side_light);
+    let mut v = visuals_of(&p, s.side_light);
     v.selection.bg_fill = p.raised;
+    if s.link.is_some() {
+        v.selection.stroke.color = p.muted; // (checked on `raised`; egui's blue is not)
+    }
     v.widgets.inactive.fg_stroke.color = p.text;
     v.widgets.inactive.weak_bg_fill = p.raised;
     v.widgets.hovered.fg_stroke.color = p.text;
     v.widgets.hovered.weak_bg_fill = p.raised;
     *ui.visuals_mut() = v;
-    IN_SIDE.set(true);
+    PAL.set(p);
     f(ui);
-    IN_SIDE.set(false);
+    PAL.set(s.main);
     *ui.visuals_mut() = before;
 }
 
@@ -741,8 +827,13 @@ fn acct_bool(ui: &mut egui::Ui, a: &Account, label: &str, key: &'static str, def
 
 fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     let c = &mut o.changed;
-    *c |= choice(ui, "Theme", &mut s.theme, &[(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::System, "Follow system"), (Theme::Denim, "Denim"), (Theme::Sapphire, "Sapphire"), (Theme::Quartz, "Quartz"), (Theme::Indigo, "Indigo")]);
-    note(ui, "Denim, Sapphire, Quartz and Indigo are Mattermost's presets. The theme is kept on this computer: the one set in your account, and custom colours, are not used.");
+    let mut themes = vec![(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::System, "Follow system"), (Theme::Denim, "Denim"), (Theme::Sapphire, "Sapphire"), (Theme::Quartz, "Quartz"), (Theme::Indigo, "Indigo"), (Theme::Onyx, "Onyx")];
+    if s.custom_theme.is_some() {
+        themes.push((Theme::Custom, "Custom"));
+    }
+    *c |= choice(ui, "Theme", &mut s.theme, &themes);
+    *c |= crate::custom_theme::ui(ui, s);
+    note(ui, "Denim to Onyx are Mattermost's presets. For custom colours, press Copy Theme Colors in the web app (Settings, Display, Theme, Custom theme) and paste them here. The theme is kept on this computer: the one set in your account is not used.");
     ui.add_space(8.0);
     if choice(ui, "Clock (account)", &mut s.clock, &[(Clock::System, "Follow system"), (Clock::H12, "12-hour"), (Clock::H24, "24-hour")]) {
         s.clock_set = true;
@@ -910,7 +1001,7 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
 
 /// Returns true when the Security window is asked for.
 fn security_tab(ui: &mut egui::Ui) -> bool {
-    ui.label("Change your password or email address, set up multi-factor authentication, see where you are signed in, and manage personal access tokens.");
+    ui.label("Change your password, email address or username, set up multi-factor authentication, see where you are signed in, and manage personal access tokens.");
     ui.add_space(8.0);
     let open = crate::kit::primary(ui, "Open security settings…", true);
     ui.add_space(8.0);
@@ -994,6 +1085,7 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) ->
     if o.close {
         let id = host.make_persistent_id(("mention_keys_buf", acct.me.map_or("", |m| m.id.as_str())));
         host.data_mut(|d| d.remove_temp::<String>(id)); // unsaved words do not linger for the next opening
+        host.data_mut(|d| d.remove_temp::<(String, String)>(crate::custom_theme::buf_id()));
     }
     o
 }
@@ -1080,18 +1172,19 @@ mod tests {
         assert_eq!(Theme::Light.preference(), egui::ThemePreference::Light);
         assert_eq!(Theme::Indigo.preference(), egui::ThemePreference::Dark);
         assert_eq!(Theme::Denim.preference(), egui::ThemePreference::Light);
+        assert_eq!(Theme::Onyx.preference(), egui::ThemePreference::Dark);
     }
 
     #[test]
     fn a_presets_sidebar_colours_end_with_the_sidebar() {
-        set_scheme(Theme::Denim, true);
+        set_scheme(Theme::Denim.scheme(true));
         egui::__run_test_ui(|ui| {
             let before = ui.visuals().clone();
             sidebar_colors(ui, |ui| {
-                assert!(std::ptr::eq(pal(), &DENIM_SIDE));
+                assert_eq!(pal(), DENIM_SIDE);
                 assert_eq!(ui.visuals().panel_fill, DENIM_SIDE.panel);
             });
-            assert!(std::ptr::eq(pal(), &MM_LIGHT));
+            assert_eq!(pal(), MM_LIGHT);
             assert!(*ui.visuals() == before);
         });
         set_light(false);
@@ -1180,7 +1273,21 @@ mod tests {
         ] {
             assert_eq!(got, want);
         }
-        assert_eq!(DARK.ground, Color32::from_rgb(0x14, 0x16, 0x1a));
+        for (got, want) in [
+            (LIGHT.ground, c(0xf6, 0xf7, 0xf9)), (LIGHT.panel, Color32::WHITE), (LIGHT.rail, c(0xe6, 0xe9, 0xee)), (LIGHT.raised, c(0xe3, 0xe6, 0xec)),
+            (LIGHT.border, c(0xd5, 0xd9, 0xe0)), (LIGHT.border_strong, c(0xc2, 0xc7, 0xd0)), (LIGHT.text, c(0x1b, 0x1e, 0x24)), (LIGHT.body, c(0x2b, 0x30, 0x38)),
+            (LIGHT.muted, c(0x55, 0x5d, 0x6a)), (LIGHT.faint, c(0x5b, 0x62, 0x6f)), (LIGHT.accent, c(0x08, 0x72, 0x60)), (LIGHT.on_accent, Color32::WHITE),
+            (LIGHT.danger, c(0xc6, 0x28, 0x28)), (LIGHT.error, c(0xb3, 0x26, 0x1e)), (LIGHT.error_soft, c(0xb3, 0x26, 0x1e)),
+            (LIGHT.warn_bg, c(0xff, 0xf4, 0xd6)), (LIGHT.warn_border, c(0xe8, 0xcf, 0x8a)), (LIGHT.warn_text, c(0x6b, 0x4e, 0x00)),
+            (LIGHT.strong, Color32::BLACK), (LIGHT.online, c(0x1e, 0x8e, 0x3e)), (LIGHT.away, c(0x9a, 0x62, 0x00)), (LIGHT.busy, c(0xc6, 0x28, 0x28)),
+            (DARK.badge_bg, c(0xc0, 0x39, 0x2b)), (DARK.on_badge, Color32::WHITE), (LIGHT.badge_bg, c(0xc0, 0x39, 0x2b)), (LIGHT.on_badge, Color32::WHITE),
+        ] {
+            assert_eq!(got, want);
+        }
+        for (theme, light, p) in [(Theme::Dark, false, DARK), (Theme::Light, true, LIGHT), (Theme::System, false, DARK), (Theme::System, true, LIGHT)] {
+            let s = Settings { theme, ..Default::default() }.scheme(light);
+            assert!(s.main == p && s.side == p && s.link.is_none() && s.side_light == light, "{theme:?}");
+        }
         assert_eq!(visuals(false).panel_fill, DARK.ground);
         assert_eq!(visuals(true).panel_fill, LIGHT.ground);
     }

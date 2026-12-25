@@ -67,35 +67,60 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Space (player)", "play / pause; Left / Right seek, Esc leaves full screen"),
 ];
 
-/// Is a screen reader connected? Culled list rows are not in its tree, so lists of up to `KEEP_ALL_ROWS` rows are then drawn in full.
+/// A list row that is cut off or out of view comes into view when it gets the focus or a screen reader moves to it. Without this neither
+/// could get past the rows near the view, since the others are not drawn.
+pub fn follow(ui: &egui::Ui, r: &egui::Response) {
+    let view = ui.clip_rect().y_range();
+    if view.contains(r.rect.top()) && view.contains(r.rect.bottom()) {
+        return;
+    }
+    r.ctx.accesskit_node_builder(r.id, |n| n.add_action(egui::accesskit::Action::ScrollIntoView)); // egui does the scrolling
+    if r.gained_focus() {
+        r.scroll_to_me_animation(Some(egui::Align::Center), egui::style::ScrollAnimation::none()); // (no animation: rows are measured on the way)
+    }
+}
+
+/// The node a screen reader asks to see in this frame. Ask before drawing: the widget takes the request.
+pub fn asked_for(ctx: &egui::Context) -> Option<egui::accesskit::NodeId> {
+    ctx.input(|i| i.events.iter().find_map(|e| match e {
+        egui::Event::AccessKitActionRequest(r) if r.action == egui::accesskit::Action::ScrollIntoView => Some(r.target_node),
+        _ => None,
+    }))
+}
+
+/// The node that got the focus in this frame. Ask after drawing: Tab lands while drawing.
+pub fn focused_now(ctx: &egui::Context) -> Option<egui::accesskit::NodeId> {
+    let r = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id))?;
+    r.gained_focus().then(|| r.id.accesskit_id())
+}
+
+/// Is a screen reader connected?
 pub fn tree_on(ctx: &egui::Context) -> bool {
     ctx.has_accesskit_node(egui::accesskit_root_id())
 }
 
-/// A list this short is drawn in full while a screen reader is connected.
+/// While a screen reader is connected, a list this short has every row in the tree: messages out of view by name only (`skip_row`), sidebar
+/// rows drawn in full (they are cheap). A longer list has the rows near the view, and `follow` brings in the next ones.
 pub const KEEP_ALL_ROWS: usize = 2000;
 
-#[cfg(test)]
 fn channel(c: u8) -> f32 {
     let c = c as f32 / 255.0;
     if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
 /// WCAG relative luminance of an opaque color.
-#[cfg(test)]
-pub fn luminance(c: Color32) -> f32 {
+fn luminance(c: Color32) -> f32 {
     0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
 }
 
 /// WCAG contrast ratio, 1.0 (none) to 21.0 (black on white).
-#[cfg(test)]
 pub fn contrast(a: Color32, b: Color32) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::settings::{Palette, Theme, DARK, LIGHT};
 
@@ -114,7 +139,7 @@ mod tests {
     }
 
     /// (name, foreground, background, minimum ratio). 4.5 is text; 3.0 is for large text and graphical objects (status dots).
-    fn pairs(p: &Palette) -> Vec<(String, Color32, Color32, f32)> {
+    pub fn pairs(p: &Palette) -> Vec<(String, Color32, Color32, f32)> {
         let grounds = [("ground", p.ground), ("panel", p.panel), ("raised", p.raised), ("rail", p.rail)];
         let mut v = vec![];
         for (gn, g) in grounds {
@@ -153,7 +178,7 @@ mod tests {
     #[test]
     fn palettes_meet_wcag_aa() {
         let mut failed = vec![];
-        for (name, p) in [("dark", &DARK), ("light", &LIGHT), ("preset light", Theme::Denim.scheme(true).main), ("indigo", Theme::Indigo.scheme(false).main)] {
+        for (name, p) in [("dark", &DARK), ("light", &LIGHT), ("preset light", &Theme::Denim.scheme(true).main), ("indigo", &Theme::Indigo.scheme(false).main), ("onyx", &Theme::Onyx.scheme(false).main)] {
             for (what, fg, bg, min) in pairs(p) {
                 let r = contrast(fg, bg);
                 if r < min {
@@ -168,7 +193,7 @@ mod tests {
     #[test]
     fn preset_sidebars_meet_wcag_aa() {
         let mut failed = vec![];
-        for theme in [Theme::Denim, Theme::Sapphire, Theme::Quartz, Theme::Indigo] {
+        for theme in [Theme::Denim, Theme::Sapphire, Theme::Quartz, Theme::Indigo, Theme::Onyx] {
             let p = theme.scheme(false).side;
             let mut v = vec![("on_accent", p.on_accent, p.accent, 4.5), ("on_badge", p.on_badge, p.badge_bg, 4.5)];
             for bg in [p.panel, p.rail, p.raised] {

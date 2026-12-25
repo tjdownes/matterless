@@ -5,7 +5,7 @@
 //! (as with one server); the others wait in `Config::others`. Switching builds a new `App`, so nothing of one server can reach the next.
 
 use super::*;
-use std::{mem::{replace, take}, sync::{Mutex, PoisonError, atomic::{AtomicU8, Ordering}}};
+use std::{mem::{replace, take}, sync::{Mutex, PoisonError, atomic::{AtomicU8, Ordering}, mpsc}};
 use store::{Config, Profile};
 
 /// Seconds between two notifications about one channel of another server.
@@ -63,6 +63,10 @@ pub struct State {
     pub others: Vec<Profile>,
     /// (unread, mentions) of the others, by address.
     unread: HashMap<String, (bool, i64)>,
+    /// The token of the current sign-in is in the store (read from there, or written there), so leaving this server can keep the session.
+    pub saved: bool,
+    /// The server being removed, and where the background thread's answer comes in.
+    removing: Option<(String, mpsc::Receiver<Removed>)>,
     dlg: Option<Dlg>,
     /// A switch asked for while drawing; done before the next frame (it replaces the whole `App`).
     pub act: Option<Act>,
@@ -81,6 +85,9 @@ pub struct State {
     /// Sign-outs of servers left or removed that failed (host, why), until `servers_tick` can show them.
     failed: Failed,
 }
+
+/// What the store said: the saved token (and whether it is a personal access token), and the deletion.
+type Removed = (Result<Option<(String, bool)>, String>, Result<(), String>);
 
 type Failed = Arc<Mutex<Vec<(String, String)>>>;
 
@@ -137,12 +144,17 @@ impl State {
 }
 
 impl App {
-    /// Before each frame: the switch asked for while drawing, and sign-outs that failed (not during a sign-in, which clears the status line).
+    /// Before each frame: the switch asked for while drawing, and the answers of background threads: a removal, sign-outs that failed (not during a sign-in, which clears the status line).
     pub(crate) fn servers_tick(&mut self) {
         if let Some(act) = self.servers.act.take() {
             self.switch_server(act);
         }
         if !self.busy && !self.boot.splash() {
+            if let Some(cfg) = self.finish_remove(Config::load)
+                && let Err(e) = cfg.save()
+            {
+                self.status = e;
+            }
             let (hosts, whys): (Vec<_>, Vec<_>) = take(&mut *self.servers.failed.lock().unwrap_or_else(|e| e.into_inner())).into_iter().unzip();
             if !hosts.is_empty() {
                 self.on_logout_failed(&format!("{}: {}", hosts.join(", "), whys.join("; "))); // the end may be cut: the reasons, not the servers
@@ -241,10 +253,17 @@ impl App {
         problem
     }
 
+    /// Whether the current sign-in can be used again later: "Stay signed in" is on (it never is without a store) and the token was saved.
+    pub(crate) fn keeps_session(&self) -> bool {
+        self.stay && self.servers.saved
+    }
+
     /// Why a switch would lose something, if it would.
     fn switch_blocker(&self) -> Option<&'static str> {
         let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).any(|t| !t.trim().is_empty());
-        if self.quit_would_drop() {
+        if self.servers.removing.is_some() {
+            Some("A server is being removed: answer the keychain prompt first, or restart the app.") // also keeps its token from being used, or saved again, meanwhile
+        } else if self.quit_would_drop() {
             Some("Save or discard what you typed in the Admin console first.")
         } else if self.pickers > 0 || self.all_atts().next().is_some() {
             Some("Send or remove the attached files first.")
@@ -262,6 +281,15 @@ impl App {
             Some("Drafts are not kept on this computer: send or clear your unsent text first.")
         } else {
             None
+        }
+    }
+
+    /// The settings to write now. Signed out, the current server is only known from the file (`load` reads it).
+    fn config_now(&self, load: impl FnOnce() -> Config) -> Config {
+        if self.logged_in && !self.server.is_empty() {
+            self.config(&self.server)
+        } else {
+            Config { name: self.servers.name.clone(), others: self.servers.others.clone(), ..load() }
         }
     }
 
@@ -284,11 +312,7 @@ impl App {
             let me = self.my_id().to_string();
             self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent)));
         }
-        let mut cfg = if self.logged_in && !self.server.is_empty() {
-            self.config(&self.server)
-        } else {
-            Config { name: self.servers.name.clone(), others: self.servers.others.clone(), ..Config::load() }
-        };
+        let mut cfg = self.config_now(Config::load);
         match act {
             Act::Switch(to) => {
                 if !cfg.switch_to(&to) {
@@ -302,7 +326,7 @@ impl App {
             return;
         }
         // a sign-in that is not kept could never be used again: end it on the server
-        let keep = self.stay && store::storage() != store::Storage::Off;
+        let keep = self.keeps_session();
         self.cmd(if keep { Cmd::Abandon } else { Cmd::Logout });
         self.clean_open_dir();
         self.close_youtube();
@@ -341,21 +365,53 @@ impl App {
         self.ctx.request_repaint();
     }
 
-    /// Forget another server: its saved sign-in, its entry and drafts, and (in the background) its session. `get` and `clear` are
-    /// `store::token_get` and `store::token_clear`. If a saved sign-in cannot be deleted the entry stays, so removing can be tried again.
-    fn remove_server(&mut self, server: &str, get: impl Fn(&str) -> Result<Option<(String, bool)>, String>, clear: impl Fn(&str) -> Result<(), String>) {
-        let Some(saved) = self.servers.others.iter().find(|p| p.server == server).map(|p| p.stay_signed_in) else { return };
-        let session = get(server); // read before it is deleted; a failed read does not stop the delete
-        if let Err(e) = clear(server) && saved {
-            self.status = format!("{} was not removed: {e}", boot_host(server));
+    /// Forget another server. Its saved sign-in is read and deleted on a thread, because the system may ask for permission first;
+    /// `finish_remove` does the rest. `get` and `clear` are `store::token_get` and `store::token_clear`.
+    fn remove_server(&mut self, server: &str, get: impl FnOnce(&str) -> Result<Option<(String, bool)>, String> + Send + 'static, clear: impl FnOnce(&str) -> Result<(), String> + Send + 'static) {
+        if self.servers.removing.is_some() {
             return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.servers.removing = Some((server.to_string(), rx));
+        let (server, ctx, demo) = (server.to_string(), self.ctx.clone(), store::demo());
+        thread::spawn(move || {
+            if demo {
+                store::set_demo(); // (it is per thread: without it the keychain would be used)
+            }
+            let session = get(&server); // read before it is deleted; a failed read does not stop the delete
+            let _ = tx.send((session, clear(&server)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// The store answered: drop the entry and drafts, and end the session (in the background). If a saved sign-in could not be deleted
+    /// the entry stays, so removing can be tried again. Returns the settings to write, if they changed.
+    fn finish_remove(&mut self, load: impl FnOnce() -> Config) -> Option<Config> {
+        let (server, rx) = self.servers.removing.as_ref()?;
+        let (session, cleared) = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return None,
+            r => r.unwrap_or_else(|_| (Ok(None), Err("the saved sign-in could not be deleted".into()))),
+        };
+        let server = &server.clone();
+        self.servers.removing = None;
+        if self.server == *server {
+            // signed in to it by hand meanwhile: the token read and deleted may be the new one, so it is not signed out and not counted as saved
+            self.servers.saved = false;
+            if !matches!(session, Ok(None | Some((_, true)))) {
+                note_failed(&self.servers.failed, &self.ctx, server, "the earlier session; you signed in again during the removal");
+            }
+            return None;
+        }
+        let saved = self.servers.others.iter().any(|p| p.server == *server && p.stay_signed_in);
+        if let Err(e) = cleared && saved {
+            self.status = format!("{} was not removed: {e}", boot_host(server));
+            return None;
         }
         if let Err(e) = &session && saved {
             note_failed(&self.servers.failed, &self.ctx, server, e);
         }
-        self.servers.others.retain(|p| p.server != server);
+        self.servers.others.retain(|p| p.server != *server);
         self.servers.unread.remove(server);
-        self.save_settings();
         // a personal access token belongs to the account and is never revoked
         if let Ok(Some((token, false))) = session {
             let (server, failed, ctx) = (server.to_string(), self.servers.failed.clone(), self.ctx.clone());
@@ -369,6 +425,7 @@ impl App {
         if self.demo.is_none() {
             self.servers.watch(&self.events);
         }
+        Some(self.config_now(load))
     }
 
     /// The button under the teams: the other servers, adding, renaming, removing.
@@ -427,7 +484,7 @@ impl App {
         }
         for (name, server) in all {
             if let Some(server) = server
-                && ui.button(format!("Remove {name}…")).clicked()
+                && ui.add_enabled(self.servers.removing.is_none(), egui::Button::new(if self.servers.removing.as_ref().is_some_and(|r| r.0 == server) { format!("Removing {name}…") } else { format!("Remove {name}…") })).clicked()
             {
                 self.servers.dlg = Some(Dlg::Remove(server));
                 ui.close();
@@ -495,7 +552,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::mpsc, time::Duration};
+    use std::time::Duration;
     use super::*;
 
     fn draft(owner: &str, text: &str) -> store::Drafts {
@@ -597,6 +654,18 @@ mod tests {
         assert_eq!(app.servers.others[0].server, "https://b.test");
     }
 
+    /// Wait for the background thread of `remove_server`, then apply its answer.
+    fn finish(app: &mut App) {
+        for _ in 0..500 {
+            app.servers_tick();
+            if app.servers.removing.is_none() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no answer");
+    }
+
     /// Run frames' worth of `servers_tick` until a background thread's failure is on the status line.
     fn wait_for_failure(app: &mut App) {
         for _ in 0..500 {
@@ -643,16 +712,17 @@ mod tests {
         let mut app = on_a();
         app.servers.others[0].stay_signed_in = true;
         app.remove_server("https://b.test", no_read, no_delete);
+        finish(&mut app);
         assert!(app.servers.others.len() == 1 && app.status == "b.test was not removed: no delete", "{}", app.status);
         // the read alone fails: removed, and told that the session may live on
         app.status.clear();
         app.remove_server("https://b.test", no_read, |_| Ok(()));
-        app.servers_tick();
+        finish(&mut app);
         assert!(app.servers.others.is_empty() && app.status.contains("(b.test: no read)"), "{}", app.status);
         // nothing was saved for it: nothing can block or be left behind
         let mut app = on_a();
         app.remove_server("https://b.test", no_read, no_delete);
-        app.servers_tick();
+        finish(&mut app);
         assert!(app.servers.others.is_empty() && app.status.is_empty(), "{}", app.status);
     }
 
@@ -661,9 +731,71 @@ mod tests {
         let mut app = on_a();
         app.servers.others[0].server = "http://127.0.0.1:1".into(); // nothing listens there
         app.remove_server("http://127.0.0.1:1", |_| Ok(Some(("token".into(), false))), |_| Ok(()));
+        finish(&mut app);
         assert!(app.servers.others.is_empty());
         wait_for_failure(&mut app);
         assert!(app.status.contains("did not confirm it (127.0.0.1:1: "), "{}", app.status);
+    }
+
+    #[test]
+    fn removing_does_not_wait_for_the_keychain_and_nothing_switches_meanwhile() {
+        let mut app = on_a();
+        app.servers.others[0].stay_signed_in = true;
+        let (answer, asked) = mpsc::channel::<()>();
+        app.remove_server("https://b.test", move |_| { let _ = asked.recv(); Ok(None) }, |_| if store::demo() { Ok(()) } else { Err("not in demo mode".into()) });
+        app.servers_tick();
+        assert!(app.servers.removing.is_some() && app.servers.others.len() == 1, "the system is still asking for permission");
+        app.switch_server(Act::Switch("https://b.test".into()));
+        assert!(app.server == "https://a.test" && app.status.contains("being removed"), "{}", app.status);
+        // a second removal waits too
+        app.remove_server("https://b.test", |_| panic!("asked twice"), |_| Ok(()));
+        app.status.clear();
+        answer.send(()).unwrap();
+        finish(&mut app);
+        assert!(app.servers.others.is_empty() && app.status.is_empty(), "{}", app.status);
+    }
+
+    #[test]
+    fn a_removal_that_ends_after_a_sign_out_keeps_the_current_server() {
+        let mut app = on_a();
+        let (tx, rx) = mpsc::channel();
+        app.servers.removing = Some(("https://b.test".into(), rx));
+        app.sign_out_keeping(true);
+        assert!(app.server.is_empty());
+        tx.send((Ok(None), Ok(()))).unwrap();
+        let cfg = app.finish_remove(two).unwrap();
+        assert_eq!(cfg, Config { others: vec![], ..two() }, "its last team and drafts too");
+    }
+
+    #[test]
+    fn a_removal_does_not_end_a_session_begun_meanwhile() {
+        // a server that counts the requests it gets
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let b = format!("http://{}", listener.local_addr().unwrap());
+        for cleared in [Ok(()), Err("denied".to_string())] {
+            let mut app = on_a();
+            // signed out of A and in to B by hand, which takes B out of the list
+            app.servers.others.clear();
+            (app.server, app.servers.saved) = (b.clone(), true);
+            let (tx, rx) = mpsc::channel();
+            app.servers.removing = Some((b.clone(), rx));
+            tx.send((Ok(Some(("the new token".into(), false))), cleared)).unwrap();
+            app.servers_tick();
+            assert!(!app.servers.saved && app.servers.removing.is_none());
+            assert!(app.status.contains("earlier session"), "{}", app.status);
+        }
+        thread::sleep(Duration::from_millis(200));
+        assert!(listener.accept().is_err(), "a sign-out was sent");
+    }
+
+    #[test]
+    fn a_removal_that_never_answers_keeps_the_server() {
+        let mut app = on_a();
+        app.servers.others[0].stay_signed_in = true;
+        app.servers.removing = Some(("https://b.test".into(), mpsc::channel().1)); // its thread is gone
+        app.servers_tick();
+        assert!(app.servers.others.len() == 1 && app.servers.removing.is_none() && app.status.contains("was not removed"));
     }
 
     #[test]
@@ -674,6 +806,32 @@ mod tests {
         }
         app.servers_tick();
         assert!(app.status.contains("one.test, two.test, three.test: x"), "{}", app.status);
+    }
+
+    #[test]
+    fn a_switch_ends_a_session_whose_token_could_not_be_saved() {
+        let refuse = |_: &str, _: &str, _: bool| Err("keychain locked".to_string());
+        // what the old worker is told; `restored`: the token came from the store
+        let told = |restored: bool, set: fn(&str, &str, bool) -> Result<(), String>| {
+            let mut app = on_a();
+            if restored {
+                app.boot = boot::Boot::new(true);
+                app.on_stored(Ok(Some(("token".into(), false))));
+                (app.busy, app.logged_in, app.boot) = (false, true, boot::Boot::new(false));
+            } else {
+                app.next_gen();
+            }
+            app.on_session("https://a.test".into(), "token".into(), set);
+            let (tx, rx) = mpsc::channel();
+            app.tx = tx;
+            app.switch_server(Act::Switch("https://b.test".into()));
+            assert_eq!(app.url, "https://b.test");
+            assert!(!app.servers.saved, "nothing is known of the next sign-in yet");
+            rx.try_iter().filter(|c| matches!(c, Cmd::Logout | Cmd::Abandon)).map(|c| matches!(c, Cmd::Logout)).collect::<Vec<_>>()
+        };
+        assert_eq!(told(false, refuse), [true], "it could never be used again: signed out");
+        assert_eq!(told(false, |_, _, _| Ok(())), [false], "kept");
+        assert_eq!(told(true, refuse), [false], "the token it was restored from is still saved");
     }
 
     #[test]
@@ -768,7 +926,8 @@ mod tests {
         assert_eq!(app.servers.total(), (false, 0));
         app.on_server_unread("https://b.test".into(), (true, 2));
         assert_eq!(app.servers.total(), (true, 2));
-        app.remove_server("https://b.test", store::token_get, store::token_clear);
+        app.remove_server("https://b.test", |_| Ok(None), |_| Ok(()));
+        finish(&mut app);
         assert!(app.servers.others.is_empty() && app.servers.total() == (false, 0) && app.logged_in);
     }
 
