@@ -13,14 +13,19 @@ use std::process::{Command as Process, Stdio};
 
 /// One second of 16-bit mono sound at 8 kHz, `codec` as the format tag.
 fn wav(codec: u16) -> Vec<u8> {
+    wav_at(8000, codec)
+}
+
+/// The same samples, said to be at `rate`.
+fn wav_at(rate: u32, codec: u16) -> Vec<u8> {
     let data: Vec<u8> = (0..8000).flat_map(|i| (((f64::from(i) * 0.3).sin() * 9000.0) as i16).to_le_bytes()).collect();
     let mut v = b"RIFF".to_vec();
     v.extend((36 + data.len() as u32).to_le_bytes());
     v.extend(b"WAVEfmt \x10\0\0\0");
     v.extend(codec.to_le_bytes());
     v.extend([1, 0]);
-    v.extend(8000u32.to_le_bytes());
-    v.extend(16000u32.to_le_bytes());
+    v.extend(rate.to_le_bytes());
+    v.extend((2 * rate).to_le_bytes());
     v.extend([2, 0, 16, 0]);
     v.extend(b"data");
     v.extend((data.len() as u32).to_le_bytes());
@@ -77,6 +82,16 @@ fn what_is_not_a_supported_sound_is_refused() {
     for bad in [b"RIFFnot a wave".to_vec(), vec![0; 4000], cut, wav(2)] { // (2: a codec that is not on the list)
         assert_eq!(play(&bad, &[]).last().map(|(t, _)| *t), Some(R_ERROR));
     }
+}
+
+/// Brought up to the device's rate, 8000 samples "at 1 Hz" would be three gigabytes.
+#[test]
+fn a_tiny_sample_rate_is_refused_before_anything_is_decoded() {
+    for rate in [1, 100, 3999] {
+        let got = play(&wav_at(rate, 1), &[]);
+        assert!(got.len() == 1 && got[0].0 == R_ERROR, "{rate} Hz: {got:?}");
+    }
+    assert_eq!(play(&wav_at(4000, 1), &[]).last().map(|(t, _)| *t), Some(R_EOF));
 }
 
 /// A second of silent MP3 frames behind a tag with a cover picture.

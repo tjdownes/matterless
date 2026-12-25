@@ -29,8 +29,11 @@ pub struct Look {
 
 /// Audio chunk size handed to the app; a decoder frame can be bigger after resampling.
 const AUDIO_CHUNK_FRAMES: usize = 8192;
-/// Most stereo frames one decoder frame may become (a lying sample rate of 1 Hz must not ask for gigabytes).
-const MAX_RESAMPLED: u64 = 1 << 20;
+/// Sound below this rate is not played: the lowest anybody uses is 8000 Hz, and brought up to the device's rate a lower one would grow without
+/// measure.
+const MIN_AUDIO_RATE: u32 = 4000;
+/// Most stereo frames one decoder frame may become. The largest FLAC block at the lowest rate, for a 192 kHz device, is 3.1 million.
+const MAX_RESAMPLED: u64 = 1 << 22;
 /// Decoded output may hold off a seek's target for this many more packets than a plain read (a long group of pictures).
 const SEEK_PACKET_FACTOR: u32 = 5;
 
@@ -133,6 +136,13 @@ fn open_dec(ic: &Input, idx: usize) -> Result<ff::codec::decoder::Opened, String
     ctx.decoder().open_as_with(codec, o).map_err(|e| format!("decoder: {e}"))
 }
 
+/// Room for `samples` at `rate` brought up to `out_rate`, with the `held` ones that still wait in the resampler. None: refuse it, a decoder may
+/// report another rate than the file's header, and a new one with every frame.
+fn resampled(samples: usize, rate: u32, out_rate: u32, held: u64) -> Option<usize> {
+    let room = samples as u64 * u64::from(out_rate) / u64::from(rate.max(1)) + held + 64;
+    (rate >= MIN_AUDIO_RATE && room <= MAX_RESAMPLED).then_some(room as usize)
+}
+
 fn tb(num: i32, den: i32) -> f64 {
     f64::from(num) / f64::from(den.max(1))
 }
@@ -144,7 +154,7 @@ impl Session {
         // a file whose sound cannot be decoded still plays, silently
         let audio = ic.streams().best(Type::Audio).and_then(|st| {
             let (i, t) = (st.index(), tb(st.time_base().numerator(), st.time_base().denominator()));
-            open_dec(&ic, i).ok()?.audio().ok().map(|d| (i, t, d))
+            open_dec(&ic, i).ok()?.audio().ok().filter(|d| d.rate() >= MIN_AUDIO_RATE).map(|d| (i, t, d))
         });
         // container start time in AV_TIME_BASE units; positions shown to the user count from there
         let start = unsafe { (*ic.as_ptr()).start_time };
@@ -248,9 +258,9 @@ impl Session {
         }
         let r = self.resampler.as_mut().ok_or("resampler")?;
         // room for all of it: an empty frame would get the input's length, and at a higher output rate the rest would pile up inside the resampler and never be heard
-        let held = r.delay().map_or(0, |d| d.output.max(0) as usize);
-        let room = f.samples() as u64 * u64::from(self.audio_rate) / u64::from(f.rate().max(1)) + held as u64 + 64;
-        let mut out = frame::Audio::new(Sample::F32(SType::Packed), room.min(MAX_RESAMPLED) as usize, ChannelLayout::STEREO);
+        let held = r.delay().map_or(0, |d| d.output.max(0) as u64);
+        let room = resampled(f.samples(), f.rate(), self.audio_rate, held).ok_or("the sound has an absurd rate")?;
+        let mut out = frame::Audio::new(Sample::F32(SType::Packed), room, ChannelLayout::STEREO);
         r.run(f, &mut out).map_err(|e| format!("resample: {e}"))?;
         let frames = out.samples();
         let bytes = out.data(0).get(..frames * 8).ok_or("resampled audio is short")?;
@@ -383,6 +393,15 @@ mod tests {
         assert_eq!(order(&rotate_rgba(&src, 3, 2, 180)), "fedcba");
         assert_eq!(order(&rotate_rgba(&src, 3, 2, 270)), "cfbead");
         assert_eq!(rotate_rgba(&src[..8], 3, 2, 90), src[..8]); // wrong length: unchanged, no panic
+    }
+
+    #[test]
+    fn sound_that_would_grow_without_measure_is_refused() {
+        assert_eq!(resampled(1024, 48_000, 48_000, 0), Some(1088));
+        assert_eq!(resampled(65_535, 4000, 192_000, 100), Some(65_535 * 48 + 164)); // the largest FLAC block
+        for (samples, rate) in [(1024, 0), (1024, 1), (1024, 3999), (usize::MAX >> 20, 8000), (1 << 20, 8000)] {
+            assert_eq!(resampled(samples, rate, 192_000, 0), None, "{samples} at {rate}");
+        }
     }
 
     #[test]
