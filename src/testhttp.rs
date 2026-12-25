@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Tests: the one HTTP server on this computer. (`servers_live` and `wsproxy` have their own: they speak WebSocket and CONNECT; so does the
-//! upload test in `api`, which counts the raw bytes.)
+//! Tests: the one HTTP server on this computer. (Those of `servers_live`, `wsproxy` and three tests in `api` are their own: they speak
+//! WebSocket or CONNECT, or check the raw bytes.)
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};

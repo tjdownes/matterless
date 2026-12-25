@@ -30,6 +30,7 @@ fn scratch() -> &'static std::path::Path {
     })
 }
 
+#[cfg_attr(windows, allow(dead_code))] // (a login item is in the registry there, and files have no owner id)
 pub fn home() -> Option<PathBuf> {
     real_or_scratch(dirs::home_dir, "home")
 }
