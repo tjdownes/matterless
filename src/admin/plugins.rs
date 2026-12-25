@@ -293,6 +293,29 @@ mod tests {
     }
 
     #[test]
+    fn a_change_is_sent_only_for_the_plugin_that_was_shown() {
+        const ON: &str = r#"{"active":[{"id":"com.a","version":"1"}],"inactive":[]}"#;
+        const OUT: &str = r#"{"active":[],"inactive":[{"id":"com.a","version":"1"}]}"#;
+        let to = |replies: Vec<(u16, &'static str)>, act, version: &str| {
+            let (c, asked) = crud::serve(replies);
+            let r = write(&c, Write { act, id: "com.a".into(), version: version.into() });
+            let asked = asked.lock().unwrap().clone();
+            (r, asked)
+        };
+        let (r, asked) = to(vec![(200, ON), (200, "[]"), (200, "{}"), (200, OUT), (200, "[]")], Act::Disable, "1");
+        assert!(matches!(r, Ok(Ans::Wrote { row: Some(r), .. }) if !r.on));
+        assert_eq!(asked[2], "POST /plugins/com.a/disable {}");
+        let (r, asked) = to(vec![(200, ON), (200, "[]"), (200, "{}")], Act::Remove, "1");
+        assert!(matches!(r, Ok(Ans::Wrote { row: None, .. })) && asked[2] == "DELETE /plugins/com.a");
+        let (r, asked) = to(vec![(200, ON), (200, "[]")], Act::Remove, "2");
+        assert!(r.is_err_and(|e| e == STALE) && asked.len() == 2);
+        let (r, _) = to(vec![(200, "{}"), (200, "[]")], Act::Enable, "1");
+        assert!(r.is_err_and(|e| e == GONE));
+        let (r, _) = to(vec![(200, OUT), (200, "[]"), (504, "")], Act::Enable, "1");
+        assert!(matches!(r, Ok(Ans::Unsure(_))));
+    }
+
+    #[test]
     fn only_removing_asks_for_a_typed_name() {
         let mut st = State::default();
         st.page.demo(demo_answer);

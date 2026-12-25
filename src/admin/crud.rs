@@ -196,6 +196,7 @@ impl<R: Item, W> Page<R, W> {
         let what = sent.what;
         let own_form = form == Some(sent.id.as_str());
         let own_open = self.pager.open.as_ref().is_some_and(|o| o.id() == sent.id);
+        self.pager.restart_list(); // after a refusal too: the entry may be gone
         match r {
             Ok(Ans::Wrote { done, row, secret }) => {
                 self.notice = Some(Ok(format!("{done} ({what})")));
@@ -203,15 +204,15 @@ impl<R: Item, W> Page<R, W> {
                     self.once.set(what, s);
                 }
                 match row {
-                    Some(d) if own_open || (own_form && self.pager.open.is_none()) => (self.pager.open, self.pager.detail) = (Some((*d).clone()), Some(Ok(*d))),
-                    None if own_open => (self.pager.open, self.pager.detail) = (None, None),
+                    Some(d) if own_open || (own_form && self.pager.open.is_none()) => self.pager.show(Some(((*d).clone(), *d))),
+                    None if own_open => self.pager.show(None),
                     _ => {}
                 }
             }
             Ok(Ans::Unsure(e)) => {
                 self.notice = Some(Err(format!("No clear answer from the server ({e}): the change ({what}) may have been made. Check the list before trying again.")));
                 if own_open {
-                    (self.pager.open, self.pager.detail) = (None, None);
+                    self.pager.show(None);
                 }
             }
             Ok(_) => {}
@@ -220,7 +221,6 @@ impl<R: Item, W> Page<R, W> {
                 return Settled { close_form: false, refused: e.starts_with("403") };
             }
         }
-        self.pager.restart_list();
         Settled { close_form: own_form, refused: false }
     }
 
@@ -276,6 +276,51 @@ impl<R: Item, W> Page<R, W> {
     }
 }
 
+/// Tests: a local server that gives these answers (status, body) in turn, and what it was asked ("GET /path body").
+#[cfg(test)]
+pub(super) fn serve(replies: Vec<(u16, &'static str)>) -> (crate::api::Client, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = crate::api::Client::from_token(&format!("http://{}", l.local_addr().unwrap()), "t").unwrap();
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        for (status, body) in replies {
+            let mut c = BufReader::new(l.accept().unwrap().0);
+            let mut head = vec![];
+            loop {
+                let mut line = String::new();
+                if c.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                head.push(line.trim_end().to_string());
+            }
+            let len = head.iter().filter_map(|h| h.split_once(": ")).find(|h| h.0.eq_ignore_ascii_case("content-length")).map_or(0, |h| h.1.parse().unwrap());
+            let mut sent = vec![0; len];
+            if len > 0 {
+                c.read_exact(&mut sent).unwrap();
+            } else if head.iter().any(|h| h.eq_ignore_ascii_case("transfer-encoding: chunked")) {
+                loop {
+                    let mut size = String::new();
+                    c.read_line(&mut size).unwrap();
+                    let n = usize::from_str_radix(size.trim(), 16).unwrap();
+                    let mut chunk = vec![0; n + 2];
+                    c.read_exact(&mut chunk).unwrap();
+                    sent.extend_from_slice(&chunk[..n]);
+                    if n == 0 {
+                        break;
+                    }
+                }
+            }
+            let line = head[0].trim_end_matches(" HTTP/1.1").replace("/api/v4", "");
+            let body_sent = serde_json::from_slice::<serde_json::Value>(&sent).map_or_else(|_| String::new(), |v| v.to_string());
+            log.lock().unwrap().push(format!("{line} {body_sent}").trim_end().to_string());
+            write!(c.get_mut(), "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    (client, asked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,6 +361,29 @@ mod tests {
         let seq = p.sent((), "b");
         p.apply(seq, wrote(None, None), None, text);
         assert!(p.pager.open.is_none() && p.pager.detail.is_none());
+    }
+
+    #[test]
+    fn an_older_detail_answer_does_not_undo_a_change() {
+        let mut p = Page::<Row, ()>::default();
+        let (read, _) = p.pager.ask_detail(Row("a"));
+        let seq = p.sent((), "a");
+        p.apply(seq, wrote(Some("a"), None), None, text);
+        p.apply(read, Err("older".into()), None, text);
+        assert!(matches!(&p.pager.detail, Some(Ok(_))), "still what the change left");
+    }
+
+    #[test]
+    fn a_refused_change_reads_the_list_again() {
+        let mut p = Page::<Row, ()>::default();
+        p.pager.fill(vec![Row("a")]);
+        let seq = p.sent((), "a");
+        p.apply(seq, Err("404 Not Found: gone".into()), None, text);
+        let texts = super::super::list::Texts { title: "", what: "rows", hint: "" };
+        let mut due = None;
+        let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| due = super::super::list::list(ui, &mut p.pager, &texts, |_, _| false, |_| None, |_, _| None));
+        out.textures_delta.clear();
+        assert!(matches!(due, Some((_, Ask::List(_)))));
     }
 
     #[test]

@@ -18,6 +18,9 @@ use std::collections::HashMap;
 const FORBIDDEN: &str = "The server does not let you do this. Ask a system administrator for permission.";
 const RISK: &str = "Some of these changes can lock people (including you) out or break the server. Check each line.";
 
+/// The page with the button that revokes non-compliant tokens.
+const TOKENS_PAGE: &str = "integrations";
+
 #[derive(Default)]
 pub struct State {
     /// Counts requests: only the answer to the newest one is used.
@@ -106,7 +109,7 @@ impl State {
             Req::Load | Req::CountTokens => self.loading = true,
             Req::Save(_) => self.saving = true,
             // counts as a write on its way: nothing else is sent meanwhile, and its outcome is still told after closing
-            Req::Run(_) => (self.saving, self.sent, self.notice) = (true, Default::default(), None),
+            Req::Run(_) | Req::RevokeTokens(_) => (self.saving, self.sent, self.notice) = (true, Default::default(), None),
         }
         (self.seq, req)
     }
@@ -120,6 +123,9 @@ impl State {
         self.loading = false;
         match r {
             Ok(Ans::Loaded(l)) => self.loaded = Some(*l),
+            Ok(Ans::Revoked(Some(n))) => self.notice = Some(format!("Personal access tokens revoked: {n}.")),
+            Ok(Ans::Revoked(None)) => self.notice = Some("The server accepted this but did not say how many tokens it revoked. Press the button again to count what is left.".into()),
+            Ok(Ans::Tokens(_)) if self.page != TOKENS_PAGE => {} // the page was left: no question about it on another one
             Ok(Ans::Tokens(0)) => self.notice = Some("No personal access token breaks the saved maximum lifetime (or none is set): nothing to revoke.".into()),
             Ok(Ans::Tokens(n)) => self.tokens = Some(n),
             Ok(Ans::Ran(action, after)) => {
@@ -328,7 +334,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
                 }
             });
         }
-        if pressed == Some(Action::RevokeTokens) {
+        if page == TOKENS_PAGE && kit::secondary(ui, "Revoke non-compliant tokens...", !*saving && !*loading) {
             st.notice = None;
             return Some(st.request(Req::CountTokens));
         }
@@ -382,9 +388,19 @@ mod tests {
             out.textures_delta.clear();
             assert_eq!((st.confirm_open(), st.notice.is_some()), (asks, !asks));
         }
-        let mut st = State { loaded: Some(demo()), page: "integrations", tokens: Some(2), ..Default::default() };
-        st.shown_page("users");
-        assert!(st.tokens.is_none(), "not asked after leaving the page");
+        for count in [0, 2] {
+            let mut st = State { loaded: Some(demo()), page: "integrations", ..Default::default() };
+            let (seq, _) = st.request(Req::CountTokens);
+            st.shown_page("smtp");
+            st.apply(seq, Ok(Ans::Tokens(count)));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drop(view(ui, &mut st, "smtp", "t", "s", true)));
+            out.textures_delta.clear();
+            assert!(!st.confirm_open() && st.notice.is_none() && !st.loading, "a late count asks nothing on another page");
+        }
+        let mut st = State { page: "integrations", ..Default::default() };
+        let (seq, _) = st.request(Req::RevokeTokens(3));
+        st.apply(seq, Ok(Ans::Revoked(Some(2))));
+        assert_eq!(st.outcome(), Some("Personal access tokens revoked: 2."));
     }
 
     #[test]

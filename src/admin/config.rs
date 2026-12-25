@@ -58,6 +58,8 @@ pub enum Req {
     Run(Run),
     /// How many tokens break the saved maximum lifetime: asked before the question about revoking them.
     CountTokens,
+    /// Revoke them; how many the question named.
+    RevokeTokens(u64),
 }
 
 pub enum Ans {
@@ -67,6 +69,8 @@ pub enum Ans {
     /// An action was done; the settings read again, when it may have changed them.
     Ran(Action, Option<Box<Loaded>>),
     Tokens(u64),
+    /// How many the server says it revoked (none: it did not say).
+    Revoked(Option<u64>),
 }
 
 /// One changed setting, as text: what it was when shown and what it should become.
@@ -374,6 +378,7 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
     match req {
         Req::Run(r) => env_actions::run(c, r),
         Req::CountTokens => env_actions::count_tokens(c).map(Ans::Tokens),
+        Req::RevokeTokens(shown) => env_actions::revoke_tokens(c, shown).map(Ans::Revoked),
         Req::Load => read(c).map(|(cfg, env)| Ans::Loaded(Box::new(Loaded::new(cfg, env)))),
         Req::Save(changes) => {
             let (cfg, env) = read(c)?;

@@ -19,6 +19,8 @@ const OFF: &str = "The OAuth 2.0 service provider is turned off on this server, 
 const STALE: &str = "This app changed on the server after you opened it. Nothing was changed: open it again and retry.";
 /// The server's longest list of callback URLs, as it counts it (`[a b c]`).
 const CALLBACKS_MAX: usize = 1024;
+/// Most callback URLs changed in one go: the confirmation lists every one.
+const CALLBACKS_LISTED: usize = 50;
 /// (server name, label, the server's longest, rows). The order is that of `Values::text`.
 const FIELDS: [(&str, &str, usize, usize); 5] = [
     ("name", "Name", 64, 1),
@@ -66,7 +68,12 @@ impl Row {
 fn row(v: &Value) -> Option<Row> {
     let id = safe_id(v["id"].as_str()?).ok()?.to_string();
     let text = FIELDS.map(|(key, _, max, _)| match &v[key] {
-        Value::Array(urls) => urls.iter().take(CALLBACKS_MAX / 2).map(|u| cl(u, max)).filter(|u| !u.is_empty()).collect::<Vec<_>>().join("\n"),
+        Value::Array(urls) => {
+            // no more in all than a real server allows: it is laid out every frame
+            let mut room = CALLBACKS_MAX;
+            let fits = |u: &String| room.checked_sub(u.len() + 1).map(|left| room = left).is_some();
+            urls.iter().map(|u| cl(u, max)).filter(|u| !u.is_empty()).take_while(fits).collect::<Vec<_>>().join("\n")
+        }
         one => cl(one, max),
     });
     // only whether there is a secret is kept
@@ -125,6 +132,10 @@ fn write(c: &Client, w: Write) -> Result<Ans, String> {
         unchanged(&now, id, stamp)?;
         Ok((path, now))
     };
+    let wants_secret = match &w {
+        Write::Create(values) => !values.iter().any(|v| v.0 == "is_public"),
+        w => matches!(w, Write::Regenerate { .. }),
+    };
     let (method, path, body, done) = match w {
         Write::Create(values) => ("POST", "/oauth/apps".to_string(), Some(update_body(json!({}), values)), "Created."),
         Write::Update { id, stamp, values } => {
@@ -141,7 +152,12 @@ fn write(c: &Client, w: Write) -> Result<Ans, String> {
     };
     // PUT also answers with the secret, but only a new one is shown
     let secret = if method == "POST" { new_secret(&answer) } else { None };
-    Ok(Ans::Wrote { done, row: row(&answer).map(Box::new), secret })
+    let row = row(&answer).map(Box::new);
+    if (method != "DELETE" && row.is_none()) || (wants_secret && secret.is_none()) {
+        let hint = if wants_secret { "; no secret came with it, so regenerate the app's secret" } else { "" };
+        return Ok(Ans::Unsure(format!("its answer could not be read{hint}")));
+    }
+    Ok(Ans::Wrote { done, row, secret })
 }
 
 fn list_ans(v: &Value) -> Ans {
@@ -211,6 +227,11 @@ impl Form {
         out
     }
 
+    /// It becomes trusted, or it is and its callbacks (where access is sent) change.
+    fn trust_risk(&self) -> bool {
+        self.now.trusted && (!self.was.trusted || urls(&self.now.text[CALLBACKS]) != urls(&self.was.text[CALLBACKS]))
+    }
+
     /// Why the server would refuse it. It counts bytes, so a name can be too long before its box is full.
     fn problem(&self) -> Option<&'static str> {
         let t = |i: usize| self.now.text[i].trim();
@@ -227,6 +248,8 @@ impl Form {
             Some("At least one callback URL is needed.")
         } else if callbacks.iter().map(|u| u.len() + 1).sum::<usize>() + 1 > CALLBACKS_MAX {
             Some("The callback URLs are too long together.")
+        } else if callbacks.len() > CALLBACKS_LISTED && callbacks != urls(&self.was.text[CALLBACKS]) {
+            Some("At most 50 callback URLs can be changed here.")
         } else if !self.dynamic && !callbacks.iter().all(|u| http(u)) {
             Some("Every callback URL must start with http:// or https://.")
         } else if !t(ICON).is_empty() && (!http(t(ICON)) || t(ICON).len() > FIELDS[ICON].2) {
@@ -237,15 +260,18 @@ impl Form {
     }
 }
 
-/// The lines of the confirmation: every change.
+/// The lines of the confirmation: every change, and one line per callback URL (a long line would be cut).
 fn lines(changes: &Changes) -> Vec<String> {
     let label = |key: &str| FIELDS.iter().find(|f| f.0 == key).map_or(if key == "is_trusted" { "Trusted" } else { "Public client" }, |f| f.1);
     let shown = |v: &Value| match v {
-        Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
         Value::Bool(b) => yes_no(Some(*b)).to_string(),
         v => dash(v.as_str().unwrap_or("")).to_string(),
     };
-    changes.iter().map(|(k, v)| format!("{}: {}", label(k), shown(v))).collect()
+    let line = |(k, v): &(&str, Value)| match v {
+        Value::Array(urls) => urls.iter().map(|u| format!("Callback URL: {}", shown(u))).collect(),
+        v => vec![format!("{}: {}", label(k), shown(v))],
+    };
+    changes.iter().flat_map(line).collect()
 }
 
 #[derive(Default)]
@@ -367,16 +393,19 @@ fn form_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool, i
     let idle = st.page.idle();
     let Some(form) = &mut st.form else { return };
     ui.set_max_width(ui.available_width().min(list::FORM_W));
-    for ((_, label, max, rows), v) in FIELDS.iter().zip(&mut form.now.text) {
-        let field = crate::kit::Field::new(label, v).max(*max);
-        if *rows > 1 { field.rows(*rows) } else { field }.show(ui);
-    }
-    if is_admin {
-        crate::kit::switch_row(ui, "Trusted", "People are not asked before the app gets access to their account.", &mut form.now.trusted);
-    }
-    if form.edit.is_none() {
-        crate::kit::switch_row(ui, "Public client", "For apps that cannot keep a secret (mobile or browser apps): it gets no secret and must use PKCE. Older servers ignore this.", &mut form.now.public);
-    }
+    // not while it is being saved: what is typed then would be dropped with the form
+    ui.add_enabled_ui(idle, |ui| {
+        for ((_, label, max, rows), v) in FIELDS.iter().zip(&mut form.now.text) {
+            let field = crate::kit::Field::new(label, v).max(*max);
+            if *rows > 1 { field.rows(*rows) } else { field }.show(ui);
+        }
+        if is_admin {
+            crate::kit::switch_row(ui, "Trusted", "People are not asked before the app gets access to their account.", &mut form.now.trusted);
+        }
+        if form.edit.is_none() {
+            crate::kit::switch_row(ui, "Public client", "For apps that cannot keep a secret (mobile or browser apps): it gets no secret and must use PKCE. Older servers ignore this.", &mut form.now.public);
+        }
+    });
     let (problem, changes) = (form.problem(), form.changes());
     if let Some(p) = problem.filter(|_| form.now != form.was) {
         ui.add(egui::Label::new(RichText::new(p).color(pal().warn_text)).wrap());
@@ -397,7 +426,7 @@ fn form_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool, i
             None => (Confirm::new(server, "Create", &what, "The app can then ask people for access to their account on this server.").button("Create app"), (&String::new(), 0)),
         };
         let mut c = c.details(lines(&changes));
-        if form.now.trusted && !form.was.trusted {
+        if form.trust_risk() {
             c = c.risk("Trusted: people are not asked before the app gets access to their account.");
         }
         let id = w.0.clone();
@@ -452,7 +481,7 @@ mod tests {
         assert_eq!(f.problem(), None);
         f.now.public = true;
         assert_eq!(update_body(json!({}), f.changes()), json!({"name": "App", "homepage": "https://h", "callback_urls": ["http://localhost:80/cb"], "is_public": true}));
-        assert_eq!(lines(&f.changes()), ["Name: App", "Homepage (http or https): https://h", "Callback URLs, one per line: http://localhost:80/cb", "Public client: Yes"]);
+        assert_eq!(lines(&f.changes()), ["Name: App", "Homepage (http or https): https://h", "Callback URL: http://localhost:80/cb", "Public client: Yes"]);
     }
 
     #[test]
@@ -471,6 +500,70 @@ mod tests {
         f.now.text[HOMEPAGE].clear();
         f.now.text[CALLBACKS] = "cursor://b".into();
         assert_eq!(f.problem(), None, "an app that registered itself may have these");
+    }
+
+    fn write_to(replies: Vec<(u16, &'static str)>, w: Write) -> (Result<Ans, String>, Vec<String>) {
+        let (c, asked) = crud::serve(replies);
+        let r = write(&c, w);
+        let asked = asked.lock().unwrap().clone();
+        (r, asked)
+    }
+
+    const APP: &str = r#"{"id":"app1","name":"A","client_secret":"SECRETVALUE","mattermost_app_id":"m","update_at":7}"#;
+
+    #[test]
+    fn a_new_or_regenerated_secret_is_handed_over_and_an_edit_keeps_quiet_about_it() {
+        let (r, asked) = write_to(vec![(201, APP)], Write::Create(vec![("name", json!("A"))]));
+        assert!(matches!(r, Ok(Ans::Wrote { row: Some(_), secret: Some(s), .. }) if s.0 == "SECRETVALUE"));
+        assert_eq!(asked, [r#"POST /oauth/apps {"name":"A"}"#]);
+        let (r, asked) = write_to(vec![(200, APP), (200, APP)], Write::Regenerate { id: "app1".into(), stamp: 7 });
+        assert!(matches!(r, Ok(Ans::Wrote { secret: Some(_), .. })));
+        assert_eq!(asked, ["GET /oauth/apps/app1", "POST /oauth/apps/app1/regen_secret {}"]);
+        let (r, asked) = write_to(vec![(200, APP), (200, APP)], Write::Update { id: "app1".into(), stamp: 7, values: vec![("name", json!("B"))] });
+        assert!(matches!(r, Ok(Ans::Wrote { row: Some(_), secret: None, .. })));
+        assert!(asked[1].starts_with("PUT /oauth/apps/app1 {") && asked[1].contains(r#""name":"B""#) && asked[1].contains(r#""mattermost_app_id":"m""#) && !asked[1].contains("SECRET"), "{asked:?}");
+        let (r, asked) = write_to(vec![(200, APP), (200, r#"{"status":"OK"}"#)], Write::Delete { id: "app1".into(), stamp: 7 });
+        assert!(matches!(r, Ok(Ans::Wrote { row: None, secret: None, .. })));
+        assert_eq!(asked[1], "DELETE /oauth/apps/app1");
+    }
+
+    #[test]
+    fn an_answer_without_the_secret_is_not_a_success() {
+        let none = r#"{"id":"app1","client_secret":""}"#;
+        for lost in ["", "{\"id\":", none] {
+            let (r, _) = write_to(vec![(201, lost)], Write::Create(vec![]));
+            assert!(matches!(r, Ok(Ans::Unsure(m)) if m.contains("regenerate")), "{lost}");
+            let (r, _) = write_to(vec![(200, APP), (200, lost)], Write::Regenerate { id: "app1".into(), stamp: 7 });
+            assert!(matches!(r, Ok(Ans::Unsure(_))), "{lost}");
+        }
+        let (r, _) = write_to(vec![(201, none)], Write::Create(vec![("is_public", json!(true))]));
+        assert!(matches!(r, Ok(Ans::Wrote { secret: None, .. })), "a public client has none");
+    }
+
+    #[test]
+    fn a_changed_app_is_not_written_and_a_gateway_error_is_unsure() {
+        let (r, asked) = write_to(vec![(200, APP)], Write::Delete { id: "app1".into(), stamp: 6 });
+        assert!(r.is_err_and(|e| e == STALE) && asked.len() == 1);
+        let (r, _) = write_to(vec![(200, APP), (502, "")], Write::Delete { id: "app1".into(), stamp: 7 });
+        assert!(matches!(r, Ok(Ans::Unsure(_))));
+        let (r, _) = write_to(vec![(403, r#"{"message":"no"}"#)], Write::Create(vec![]));
+        assert!(r.is_err_and(|e| e.starts_with("403")));
+        assert!(write_to(vec![], Write::Delete { id: "../x".into(), stamp: 7 }).0.is_err());
+    }
+
+    #[test]
+    fn callbacks_are_capped_listed_one_by_one_and_a_trusted_app_warns_when_they_change() {
+        let hostile = json!({"id": "a", "callback_urls": vec!["https://example.com/".repeat(20); 512]});
+        assert!(row(&hostile).unwrap().values.text[CALLBACKS].len() <= CALLBACKS_MAX);
+        let mut f = Form::edit(&row(&raw()).unwrap());
+        f.was.trusted = true;
+        f.now.trusted = true;
+        assert!(!f.trust_risk());
+        f.now.text[CALLBACKS] = "https://a/cb\nhttps://evil/cb".into();
+        assert!(f.trust_risk());
+        assert_eq!(lines(&f.changes()), ["Callback URL: https://a/cb", "Callback URL: https://evil/cb"]);
+        f.now.text[CALLBACKS] = "http://a\n".repeat(CALLBACKS_LISTED + 1);
+        assert!(f.problem().is_some());
     }
 
     #[test]
