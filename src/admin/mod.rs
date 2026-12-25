@@ -33,6 +33,7 @@ mod schemes_team;
 mod screen;
 mod spaces;
 mod stats;
+mod system_roles;
 mod teams;
 #[cfg(test)]
 pub(crate) mod testserver;
@@ -116,6 +117,7 @@ pub struct AdminState {
     spaces: spaces::State,
     /// The Users page: one page of rows at most, dropped when the console closes.
     users: users::UsersState,
+    system_roles: system_roles::State,
     /// The Teams page: the same, dropped when the console closes.
     teams: teams::TeamsState,
     /// The Channels page: the same.
@@ -155,6 +157,7 @@ impl AdminState {
 
     fn reset_pages(&mut self) {
         self.users.reset();
+        self.system_roles.reset();
         self.user_actions.reset();
         self.teams.reset();
         self.spaces.reset();
@@ -208,8 +211,12 @@ impl App {
     }
 
     pub fn on_admin_users(&mut self, epoch: u64, seq: u64, r: Result<UsersAns, String>) {
-        if epoch == self.admin.epoch {
-            self.admin.users.apply(seq, r);
+        if epoch != self.admin.epoch {
+            return;
+        }
+        match seq & system_roles::MINE {
+            0 => self.admin.users.apply(seq, r),
+            mine => self.admin.system_roles.apply(seq ^ mine, r),
         }
     }
 
@@ -219,6 +226,7 @@ impl App {
             return;
         }
         self.admin.users.refreshed(&id, d, &r);
+        self.admin.system_roles.list.restart_list();
         if r.as_ref().is_err_and(|e| e.starts_with("403")) {
             self.load_admin_access(); // my permissions may have changed
         }
@@ -445,7 +453,7 @@ impl App {
             "oauth_apps" => self.admin.oauth.page.demo(oauth_apps::demo_answer),
             "plugins" => self.admin.plugins.page.demo(plugins::demo_answer),
             "logs" => self.admin.reports.demo(),
-            "permissions" => {} // asked for and answered over its first frames
+            "permissions" | "system_roles" => {} // asked for and answered over its first frames
             _ if config_ui::draws(page) => {}
             _ => self.admin.stats.demo(),
         }

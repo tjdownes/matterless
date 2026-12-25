@@ -329,6 +329,23 @@ impl App {
         }
     }
 
+    /// From another page to this user on the Users page. Returns the request that reads them.
+    fn open_user(&mut self, row: users::Row, access: &Access) -> Option<Cmd> {
+        let a = &mut self.admin;
+        let same = a.users.shown().is_some_and(|d| d.row.id == row.id);
+        if !same && a.user_actions.drafts(a.users.shown()) {
+            self.status = "The user open on the Users page has unsaved changes: save or discard them first.".into();
+            return None;
+        }
+        a.open = Some("users");
+        if same {
+            return None; // with what was typed for them
+        }
+        let (seq, _) = a.users.ask_detail(row.clone());
+        let me = self.me.as_ref().map_or("", |m| m.id.as_str());
+        Some(Cmd::AdminUsers { epoch: a.epoch, seq, req: UsersReq::Detail(row.id, actions::want(access, me)) })
+    }
+
     /// Draws one page and sends what it asks for.
     fn admin_page(&mut self, ui: &mut egui::Ui, page: &'static pages::Page, access: &Access) {
         let at = page.id;
@@ -338,7 +355,7 @@ impl App {
         let can_write = access.can_write(page);
         let (me, server) = (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str());
         let a = &mut self.admin;
-        let (mut ask, mut question, mut space_out) = (None, None, None);
+        let (mut ask, mut question, mut space_out, mut holder) = (None, None, None, None);
         let (mut oauth_ask, mut plugins_ask) = (None, None);
         let (mut hooks_ask, mut accounts_ask, mut reports_ask, mut schemes_ask, mut config_ask) = (None, None, None, None, None);
         match at {
@@ -359,6 +376,11 @@ impl App {
                     Cmd::AdminUsers { epoch, seq, req }
                 });
             }
+            "system_roles" => match system_roles::view(ui, &mut a.system_roles, access, pages::find("users").is_some_and(|p| access.can_read(p))) {
+                Some(system_roles::Out::Fetch(seq, req)) => ask = Some(Cmd::AdminUsers { epoch, seq, req }),
+                Some(system_roles::Out::Open(row)) => holder = Some(row),
+                None => {}
+            },
             "bots" => {
                 let settings = |ui: &mut egui::Ui| config_ask = folded_settings(ui, &mut a.config, page, "Server-wide bot settings", server, can_write);
                 accounts_ask = accounts_ui::bots(ui, &mut a.accounts, server, can_write, settings);
@@ -436,6 +458,9 @@ impl App {
         if question.is_some() {
             self.admin.confirm = question;
         }
+        if let Some(row) = holder {
+            ask = self.open_user(row, access);
+        }
         if let Some((seq, req)) = config_ask {
             self.send_admin_config(seq, req);
         }
@@ -444,6 +469,11 @@ impl App {
                 && let Cmd::AdminStats { seq, req, .. } = &cmd
             {
                 self.admin.stats.apply(*seq, Ok(stats::demo_answer(req))); // demo mode sends nothing: answered here
+            }
+            if self.demo.is_some()
+                && let Cmd::AdminUsers { seq, req: UsersReq::Holders(q), .. } = &cmd
+            {
+                self.on_admin_users(epoch, *seq, Ok(system_roles::demo_answer(q)));
             }
             self.cmd(cmd);
         }
@@ -574,7 +604,7 @@ mod tests {
         for size in [(900.0, 500.0), (692.0, 385.0), (1920.0, 1080.0)] {
             let ctx = egui::Context::default();
             let mut app = app(&ctx, "users");
-            for scene in ["users", "user", "teams", "team", "channels", "channel", "incoming_hooks", "outgoing_hooks", "commands", "bots", "oauth_apps", "plugins", "smtp", "all_settings", "edition", "site_stats", "team_stats", "logs", "permissions"] {
+            for scene in ["users", "user", "teams", "team", "channels", "channel", "incoming_hooks", "outgoing_hooks", "commands", "bots", "oauth_apps", "plugins", "smtp", "all_settings", "edition", "site_stats", "team_stats", "logs", "permissions", "system_roles"] {
                 app.admin.open = None;
                 app.demo_admin(scene);
                 let mut texts = vec![];
@@ -752,6 +782,24 @@ mod tests {
         assert!(app.admin.users.open.is_none() && app.chat_hidden());
         press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
         assert!(!app.chat_hidden());
+    }
+
+    #[test]
+    fn a_holder_of_a_role_opens_on_the_users_page() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, "system_roles");
+        frame(&mut app, &ctx, (1280.0, 800.0), vec![]);
+        let access = app.admin.access.clone().unwrap();
+        let (tj, ivy) = (app.admin.system_roles.list.rows[0].clone(), users::row(&serde_json::json!({"id": "u1", "username": "ivy"})).unwrap());
+        assert!(app.admin.users.rows.is_empty(), "the answer went to its own page");
+        assert!(matches!(app.open_user(tj.clone(), &access), Some(Cmd::AdminUsers { req: UsersReq::Detail(id, _), .. }) if id == "u0"));
+        assert_eq!((app.admin.open, app.admin.users.open.as_ref().map(|r| r.id.as_str())), (Some("users"), Some("u0")));
+        // typed changes to the user already open there are kept
+        app.demo_admin("user");
+        app.admin.user_actions.type_password("u1", "secret");
+        app.admin.open = Some("system_roles");
+        assert!(app.open_user(tj, &access).is_none() && app.admin.open == Some("system_roles") && app.status.contains("unsaved"));
+        assert!(app.open_user(ivy, &access).is_none() && app.admin.open == Some("users") && app.admin.user_actions.password_typed());
     }
 
     #[test]

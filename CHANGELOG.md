@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Admin console: the System Roles page, and several administrator roles for one person** (bead mtl-b37.25): the page lists who holds each administrator role and what the role allows, and says when the server's licence does not cover the delegated ones. On a user, roles are now given and taken away one by one instead of replacing each other; Custom group manager and Shared channel manager are new in the list. Checked against the server source and with unit tests; not run against a real server.
 - **Fixed: a temporary password typed for a user stayed in memory after going to another page of the Admin console** (bead mtl-82u0). The app now asks before leaving the page, and overwrites the password. The other typed secrets there were checked: they were dropped already, and the settings pages now also overwrite the copy each redraw makes.
 - **Admin console: what playbook and run administrators may do** (bead mtl-b37.39): the permission table and editor have a column for them, in the System scheme and in team override schemes, with Reset to defaults. Checked against the server source and with unit tests; not run against a real server.
 - **Admin console: "Restrict plugins available before login"** (bead mtl-b37.41, Mattermost 12.2 and later) is one of the server-wide plugin settings.
