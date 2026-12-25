@@ -494,6 +494,28 @@ mod tests {
         assert!(app.details.is_some());
     }
 
+    /// Every icon button of the window's bars has a tooltip with its name.
+    #[test]
+    fn resting_on_an_icon_button_says_what_it_is() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let seen = frames(&mut app, &ctx, vec![]);
+        let mut t = 100.0;
+        for name in ["Notifications", "Mute", "Favorite", "Pinned messages", "Files", "Details", "More actions", "Members", "Settings", "Sign out", "Desktop alerts"] {
+            let at = seen.iter().find(|(l, _)| l == name).unwrap_or_else(|| panic!("no {name}")).1.center();
+            let mut top = None; // the text drawn last: a tooltip is above everything
+            for n in 0..8 {
+                t += 0.3;
+                let events = if n == 0 { vec![egui::Event::PointerMoved(at)] } else { vec![] };
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), time: Some(t), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+                out.textures_delta.clear();
+                top = out.shapes.iter().rev().find_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_lowercase()) } else { None });
+            }
+            assert!(top.as_ref().is_some_and(|t| t.contains(&name.to_lowercase())), "{name}: {top:?}");
+        }
+    }
+
     #[test]
     fn a_long_header_is_cut_before_it_is_laid_out() {
         assert_eq!(capped("short"), "short");
