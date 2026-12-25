@@ -3187,7 +3187,7 @@ impl eframe::App for App {
             let me = self.my_id().to_string();
             self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent))); // best effort: the worker may not finish before the process ends
         }
-        self.servers.wait_for_store(std::time::Duration::from_secs(10));
+        self.finish_servers(std::time::Duration::from_secs(10));
     }
 
     /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says, every frame (the real pointer is ignored). Not in release builds.
