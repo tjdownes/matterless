@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: messages deleted while you were offline stayed if you had loaded them with Load earlier messages** (bead mtl-hopw). After a reconnect the app asks the server what changed in the open channel and removes what was deleted, in an open thread too.
+- **Fixed: a late answer from the server could hide a new message after a reconnect** (bead mtl-2k8h).
+- **Fixed: a GIF that could not be played was downloaded again, and its message repeated, each time its still picture was retried** (bead mtl-2k8h).
+- **Fixed: Esc did not cancel the editing of a message** (bead mtl-sib0). With a menu open over the box, such as the spelling suggestions, the first Esc closes only the menu.
 - **Fixed: after switching server, the tray menu, the Dock click and Quit stopped working** (bead mtl-gchi): with closing to the tray on, a hidden window could not be brought back.
 - **Fixed: a sign-out that failed while switching or removing a server was not told** (beads mtl-p8lj, mtl-qhjn): the status line now names the server whose session may still be valid. A server you stay signed in to whose saved sign-in cannot be deleted stays in the list, so removing it can be tried again.
 - **Admin console: the Permissions table lists up to 2000 permissions of a scheme** (all its roles together) instead of 1000, and says when it is full (bead mtl-wk6e).
@@ -16,7 +20,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - **Local test server (developers, bead mtl-d32q)**: `tools/testserver/` starts a throwaway Mattermost on this computer, and ignored integration tests run the app's client against it ([docs/testing.md](docs/testing.md)). Run against Mattermost 12.2.1 on an Apple Silicon Mac.
 - **Admin console: edit permissions and channel moderation (spec 060, bead mtl-b37.14)**: on the Permissions page, change what guests, members, channel admins and team admins may do in the system scheme or an existing team override scheme, and a channel's moderation (licensed servers). Every change is confirmed with its full list of differences; only the differences are applied to the list the server gave, after checking it is unchanged; the System Administrator role is never written. Creating and deleting override schemes is not built.
 - **Admin console: test and maintenance actions (spec 060, bead mtl-b37.12)**: **Test live URL**, **Reload configuration from disk** and **Purge all caches** (Web Server), **Recycle database connections** (Database), **Test connection** (File Storage), **Send test email** (SMTP), **Invalidate pending email invites** (Signup) and **Regenerate public link salt** (Public Links). Each asks first; the last two ask you to type a word. Tests use what is on the page, saved or not, and save nothing. Endpoints and request bodies checked against the server source; unit tests; not run against a real server.
-- **Fixed: after a reconnect, a message deleted while you were offline could stay if it was the newest one** (bead mtl-ndq). One further back than the newest page still stays until you reopen the channel.
+- **Fixed: after a reconnect, a message deleted while you were offline could stay if it was the newest one** (bead mtl-ndq).
 - **Fixed: a new direct message that the server had not listed yet stayed missing until a reconnect**; the channel list is now asked for twice more (bead mtl-06t).
 - **Pictures that failed because of the network or a busy server are tried again** after 30 seconds, 2 minutes and 10 minutes: attached pictures, profile pictures, team icons and custom emoji (bead mtl-g4e).
 - **The live connection gives up on a host name lookup after 10 seconds** and retries, instead of waiting as long as the system does (bead mtl-ciz).
