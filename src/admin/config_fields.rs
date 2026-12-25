@@ -310,6 +310,7 @@ const PLUGINS: &[Field] = &[
     f("PluginSettings.AutomaticPrepackagedPlugins", "Install enabled prepackaged plugins automatically", Flag),
     f("PluginSettings.EnableMarketplace", "Enable the marketplace", Flag),
     r("PluginSettings.EnableRemoteMarketplace", "Enable the remote marketplace", Flag, "On: the server lists and installs plugins from the outside service at the marketplace address."),
+    r("PluginSettings.RestrictUnauthenticatedWebappPlugins", "Restrict plugins available before login", Flag, "Off: anyone who can open the login page is told which plugins are enabled. On: a plugin that works on the login page must say so in its manifest."),
     f("PluginSettings.MarketplaceURL", "Marketplace URL", Fixed),
     f("PluginSettings.EnableUploads", "Plugin uploads (set on the server)", Fixed),
 ];
