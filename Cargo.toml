@@ -95,6 +95,7 @@ wry = { version = "0.58.2", default-features = false, features = ["os-webview"] 
 # (`Image::end` in src/misc.rs); dropping it earlier silently loses the screen-reader name of emoji in messages.
 [patch.crates-io]
 egui_commonmark_backend = { path = "vendor/egui_commonmark_backend" }
+ratex-parser = { path = "vendor/ratex-parser" } # tighter limits for hostile input, see its README.md
 
 [profile.release]
 strip = true # symbols and debug info out of the binary (about 5 MB smaller)

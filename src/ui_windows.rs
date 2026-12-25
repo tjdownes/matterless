@@ -51,6 +51,10 @@ impl App {
             if let Some((k, v)) = o.notify {
                 self.patch_notify(k, &v);
             }
+            if before.hide_latex != self.settings.hide_latex {
+                self.prepared.borrow_mut().clear(); // `$...$` in messages is prepared differently
+                latex::scrub(&self.ctx);
+            }
             if changed {
                 self.write_prefs(serverprefs::diff(&before, &self.settings));
                 if let Err(e) = self.config(&self.server).save() {

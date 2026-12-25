@@ -2517,6 +2517,7 @@ impl App {
         self.row_heights.remove(&id);
         self.pins.live_delete(&id);
         self.prepared.borrow_mut().remove(&id);
+        latex::scrub(&self.ctx);
         if self.editing.borrow().as_ref().is_some_and(|(e, ..)| *e == id) {
             *self.editing.borrow_mut() = None;
             self.status = "The message you were editing was deleted.".into();
@@ -3609,7 +3610,12 @@ mod tests {
         app.player = Some(player::Player::new(&file));
         app.files.insert("f-1".into(), PicState::Missing);
         app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
+        assert!(latex::holds(&app.ctx, Some("secret")));
         app.drop_post("a".into(), String::new());
+        assert!(!latex::holds(&app.ctx, None));
+        latex::holds(&app.ctx, Some("in a message that is not one of burn-on-read"));
+        app.drop_post("another".into(), String::new());
+        assert!(!latex::holds(&app.ctx, None));
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
         assert!(!app.files.contains_key("f-1") && app.prepared.borrow().is_empty());
         assert!(app.burn.burned.contains("a") && !app.burn.burns.contains_key("a"));

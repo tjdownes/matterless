@@ -266,6 +266,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/update.rs`, `src/update_ui.rs`, `src/update_key.rs` | The update check (network, schedule, key guard), its banner and About lines, and the compiled-in public key (the maintainer's public key; the all-zero placeholder switches the check off) |
 | `src/custom_status.rs` | Custom status (emoji, text, clear-after) and timed Do Not Disturb: parsing `props.customStatus`, expiry, end times, request bodies, the status dialog |
 | `src/latex.rs` | LaTeX formulas in messages: finds them, draws each once on its own thread with RaTeX and the KaTeX fonts, limits and a bounded cache |
+| `vendor/ratex-parser` | The LaTeX parser (MIT) with tighter limits for hostile text; the changes are in its README |
 | `src/custom_emoji.rs`, `src/emoji_admin.rs` | The server's custom emoji: list, on-demand pictures with a bounded cache, name search, pictures in message text; the window that adds and deletes them |
 | `src/teamdlg.rs` | The team menu's windows: Create a team, Invite people, Team settings, Manage members (pure rules with tests, one request type, geometry tests) |
 | `src/teams.rs` | Teams like the desktop client: order (`teams_order`, drag to reorder), per-team unread and mention badges, open teams to join, leave, live team events (pure logic with tests) and the Join and Leave windows |

@@ -5,33 +5,37 @@
 //! `EnableInlineLatex`), as in the web app. RaTeX parses and lays out; `draw` paints its list into a picture with the KaTeX fonts.
 //!
 //! The source is hostile input. Nothing in it can reach a file or the network: RaTeX has no such command (`\input` and
-//! `\includegraphics` are errors, `\href` is only its text). Length, nesting, expansion, picture size and memory have limits, and anything over
-//! them, wrong or unknown stays on screen as its source. Each formula is drawn once, on a thread of its own, and kept.
+//! `\includegraphics` are errors, `\href` is only its text). The parser is a vendored copy with tighter limits (`vendor/ratex-parser`):
+//! nesting, macros and laid-out nodes are bounded there, before anything is laid out; the source, the picture and the painting here. What is
+//! over a limit, wrong or unknown stays on screen as its source. Nothing can interrupt the parser or the layout, so these limits are what
+//! keeps them short; measured worst cases are in docs/decisions.md. Each formula is drawn on a thread of its own and kept.
 
-use crate::{custom_emoji, markdown};
+use crate::{custom_emoji, markdown, settings};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, Vec2};
 use pulldown_cmark::{Event, Parser};
 use ratex_types::{Color, DisplayItem, DisplayList, MathStyle, PathCommand};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use vello_cpu::kurbo::{Affine, BezPath, Rect, Shape, Stroke};
 
-/// Longest source, in bytes. Nesting (32 deep), macro expansion (1000) and laid-out nodes are limited by RaTeX.
+/// Longest source, in bytes.
 const MAX_SOURCE: usize = 4_000;
 /// Most glyphs, lines and shapes in one formula.
 const MAX_ITEMS: usize = 5_000;
 /// Largest picture, in pixels: a side, and all of it (8 MB).
 const MAX_SIDE: f64 = 4_096.0;
 const MAX_PIXELS: usize = 2_000_000;
-/// Longest time spent painting one formula.
-const MAX_TIME: Duration = Duration::from_millis(200);
-/// Kept formulas, their pixels (32 MB, and what is still waiting comes on top), and how many may wait to be drawn. Only formulas that are off screen are dropped for new ones;
-/// when those on screen fill it, further ones stay source.
+/// Most pixels painted for one formula, counting those painted over again.
+const MAX_PAINTED: f64 = 64e6;
+/// A formula not painted this long after it was begun is given up, and one that took longer is not drawn again (see `guarded`).
+const MAX_TIME: Duration = Duration::from_millis(500);
+/// Kept formulas and their pixels (32 MB; each one still to be drawn counts as the largest picture). Only formulas that are off screen are
+/// dropped for new ones; when those on screen fill it, further ones stay source.
 const MAX_KEPT: usize = 256;
 const MAX_KEPT_PIXELS: usize = 8_000_000;
-const MAX_WAITING: usize = 8;
 /// Most `$...$` in one message; one with more is shown as typed.
 const MAX_INLINE: usize = 64;
 /// KaTeX's size against the text around it.
@@ -67,8 +71,12 @@ struct State {
 
 impl State {
     fn full(&self) -> bool {
-        let pixels = |s: &Slot| if let Slot::Ready(t) = s { t.resolution().iter().product() } else { 0 };
-        self.kept.len() >= MAX_KEPT || self.kept.values().map(|(s, _)| pixels(s)).sum::<usize>() >= MAX_KEPT_PIXELS
+        let pixels = |s: &Slot| match s {
+            Slot::Ready(t) => t.resolution().iter().product(),
+            Slot::Waiting => MAX_PIXELS,
+            Slot::Failed => 0,
+        };
+        self.kept.len() >= MAX_KEPT || self.kept.values().map(|(s, _)| pixels(s)).sum::<usize>() + MAX_PIXELS > MAX_KEPT_PIXELS
     }
 }
 
@@ -79,7 +87,7 @@ fn shared(ctx: &egui::Context) -> Shared {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Shared>(egui::Id::NULL.with("latex")).clone())
 }
 
-fn lock(s: &Shared) -> MutexGuard<'_, State> {
+fn lock<T>(s: &Mutex<T>) -> MutexGuard<'_, T> {
     s.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -93,7 +101,15 @@ pub fn enable(ctx: &egui::Context, blocks: bool, inline: bool) -> bool {
 }
 
 pub fn inline_on(ctx: &egui::Context) -> bool {
-    lock(&shared(ctx)).inline
+    !settings::hide_latex() && lock(&shared(ctx)).inline
+}
+
+/// A message was deleted or burned: no formula's source or picture is kept (those on screen are drawn again).
+pub fn scrub(ctx: &egui::Context) {
+    let s = shared(ctx);
+    let mut s = lock(&s);
+    s.kept.clear();
+    s.waiting.clear();
 }
 
 /// At sign-out: message text must not linger. Off until the server says otherwise.
@@ -124,8 +140,8 @@ fn picture(ui: &egui::Ui, source: &str, display: bool) -> Option<(TextureHandle,
     if s.full() {
         s.kept.retain(|_, (slot, drawn)| matches!(slot, Slot::Waiting) || *drawn + 2 >= now);
     }
-    if s.full() || s.waiting.len() >= MAX_WAITING {
-        return None; // asked again in the next frame
+    if s.full() || lock(&BAD.1).contains(&BAD.0.hash_one(source)) {
+        return None; // (full: asked again in the next frame)
     }
     s.kept.insert(key.clone(), (Slot::Waiting, now));
     s.waiting.push_back(key);
@@ -147,9 +163,7 @@ fn draw_waiting(ctx: &egui::Context, all: &Shared) {
             };
             key
         };
-        // a bug in the layout must not cost more than this formula
-        let image = std::panic::catch_unwind(|| render(&key)).ok().flatten();
-        let slot = image.map_or(Slot::Failed, |i| Slot::Ready(ctx.load_texture("latex", i, egui::TextureOptions::LINEAR)));
+        let slot = guarded(&key, render).map_or(Slot::Failed, |i| Slot::Ready(ctx.load_texture("latex", i, egui::TextureOptions::LINEAR)));
         if let Some(kept) = lock(all).kept.get_mut(&key) {
             kept.0 = slot;
         }
@@ -157,17 +171,37 @@ fn draw_waiting(ctx: &egui::Context, all: &Shared) {
     }
 }
 
+/// Formulas that crashed, hung or were too slow (hashes with a random key, no text), for as long as the app runs: also after another
+/// sign-in, where `State` is new.
+// shortcut: not kept on the disk; if a formula ever ends the whole app, the switch in Settings is the way out
+static BAD: LazyLock<(RandomState, Mutex<HashSet<u64>>)> = LazyLock::new(Default::default);
+
+/// `draw`, once if it goes wrong: a bug in the layout must not cost more than this formula.
+fn guarded(key: &Key, draw: impl Fn(&Key) -> Option<ColorImage>) -> Option<ColorImage> {
+    let (hash, started) = (BAD.0.hash_one(key.source.as_str()), Instant::now());
+    lock(&BAD.1).insert(hash); // before the work: one that never comes back is not started again either
+    let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(key)));
+    if image.is_ok() && started.elapsed() < MAX_TIME {
+        lock(&BAD.1).remove(&hash);
+    }
+    image.ok().flatten()
+}
+
 fn render(key: &Key) -> Option<ColorImage> {
+    let deadline = Instant::now() + MAX_TIME;
+    draw(&lay_out(key)?, f64::from(key.em), key.display, deadline)
+}
+
+fn lay_out(key: &Key) -> Option<DisplayList> {
     let [r, g, b, a] = key.color.to_srgba_unmultiplied().map(|c| f32::from(c) / 255.0);
     let options = ratex_layout::LayoutOptions { style: if key.display { MathStyle::Display } else { MathStyle::Text }, color: Color::new(r, g, b, a), ..Default::default() };
     let laid_out = ratex_layout::layout(&ratex_parser::parse(&key.source).ok()?, &options);
-    ratex_layout::validate_layout(&laid_out).ok()?;
-    draw(&ratex_layout::to_display_list(&laid_out), f64::from(key.em), key.display)
+    ratex_layout::validate_layout(&laid_out).ok()?; // (a dashed line of any length is one node)
+    Some(ratex_layout::to_display_list(&laid_out))
 }
 
 /// Paints a laid-out formula, `em` pixels to the em. None: too big, or it needs a character the KaTeX fonts do not have.
-fn draw(list: &DisplayList, em: f64, display: bool) -> Option<ColorImage> {
-    let started = Instant::now();
+fn draw(list: &DisplayList, em: f64, display: bool, deadline: Instant) -> Option<ColorImage> {
     let pad = (em * 0.1).ceil(); // slanted letters lean out of their box
     // A line of text is aligned at its bottom: there the picture ends as far below the baseline as the text does, with nothing added.
     // shortcut: a formula taller than the line (a fraction) sits a few points off the words beside it; the viewer has no baseline to align to
@@ -179,14 +213,17 @@ fn draw(list: &DisplayList, em: f64, display: bool) -> Option<ColorImage> {
     }
     let (w, h) = (w as u16, h as u16);
     let mut ctx = vello_cpu::RenderContext::new_with(w, h, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
+    let mut painted = 0.0;
     let mut paint = |mut path: BezPath, color: &Color, to: Affine, even_odd: bool| {
         path.apply_affine(to);
         let b = path.bounding_box();
-        if !b.is_finite() || started.elapsed() > MAX_TIME {
+        let shown = b.intersect(Rect::new(0.0, 0.0, w.into(), h.into()));
+        painted += shown.area();
+        if !b.is_finite() || painted > MAX_PAINTED || Instant::now() > deadline {
             return None;
         }
         // nothing outside the picture reaches the rasterizer
-        if b.x1 > 0.0 && b.y1 > 0.0 && b.x0 < f64::from(w) && b.y0 < f64::from(h) {
+        if shown.area() > 0.0 {
             ctx.set_fill_rule(if even_odd { vello_cpu::peniko::Fill::EvenOdd } else { vello_cpu::peniko::Fill::NonZero });
             ctx.set_paint(vello_cpu::color::AlphaColor::<vello_cpu::color::Srgb>::new([color.r, color.g, color.b, color.a].map(|c| c.clamp(0.0, 1.0))));
             ctx.fill_path(&path);
@@ -301,7 +338,7 @@ fn is_latex(lang: &str) -> bool {
 /// Draws a `latex` or `tex` code block as its formula, with the copy button for its source (the Markdown viewer's `BLOCK` hook). False: the
 /// viewer draws the block as code.
 pub fn block(ui: &mut egui::Ui, lang: &str, code: &str, width: f32) -> bool {
-    if !is_latex(lang) || !lock(&shared(ui.ctx())).blocks {
+    if !is_latex(lang) || settings::hide_latex() || !lock(&shared(ui.ctx())).blocks {
         return false;
     }
     let source = code.trim_end();
@@ -399,6 +436,15 @@ fn dollars(text: &str) -> Vec<Range<usize>> {
     found
 }
 
+/// For the tests elsewhere: whether anything of a formula is kept, after keeping one more when `add` is given.
+#[cfg(test)]
+pub fn holds(ctx: &egui::Context, add: Option<&str>) -> bool {
+    let s = shared(ctx);
+    let mut s = lock(&s);
+    s.kept.extend(add.map(|a| (Key { source: a.into(), display: true, em: 1, color: Color32::RED }, (Slot::Failed, 0))));
+    !s.kept.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,7 +473,7 @@ mod tests {
             ("frames", format!(r"\begin{{matrix}}{}\end{{matrix}}", (r"\boxed{\hat x}&".repeat(8) + r"\\").repeat(29))),
             ("colours", format!("{}{}", r"\colorbox{red}{\rule{30em}{30em}}\kern-31em".repeat(80), "x")),
             ("wide arrows", r"\xrightarrow{\rule{90em}{1em}}\\".repeat(40)),
-            ("dashes", format!(r"\begin{{array}}{{{}}}x\\[100em]y\end{{array}}", ":c".repeat(500))),
+            ("dashes", dashes()),
             ("bold", format!("{}{}{}", r"\pmb{".repeat(15), "x".repeat(500), "}".repeat(15))),
             ("doubling", format!(r"\def\a{{xx}}{}\z", ('b'..='z').map(|c| format!(r"\def\{c}{{\{p}\{p}}}", p = (c as u8 - 1) as char)).collect::<String>())),
             ("loop", r"\def\a{\a\a}\a".into()),
@@ -441,7 +487,53 @@ mod tests {
             ("endless number", format!(r"\rule{{{}em}}{{1em}}", "9".repeat(400))),
             ("far away", r"\raisebox{1e9em}{x}\hspace{-99999em}x\kern{99999999em}".into()),
             ("not a number", r"\color[rgb]{nan,inf,-1}x".into()),
+            // the number of columns drove a loop: 26 GB, or the end of the app
+            ("columns", r"\begin{alignat}{99999999}x\end{alignat}".into()),
+            ("more columns", r"\begin{alignat}{9999999999}x\end{alignat}".into()),
+            ("columns that overflow", r"\begin{alignat}{9223372036854775808}x\end{alignat}".into()),
+            ("columns *", r"\begin{alignat*}{3000000}x\end{alignat*}".into()),
+            ("columns, unclosed", r"\begin{alignat}{3000000}x".into()),
+            ("columns, name from a macro", r"\def\q{gnat}\begin{ali\q}{3000000}x\end{alignat}".into()),
+            ("columns, begin renamed", r"\let\b\begin\b{alignat}{3000000}x\end{alignat}".into()),
+            ("columns, digits from macros", r"\def\n{000}\begin{alignat}{3\n\n}x\end{alignat}".into()),
+            ("columns, in a macro", r"\def\b#1{\begin{#1}}\b{alignedat}{3000000}x\end{alignedat}".into()),
+            ("columns, often", r"\begin{alignat}{100}x\end{alignat}".repeat(110)),
+            // long paths: 1.3 GB
+            ("braces", many(r"\overbrace x", 269, 80)),
+            ("braces below", many(r"\underbrace x", 200, 80)),
+            ("long arrows", many(r"\xrightarrow x", 200, 80)),
+            ("long arrows 2", many(r"\xtofrom x", 200, 80)),
+            ("arrows above", many(r"\overleftrightarrow x", 142, 3)),
+            ("arrows below", many(r"\underleftrightarrow x", 60, 3)),
+            ("wide hats", many(r"\widehat{xx}", 200, 30)),
+            ("bold copies", many(r"\pmb x", 300, 30)),
+            // more than 10 s, or without an end
+            ("digits", format!(r"\kern{}em", "9".repeat(3900))),
+            ("digits from macros", format!(r"\def\a{{{}}}\kern{}em", "9".repeat(1000), r"\a".repeat(90))),
+            ("diagrams in diagrams", nested(25, r"\begin{CD}A@>\@>>B\end{CD}")),
+            ("fewer diagrams", nested(14, r"\begin{CD}A@>\@>>B\end{CD}")),
+            ("diagrams, vertical", nested(25, r"\begin{CD}A\\@V\@V\@V\\B\end{CD}")),
+            ("middle", r"\left(\middle|".repeat(31) + "x" + &r"\right)".repeat(31)),
+            ("ligatures", format!(r"\def\a{{{}}}\text{{{}}}", "-".repeat(2000), r"\a".repeat(40))),
+            ("small raised letters", format!(r"\def\a{{{}}}x{}", "\u{b2}".repeat(1000), r"\a".repeat(30))),
+            ("long arguments", format!(r"\def\a#1{{\b{{#1x}}}}\def\b#1{{\a{{#1x}}}}\a{{{}}}", "x".repeat(3000))),
+            ("layers", format!(r"\color{{#ff000080}}\def\b{{\rule{{40em}}{{40em}}\kern-40em}}{}", r"\b".repeat(430))),
         ]
+    }
+
+    /// Dashed rules of about a million dashes.
+    fn dashes() -> String {
+        format!(r"\begin{{array}}{{{}}}{}\\[900em]y\end{{array}}", ":c".repeat(400), "&".repeat(399))
+    }
+
+    /// `piece` n times in a macro that is used m times.
+    fn many(piece: &str, n: usize, m: usize) -> String {
+        format!(r"\def\b{{[{}]}}{}", piece.repeat(n), r"\b ".repeat(m))
+    }
+
+    /// Each of n macros is `body` with the next one in the places marked `\@`.
+    fn nested(n: usize, body: &str) -> String {
+        ('a'..='y').skip(25 - n).map(|c| format!(r"\def\{c}{{{}}}", body.replace(r"\@", &format!(r"\{}", (c as u8 + 1) as char)))).collect::<String>() + &format!(r"\def\z{{x}}\{}", (b'z' - n as u8) as char)
     }
 
     #[test]
@@ -488,6 +580,66 @@ mod tests {
                 render(&key(&s));
             }
         }).unwrap().join().unwrap();
+    }
+
+    /// `n` squares of `side` ems on top of each other, in a picture of 1 em.
+    fn squares(n: usize, side: f64) -> DisplayList {
+        let color = Color { r: 1.0, g: 0.0, b: 0.0, a: 0.5 };
+        DisplayList { items: vec![DisplayItem::Rect { x: 0.0, y: 0.0, width: side, height: side, color }; n], width: 1.0, height: 1.0, depth: 0.0 }
+    }
+
+    #[test]
+    fn each_drawing_limit_holds() {
+        let later = || Instant::now() + Duration::from_secs(60);
+        assert!(draw(&squares(MAX_ITEMS, 0.1), 34.0, true, later()).is_some());
+        assert!(draw(&squares(MAX_ITEMS + 1, 0.1), 34.0, true, later()).is_none(), "shapes");
+        assert!(draw(&squares(10, 1.0), 1000.0, true, later()).is_some());
+        assert!(draw(&squares(70, 1.0), 1000.0, true, later()).is_none(), "painted pixels");
+        assert!(draw(&squares(1, 1.0), 34.0, true, Instant::now() - Duration::from_millis(1)).is_none(), "time");
+        // little for the parser: refused before its list is made
+        assert!(ratex_parser::parse(&dashes()).is_ok() && lay_out(&key(&dashes())).is_none());
+        // the parser's own: one more than allowed of each
+        for (fits, over) in [(r"\begin{alignat}{100}x\end{alignat}".to_string(), r"\begin{alignat}{101}x\end{alignat}".to_string()), (format!(r"\kern{}1em", "0".repeat(61)), format!(r"\kern{}1em", "0".repeat(64)))] {
+            assert!(ratex_parser::parse(&fits).is_ok() && ratex_parser::parse(&over).is_err(), "{over}");
+        }
+        assert!(ratex_parser::parse(&many("x ", 500, 9)).is_ok());
+        for (what, over) in [("nodes", many("x", 1000, 9)), ("long paths", many(r"\overbrace x", 40, 10)), ("macro output", many("x ", 500, 14)), ("diagrams in diagrams", nested(14, r"\begin{CD}A@>\@>>B\end{CD}"))] {
+            assert!(ratex_parser::parse(&over).is_err(), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_formula_that_crashes_or_hangs_is_never_begun_again() {
+        let ctx = ctx_with(true, true);
+        let asked = |s: &str| {
+            frame(&ctx, |ui| picture(ui, s, true));
+            !lock(&shared(&ctx)).kept.is_empty()
+        };
+        let image = || Some(ColorImage::filled([1, 1], DARK));
+        assert!(guarded(&key("crash"), |_| panic!("a bug in the layout")).is_none());
+        assert!(guarded(&key("slow"), |_| { std::thread::sleep(MAX_TIME); image() }).is_some());
+        assert!(guarded(&key("fine"), |_| image()).is_some() && guarded(&key("wrong"), |_| None).is_none());
+        // one that never ends counts from the start
+        guarded(&key("hangs"), |k| { assert!(lock(&BAD.1).contains(&BAD.0.hash_one(k.source.as_str()))); None });
+        for (s, begun) in [("crash", false), ("slow", false), ("fine", true), ("wrong", true)] {
+            assert_eq!(asked(s), begun, "{s}");
+            forget(&ctx); // another sign-in
+            enable(&ctx, true, true);
+        }
+    }
+
+    #[test]
+    fn a_deleted_message_leaves_no_formula_and_the_switch_turns_them_off() {
+        let ctx = ctx_with(true, true);
+        settle(&ctx, |ui| drop(picture(ui, "secret", true)));
+        lock(&shared(&ctx)).waiting.push_back(key("secret 2"));
+        scrub(&ctx);
+        assert!(lock(&shared(&ctx)).kept.is_empty() && lock(&shared(&ctx)).waiting.is_empty());
+        assert!(inline_on(&ctx), "still switched on");
+        settings::set_view(&settings::Settings { hide_latex: true, ..Default::default() });
+        assert!(!inline_on(&ctx) && is_plain(&ctx, "$x$") && !frame(&ctx, |ui| block(ui, "latex", "x", 400.0)));
+        assert!(lock(&shared(&ctx)).kept.is_empty());
+        settings::set_view(&Default::default());
     }
 
     fn ctx_with(blocks: bool, inline: bool) -> egui::Context {
@@ -555,6 +707,31 @@ mod tests {
         assert!(!inline_on(&ctx) && lock(&shared(&ctx)).kept.is_empty());
     }
 
+    #[test]
+    fn kept_pictures_never_pass_the_memory_limit() {
+        let ctx = ctx_with(true, true);
+        // more than fit on one screen, each about 1.8 million pixels
+        let big = |ui: &mut egui::Ui| (0..12).filter(|n| picture(ui, &format!(r"\rule{{{n}pt}}{{0pt}}\rule{{78em}}{{78em}}"), true).is_some()).count();
+        for _ in 0..12 {
+            settle(&ctx, |ui| {
+                big(ui);
+                let s = shared(ui.ctx());
+                let s = lock(&s);
+                let held: usize = s.kept.values().map(|(s, _)| match s { Slot::Ready(t) => t.resolution().iter().product(), Slot::Waiting => MAX_PIXELS, Slot::Failed => 0 }).sum();
+                assert!(held <= MAX_KEPT_PIXELS, "{held}");
+            });
+        }
+        assert_eq!(frame(&ctx, big), 4);
+        // a source that is too long is not even kept, nor a message with too many formulas prepared
+        let ctx = ctx_with(true, true);
+        settle(&ctx, |ui| drop(picture(ui, &format!("{:1$}", "x", MAX_SOURCE + 1), true)));
+        assert_eq!(lock(&shared(&ctx)).kept.len(), 0);
+        settle(&ctx, |ui| drop(picture(ui, &format!("{:1$}", "x", MAX_SOURCE), true)));
+        assert_eq!(lock(&shared(&ctx)).kept.len(), 1);
+        let inline = |n: usize| prepare(&ctx, &"$x$ ".repeat(n), &Default::default()).1.len();
+        assert_eq!((inline(MAX_INLINE), inline(MAX_INLINE + 1)), (MAX_INLINE, 0));
+    }
+
     fn found(text: &str) -> Vec<&str> {
         dollars(text).into_iter().map(|r| &text[r]).collect()
     }
@@ -606,7 +783,7 @@ mod tests {
     fn a_message_of_formulas_draws_and_names_them_by_their_source() {
         let ctx = ctx_with(true, true);
         ctx.enable_accesskit();
-        let (text, spots) = prepare(&ctx, "so $x^2$ is\n\n```latex\n\\frac{1}{2}\n```\n", &Default::default());
+        let (text, spots) = prepare(&ctx, "so $x^5$ is\n\n```latex\n\\frac{1}{2}\n```\n", &Default::default());
         let mut cache = egui_commonmark::CommonMarkCache::default();
         let mut show = |ui: &mut egui::Ui| {
             let t = markdown::pictured(&text, &spots, |n| uri(ui, n));
@@ -616,7 +793,7 @@ mod tests {
         let mut out = ctx.run_ui(Default::default(), &mut show);
         out.textures_delta.clear();
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
-        for name in ["$x^2$", "\\frac{1}{2}", "Copy code"] {
+        for name in ["$x^5$", "\\frac{1}{2}", "Copy code"] {
             assert!(nodes.iter().any(|(_, n)| n.label() == Some(name)), "{name}");
         }
     }

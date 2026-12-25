@@ -4318,8 +4318,6 @@ dependencies = [
 [[package]]
 name = "ratex-parser"
 version = "0.1.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1dbc57077b89566bde9fc17f468b83d6b17df90930874f8a3d0e7ef988f1ae9c"
 dependencies = [
  "ratex-font",
  "ratex-lexer",

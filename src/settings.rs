@@ -173,6 +173,9 @@ pub struct Settings {
     /// Off by default: start when the user signs in to the computer (see `autostart`; the entry is written when this changes).
     #[serde(deserialize_with = "lenient")]
     pub start_at_login: bool,
+    /// Off by default (so formulas are drawn where the server allows it): LaTeX stays as typed, see `latex`.
+    #[serde(deserialize_with = "lenient")]
+    pub hide_latex: bool,
 }
 
 /// The numbers the "Show" menu of the Direct messages section offers.
@@ -548,12 +551,12 @@ pub fn still() -> bool {
 }
 
 thread_local! {
-    static VIEW: Cell<(bool, bool, SendMode)> = const { Cell::new((false, false, SendMode::Enter)) };
+    static VIEW: Cell<(bool, bool, SendMode, bool)> = const { Cell::new((false, false, SendMode::Enter, false)) };
 }
 
-/// Mirrors the two "hide" switches for the drawing code, like `set_still`.
+/// Mirrors the "hide" switches for the drawing code, like `set_still`.
 pub fn set_view(s: &Settings) {
-    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode));
+    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode, s.hide_latex));
     crate::spell::set_enabled(!s.no_spell_check);
 }
 
@@ -563,6 +566,10 @@ pub fn hide_link_previews() -> bool {
 
 pub fn hide_inline_images() -> bool {
     VIEW.get().1
+}
+
+pub fn hide_latex() -> bool {
+    VIEW.get().3
 }
 
 /// The send key setting, for the editors that have no `Settings` at hand.
@@ -758,6 +765,11 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     let mut pics = !s.hide_inline_images;
     if ui.checkbox(&mut pics, "Show pictures that messages link to (account)").on_hover_text("Other Mattermost apps call this expanded image previews. Off: they are not shown here at all.").changed() {
         s.hide_inline_images = !pics;
+        *c = true;
+    }
+    let mut latex = !s.hide_latex;
+    if ui.checkbox(&mut latex, "Show LaTeX formulas").on_hover_text("Where your server allows them. Off: formulas stay as typed.").changed() {
+        s.hide_latex = !latex;
         *c = true;
     }
     let mut joins = !s.hide_join_leave;

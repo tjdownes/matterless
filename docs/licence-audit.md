@@ -90,4 +90,4 @@ Question: may the combined work (matterless plus everything in `THIRD-PARTY-NOTI
 
 - **Not inspected:** 109 crates in `Cargo.lock` that only platforms without an installer (Android, web, BSD) build. They are not in any shipped binary. Before shipping for another platform, add it to SHIPPED in this script.
 
-- 60 crates publish no licence file; `THIRD-PARTY-NOTICES.md` prints the standard text of the licence relied on and the authors named in the crate metadata. Where a crate declares `MIT OR Apache-2.0` this is the text of MIT.
+- 59 crates publish no licence file; `THIRD-PARTY-NOTICES.md` prints the standard text of the licence relied on and the authors named in the crate metadata. Where a crate declares `MIT OR Apache-2.0` this is the text of MIT.

@@ -4221,7 +4221,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 50
 
-Used by: accesskit 0.25.2, accesskit_atspi_common 0.21.2, accesskit_consumer 0.39.3, accesskit_macos 0.27.3, accesskit_unix 0.24.2, accesskit_windows 0.35.3, block2 0.5.1, block2 0.6.2, color 0.3.3, dasp_sample 0.11.0, dispatch 0.2.0, dispatch2 0.3.1, ecolor 0.38.1, eframe 0.38.1, egui 0.38.1, egui-wgpu 0.38.1, egui-winit 0.38.1, egui_extras 0.38.1, egui_glow 0.38.1, egui_system_font_provider 0.38.1, emath 0.38.1, enum-map 3.1.0, enum-map-derive 1.0.1, epaint 0.38.1, epaint_default_fonts 0.38.1, fdeflate 0.3.7, half 2.7.1, image 0.25.10, image-webp 0.2.5, linebender_resource_handle 0.1.1, mac-notification-sys 0.6.16, objc-sys 0.3.5, objc2 0.5.3, objc2 0.6.5, objc2-app-kit 0.2.2, objc2-app-kit 0.3.2, objc2-audio-toolbox 0.3.2, objc2-core-audio 0.3.2, objc2-core-audio-types 0.3.2, objc2-core-data 0.2.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-image 0.2.2, objc2-core-text 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.2.2, objc2-foundation 0.3.2, objc2-io-surface 0.3.2, objc2-metal 0.2.2, objc2-metal 0.3.2, objc2-quartz-core 0.2.2, objc2-quartz-core 0.3.2, objc2-uniform-type-identifiers 0.3.2, objc2-web-kit 0.3.2, profiling 1.0.18, ratex-font 0.1.16, ratex-katex-fonts 0.1.16, ratex-layout 0.1.16, ratex-lexer 0.1.16, ratex-parser 0.1.16, ratex-types 0.1.16
+Used by: accesskit 0.25.2, accesskit_atspi_common 0.21.2, accesskit_consumer 0.39.3, accesskit_macos 0.27.3, accesskit_unix 0.24.2, accesskit_windows 0.35.3, block2 0.5.1, block2 0.6.2, color 0.3.3, dasp_sample 0.11.0, dispatch 0.2.0, dispatch2 0.3.1, ecolor 0.38.1, eframe 0.38.1, egui 0.38.1, egui-wgpu 0.38.1, egui-winit 0.38.1, egui_extras 0.38.1, egui_glow 0.38.1, egui_system_font_provider 0.38.1, emath 0.38.1, enum-map 3.1.0, enum-map-derive 1.0.1, epaint 0.38.1, epaint_default_fonts 0.38.1, fdeflate 0.3.7, half 2.7.1, image 0.25.10, image-webp 0.2.5, linebender_resource_handle 0.1.1, mac-notification-sys 0.6.16, objc-sys 0.3.5, objc2 0.5.3, objc2 0.6.5, objc2-app-kit 0.2.2, objc2-app-kit 0.3.2, objc2-audio-toolbox 0.3.2, objc2-core-audio 0.3.2, objc2-core-audio-types 0.3.2, objc2-core-data 0.2.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-core-image 0.2.2, objc2-core-text 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.2.2, objc2-foundation 0.3.2, objc2-io-surface 0.3.2, objc2-metal 0.2.2, objc2-metal 0.3.2, objc2-quartz-core 0.2.2, objc2-quartz-core 0.3.2, objc2-uniform-type-identifiers 0.3.2, objc2-web-kit 0.3.2, profiling 1.0.18, ratex-font 0.1.16, ratex-katex-fonts 0.1.16, ratex-layout 0.1.16, ratex-lexer 0.1.16, ratex-types 0.1.16
 
 ```text
 MIT License
@@ -12653,6 +12653,40 @@ SOFTWARE.
 
 ### Text 182
 
+Used by: ratex-parser 0.1.16
+
+```text
+MIT License
+
+Copyright (c) erweixin
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+Third-party fonts bundled in this repository (KaTeX_* .ttf / .woff / .woff2)
+are not under the MIT License above. They are licensed under the SIL Open Font
+License, Version 1.1. See THIRD_PARTY_NOTICES.txt and the licenses/ directory.
+```
+
+### Text 183
+
 Used by: raw-window-handle 0.6.2
 
 ```text
@@ -12679,7 +12713,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 183
+### Text 184
 
 Used by: raw-window-handle 0.6.2
 
@@ -12697,7 +12731,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 184
+### Text 185
 
 Used by: regex-syntax 0.8.12 (src/unicode_tables/LICENSE-UNICODE)
 
@@ -12761,7 +12795,7 @@ use or other dealings in these Data Files or Software without prior
 written authorization of the copyright holder.
 ```
 
-### Text 185
+### Text 186
 
 Used by: renderdoc-sys 1.1.0
 
@@ -12793,7 +12827,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 186
+### Text 187
 
 Used by: rfd 0.18.0, sctk-adwaita 0.10.1
 
@@ -12821,7 +12855,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 187
+### Text 188
 
 Used by: rfd 0.18.0 (src/backend/xdg_desktop_portal/window_identifier/LICENSE)
 
@@ -12849,7 +12883,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 188
+### Text 189
 
 Used by: ring 0.17.14
 
@@ -12865,7 +12899,7 @@ See src/polyfill/once_cell/LICENSE-APACHE and src/polyfill/once_cell/LICENSE-MIT
 for the license to code that was sourced from the once_cell project.
 ```
 
-### Text 189
+### Text 190
 
 Used by: ring 0.17.14
 
@@ -13143,7 +13177,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 190
+### Text 191
 
 Used by: ring 0.17.14
 
@@ -13163,7 +13197,7 @@ OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Text 191
+### Text 192
 
 Used by: ring 0.17.14 (src/polyfill/once_cell/LICENSE-MIT)
 
@@ -13193,7 +13227,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 192
+### Text 193
 
 Used by: ring 0.17.14 (third_party/fiat/LICENSE)
 
@@ -13215,7 +13249,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 193
+### Text 194
 
 Used by: ron 0.12.3
 
@@ -13247,7 +13281,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 194
+### Text 195
 
 Used by: rustix 0.38.44, rustix 1.1.6
 
@@ -13283,7 +13317,7 @@ is licensed under:
 at your option.
 ```
 
-### Text 195
+### Text 196
 
 Used by: rustls 0.23.49, rustls-native-certs 0.8.5
 
@@ -13305,7 +13339,7 @@ ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ```
 
-### Text 196
+### Text 197
 
 Used by: rustls 0.23.49, rustls-native-certs 0.8.5
 
@@ -13337,7 +13371,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 197
+### Text 198
 
 Used by: rustls-native-certs 0.8.5
 
@@ -13353,7 +13387,7 @@ respectively.  You may use this software under the terms of any
 of these licenses, at your option.
 ```
 
-### Text 198
+### Text 199
 
 Used by: rustls-pki-types 1.16.0
 
@@ -13561,7 +13595,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 199
+### Text 200
 
 Used by: rustls-pki-types 1.16.0
 
@@ -13593,7 +13627,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 200
+### Text 201
 
 Used by: rustls-platform-verifier 0.7.1
 
@@ -13621,7 +13655,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 201
+### Text 202
 
 Used by: rustls-webpki 0.103.17
 
@@ -13647,7 +13681,7 @@ The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
 ```
 
-### Text 202
+### Text 203
 
 Used by: scopeguard 1.2.0
 
@@ -13679,7 +13713,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 203
+### Text 204
 
 Used by: secret-service 5.2.0
 
@@ -13711,7 +13745,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 204
+### Text 205
 
 Used by: security-framework 3.7.0, security-framework-sys 2.17.0
 
@@ -13738,7 +13772,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 205
+### Text 206
 
 Used by: self_cell 1.3.0
 
@@ -14084,7 +14118,7 @@ library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
 ```
 
-### Text 206
+### Text 207
 
 Used by: sha1 0.11.0, sha2 0.11.3
 
@@ -14119,7 +14153,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 207
+### Text 208
 
 Used by: signal-hook-registry 1.4.9
 
@@ -14151,7 +14185,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 208
+### Text 209
 
 Used by: simd-adler32 0.3.10
 
@@ -14179,7 +14213,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 209
+### Text 210
 
 Used by: siphasher 1.0.5
 
@@ -14193,7 +14227,7 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 option.
 ```
 
-### Text 210
+### Text 211
 
 Used by: slab 0.4.12
 
@@ -14225,7 +14259,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 211
+### Text 212
 
 Used by: smallvec 1.16.7
 
@@ -14257,7 +14291,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 212
+### Text 213
 
 Used by: smithay-clipboard 0.7.3
 
@@ -14283,7 +14317,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 213
+### Text 214
 
 Used by: spellbook 0.4.2, spellbook 0.4.2 (vendor/fr_FR/license.txt)
 
@@ -14663,7 +14697,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### Text 214
+### Text 215
 
 Used by: spellbook 0.4.2 (vendor/en_US/license.txt)
 
@@ -14950,7 +14984,7 @@ POSSIBILITY OF SUCH DAMAGES.
 		     END OF TERMS AND CONDITIONS
 ```
 
-### Text 215
+### Text 216
 
 Used by: stable_deref_trait 1.2.1
 
@@ -14982,7 +15016,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 216
+### Text 217
 
 Used by: static_assertions 1.1.0
 
@@ -15010,7 +15044,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 217
+### Text 218
 
 Used by: strict-num 0.1.1
 
@@ -15036,7 +15070,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 218
+### Text 219
 
 Used by: subtle 2.6.1
 
@@ -15072,7 +15106,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
 ```
 
-### Text 219
+### Text 220
 
 Used by: synstructure 0.14.0
 
@@ -15086,7 +15120,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 220
+### Text 221
 
 Used by: sys-locale 0.3.2
 
@@ -15114,7 +15148,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 221
+### Text 222
 
 Used by: task-local 0.1.1
 
@@ -15127,7 +15161,7 @@ This project is licensed under either of
 at your option.
 ```
 
-### Text 222
+### Text 223
 
 Used by: task-local 0.1.1
 
@@ -15151,7 +15185,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 223
+### Text 224
 
 Used by: task-local 0.1.1
 
@@ -15179,7 +15213,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 224
+### Text 225
 
 Used by: tauri-winrt-notification 0.8.1
 
@@ -15205,7 +15239,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/winrt-notification.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 225
+### Text 226
 
 Used by: tauri-winrt-notification 0.8.1
 
@@ -15233,7 +15267,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 226
+### Text 227
 
 Used by: tiff 0.11.3
 
@@ -15261,7 +15295,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 227
+### Text 228
 
 Used by: time 0.3.55, time-core 0.1.9, time-macros 0.2.32
 
@@ -15287,7 +15321,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 228
+### Text 229
 
 Used by: tiny-skia 0.11.4, tiny-skia-path 0.11.4
 
@@ -15324,7 +15358,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 229
+### Text 230
 
 Used by: toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.25.22+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0
 
@@ -15532,7 +15566,7 @@ Used by: toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.25.22+spec-1.1.0, toml_pars
    limitations under the License.
 ```
 
-### Text 230
+### Text 231
 
 Used by: toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.25.22+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0
 
@@ -15558,7 +15592,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 231
+### Text 232
 
 Used by: tracing 0.1.45, tracing-attributes 0.1.32, tracing-core 0.1.37
 
@@ -15590,7 +15624,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 232
+### Text 233
 
 Used by: tracing-core 0.1.37 (src/spin/LICENSE)
 
@@ -15618,7 +15652,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 233
+### Text 234
 
 Used by: tray-icon 0.29.0
 
@@ -15644,7 +15678,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tray-icon.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 234
+### Text 235
 
 Used by: tree_magic_mini 3.2.2
 
@@ -15672,7 +15706,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 235
+### Text 236
 
 Used by: ttf-parser 0.25.1
 
@@ -15698,7 +15732,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 236
+### Text 237
 
 Used by: tungstenite 0.30.0
 
@@ -15725,7 +15759,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 237
+### Text 238
 
 Used by: type-map 0.5.1
 
@@ -16137,7 +16171,7 @@ limitations under the License.
    limitations under the License.
 ```
 
-### Text 238
+### Text 239
 
 Used by: type-map 0.5.1
 
@@ -16223,7 +16257,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 239
+### Text 240
 
 Used by: typenum 1.20.1
 
@@ -16231,7 +16265,7 @@ Used by: typenum 1.20.1
 MIT OR Apache-2.0
 ```
 
-### Text 240
+### Text 241
 
 Used by: typenum 1.20.1
 
@@ -16439,7 +16473,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 241
+### Text 242
 
 Used by: typenum 1.20.1
 
@@ -16467,7 +16501,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 242
+### Text 243
 
 Used by: unicase 2.10.0
 
@@ -16493,7 +16527,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 243
+### Text 244
 
 Used by: unicode-properties 0.1.5
 
@@ -16539,7 +16573,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-### Text 244
+### Text 245
 
 Used by: unicode-script 0.5.9
 
@@ -16747,7 +16781,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 245
+### Text 246
 
 Used by: unicode-script 0.5.9
 
@@ -16781,7 +16815,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 246
+### Text 247
 
 Used by: untrusted 0.9.0
 
@@ -16801,7 +16835,7 @@ Used by: untrusted 0.9.0
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Text 247
+### Text 248
 
 Used by: ureq 3.6.0
 
@@ -16829,7 +16863,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 248
+### Text 249
 
 Used by: ureq-proto 0.7.2
 
@@ -16843,7 +16877,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 249
+### Text 250
 
 Used by: utf8_iter 1.1.0
 
@@ -16892,7 +16926,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 ```
 
-### Text 250
+### Text 251
 
 Used by: utf8_iter 1.1.0, utf_types 1.0.0
 
@@ -16924,7 +16958,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 251
+### Text 252
 
 Used by: utf_types 1.0.0
 
@@ -16951,7 +16985,7 @@ Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
 ```
 
-### Text 252
+### Text 253
 
 Used by: uuid 1.29.3
 
@@ -16984,7 +17018,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 253
+### Text 254
 
 Used by: vello_common 0.4.0, vello_cpu 0.4.0
 
@@ -17016,7 +17050,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 254
+### Text 255
 
 Used by: wayland-backend 0.3.17, wayland-client 0.31.15, wayland-cursor 0.31.14, wayland-protocols 0.32.13, wayland-protocols-experimental 20250721.0.1, wayland-protocols-misc 0.3.12, wayland-protocols-plasma 0.3.12, wayland-protocols-wlr 0.3.12, wayland-scanner 0.31.11, wayland-sys 0.31.11
 
@@ -17042,7 +17076,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 255
+### Text 256
 
 Used by: wayland-protocols 0.32.13 (protocols/COPYING)
 
@@ -17082,7 +17116,7 @@ The above is the version of the MIT "Expat" License used by X.org:
     http://cgit.freedesktop.org/xorg/xserver/tree/COPYING
 ```
 
-### Text 256
+### Text 257
 
 Used by: wayland-protocols-plasma 0.3.12 (plasma-wayland-protocols/COPYING.LIB)
 
@@ -17596,7 +17630,7 @@ if necessary.  Here is a sample; alter the names:
 That's all there is to it!
 ```
 
-### Text 257
+### Text 258
 
 Used by: wayland-protocols-plasma 0.3.12 (plasma-wayland-protocols/LICENSES/BSD-3-Clause.txt)
 
@@ -17629,7 +17663,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
 USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 258
+### Text 259
 
 Used by: wayland-protocols-plasma 0.3.12 (plasma-wayland-protocols/LICENSES/LGPL-2.1-or-later.txt)
 
@@ -18104,7 +18138,7 @@ Ty Coon, President of Vice
 That's all there is to it!
 ```
 
-### Text 259
+### Text 260
 
 Used by: wayland-protocols-plasma 0.3.12 (plasma-wayland-protocols/LICENSES/MIT-CMU.txt)
 
@@ -18128,7 +18162,7 @@ PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
 ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Text 260
+### Text 261
 
 Used by: wayland-protocols-plasma 0.3.12 (plasma-wayland-protocols/LICENSES/MIT.txt)
 
@@ -18154,7 +18188,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF
 OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 261
+### Text 262
 
 Used by: web-time 1.1.0
 
@@ -18362,7 +18396,7 @@ Used by: web-time 1.1.0
    limitations under the License.
 ```
 
-### Text 262
+### Text 263
 
 Used by: web-time 1.1.0
 
@@ -18390,7 +18424,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 263
+### Text 264
 
 Used by: webbrowser 1.2.8
 
@@ -18587,7 +18621,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 264
+### Text 265
 
 Used by: webbrowser 1.2.8
 
@@ -18621,7 +18655,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 265
+### Text 266
 
 Used by: webkit2gtk 3.1.0
 
@@ -18648,7 +18682,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 266
+### Text 267
 
 Used by: webkit2gtk-sys 3.1.0
 
@@ -18673,7 +18707,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 267
+### Text 268
 
 Used by: webpki-roots 0.26.11, webpki-roots 1.0.12
 
@@ -18741,7 +18775,7 @@ of Data, including for example machine learning models and models'
 insights.
 ```
 
-### Text 268
+### Text 269
 
 Used by: weezl 0.1.12
 
@@ -18769,7 +18803,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 269
+### Text 270
 
 Used by: winapi-util 0.1.11
 
@@ -18797,7 +18831,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 270
+### Text 271
 
 Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.52.6
 
@@ -19005,7 +19039,7 @@ Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows
    limitations under the License.
 ```
 
-### Text 271
+### Text 272
 
 Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows-future 0.3.2, windows-implement 0.60.2, windows-interface 0.59.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.3.1, windows-result 0.4.1, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.2.1, windows-version 0.1.7, windows_x86_64_msvc 0.52.6
 
@@ -19033,7 +19067,7 @@ Used by: windows 0.62.2, windows-collections 0.3.2, windows-core 0.62.2, windows
     SOFTWARE
 ```
 
-### Text 272
+### Text 273
 
 Used by: wl-clipboard-rs 0.9.5
 
@@ -19065,7 +19099,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 273
+### Text 274
 
 Used by: wry 0.58.2
 
@@ -19093,7 +19127,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 274
+### Text 275
 
 Used by: wry 0.58.2
 
@@ -19120,7 +19154,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 275
+### Text 276
 
 Used by: x11rb 0.13.2, x11rb-protocol 0.13.2
 
@@ -19152,7 +19186,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 276
+### Text 277
 
 Used by: xcursor 0.3.12
 
@@ -19180,7 +19214,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 277
+### Text 278
 
 Used by: xkbcommon-dl 0.4.2
 
@@ -19208,7 +19242,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 278
+### Text 279
 
 Used by: xkeysym 0.2.1
 
@@ -19416,7 +19450,7 @@ Used by: xkeysym 0.2.1
    limitations under the License.
 ```
 
-### Text 279
+### Text 280
 
 Used by: xkeysym 0.2.1
 
@@ -19442,7 +19476,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 280
+### Text 281
 
 Used by: xkeysym 0.2.1
 
@@ -19460,7 +19494,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 281
+### Text 282
 
 Used by: yeslogic-fontconfig-sys 6.0.2
 
@@ -19491,7 +19525,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 282
+### Text 283
 
 Used by: zbus 5.19.0, zbus 6.7.0, zbus_macros 5.19.0, zbus_macros 6.7.0, zbus_names 4.3.5, zbus_utils 6.2.0, zbus_xml 5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1
 
@@ -19523,7 +19557,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 283
+### Text 284
 
 Used by: zcheapstr 1.4.0
 
@@ -19555,7 +19589,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 284
+### Text 285
 
 Used by: zerocopy 0.8.66, zerocopy-derive 0.8.66
 
@@ -19763,7 +19797,7 @@ Used by: zerocopy 0.8.66, zerocopy-derive 0.8.66
    limitations under the License.
 ```
 
-### Text 285
+### Text 286
 
 Used by: zerocopy 0.8.66, zerocopy-derive 0.8.66
 
@@ -19794,7 +19828,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 286
+### Text 287
 
 Used by: zerocopy 0.8.66, zerocopy-derive 0.8.66
 
@@ -19826,7 +19860,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 287
+### Text 288
 
 Used by: zeroize 1.9.2
 
@@ -19858,7 +19892,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 288
+### Text 289
 
 Used by: zlib-rs 0.6.10
 
@@ -19884,7 +19918,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 289
+### Text 290
 
 Used by: zocket 0.2.1
 
@@ -19916,7 +19950,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 290
+### Text 291
 
 Used by: zruntime 0.2.5
 
@@ -19954,7 +19988,7 @@ benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
 Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 ```
 
-### Text 291
+### Text 292
 
 Used by: zune-core 0.5.5, zune-jpeg 0.5.17
 
@@ -19982,7 +20016,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 292
+### Text 293
 
 Used by: zune-core 0.5.5, zune-jpeg 0.5.17
 
@@ -20008,7 +20042,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 293
+### Text 294
 
 Used by: epaint_default_fonts 0.38.1
 
@@ -20107,7 +20141,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-### Text 294
+### Text 295
 
 Used by: epaint_default_fonts 0.38.1
 
@@ -20273,7 +20307,6 @@ For these the standard text of the licence we rely on is printed above; the copy
 | ratex-katex-fonts | 0.1.16 | MIT | (none named) | https://github.com/erweixin/RaTeX |
 | ratex-layout | 0.1.16 | MIT | (none named) | https://github.com/erweixin/RaTeX |
 | ratex-lexer | 0.1.16 | MIT | (none named) | https://github.com/erweixin/RaTeX |
-| ratex-parser | 0.1.16 | MIT | (none named) | https://github.com/erweixin/RaTeX |
 | ratex-types | 0.1.16 | MIT | (none named) | https://github.com/erweixin/RaTeX |
 | spirv | 0.4.0+sdk-1.4.341.0 | Apache-2.0 | Lei Zhang <antiagainst@gmail.com> | https://github.com/gfx-rs/rspirv |
 
