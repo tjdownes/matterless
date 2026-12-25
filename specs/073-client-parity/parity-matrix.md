@@ -280,7 +280,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 
 ## Summary
 
-Counts are rows with a status other than `out`. Score = (have + half of partial) / in scope.
+Counts are rows with a status other than `out`. Score = (have + half of partial) / in scope. `tools/check-docs.sh` recounts the total.
 
 | Area | have | partial | missing | out | In scope | Score |
 |---|---|---|---|---|---|---|
@@ -299,12 +299,7 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 13. Deep links | 3 | 0 | 1 | 0 | 4 | 75% |
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
 | 15. Performance and offline behaviour | 6 | 1 | 0 | 0 | 7 | 93% |
-| **Total** | 161 | 15 | 3 | 12 | 179 | **94%** |
-| **Total** | 160 | 15 | 3 | 12 | 178 | **94%** |
 
-**Overall: 94%** (160 have + half of 15 partial, over 178 in-scope items).
-| **Total** | 160 | 15 | 4 | 12 | 179 | **94%** |
-
-**Overall: 94%** (161 have + half of 15 partial, over 179 in-scope items).
+**Total: 162 have, 14 partial, 3 missing, 12 out. Score 94.4% of the 179 rows in scope.**
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

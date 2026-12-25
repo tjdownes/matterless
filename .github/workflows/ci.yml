@@ -40,6 +40,8 @@ jobs:
           components: clippy
       - name: No secrets in the tracked files
         run: tools/check-secrets.sh --all
+      - name: No merge leftovers in the documents
+        run: tools/check-docs.sh
       - name: FFmpeg for the video helper
         if: runner.os == 'macOS'
         run: brew install ffmpeg pkgconf
