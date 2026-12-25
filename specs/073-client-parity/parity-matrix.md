@@ -78,7 +78,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | LaTeX (code block `latex`, inline) | missing | client side (server flag `EnableLatex`, `EnableInlineLatex`) | | P3 | `mtl-nciv` |
 | Show more / Show less on long messages | have | | | | help.md "Message formatting" |
 | Large emoji-only messages | have | | | | spec 063; `src/jumbo.rs` |
-| Custom emoji inside message text (pictures) | partial | `GET /emoji/{id}/image` | | P4 | shown as `:name:` in text, pictures on chips; `mtl-2fh` |
+| Custom emoji inside message text (pictures) | partial | `GET /emoji/{id}/image` | | P4 | shown as `:name:` in text, pictures on chips; `mtl-2fh`; additions by others arrive live (`emoji_added`) |
 | Emoji in text from colour font, `:name:` | have | | | | spec 011, 024 |
 | `@mention` and `~channel` links, mention highlight | have | | | | spec 049; help.md "Odd links" |
 | Hashtags as links that search | have | `POST /teams/{t}/posts/search` | | | help.md |
@@ -112,7 +112,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Channel admin role (give, remove) | have | `PUT /channels/{c}/members/{u}/schemeRoles` | manage_channel_roles | | spec 061; not run against a real server |
 | Notification preferences per channel | have | `PUT /channels/{c}/members/{u}/notify_props` | member | | spec 044; help.md "Notifications" |
 | Mute a channel | have | same (`mark_unread` mention) | | | spec 029 |
-| Favorite a channel | have | `POST .../categories` (favorites) | | | spec 029, 050 |
+| Favorite a channel | have | `POST .../categories` (favorites) | | | spec 029, 050; changes elsewhere show live (`preferences_changed`) |
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
 | Files list of the channel | have | `POST /teams/{t}/files/search` | | | spec 054; `mtl-tmu` (unverified on a real server) |
 | Channel bookmarks bar | have: licensed servers; emoji cannot be chosen, a file cannot be swapped | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks`, `POST .../{id}/sort_order`, `POST /files?bookmark=true` | {add,edit,delete,order}_bookmark_{public,private}_channel; DM/GM: not a guest | P3 | `mtl-1y6` |
@@ -219,13 +219,13 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Names for buttons, rows, avatars (screen reader tree) | have | | | | spec 055; `src/a11y.rs` |
 | New message and "Connection lost" announced | have | | | | spec 055; help.md "Accessibility" |
 | Verified with VoiceOver and other readers | partial | | | P2 | written for AccessKit, not tried with a reader; `mtl-0w0` |
-| Keyboard-only use: Tab order, Esc closes, menus | have | | | | spec 055, i6wm dialog kit (menus and viewer close buttons: `mtl-i6wm.1`, `.2`), `mtl-i6wm.4` for checks |
+| Keyboard-only use: Tab order, Esc closes, menus | have | | | | spec 055, i6wm dialog kit (`mtl-i6wm.1`, `.2`); initial focus, Enter default, focus kept in the window (`mtl-i6wm.4`, tested in `src/dialog.rs`) |
 | Focus returns to the box after a window closes | have | | | P3 | `mtl-x2n` |
 | Contrast AA in both themes (tested) | have | | | | spec 055; help.md |
 | Text size (four steps) | have | | | | spec 055 |
 | Reduce motion (setting) | have | | | | spec 070 |
 | Follow the OS reduced-motion and text-size settings | missing | | | P4 | `mtl-q0k` |
-| Full accessibility review | partial | | | P2 | `mtl-3ax` |
+| Full accessibility review | partial | | | P2 | `mtl-3ax`: names, focus and contrast covered by tests (admin console not included); a reader and keyboard walkthrough by a person is `mtl-0w0` |
 
 ## 11. Themes
 

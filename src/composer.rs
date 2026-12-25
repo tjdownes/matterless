@@ -285,6 +285,7 @@ fn text_area(ui: &mut egui::Ui, c: &mut Core) -> Option<egui::text_edit::TextEdi
             if !c.locked {
                 crate::spell::mark(ui, &out, c.draft);
             }
+            crate::a11y::name(&out.response, c.hint);
             ui.data_mut(|d| d.insert_temp(height_id, out.response.rect.height().min(200.0)));
             Some(out)
         }

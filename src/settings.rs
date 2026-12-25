@@ -816,7 +816,9 @@ fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut O
     note(ui, "Separate them with commas. Your @username always counts.");
     let id = ui.make_persistent_id(("mention_keys_buf", a.me.map_or("", |m| m.id.as_str())));
     let mut buf: String = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| crate::serverprefs::notify_get(a.me, "mention_keys", [], ""));
-    let edited = ui.add_enabled(a.me.is_some() && !a.saving, egui::TextEdit::singleline(&mut buf).desired_width(320.0).char_limit(crate::serverprefs::KEYS_CHARS).hint_text("for example: deploy, oncall")).changed();
+    let r = ui.add_enabled(a.me.is_some() && !a.saving, egui::TextEdit::singleline(&mut buf).desired_width(320.0).char_limit(crate::serverprefs::KEYS_CHARS).hint_text("for example: deploy, oncall"));
+    crate::a11y::name(&r, "Other words that trigger mentions");
+    let edited = r.changed();
     if edited {
         ui.data_mut(|d| d.insert_temp(id, buf.clone()));
     }

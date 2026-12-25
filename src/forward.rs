@@ -63,8 +63,8 @@ pub fn tomorrow_morning() -> String {
 
 /// The date and time field of a picker; `at` is what `reminder_time` made of it. `true`: Enter was pressed on a good time.
 pub fn when_field(ui: &mut egui::Ui, when: &mut String, first: bool, at: Option<i64>) -> bool {
-    ui.label(kit::muted("Date and time (YYYY-MM-DD HH:MM, your local time)"));
-    let r = ui.add(egui::TextEdit::singleline(when).char_limit(16));
+    let caption = ui.label(kit::muted("Date and time (YYYY-MM-DD HH:MM, your local time)")).id;
+    let r = ui.add(egui::TextEdit::singleline(when).char_limit(16)).labelled_by(caption);
     kit::focus_open(ui, &r, first);
     let enter = at.is_some() && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     if at.is_none() {
@@ -213,7 +213,8 @@ impl App {
                                     sidebar_row(ui, name, *glyph, false, false, 0, RowFlags::default());
                                 });
                             }
-                            ui.add(egui::TextEdit::multiline(comment).hint_text("Add a comment (optional)").desired_rows(3).desired_width(f32::INFINITY).char_limit(limit));
+                            let r = ui.add(egui::TextEdit::multiline(comment).hint_text("Add a comment (optional)").desired_rows(3).desired_width(f32::INFINITY).char_limit(limit));
+                            crate::a11y::name(&r, "Comment (optional)");
                             if let Some(text) = &preview {
                                 ui.label(kit::muted(text));
                             }

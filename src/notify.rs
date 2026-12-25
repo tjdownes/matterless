@@ -169,7 +169,7 @@ impl Prefs {
             keys.extend(norm(&format!("@{}", me.username)));
         }
         if get("first_name") == "true" {
-            keys.extend(norm(&me.first_name));
+            keys.extend(norm(&crate::text::clean_name(&me.first_name))); // `Me` keeps script joiners, which are no word characters
         }
         for k in get("mention_keys").split(',').take(KEYS_MAX * 2) {
             if keys.len() >= KEYS_MAX {
@@ -550,6 +550,12 @@ mod tests {
         assert!(!decide(&post("redeploy it"), &NONE, &on).mention);
         assert!(!decide(&post("timothys cat"), &NONE, &on).mention);
         assert!(!decide(&post("not a word"), &NONE, &on).mention); // keywords with spaces can never match
+    }
+
+    #[test]
+    fn a_first_name_with_joiners_still_alerts() {
+        let p = Prefs::of(&me(r#"{"first_name":"true"}"#, "Ti\u{200C}m\u{200F}"));
+        assert!(decide(&post("tim, look"), &NONE, &p).mention);
     }
 
     #[test]
