@@ -500,6 +500,8 @@ struct App {
     /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
     known: markdown::Known,
     known_key: (u64, u64, usize, usize, usize),
+    /// The same with the stamps of the lists instead of hashes of their names.
+    known_at: (u64, u64, usize, usize, usize),
     known_gen: u64,
     /// Links whose text shows another address than their destination (destination -> text), and the one being asked about (text, destination).
     guard: std::cell::RefCell<HashMap<String, String>>,
@@ -998,6 +1000,7 @@ impl App {
             prepared: Default::default(),
             known: Default::default(),
             known_key: (0, 0, 0, 0, 0),
+            known_at: (0, 0, 0, 0, 0),
             known_gen: 0,
             guard: Default::default(),
             link_ask: None,
@@ -1235,6 +1238,7 @@ impl App {
         self.link_ok = None;
         self.known = Default::default();
         self.known_key = (0, 0, 0, 0, 0);
+        self.known_at = (0, 0, 0, 0, 0);
         self.avatars.clear(); // drops the textures
         self.team_icons.clear();
         self.avatar_drawn.borrow_mut().clear();

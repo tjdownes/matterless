@@ -690,7 +690,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn item(id: &str, extra: Value) -> Value {
@@ -721,6 +721,15 @@ mod tests {
         let it = Item::parse(&item("a", json!({"type": "burn_on_read", "priority": b["priority"], "file_ids": ["f"]}))).unwrap();
         let p = now_body(&it, "me:a");
         assert_eq!((p["type"].as_str(), p["metadata"]["priority"]["priority"].as_str(), p["pending_post_id"].as_str(), p.get("scheduled_at")), (Some("burn_on_read"), Some("urgent"), Some("me:a"), None));
+    }
+
+    /// `n` waiting messages spread over `channels`, unfolded in the sidebar (also for `perfbench`).
+    pub(crate) fn fill(app: &mut App, n: usize, channels: &[String]) {
+        app.caps.scheduled = true;
+        app.sched_sync();
+        let list: Vec<Value> = (0..n).map(|k| json!({"id": format!("s{k:0>25}"), "channel_id": channels[k % channels.len()], "message": format!("scheduled message number {k}"), "scheduled_at": 4_000_000_000_000i64 + k as i64})).collect();
+        app.on_scheduled(Ans::List { team: app.sched.team.clone(), result: Ok(parse(&json!({"t": list}))) });
+        app.sched.open = true;
     }
 
     fn app() -> App {
