@@ -110,12 +110,16 @@ impl App {
         // Before the login early-return, so signing out resets the title and badge instead of leaking the count.
         self.update_badge(ui.ctx());
         self.sweep_burns(ui.ctx());
-        if self.applied_theme != Some(self.settings.theme) {
-            self.applied_theme = Some(self.settings.theme);
-            ui.ctx().set_theme(self.settings.theme.preference()); // "system" is left to egui, which follows the OS while running
-            set_visuals(ui.ctx(), self.settings.theme);
-        }
-        settings::set_scheme(self.settings.theme, ui.ctx().theme() == egui::Theme::Light);
+        let look = (self.settings.theme, self.settings.custom_theme);
+        let schemes = match self.applied_theme {
+            Some((l, schemes)) if l == look => schemes,
+            _ => {
+                ui.ctx().set_theme(self.settings.theme_preference()); // "system" is left to egui, which follows the OS while running
+                set_visuals(ui.ctx(), &self.settings)
+            }
+        };
+        self.applied_theme = Some((look, schemes));
+        settings::set_scheme(schemes[(ui.ctx().theme() == egui::Theme::Light) as usize]);
         settings::set_still(self.settings.still_images);
         motion::set_reduced(self.settings.reduce_motion);
         motion::apply_style(ui.ctx());
