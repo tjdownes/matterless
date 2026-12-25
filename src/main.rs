@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
+#![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")] // no console window behind a Start-menu launch
 
 mod a11y;
@@ -43,7 +44,11 @@ mod categories;
 mod rowmenu;
 mod favorites;
 mod highlight;
+mod helper;
+mod helper_proto;
 mod latex;
+#[allow(dead_code)] // one half is for the helper
+mod latex_proto;
 mod history;
 mod files;
 mod forward;
@@ -3163,6 +3168,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        latex::forget(&self.ctx); // ends its helper process
         if !self.badge.is_empty() {
             desktop::set_badge(""); // a launcher count would otherwise outlive the app (Linux)
         }

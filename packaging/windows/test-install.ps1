@@ -23,6 +23,7 @@ function Assert($ok, $what) { if (-not $ok) { throw "FAILED: $what" } ; "ok: $wh
 Invoke-Msi '/i' $Msi 'install.log'
 Assert (Test-Path "$dir\matterless.exe") 'matterless.exe is in %LOCALAPPDATA%\Programs\matterless'
 Assert ((Test-Path "$dir\LICENSE") -and (Test-Path "$dir\THIRD-PARTY-NOTICES.md")) 'LICENSE and THIRD-PARTY-NOTICES.md are next to the exe'
+Assert (Test-Path "$dir\matterless-latex.exe") 'the formula helper is next to the exe'
 Assert (-not (Test-Path "$dir\video-helper.exe")) 'no video helper'
 Assert (Test-Path $link) 'Start-menu shortcut'
 Assert ((Get-ItemProperty 'HKCU:\Software\Classes\mattermost\shell\open\command').'(default)' -eq "`"$dir\matterless.exe`" `"%1`"") 'mattermost:// is registered for this user'

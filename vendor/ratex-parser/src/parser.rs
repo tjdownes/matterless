@@ -909,7 +909,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             // matterless: the whole text is matched again for every token
-            if s.len() + next.text.len() > MAX_SIZE_TEXT {
+            if s.len() + next.text.len() > crate::limit(MAX_SIZE_TEXT) {
                 return Err(ParseError::new(format!("Invalid {}: too long", mode_name), Some(&next)));
             }
             let candidate = format!("{}{}", s, next.text);
@@ -1135,7 +1135,7 @@ impl<'a> Parser<'a> {
 
         let accent_count = chars.len() - split_idx - 1;
         // matterless: each is a node that no other limit counts
-        if accent_count > MAX_ACCENTS {
+        if accent_count > crate::limit(MAX_ACCENTS) {
             return Err(ParseError::new("Too many accents", Some(nucleus)));
         }
         self.depth_budget

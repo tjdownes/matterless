@@ -82,7 +82,7 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 **Messaging**
 - Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS), taskbar badge (Windows) and launcher count (Linux), and the same count in the window title.
-- Formatted messages: tables, task lists, code blocks with copy and a language label and syntax colours for common languages, LaTeX formulas where the server allows them (not in 0.5.0; experimental and off by default: Settings > Display > Show LaTeX formulas (experimental). The library that reads them is young and its limits are measured, not proven: three security reviews each found a new message that used up the memory), images written in a message loaded on a click, Show more, large emoji-only messages, colour emoji.
+- Formatted messages: tables, task lists, code blocks with copy and a language label and syntax colours for common languages, LaTeX formulas where the server allows them (not in 0.5.0; experimental and off by default: Settings > Display > Show LaTeX formulas (experimental). The library that reads them is young, so a separate small program with hard limits on memory and time draws them), images written in a message loaded on a click, Show more, large emoji-only messages, colour emoji.
 - Reactions (with who reacted), custom emoji (shown as pictures in messages too; add and delete them from the emoji picker where your account may), emoji skin tones, recall of sent messages (Ctrl/Cmd+Up), edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar) and follow you to your other devices (where the server allows it), scheduled messages (where the server is licensed for them: schedule, list, edit, reschedule, send now, delete), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
 - Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, bot cards with their buttons and menus, forms opened by integrations, and private "only visible to you" messages, files that upload as soon as you attach them (drop, paperclip, paste).
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them; a burn-on-read message loads no card or link pictures from other sites).
@@ -177,6 +177,7 @@ Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-20 at commit `0a6b9da`
 ## Development
 
 ```bash
+cargo build                    # the app and the program that draws formulas (cargo run alone does not build that one)
 cargo run                      # start the app
 cargo test --workspace         # unit tests
 tools/testserver/server.sh up  # local Mattermost for the ignored integration tests (docs/testing.md)
@@ -278,7 +279,9 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `update-tool/` | Maintainer tool (not in the app): `keygen`, `manifest`, `sign`, `verify` for `latest.json`; `tools/make-manifest.sh` wraps it for a release |
 | `src/update.rs`, `src/update_ui.rs`, `src/update_key.rs` | The update check (network, schedule, key guard), its banner and About lines, and the compiled-in public key (the maintainer's public key; the all-zero placeholder switches the check off) |
 | `src/custom_status.rs` | Custom status (emoji, text, clear-after) and timed Do Not Disturb: parsing `props.customStatus`, expiry, end times, request bodies, the status dialog |
-| `src/latex.rs` | LaTeX formulas in messages: finds them, draws each once on its own thread with RaTeX and the KaTeX fonts, limits and a bounded cache |
+| `src/latex.rs`, `src/latex_proto.rs` | LaTeX formulas in messages: finds them, has each drawn once by `latex-helper`, a bounded cache; what the two say to each other |
+| `src/helper.rs`, `src/helper_proto.rs` | A long-lived helper process that does risky work: started when needed, one request at a time, ended when it takes too long, restarted at most 5 times a minute. Not tied to formulas |
+| `latex-helper/` | The program `matterless-latex`: parses, lays out and paints formulas (RaTeX, KaTeX fonts) with hard limits on memory, time and open files (`src/limits.rs`, its only unsafe code) |
 | `vendor/ratex-parser` | The LaTeX parser (MIT) with tighter limits for hostile text; the changes are in its README |
 | `src/custom_emoji.rs`, `src/emoji_admin.rs` | The server's custom emoji: list, on-demand pictures with a bounded cache, name search, pictures in message text; the window that adds and deletes them |
 | `src/teamdlg.rs` | The team menu's windows: Create a team, Invite people, Team settings, Manage members (pure rules with tests, one request type, geometry tests) |

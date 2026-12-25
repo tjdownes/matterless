@@ -665,7 +665,7 @@ fn handle_aligned(
         }
         if let Ok(n) = arg_str.parse::<usize>() {
             // matterless: the count drives a loop below
-            if n > MAX_ALIGNAT_COLUMNS {
+            if n > crate::limit(MAX_ALIGNAT_COLUMNS) {
                 return Err(ParseError::msg("Too many alignat columns"));
             }
             num_maths = n;
@@ -730,7 +730,7 @@ fn handle_aligned(
 
     if !is_aligned {
         // matterless: upstream makes `explicit_cols` of them, also for an empty array, and the layout copies them at every level
-        num_cols = num_cols.min(explicit_cols);
+        num_cols = if crate::limit(0) == 0 { num_cols.min(explicit_cols) } else { explicit_cols };
     }
 
     let mut cols = Vec::new();

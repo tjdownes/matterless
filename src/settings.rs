@@ -858,7 +858,7 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         s.hide_inline_images = !pics;
         *c = true;
     }
-    *c |= ui.checkbox(&mut s.show_latex, "Show LaTeX formulas (experimental)").on_hover_text("Where your server allows them. Off: formulas stay as typed. A message made to do harm could use a lot of memory.").changed();
+    *c |= ui.checkbox(&mut s.show_latex, "Show LaTeX formulas (experimental)").on_hover_text("Where your server allows them. Off: formulas stay as typed. A separate small program with limits on memory and time draws them.").changed();
     let mut joins = !s.hide_join_leave;
     if ui.checkbox(&mut joins, "Show join and leave messages (account)").on_hover_text("Off: who joined, left, was added or removed is not listed, except when it is about you.").changed() {
         s.hide_join_leave = !joins;
