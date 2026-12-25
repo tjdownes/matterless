@@ -39,6 +39,7 @@ secret
 secrets
 secrets.*
 session.json
+seed.json
 config.json
 config.prev.json
 *.log

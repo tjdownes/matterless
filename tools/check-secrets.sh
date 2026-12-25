@@ -10,7 +10,7 @@
 set -eu
 cd -P "$(dirname "$0")/.."
 
-NAMES='(^|/)(\.env(\..*)?|\.netrc|\.npmrc|\.pypirc|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|session\.json|config\.json|config\.prev\.json|credentials(\..*)?|secrets?(\..*)?)$|\.(pem|key|p8|p12|pfx|jks|keystore|kdbx|gpg|asc|token|b64|bak)$'
+NAMES='(^|/)(\.env(\..*)?|\.netrc|\.npmrc|\.pypirc|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|session\.json|seed\.json|env|config\.json|config\.prev\.json|credentials(\..*)?|secrets?(\..*)?)$|\.(pem|key|p8|p12|pfx|jks|keystore|kdbx|gpg|asc|token|b64|bak)$'
 LINES='(-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{32,}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}|(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|signing[_-]?key|token|p12[_-]?base64)["'"'"' ]*[:=]["'"'"' ]*[A-Za-z0-9/+_=.!@#$%^&*-]{16,}|bearer +[A-Za-z0-9._~+/=-]{20,})'
 SKIP='^(Cargo\.lock|THIRD-PARTY-NOTICES\.md|docs/licence-audit\.md|vendor/|docs/screenshots/)'
 
@@ -26,7 +26,7 @@ fi
 hits=$(printf '%s\n' "$files" | grep -v -E "$SKIP" | grep -i -E "$NAMES" || true)
 if [ -n "$hits" ]; then
   echo "check-secrets: these file names usually hold secrets and must not be committed:" >&2
-  printf '  %s\n' $hits >&2
+  printf '%s\n' "$hits" | sed 's/^/  /' >&2
   bad=1
 fi
 text=$(added)

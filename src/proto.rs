@@ -254,9 +254,9 @@ pub(crate) enum Evt {
     /// A thread as fetched for this root and this cap (an answer for a cap that is no longer the panel's is stale).
     ThreadPosts(String, usize, crate::api::ThreadFetch),
     ThreadFailed(String, String),
-    /// A decoded profile picture (None: could not be fetched or decoded).
-    Picture(Key, Option<media::Rgba>),
-    /// The picture just answered with `None` failed for a reason that may pass (network, a busy or failing server): ask again later.
+    /// A decoded picture, or why it could not be fetched or decoded.
+    Picture(Key, Result<media::Rgba, String>),
+    /// The picture just answered with an error failed for a reason that may pass (network, a busy or failing server): ask again later.
     PictureLater(Key),
     /// An animated GIF decoded (or not: then the still preview is asked for instead).
     Animation(String, Result<media::Animation, String>),

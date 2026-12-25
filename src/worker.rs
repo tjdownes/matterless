@@ -328,7 +328,6 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     let order = c.teams_order().ok();
     out.send(Evt::Teams(teams::order(t, order.as_deref().unwrap_or_default())));
     out.send(Evt::TeamsOrderRead(order));
-    embeds::set_no_proxy(c.no_image_proxy());
     let caps = c.caps();
     c.crt.store(caps.crt, Ordering::Relaxed); // before any channel request
     out.send(Evt::Caps(caps));
