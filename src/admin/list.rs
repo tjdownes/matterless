@@ -431,6 +431,13 @@ struct TableMem {
 /// A row shown in full under itself, and how to draw it.
 pub(super) type Open<'a> = Option<(usize, &'a dyn Fn(&mut egui::Ui))>;
 
+/// The row that Up, Down, Home or End asks for on row `n`, which has the focus.
+fn row_keys(ui: &egui::Ui, id: egui::Id, n: usize, last: usize) -> Option<usize> {
+    ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+    let to = [(egui::Key::ArrowDown, (n + 1).min(last)), (egui::Key::ArrowUp, n.saturating_sub(1)), (egui::Key::Home, 0), (egui::Key::End, last)];
+    to.into_iter().find(|(k, _)| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, *k))).map(|(_, to)| to)
+}
+
 /// A table of clickable rows in the page's own scroll area (only the rows in view are built), its header staying at the top of the view;
 /// returns the index of the row clicked. Up, Down, Home and End move between rows. `open` is a row shown in full, and how to draw it.
 pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], line: impl Fn(&T) -> Line, open: Open) -> Option<usize> {
@@ -494,17 +501,7 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
                 }
                 if r.has_focus() {
                     mem.focus = Some(n);
-                    ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
-                    let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
-                    let to = if key(egui::Key::ArrowDown) {
-                        Some((n + 1).min(rows.len() - 1))
-                    } else if key(egui::Key::ArrowUp) {
-                        Some(n.saturating_sub(1))
-                    } else if key(egui::Key::Home) {
-                        Some(0)
-                    } else {
-                        key(egui::Key::End).then_some(rows.len() - 1)
-                    };
+                    let to = row_keys(ui, r.id, n, rows.len() - 1);
                     if to.is_some() {
                         mem.want = to;
                         ui.ctx().request_repaint();

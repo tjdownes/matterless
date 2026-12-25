@@ -73,9 +73,12 @@ pub fn when_field(ui: &mut egui::Ui, when: &mut String, first: bool, at: Option<
     enter
 }
 
+/// The channels listed (id, label, glyph), for a text and the stamps of the channels and names: labelling thousands in every frame costs too much.
+type Rows = (Option<(String, [u64; 2])>, Vec<(String, String, Glyph)>);
+
 pub enum PostDlg {
     /// `error`: why the last press of Forward was refused.
-    Forward { post: String, source: String, query: String, dest: Option<String>, comment: String, error: Option<&'static str> },
+    Forward { post: String, source: String, query: String, dest: Option<String>, comment: String, error: Option<&'static str>, found: Rows },
     Remind { post: String, when: String },
     /// The windows of scheduled messages (`scheduled.rs`).
     Scheduled(crate::scheduled::Dlg),
@@ -100,7 +103,7 @@ impl App {
         let Some(c) = self.channels.iter().find(|c| c.id == p.channel_id) else { return };
         let dest = (c.kind != "O").then(|| c.id.clone());
         dialog::forget_discard(&self.ctx, "forward"); // an earlier window may have been dropped while it asked
-        self.post_dlg = Some(PostDlg::Forward { post: id, source: c.id.clone(), query: String::new(), dest, comment: String::new(), error: None });
+        self.post_dlg = Some(PostDlg::Forward { post: id, source: c.id.clone(), query: String::new(), dest, comment: String::new(), error: None, found: Default::default() });
     }
 
     /// `at`: unix seconds; `None` asks for a date and time first.
@@ -168,7 +171,7 @@ impl App {
                     });
                 })
             }
-            PostDlg::Forward { post, source, query, dest, comment, error } => {
+            PostDlg::Forward { post, source, query, dest, comment, error, found } => {
                 let Some(from) = self.channels.iter().find(|c| c.id == *source) else { return };
                 let open = from.kind == "O";
                 let note = match from.kind.as_str() {
@@ -180,13 +183,13 @@ impl App {
                     let who = self.names.get(&p.user_id).map_or_else(|| "someone".to_string(), |n| clean_to(n, 40));
                     format!("{who}: {}", notify::preview(&p.message, 160))
                 });
-                let rows: Vec<(String, String, Glyph)> = if open {
+                let key = (query.clone(), [self.channels.stamp(), self.names.stamp()]);
+                if open && found.0.as_ref() != Some(&key) {
                     let live: Vec<&Channel> = self.channels.iter().filter(|c| c.delete_at == 0).collect();
                     let labels: Vec<String> = live.iter().map(|c| self.label(c)).collect();
-                    filter(&labels, query, ROWS).into_iter().map(|i| (live[i].id.clone(), self.dest_row(live[i]))).map(|(id, (label, glyph))| (id, label, glyph)).collect()
-                } else {
-                    Vec::new()
-                };
+                    let rows = filter(&labels, query, ROWS).into_iter().map(|i| (live[i].id.clone(), self.dest_row(live[i]))).map(|(id, (label, glyph))| (id, label, glyph)).collect();
+                    *found = (Some(key), rows);
+                }
                 let chosen = dest.as_ref().and_then(|d| self.channels.iter().find(|c| c.id == *d)).map(|c| self.dest_row(c));
                 let limit = MAX_POST.saturating_sub(self.server.len() + 100); // room for the link
                 dialog::Dialog::new("forward", "Forward message").actions().dirty(!comment.trim().is_empty()).show(ui, |ui, dlg| {
@@ -201,7 +204,7 @@ impl App {
                             } else {
                                 let r = kit::search_field(ui, ui.make_persistent_id("forward-q"), query, "Find a channel or person", 512);
                                 kit::focus_open(ui, &r, first);
-                                for (id, label, glyph) in &rows {
+                                for (id, label, glyph) in &found.1 {
                                     if sidebar_row(ui, label, *glyph, dest.as_ref() == Some(id), false, 0, RowFlags::default()).clicked() {
                                         *dest = Some(id.clone());
                                     }
@@ -308,7 +311,7 @@ mod tests {
         app.channels[0].kind = "O".into();
         let a = app.channels[0].id.clone();
         app.posts = vec![serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "u", "channel_id": a, "message": "m"})).unwrap()];
-        app.post_dlg = Some(PostDlg::Forward { post: "p1".into(), source: a.clone(), query: String::new(), dest: Some(a.clone()), comment: "/x @all".into(), error: None });
+        app.post_dlg = Some(PostDlg::Forward { post: "p1".into(), source: a.clone(), query: String::new(), dest: Some(a.clone()), comment: "/x @all".into(), error: None, found: Default::default() });
         let ctx = app.ctx.clone();
         let frame = |app: &mut App, events| {
             ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
@@ -346,7 +349,7 @@ mod tests {
         // both windows draw and stay open without input
         app.open_forward("p1".into());
         app.remind("p1".into(), None);
-        for dlg in [app.post_dlg.take(), Some(PostDlg::Forward { post: "p1".into(), source: b.clone(), query: String::new(), dest: None, comment: String::new(), error: None })] {
+        for dlg in [app.post_dlg.take(), Some(PostDlg::Forward { post: "p1".into(), source: b.clone(), query: String::new(), dest: None, comment: String::new(), error: None, found: Default::default() })] {
             app.post_dlg = dlg;
             let ctx = app.ctx.clone();
             ctx.run_ui(Default::default(), |ui| app.show_post_dlg(ui)).textures_delta.clear();
@@ -354,5 +357,27 @@ mod tests {
         }
         app.posts[0].kind = "burn_on_read".into();
         assert!(app.forward("p1", &a, &a, "").is_err());
+    }
+
+    #[test]
+    fn the_listed_channels_follow_the_text_and_the_channels() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        (app.me, *app.channels) = (Some(crate::demo::me()), crate::demo::channels());
+        app.channels[0].kind = "O".into();
+        let source = app.channels[0].id.clone();
+        app.post_dlg = Some(PostDlg::Forward { post: "p1".into(), source, query: String::new(), dest: None, comment: String::new(), error: None, found: Default::default() });
+        let listed = |app: &mut App, text: &str| {
+            if let Some(PostDlg::Forward { query, .. }) = &mut app.post_dlg {
+                *query = text.into();
+            }
+            let ctx = app.ctx.clone();
+            ctx.run_ui(Default::default(), |ui| app.show_post_dlg(ui)).textures_delta.clear();
+            let Some(PostDlg::Forward { found, .. }) = &app.post_dlg else { panic!() };
+            found.1.iter().map(|r| r.1.clone()).collect::<Vec<_>>()
+        };
+        assert!(!listed(&mut app, "").is_empty());
+        assert!(listed(&mut app, "zebra crossing").is_empty());
+        app.channels[0].display_name = "Zebra crossing".into();
+        assert_eq!(listed(&mut app, "zebra crossing"), ["Zebra crossing"]);
     }
 }

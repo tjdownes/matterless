@@ -208,6 +208,29 @@ fn group_manage(g: &GroupForm, team: &(String, String)) -> Manage {
     Manage::Group { team: team.0.clone(), name, display, text }
 }
 
+fn manage_question(m: &Manage, ch: &Channel) -> (String, &'static str) {
+    match m {
+        Manage::Rename(_, t) => (t.clone(), "Rename channel"),
+        Manage::Group { text, .. } => (text.clone(), "Convert to channel"),
+        Manage::Convert(true) => (format!("Make {} private? It leaves the channel browser and only people in it can find it. Members stay members.", ch_name(ch)), "Make private"),
+        Manage::Convert(false) => (format!("Make {} public? Anyone on the team can then find it, join it and read its history.", ch_name(ch)), "Make public"),
+    }
+}
+
+fn member_question(p: &Person, act: MemberAct, ch: &Channel) -> (String, &'static str) {
+    match act {
+        MemberAct::Admin(true) => (format!("Make {} an admin of {}? They can then manage the channel and its members.", p.name, ch_name(ch)), "Make admin"),
+        MemberAct::Admin(false) => (format!("Remove {} as an admin of {}? They stay a member.", p.name, ch_name(ch)), "Remove admin"),
+        _ => (format!("Remove {} from {}? {}", p.name, ch_name(ch), if ch.kind == "P" { "It is private: they can only come back if someone adds them again." } else { "They can join again, since it is public." }), "Remove"),
+    }
+}
+
+/// A question in the window, with the button that says yes (`free`: it can be pressed) and Cancel; returns which was clicked.
+fn question(ui: &mut egui::Ui, (text, label): (String, &str), free: bool) -> (bool, bool) {
+    crate::kit::banner(ui, crate::kit::Tone::Warn, &text);
+    ui.horizontal(|ui| (crate::kit::danger(ui, label, free), crate::kit::secondary(ui, "Cancel", true))).inner
+}
+
 /// The "turn this group message into a channel" form.
 #[derive(Default)]
 struct GroupForm {
@@ -647,18 +670,9 @@ impl App {
                     }
                 }
                 if let Some((p, act)) = &d.confirm {
-                    let (text, label) = match act {
-                        MemberAct::Admin(true) => (format!("Make {} an admin of {}? They can then manage the channel and its members.", p.name, ch_name(&ch)), "Make admin"),
-                        MemberAct::Admin(false) => (format!("Remove {} as an admin of {}? They stay a member.", p.name, ch_name(&ch)), "Remove admin"),
-                        _ => (format!("Remove {} from {}? {}", p.name, ch_name(&ch), if ch.kind == "P" { "It is private: they can only come back if someone adds them again." } else { "They can join again, since it is public." }), "Remove"),
-                    };
-                    crate::kit::banner(ui, crate::kit::Tone::Warn, &text);
-                    ui.horizontal(|ui| {
-                        if crate::kit::danger(ui, label, !d.member_busy) {
-                            do_member = Some((p.clone(), *act));
-                        }
-                        cancel_remove = crate::kit::secondary(ui, "Cancel", true);
-                    });
+                    let (yes, no) = question(ui, member_question(p, *act, &ch), !d.member_busy);
+                    do_member = yes.then(|| (p.clone(), *act));
+                    cancel_remove = no;
                 }
                 let g = &mut d.group;
                 if may_group && let Some(teams) = &g.teams {
@@ -730,17 +744,7 @@ impl App {
                     _ => {}
                 }
                 if let Some(m) = &d.manage {
-                    let (text, label) = match m {
-                        Manage::Rename(_, t) => (t.clone(), "Rename channel"),
-                        Manage::Group { text, .. } => (text.clone(), "Convert to channel"),
-                        Manage::Convert(true) => (format!("Make {} private? It leaves the channel browser and only people in it can find it. Members stay members.", ch_name(&ch)), "Make private"),
-                        Manage::Convert(false) => (format!("Make {} public? Anyone on the team can then find it, join it and read its history.", ch_name(&ch)), "Make public"),
-                    };
-                    crate::kit::banner(ui, crate::kit::Tone::Warn, &text);
-                    ui.horizontal(|ui| {
-                        confirm_manage = crate::kit::danger(ui, label, !d.saving);
-                        cancel_manage = crate::kit::secondary(ui, "Cancel", true);
-                    });
+                    (confirm_manage, cancel_manage) = question(ui, manage_question(m, &ch), !d.saving);
                 }
                 if editable {
                     crate::kit::section_header(ui, "Add people");
