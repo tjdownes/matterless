@@ -65,9 +65,9 @@ pub struct Sess {
 
 #[derive(Debug, PartialEq)]
 pub struct Token {
-    id: String,
+    pub(crate) id: String,
     description: String,
-    active: bool,
+    pub(crate) active: bool,
     expires: i64,
 }
 

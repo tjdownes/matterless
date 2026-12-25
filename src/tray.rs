@@ -324,7 +324,7 @@ mod tests {
         app.focus_for_link(&ctx, now); // within the 5 s of the one before
         assert!(!app.tray.hidden);
         app.tray.hidden = true;
-        app.sign_out_keeping(true);
+        app.sign_out_keeping(true, Cmd::Abandon);
         assert!(!app.tray.hidden);
     }
 
