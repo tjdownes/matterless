@@ -2,7 +2,7 @@
 name = "latex-helper"
 version = "0.5.0"
 edition = "2024"
-description = "Draws the LaTeX formulas of matterless in a process of its own with hard limits (not linked into the app); has unsafe code, in src/limits.rs only"
+description = "Draws the LaTeX formulas of matterless in a process of its own with hard limits (not linked into the app); has unsafe code, in src/limits.rs, src/inherited.rs and src/sandbox.rs only"
 license = "GPL-3.0-or-later"
 publish = false
 
@@ -27,6 +27,11 @@ vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_
 [target.'cfg(unix)'.dependencies]
 libc = "0.2" # _exit and signal; already in the tree (MIT or Apache-2.0)
 rustix = { version = "1.1", features = ["process", "time"] } # setrlimit without unsafe code; already in the tree (MIT or Apache-2.0)
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# the sandbox (src/sandbox.rs): both build what the kernel wants in plain Rust, without a C library
+landlock = "0.4.8" # MIT or Apache-2.0
+seccompiler = "0.5" # from Firecracker (Apache-2.0 or BSD-3-Clause)
 
 [target.'cfg(windows)'.dependencies]
 # already in the tree through wry (MIT or Apache-2.0)

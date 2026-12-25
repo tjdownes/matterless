@@ -21,10 +21,11 @@ pub fn read_picture(path: &std::path::Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let unreadable = |e: std::io::Error| format!("The file could not be read: {e}");
     // checked before opening: opening a pipe would wait for ever
-    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+    let meta = std::fs::metadata(path).map_err(unreadable)?;
+    if !meta.is_file() {
         return Err("Choose a picture file.".into());
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(meta.len().min(PICTURE_MAX + 1) as usize); // (growing step by step would copy it, too)
     std::fs::File::open(path).map_err(unreadable)?.take(PICTURE_MAX + 1).read_to_end(&mut bytes).map_err(unreadable)?;
     if bytes.len() as u64 > PICTURE_MAX {
         return Err(format!("The picture is bigger than {}.", media::human_size(PICTURE_MAX as i64)));

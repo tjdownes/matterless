@@ -11,3 +11,4 @@ workspace = true
 
 [dependencies]
 ffmpeg-next = { version = "9.1.0", default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"] }
+libc = "0.2" # closes the files the app left open; already in the tree (MIT or Apache-2.0)

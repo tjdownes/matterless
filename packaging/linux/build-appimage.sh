@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 TJ Downes
 #
-# Builds target/linux/matterless-<version>-x86_64.AppImage from target/release/matterless, matterless-signin and matterless-latex: the binaries, the desktop
+# Builds target/linux/matterless-<version>-x86_64.AppImage from target/release/matterless, matterless-signin, matterless-latex and matterless-pdf: the binaries, the desktop
 # file, the icon and the notices, nothing else. No libraries are bundled (so single sign-on works only where the system has WebKitGTK 4.1,
 # libwebkit2gtk-4.1-0; without it the app says it is unavailable): it uses the system's ALSA, Wayland/X11 and libc, so build it on the OLDEST distro
 # you support (CI: ubuntu-22.04, glibc 2.35 = the minimum). Install those libraries first (the Depends of the .deb list them).
@@ -14,7 +14,8 @@ cd -P "$(dirname "$0")/../.."
 bin=target/release/matterless
 helper=target/release/matterless-signin
 latex=target/release/matterless-latex
-[ -x "$bin" ] && [ -x "$helper" ] && [ -x "$latex" ] || { echo "build first: cargo build --release -p matterless -p signin-helper -p latex-helper --locked"; exit 1; }
+pdf=target/release/matterless-pdf
+[ -x "$bin" ] && [ -x "$helper" ] && [ -x "$latex" ] && [ -x "$pdf" ] || { echo "build first: cargo build --release -p matterless -p signin-helper -p latex-helper -p pdf-helper --locked"; exit 1; }
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out=target/linux
 # appimagetool 1.9.1, release asset read with `gh api repos/AppImage/appimagetool/releases` on 2026-12-21 and hashed after download
@@ -38,6 +39,8 @@ install -m 0755 "$helper" "$dir/usr/bin/matterless-signin"
 strip --strip-unneeded "$dir/usr/bin/matterless-signin"
 install -m 0755 "$latex" "$dir/usr/bin/matterless-latex"
 strip --strip-unneeded "$dir/usr/bin/matterless-latex"
+install -m 0755 "$pdf" "$dir/usr/bin/matterless-pdf"
+strip --strip-unneeded "$dir/usr/bin/matterless-pdf"
 install -m 0644 packaging/linux/matterless.desktop "$dir/matterless.desktop"
 install -m 0644 assets/logo/app-icon-256.png "$dir/matterless.png"
 ln -s matterless.png "$dir/.DirIcon"

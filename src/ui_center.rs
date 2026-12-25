@@ -390,7 +390,7 @@ impl App {
                     let h = ui.cursor().top() - row_top;
                     #[cfg(test)]
                     ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<(String, f32)>>(egui::Id::NULL.with("t_rows")).push((p.id.clone(), row_top))); // the scroll-jolt test reads it
-                    self.row_heights.insert(p.id.clone(), h);
+                    self.row_heights.insert(&p.id, h);
                     if steady && ui.cursor().top() <= clip.top() {
                         drift += h - old; // entirely above the view
                     }

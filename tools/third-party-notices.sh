@@ -22,7 +22,7 @@ import hashlib, json, os, re, sys, glob, collections
 
 # platform -> (target, the workspace programs its installer ships: tools/bundle-macos.sh, packaging/linux, packaging/windows/build.ps1)
 SHIPPED = {"macOS": ("aarch64-apple-darwin", ["matterless", "video-helper", "latex-helper", "pdf-helper"]),
-           "Linux": ("x86_64-unknown-linux-gnu", ["matterless", "signin-helper", "latex-helper"]),
+           "Linux": ("x86_64-unknown-linux-gnu", ["matterless", "signin-helper", "latex-helper", "pdf-helper"]),
            "Windows": ("x86_64-pc-windows-msvc", ["matterless", "latex-helper"])}
 metas = {os_: json.load(open(os.path.join(sys.argv[1], t), encoding="utf-8")) for os_, (t, _) in SHIPPED.items()}
 pk = {p["id"]: p for m in metas.values() for p in m["packages"]}
@@ -296,7 +296,7 @@ for t, names in asset_texts.values():
 w("The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md`).\n")
 
 w("## Rust crates in the binaries (%d)\n" % len(binary))
-w("Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`, `matterless-latex`, `matterless-pdf`), Linux (x86_64: `matterless`, `matterless-signin`, `matterless-latex`) and Windows (x86_64: `matterless`, `matterless-latex`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.\n")
+w("Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`, `matterless-latex`, `matterless-pdf`), Linux (x86_64: `matterless`, `matterless-signin`, `matterless-latex`, `matterless-pdf`) and Windows (x86_64: `matterless`, `matterless-latex`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.\n")
 w("| Crate | Version | Licence (as declared) | In |\n|---|---|---|---|")
 for p in binary:
     w("| %s | %s | %s | %s |" % (p["name"], p["version"], p["license"], ", ".join(seen[p["id"]])))

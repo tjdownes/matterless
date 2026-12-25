@@ -23,7 +23,9 @@ names() {
 bad=0 seen=0
 for toml in $(git ls-files -co --exclude-standard Cargo.toml '*/Cargo.toml' ':!vendor'); do
   dir=$(dirname "$toml")
-  used=$(git grep --untracked -hoE '[A-Za-z0-9_]+::|(use|extern crate) [a-z0-9_]+' -- "$dir/src" "$dir/tests" "$dir/build.rs" | sed 's/::$//; s/.* //' | sort -u)
+  # files of another crate that this one takes in with `#[path = "..."]`
+  shared=$(git grep --untracked -oE '#\[path = "[^"]+"' -- "$dir/src" | sed 's|[^/]*:#\[path = "||; s|"$||')
+  used=$(git grep --untracked -hoE '[A-Za-z0-9_]+::|(use|extern crate) [a-z0-9_]+' -- "$dir/src" "$dir/tests" "$dir/build.rs" $shared | sed 's/::$//; s/.* //' | sort -u)
   for dep in $(names "$toml"); do
     seen=$((seen + 1))
     if printf '%s\n' "$used" | grep -qx "$(printf '%s' "$dep" | tr - _)" || printf '%s\n' "$ALLOW" | grep -qx "$toml $dep"; then continue; fi

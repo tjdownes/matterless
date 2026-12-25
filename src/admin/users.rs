@@ -7,7 +7,7 @@
 //! answer to an old query is ignored. Emails and names are shown because the page is for them, and never logged.
 use super::list::{self, Ask, Item, Line, PER_PAGE, Paged, Pager, cl, combo, dash, day, friendly, ms, reason, table, when, yes_no, col, Col};
 use super::actions::Want;
-use super::{actions, hooks, perms};
+use super::{actions, hooks, perms, system_roles};
 use crate::security::{self, Sess};
 use crate::api::{Client, safe_id};
 use crate::post_view::clean_to;
@@ -17,8 +17,13 @@ use serde_json::{Value, json};
 /// The most a search returns (the server's default).
 const SEARCH_MAX: usize = 100;
 const TEAMS_MAX: usize = 50;
+/// The administrator roles: (the server's name, the label).
+pub(super) const ADMIN_ROLES: [(&str, &str); 6] = [("system_admin", "System admin"), ("system_manager", "System manager"), ("system_user_manager", "User manager"), ("system_read_only_admin", "Read-only admin"), ("system_custom_group_admin", "Custom group manager"), ("system_shared_channel_manager", "Shared channel manager")];
 /// Server roles that can be filtered on: (the `role` parameter, the label).
-const ROLES: [(&str, &str); 6] = [("", "Any role"), ("system_admin", "System admin"), ("system_manager", "System manager"), ("system_user_manager", "User manager"), ("system_read_only_admin", "Read-only admin"), ("system_guest", "Guest")];
+const ROLES: [(&str, &str); 8] = {
+    let [a, b, c, d, e, f] = ADMIN_ROLES;
+    [("", "Any role"), a, b, c, d, e, f, ("system_guest", "Guest")]
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Status {
@@ -80,12 +85,15 @@ pub struct Detail {
 pub enum Req {
     List(Query),
     Detail(String, Want),
+    /// Those with the role of the query, for the System Roles page.
+    Holders(Query),
 }
 
 pub enum Ans {
     /// `cut`: a search returned as many matches as it may, so the list can be incomplete.
     List { rows: Vec<Row>, more: bool, cut: bool },
     Detail(Box<Detail>),
+    Holders { rows: Vec<Row>, more: bool, facts: Option<Box<system_roles::Facts>> },
 }
 
 /// "Admin", "Guest"... for the roles string of a user; plain members are "Member". Unknown roles show their (cleaned) name.
@@ -176,6 +184,7 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
             let cut = v.as_array().is_some_and(|a| a.len() >= SEARCH_MAX);
             Ok(Ans::List { rows: rows_of(&v, &q, SEARCH_MAX), more: false, cut })
         }
+        Req::Holders(q) => system_roles::fetch(c, &q),
         Req::Detail(id, want) => read(c, &id, &want).map(|d| Ans::Detail(Box::new(d))),
     }
 }
@@ -241,6 +250,7 @@ impl UsersState {
         match r {
             Ok(Ans::List { rows, more, cut }) => self.listed(seq, rows, more, cut),
             Ok(Ans::Detail(d)) => self.found(seq, &d.row.id.clone(), Ok(*d)),
+            Ok(Ans::Holders { .. }) => {}
             Err(e) => self.failed(seq, e),
         }
     }
@@ -323,7 +333,7 @@ fn search_note(shown: usize, cut: bool, status: Status) -> String {
 
 const COLS: [Col; 5] = [col("User", 180.0, 2.0, 0), col("Email", 180.0, 2.2, 2), col("Role", 110.0, 1.0, 3), col("Last activity", 110.0, 0.6, 4), col("Status", 100.0, 0.6, 1)];
 
-fn users_table(ui: &mut egui::Ui, rows: &[Row]) -> Option<usize> {
+pub(super) fn users_table(ui: &mut egui::Ui, rows: &[Row]) -> Option<usize> {
     let line = |row: &Row| {
         let who = if row.name.is_empty() { row.username.clone() } else { format!("{} (@{})", row.name, row.username) };
         let status = if row.off { "Deactivated" } else { "Active" };

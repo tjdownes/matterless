@@ -278,7 +278,8 @@ pub fn demo() -> bool {
 
 impl Config {
     pub fn load() -> Self {
-        if demo() {
+        // (a test run is never the user's app: it neither reads nor writes their settings file; tests use `load_from` and `save_to`)
+        if demo() || cfg!(test) {
             return Self::default();
         }
         if let Some(d) = path().as_deref().and_then(Path::parent) {
@@ -288,7 +289,7 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        if demo() {
+        if demo() || cfg!(test) {
             return Ok(());
         }
         let p = path().ok_or("no config folder on this system")?;
@@ -485,6 +486,9 @@ mod tests {
     #[test]
     fn a_test_run_never_reaches_the_keychain() {
         assert_eq!(storage(), Storage::Off);
+        // nor their settings file: nothing is read, and a save writes nothing
+        assert_eq!(serde_json::to_value(Config::load()).unwrap(), serde_json::to_value(Config::default()).unwrap());
+        assert_eq!(Config::default().save(), Ok(()));
         assert_eq!(token_get("https://example.test"), Ok(None));
     }
 

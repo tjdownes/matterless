@@ -18,7 +18,10 @@ APP=target/bundle/matterless.app
 export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/opt/homebrew/opt/ffmpeg/lib/pkgconfig}"
 pkg-config --exists libavformat || { echo "FFmpeg not found: run  brew install ffmpeg  first" >&2; exit 1; }
 # Keep the build user's home folder (sources, the cargo registry) out of the binary's panic and debug strings.
-RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~" cargo build --release --locked --workspace
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~"
+# The app by itself: optimising it as a whole takes about 4.5 GB, and a release runner has 7.
+cargo build --release --locked -p matterless
+cargo build --release --locked -p video-helper -p latex-helper -p pdf-helper
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

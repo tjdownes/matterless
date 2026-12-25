@@ -188,7 +188,8 @@ pub fn demo_list(team: &str) -> Ans {
     Ans::List { team: team.into(), result: Ok(parse(&v)) }
 }
 
-/// Runs on the ordered worker, so answers arrive in the order asked. Errors are answers: none may reach the general error path.
+/// Runs on the ordered worker, so answers arrive in the order asked; `Op::List` alone runs in the pool (a list read before a change that ends
+/// first is read again: every change makes it stale). Errors are answers: none may reach the general error path.
 pub fn run(c: &Client, op: Op) -> Ans {
     let text = |e: Box<dyn std::error::Error>| e.to_string();
     match op {
@@ -275,6 +276,8 @@ pub struct State {
     team: String,
     /// The list must be asked for again.
     pub stale: bool,
+    /// The list of `team` is on its way: what goes stale meanwhile is asked for once it is here.
+    asking: bool,
     /// The sidebar entry is unfolded (this session only).
     open: bool,
     /// A change is on its way: the box it came from ("", "" for one made in the list).
@@ -338,7 +341,7 @@ impl App {
         // nothing is allocated on the frames where nothing changed
         let Some(id) = self.team_id() else { return };
         let switched = id != self.sched.team;
-        if !switched && !self.sched.stale {
+        if !switched && (self.sched.asking || !self.sched.stale) {
             return;
         }
         let team = id.to_string();
@@ -346,16 +349,19 @@ impl App {
             self.sched.list.clear();
             self.sched.team = team.clone();
         }
-        self.sched.stale = false;
+        (self.sched.stale, self.sched.asking) = (false, true);
         self.cmd(Cmd::Sched(Op::List { team }));
     }
 
     pub(crate) fn on_scheduled(&mut self, ans: Ans) {
         match ans {
-            Ans::List { team, result } if team == self.sched.team => match result {
-                Ok(list) => self.sched.list = list,
-                Err(e) => self.status = format!("Could not load your scheduled messages: {e}"),
-            },
+            Ans::List { team, result } if team == self.sched.team => {
+                self.sched.asking = false;
+                match result {
+                    Ok(list) => self.sched.list = list,
+                    Err(e) => self.status = format!("Could not load your scheduled messages: {e}"),
+                }
+            }
             Ans::List { .. } => {}
             Ans::Created { channel, root, msg, uids, at_ms, error, lost } => {
                 (self.sched.busy, self.sched.stale) = (None, true); // after an error too: the request may have arrived
@@ -647,15 +653,24 @@ impl App {
         if !self.sched.open {
             return;
         }
+        // Rows look alike, so one that is well out of view is a gap as high as the first. A focused row comes into view, so Tab finds the
+        // next one drawn; a screen reader needs them all.
+        let (cull, mut height) = (!a11y::tree_on(ui.ctx()), None::<f32>);
         for it in &self.sched.list {
+            let top = ui.cursor().top();
+            if let Some(h) = height.filter(|h| cull && (top + h < ui.clip_rect().top() - rowcache::MARGIN_RESIZING || top > ui.clip_rect().bottom() + rowcache::MARGIN_RESIZING)) {
+                ui.allocate_space(vec2(ui.available_width(), h));
+                continue;
+            }
             let chan = self.channels.iter().find(|c| c.id == it.channel);
             let title = chan.map_or_else(|| "Unavailable channel".to_string(), |c| clean_name(&self.label(c)));
             let open = chan.is_some_and(|c| c.delete_at == 0) && it.alive();
-            ui.horizontal(|ui| {
+            let into_view = |r: &egui::Response| if r.gained_focus() { r.scroll_to_me_animation(None, egui::style::ScrollAnimation::none()) };
+            let row = ui.horizontal(|ui| {
                 ui.add_space(22.0);
                 // the menu is placed first, from the right, so a long text can never push it out of the row
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button("…", |ui| {
+                    let menu = ui.menu_button("…", |ui| {
                         crate::kit::menu(ui);
                         if ui.add_enabled(open, egui::Button::new("Edit or reschedule…")).clicked() {
                             fa.sched = Some(Side::Edit(it.id.clone()));
@@ -667,12 +682,14 @@ impl App {
                             fa.sched = Some(Side::Delete(it.id.clone()));
                         }
                     })
-                    .response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Actions for the scheduled message in {title}")));
+                    .response;
+                    menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Actions for the scheduled message in {title}")));
+                    into_view(&menu);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let color = if it.error.is_empty() { pal().muted } else { pal().error };
                         let text = format!("{title}  {}", drafts::preview(it.shown()));
                         let r = ui.add_enabled(open, egui::Button::new(RichText::new(text).size(12.0).color(color)).frame(false).truncate());
+                        into_view(&r);
                         let tip = |ui: &mut egui::Ui| {
                             let weekly = if it.weekly() { ", every week" } else { "" };
                             let failed = it.problem().map(|why| format!(". Not sent: {why}")).unwrap_or_default();
@@ -684,12 +701,13 @@ impl App {
                     });
                 });
             });
+            height.get_or_insert(row.response.rect.height());
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn item(id: &str, extra: Value) -> Value {
@@ -722,12 +740,51 @@ mod tests {
         assert_eq!((p["type"].as_str(), p["metadata"]["priority"]["priority"].as_str(), p["pending_post_id"].as_str(), p.get("scheduled_at")), (Some("burn_on_read"), Some("urgent"), Some("me:a"), None));
     }
 
+    /// `n` waiting messages spread over `channels`, unfolded in the sidebar (also for `perfbench`).
+    pub(crate) fn fill(app: &mut App, n: usize, channels: &[String]) {
+        app.caps.scheduled = true;
+        app.sched_sync();
+        let list: Vec<Value> = (0..n).map(|k| json!({"id": format!("s{k:0>25}"), "channel_id": channels[k % channels.len()], "message": format!("scheduled message number {k}"), "scheduled_at": 4_000_000_000_000i64 + k as i64})).collect();
+        app.on_scheduled(Ans::List { team: app.sched.team.clone(), result: Ok(parse(&json!({"t": list}))) });
+        app.sched.open = true;
+    }
+
     fn app() -> App {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
         (app.me, app.channels, app.teams, app.team) = (Some(demo::me()), demo::channels().into(), demo::teams(), 0);
         app.caps.scheduled = true;
         app.current = Some("c-engineering".into());
         app
+    }
+
+    #[test]
+    fn one_list_request_is_on_its_way_and_a_change_meanwhile_asks_once_more() {
+        let mut app = app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let asked = || rx.try_iter().filter(|c| matches!(c, Cmd::Sched(Op::List { .. }))).count();
+        let team = app.team_id().unwrap().to_string();
+        app.sched_sync();
+        assert_eq!(asked(), 1);
+        for _ in 0..5 {
+            app.sched.stale = true; // what a live event does
+            app.sched_sync();
+        }
+        assert_eq!(asked(), 0);
+        app.on_scheduled(Ans::List { team: "another".into(), result: Ok(vec![]) });
+        app.sched_sync();
+        assert_eq!(asked(), 0, "not the answer it waits for");
+        for (n, answer) in [Err("offline".into()), Ok(vec![])].into_iter().enumerate() {
+            app.on_scheduled(Ans::List { team: team.clone(), result: answer });
+            app.sched_sync();
+            app.sched_sync();
+            assert_eq!(asked(), 1 - n, "the five changes ask once more");
+        }
+        app.sched.asking = true;
+        app.teams.push(serde_json::from_value(json!({"id": "t2", "name": "t2", "display_name": "T2"})).unwrap());
+        app.team = app.teams.len() - 1;
+        app.sched_sync();
+        assert_eq!(asked(), 1, "another team's list does not wait");
     }
 
     #[test]
@@ -788,6 +845,60 @@ mod tests {
             .clear();
             assert!(app.post_dlg.take().is_some());
         }
+    }
+
+    /// Rows out of view are gaps: the list is as long as with all of them drawn (as for a screen reader), what is in view looks the same, and
+    /// Tab, pressed in every frame, still stops at both buttons of every row, both ways, in view.
+    #[test]
+    fn rows_out_of_view_are_gaps_that_tab_still_reaches() {
+        let run = |all: bool| {
+            let mut app = app();
+            let channels: Vec<String> = app.channels.iter().take(3).map(|c| c.id.clone()).collect();
+            fill(&mut app, 60, &channels);
+            let ctx = egui::Context::default();
+            if all {
+                ctx.enable_accesskit();
+            }
+            let frame = |events: Vec<egui::Event>, offset: Option<f32>| {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(260.0, 200.0))), events, ..Default::default() };
+                let mut size = 0.0;
+                let mut out = ctx.run_ui(input, |ui| {
+                    let mut area = egui::ScrollArea::vertical();
+                    if let Some(y) = offset {
+                        area = area.vertical_scroll_offset(y);
+                    }
+                    size = area.show(ui, |ui| app.scheduled_entries(ui, &mut FrameActs::default())).content_size.y;
+                });
+                out.textures_delta.clear();
+                let mut texts: Vec<(String, i32)> = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.pos.y.round() as i32)) } else { None }).filter(|t| (0..200).contains(&t.1)).collect();
+                texts.sort();
+                (size, texts, ctx.viewport(|v| v.prev_pass.widgets.layers().map(|(_, w)| w.len()).sum::<usize>()))
+            };
+            for _ in 0..3 {
+                frame(vec![], None);
+            }
+            let views: Vec<_> = [0.0, 333.0, 700.0].into_iter().map(|y| { frame(vec![], Some(y)); frame(vec![], None) }).collect();
+            frame(vec![], Some(0.0));
+            let mut seen = [HashSet::new(), HashSet::new()];
+            for (back, seen) in seen.iter_mut().enumerate() {
+                for _ in 0..121 {
+                    let modifiers = if back == 1 { egui::Modifiers::SHIFT } else { Default::default() };
+                    frame(vec![egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers }], None);
+                    seen.extend(ctx.memory(|m| m.focused()));
+                }
+                let at = ctx.memory(|m| m.focused()).and_then(|f| ctx.read_response(f)).expect("a focused button").rect;
+                frame(vec![], None);
+                assert!(at.top() > -60.0 && at.bottom() < 260.0, "out of view: {at:?}");
+            }
+            (views, seen)
+        };
+        let ((few, tabbed), (all, _)) = (run(false), run(true));
+        for (f, a) in few.iter().zip(&all) {
+            assert_eq!((f.0, &f.1), (a.0, &a.1));
+            assert!(f.1.len() > 8 && f.2 * 2 < a.2, "{} texts in view, {} widgets, {} with all rows", f.1.len(), f.2, a.2);
+        }
+        assert_eq!(tabbed[0].len(), 121, "the title and two buttons in each of 60 rows");
+        assert!(tabbed[1].len() >= 120, "{}", tabbed[1].len());
     }
 
     #[test]
