@@ -454,7 +454,8 @@ impl App {
         }
         let access = self.admin.access.clone().unwrap_or_default();
         let may_on = |page| self.admin.open.is_some() && pages::find(page).is_some_and(|p| access.can_write(p));
-        let (edit, moderate) = (may_on("permissions"), may_on("channels"));
+        let edit = may_on("permissions") && (!self.admin.schemes.on_override() || access.may("sysconsole_write_user_management_system_roles"));
+        let moderate = may_on("channels");
         if let Some((seq, req)) = self.admin.schemes.show_confirm(ui, |r| if matches!(r, SchemesReq::SaveModerations(..)) { moderate } else { edit }) {
             self.send_admin_schemes(seq, req);
         }

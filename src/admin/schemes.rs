@@ -215,12 +215,19 @@ pub struct State {
     confirm: Option<(Confirm, Req)>,
     /// The save on its way, or how the last one went.
     save: Slot<()>,
+    /// It was a moderation save (else a role save).
+    saved_moderation: bool,
 }
 
 impl State {
     /// Ticked and not saved.
     pub fn drafts(&self) -> bool {
         !self.changes.is_empty() || !self.mod_changes.is_empty()
+    }
+
+    /// A team override scheme is shown: its roles need one more permission to write.
+    pub fn on_override(&self) -> bool {
+        !self.pick.is_empty()
     }
 
     pub fn confirm_open(&self) -> bool {
@@ -242,7 +249,7 @@ impl State {
                 self.confirm = Some((c, req));
                 None
             }
-            Answer::Confirmed => Some(self.save.ask(&mut self.count, req)),
+            Answer::Confirmed => Some(self.send(req)),
             Answer::Cancelled => None,
         }
     }
@@ -252,16 +259,25 @@ impl State {
         *self = State { count: self.count, ..Default::default() };
     }
 
+    fn send(&mut self, req: Req) -> (u64, Req) {
+        self.saved_moderation = matches!(req, Req::SaveModerations(..));
+        self.save.ask(&mut self.count, req)
+    }
+
     /// True when a save was refused for lack of permission.
     pub fn apply(&mut self, seq: u64, r: Result<Ans, String>) -> bool {
         if seq == self.save.seq {
             let r = r.map(|_| ());
             let refused = r.as_ref().is_err_and(|e| e.starts_with("403"));
             self.save.data = Some(r);
-            // whatever happened, show what the server has now
-            (self.roles, self.moderation) = (Slot::default(), Slot::default());
-            self.changes.clear();
-            self.mod_changes.clear();
+            // whatever happened, show what the server has now; the other section's ticks stay
+            self.moderation = Slot::default();
+            if self.saved_moderation {
+                self.mod_changes.clear();
+            } else {
+                self.roles = Slot::default(); // and the moderation's limits come from these
+                self.changes.clear();
+            }
             return refused;
         }
         macro_rules! take {
@@ -278,6 +294,12 @@ impl State {
         take!(schemes, Ans::Schemes(s) => s);
         take!(roles, Ans::Roles(t, teams, roles) => (t, teams, roles));
         take!(found, Ans::Channels(c) => c);
+        if seq == self.moderation.seq
+            && let Ok(Ans::Moderations(rows)) = &r
+        {
+            // a tick the server now already has, or no longer lets be changed, is no longer a change
+            self.mod_changes.retain(|(key, guests), on| rows.iter().any(|m| &m.key == key && m.cell(*guests).changeable() == Some(!*on)));
+        }
         take!(moderation, Ans::Moderations(m) => m);
         false
     }
@@ -289,6 +311,8 @@ pub struct Can {
     /// Read channels, so their moderation is offered.
     pub channels: bool,
     pub edit: bool,
+    /// Also write the roles of team override schemes.
+    pub edit_override: bool,
     pub moderate: bool,
 }
 
@@ -301,7 +325,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
     } else if let Some(r) = &st.save.data {
         match r {
             Ok(()) => drop(ui.label("Saved.")),
-            Err(e) => drop(ui.add(egui::Label::new(RichText::new(format!("Not saved: {e}")).color(pal().danger)).wrap())),
+            Err(e) => drop(ui.add(egui::Label::new(RichText::new(format!("Save failed: {e}")).color(pal().danger)).wrap())),
         }
     }
     ui.add_space(6.0);
@@ -335,6 +359,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
     }
     if (matches!(st.schemes.data, Some(Err(_))) || matches!(st.roles.data, Some(Err(_)))) && ui.button("Try again").clicked() {
         st.roles = Slot::default(); // asked again on the next frame
+        st.changes.clear(); // ticked against what may no longer be there
         ui.ctx().request_repaint();
         return Some(st.schemes.ask(&mut st.count, Req::Schemes));
     }
@@ -350,13 +375,14 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
     }
     let shown = overrides.iter().find(|s| s.id == st.pick).unwrap_or(&system);
     let saving = st.saving();
+    let can_edit = can.edit && (st.pick.is_empty() || can.edit_override);
     if let Some((perms, teams, roles)) = list::loaded(ui, &st.roles.data) {
         if !st.pick.is_empty() {
             ui.add(egui::Label::new(format!("Teams using it: {teams}")).wrap());
         }
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("Filter permissions").char_limit(60).desired_width(220.0));
-            if can.edit {
+            if can_edit {
                 ui.toggle_value(&mut st.editing, "Edit permissions");
             }
         });
@@ -371,11 +397,19 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
         };
         ui.label(RichText::new("Channel, Team and System are those administrators.").color(pal().muted));
         let cols: Vec<Col> = HEADS[..=columns].iter().enumerate().map(|(i, h)| if i == 0 { col(h, 220.0, 1.0, 0) } else { col(h, 70.0, 0.0, 0) }).collect();
-        if can.edit && st.editing {
+        if can.edit && !can_edit {
+            ui.label(RichText::new("Changing an override scheme also needs the System Roles write permission.").color(pal().muted));
+        }
+        if can_edit && st.editing {
             ui.add_enabled_ui(!saving, |ui| editor(ui, shown, roles, &mut st.column, &mut st.changes, &want));
             let ready = !st.changes.is_empty() && !saving;
             if review_bar(ui, &mut st.changes, ready) {
-                st.confirm = Some((role_question(server, shown, &st.changes), Req::SaveRoles(edit::plan(shown, roles, &st.changes))));
+                let writes = edit::plan(shown, roles, &st.changes);
+                if writes.is_empty() {
+                    st.changes.clear(); // the server already has it all
+                } else {
+                    st.confirm = Some((role_question(server, shown, &st.changes), Req::SaveRoles(writes)));
+                }
             }
         } else {
             table(ui, "admin_perm_rows", &cols, &rows, row, None);
@@ -425,6 +459,9 @@ fn editor(ui: &mut egui::Ui, s: &Scheme, roles: &[Role], column: &mut usize, cha
                 continue;
             }
             let now = edit::has(s, roles, c, perm);
+            if !now && !edit::may_grant(c, perm) {
+                continue;
+            }
             let mut on = changes.get(&(c, perm)).copied().unwrap_or(now);
             let label = if on == now { name } else { format!("{name} (changed)") };
             if ui.checkbox(&mut on, label).changed() {
@@ -439,11 +476,19 @@ fn role_question(server: &str, s: &Scheme, changes: &Changes) -> Confirm {
     let effect = if s.id.is_empty() { "Takes effect at once on the whole server, wherever no override scheme applies." } else { "Takes effect at once in every team that uses this scheme." };
     let lines = changes.iter().map(|(&(c, perm), &on)| format!("{}: {} {}", edit::COLUMNS[c], words(perm), if on { "No -> Yes" } else { "Yes -> No" })).collect();
     let c = Confirm::new(server, "Change", &format!("permissions of the {}", s.title), effect).button("Change permissions").details(lines);
-    if changes.values().all(|&on| on) {
-        return c.risk("You are giving people more rights.");
+    let grants_roles = changes.iter().any(|(&(column, perm), &on)| on && column == 1 && edit::ROLE_GRANTS.contains(&perm));
+    let c = if changes.values().all(|&on| on) {
+        c.risk("You are giving people more rights.")
+    } else {
+        c.risk("You are taking rights away: people lose them at once. System administrators are not affected and can put them back.")
+    };
+    if grants_roles {
+        c.risk("Every member will be able to manage other people's roles.").typed("GRANT")
+    } else if changes.iter().any(|(&(column, _), &on)| !on && column <= 1) {
+        c.typed("REMOVE")
+    } else {
+        c
     }
-    let c = c.risk("You are taking rights away: people lose them at once. System administrators are not affected and can put them back.");
-    if changes.iter().any(|(&(column, _), &on)| !on && column <= 1) { c.typed("REMOVE") } else { c }
 }
 
 /// `free`: no request is going out this frame yet.
@@ -584,7 +629,7 @@ mod tests {
         let mut s = State::default();
         let run = |s: &mut State| {
             let mut asked = None;
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, s, Can { channels: true, edit: true, moderate: true }, "s"));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = view(ui, s, Can { channels: true, edit: true, edit_override: true, moderate: true }, "s"));
             out.textures_delta.clear();
             asked
         };
@@ -611,15 +656,35 @@ mod tests {
     }
 
     #[test]
+    fn a_save_keeps_the_other_sections_ticks() {
+        let mut s = State::default();
+        s.changes.insert((1, "create_post"), false);
+        s.mod_changes.insert(("create_post".into(), false), false);
+        let (n, _) = s.send(Req::SaveModerations("c1".into(), Vec::new(), Value::Null));
+        s.apply(n, Ok(Ans::Saved));
+        assert!(s.mod_changes.is_empty() && s.changes.len() == 1);
+        s.mod_changes.insert(("create_post".into(), false), false);
+        let (n, _) = s.send(Req::SaveRoles(Vec::new()));
+        s.apply(n, Ok(Ans::Saved));
+        assert!(s.changes.is_empty() && s.mod_changes.len() == 1);
+        // the reloaded moderation drops a tick it already has
+        let (n, req) = s.moderation.ask(&mut s.count, Req::Moderations("c1".into()));
+        s.mod_changes.insert(("create_post".into(), true), true);
+        s.apply(n, demo_answer(&req));
+        assert_eq!(s.mod_changes.keys().collect::<Vec<_>>(), [&("create_post".to_string(), false)]);
+    }
+
+    #[test]
     fn taking_rights_from_members_needs_the_word_typed_and_the_editor_draws() {
         let ask = |c: usize, on| role_question("s", &system_scheme(), &Changes::from([((c, "create_post"), on)]));
         assert!(!ask(1, false).ready() && !ask(0, false).ready());
         assert!(ask(1, true).ready() && ask(3, false).ready());
+        assert!(!role_question("s", &system_scheme(), &Changes::from([((1, "manage_team_roles"), true)])).ready());
         let ctx = egui::Context::default();
         let mut s = State { editing: true, column: 1, ..Default::default() };
         for _ in 0..3 {
             let mut req = None;
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| req = view(ui, &mut s, Can { channels: false, edit: true, moderate: false }, "s"));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| req = view(ui, &mut s, Can { channels: false, edit: true, edit_override: false, moderate: false }, "s"));
             out.textures_delta.clear();
             if let Some((n, req)) = req {
                 s.apply(n, demo_answer(&req));
@@ -635,7 +700,7 @@ mod tests {
         let mut asked = Vec::new();
         for _ in 0..6 {
             let mut req = None;
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| req = view(ui, &mut s, Can { channels: true, edit: true, moderate: true }, "s"));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| req = view(ui, &mut s, Can { channels: true, edit: true, edit_override: true, moderate: true }, "s"));
             out.textures_delta.clear();
             if let Some((n, req)) = req {
                 asked.push(match req { Req::Schemes => "schemes", Req::Roles(_) => "roles", Req::Moderations(_) => "moderation", _ => "other" });

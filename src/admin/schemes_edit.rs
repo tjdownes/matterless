@@ -43,6 +43,17 @@ pub const EDITABLE: &[(&str, usize)] = &[
     ("delete_private_channel", CHANNEL), ("convert_private_channel_to_public", CHANNEL),
 ];
 
+/// The only permissions that can be given to guests here: the web console's guest tree (`GUEST_INCLUDED_PERMISSIONS`). Anything listed
+/// above that a guest already has can still be taken away.
+const GUEST_GRANTS: [&str; 9] = ["create_private_channel", "create_post", "edit_post", "delete_post", "upload_file", "add_reaction", "remove_reaction", "use_channel_mentions", "use_group_mentions"];
+
+/// Giving members one of these lets them manage other people's roles: the confirmation asks for a typed word.
+pub const ROLE_GRANTS: [&str; 5] = ["manage_team", "manage_team_roles", "manage_channel_roles", "promote_guest", "demote_to_guest"];
+
+pub fn may_grant(column: usize, perm: &str) -> bool {
+    column != 0 || GUEST_GRANTS.contains(&perm)
+}
+
 /// A role as the server gave it: every permission, unfiltered, because a save sends them all back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Role {
@@ -101,7 +112,7 @@ pub fn plan(s: &Scheme, have: &[Role], changes: &Changes) -> Vec<RoleWrite> {
     for (&(column, perm), &on) in changes {
         let Some(&(_, level)) = EDITABLE.iter().find(|e| e.0 == perm) else { continue };
         let Some(target) = holder(s, column, level).filter(|_| loaded(s, have, column)) else { continue };
-        if on == has(s, have, column, perm) {
+        if on == has(s, have, column, perm) || (on && !may_grant(column, perm)) {
             continue;
         }
         for (r, list) in have.iter().zip(&mut after) {
@@ -113,8 +124,9 @@ pub fn plan(s: &Scheme, have: &[Role], changes: &Changes) -> Vec<RoleWrite> {
         }
     }
     let mut out: Vec<RoleWrite> = have.iter().zip(after).filter(|(r, a)| &r.perms != a).map(|(r, after)| RoleWrite { name: r.name.clone(), id: r.id.clone(), before: r.perms.clone(), after }).collect();
-    // the server asks for more to write these two: if it refuses, it does so before anything else was saved
-    out.sort_by_key(|w| !matches!(w.name.as_str(), "system_user" | "system_guest"));
+    // the writes most likely to be refused go first, so that a refusal leaves nothing half saved: guest roles (they need a licence;
+    // override scheme role names are random, so found by column), then `system_user` (needs a system administrator)
+    out.sort_by_key(|w| if s.roles[0].contains(&w.name) { 0 } else if w.name == "system_user" { 1 } else { 2 });
     out
 }
 
@@ -220,6 +232,19 @@ mod tests {
     fn a_role_that_cannot_be_written_back_whole_is_left_out() {
         let many: Vec<&str> = vec!["x"; PERMS_MAX + 1];
         assert!(roles(&json!([{"id": "a", "name": "r", "permissions": ["x", 3]}, {"id": "../x", "name": "r", "permissions": []}, {"id": "a", "name": "r", "permissions": many}, {"name": "r", "permissions": []}])).is_empty());
+    }
+
+    #[test]
+    fn guests_can_only_be_given_what_the_web_console_offers_them() {
+        let s = system_scheme();
+        let mut have = have();
+        have.extend(roles(&json!([{"id": "g", "name": "system_guest", "permissions": ["manage_team"]}, {"id": "h", "name": "team_guest", "permissions": []}, {"id": "i", "name": "channel_guest", "permissions": []}])));
+        for p in ["promote_guest", "manage_team_roles", "demote_to_guest", "remove_user_from_team", "manage_team", "edit_others_posts"] {
+            assert!(!may_grant(0, p));
+        }
+        assert!(plan(&s, &have, &Changes::from([((0, "edit_others_posts"), true), ((0, "promote_guest"), true)])).is_empty());
+        let p = plan(&s, &have, &Changes::from([((0, "manage_team"), false), ((0, "create_post"), true), ((1, "create_post"), false)]));
+        assert_eq!(p.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["system_guest", "channel_guest", "system_user", "channel_user"]);
     }
 
     #[test]

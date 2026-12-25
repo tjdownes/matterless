@@ -360,7 +360,7 @@ impl App {
             "logs" => reports_ask = reports::view(ui, &mut a.reports, access.is_admin()),
             "permissions" => {
                 let channels = pages::find("channels");
-                let can = schemes::Can { channels: channels.is_some_and(|p| access.can_read(p)), edit: can_write, moderate: channels.is_some_and(|p| access.can_write(p)) };
+                let can = schemes::Can { channels: channels.is_some_and(|p| access.can_read(p)), edit: can_write, edit_override: access.may("sysconsole_write_user_management_system_roles"), moderate: channels.is_some_and(|p| access.can_write(p)) };
                 schemes_ask = schemes::view(ui, &mut a.schemes, can, server);
             }
             "edition" | "site_stats" | "team_stats" => {
