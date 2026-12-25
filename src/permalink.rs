@@ -327,7 +327,7 @@ impl App {
     /// Open team `i` and follow `link` once its channel list is here.
     fn switch_for(&mut self, i: usize, link: Link) {
         self.select_team(i);
-        self.status = "Opening the link…".into();
+        self.status = format!("Opening it in the team {}…", clean_to(&self.teams[i].display_name, 60));
         self.jump = Some(Jump::Switching { team: self.teams[i].id.clone(), link, started: self.now });
     }
 

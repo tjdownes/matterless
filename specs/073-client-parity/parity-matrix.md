@@ -134,7 +134,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Saved messages window, filters, unsave, undo | have | `GET /users/{u}/posts/flagged` | | | spec 066, 025 |
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
 | Recent searches | have | | | | spec 047 |
-| Search and its operators | have | | | | `specs/047-search-parity` |
+| Search and its operators | have | | | | `specs/047-search-parity`; results of other teams and keyboard use `mtl-wdf` |
 
 ## 5. Presence and custom status
 
