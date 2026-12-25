@@ -125,6 +125,51 @@ pub fn take_links(ctx: &egui::Context, server: &str) -> Vec<Link> {
     found
 }
 
+/// A link into another server of my list, and what it points at there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Elsewhere {
+    /// Its address as my list has it.
+    server: String,
+    link: Link,
+    /// The link as written.
+    url: String,
+}
+
+/// The server of my list `url` points into, by the same exact rules as for the one on screen (`parse`).
+pub fn elsewhere(others: &[store::Profile], url: &str) -> Option<Elsewhere> {
+    others.iter().find_map(|o| Some(Elsewhere { link: parse(&o.server, url)?, server: o.server.clone(), url: url.to_string() }))
+}
+
+/// Take the "open this URL" requests that point into another server of my list out of the output (after `take_links`, like it). The one I
+/// chose to open in the browser (`confirmed`) stays.
+pub fn take_elsewhere(ctx: &egui::Context, others: &[store::Profile], confirmed: Option<&str>) -> Option<Elsewhere> {
+    let mut found = None;
+    ctx.output_mut(|o| {
+        o.commands.retain(|c| match c {
+            egui::OutputCommand::OpenUrl(u) if confirmed != Some(u.url.as_str()) => match elsewhere(others, &u.url) {
+                Some(e) => {
+                    found.get_or_insert(e);
+                    false
+                }
+                None => true,
+            },
+            _ => true,
+        })
+    });
+    found
+}
+
+/// `link` as a `mattermost://` link into `server` (a message and a person are found without the team, so its place is `_`).
+fn app_link(server: &str, link: &Link) -> String {
+    let place = server.split_once("://").map_or(server, |s| s.1);
+    match link {
+        Link::Post(id) => format!("{MM_SCHEME}{place}/_/pl/{id}"),
+        Link::Channel { team, name } if matches!(name.len(), 40 | 54) => format!("{MM_SCHEME}{place}/{team}/messages/{name}"),
+        Link::Channel { team, name } => format!("{MM_SCHEME}{place}/{team}/channels/{name}"),
+        Link::Person(name) => format!("{MM_SCHEME}{place}/_/messages/@{name}"),
+    }
+}
+
 /// Take every "open this URL" request with the `mattermost://` scheme out of the output (run after `take_links`, so what is left
 /// is for another server or not a link we understand: it must never be handed to the system, which could start anything registered
 /// for that scheme) and return a note for the status line.
@@ -132,7 +177,7 @@ pub fn take_foreign(ctx: &egui::Context, server: &str) -> Option<String> {
     let mut note = None;
     ctx.output_mut(|o| {
         o.commands.retain(|c| match c {
-            egui::OutputCommand::OpenUrl(u) if u.url.get(..MM_SCHEME.len()).is_some_and(|p| p.eq_ignore_ascii_case(MM_SCHEME)) => {
+            egui::OutputCommand::OpenUrl(u) if is_app_link(&u.url) => {
                 note = Some(foreign_note(server, &u.url));
                 false
             }
@@ -149,7 +194,7 @@ pub fn foreign_note(server: &str, url: &str) -> String {
     if host.is_empty() || this.is_empty() || host.eq_ignore_ascii_case(&this) {
         "That mattermost:// link is not one this app can open.".into()
     } else {
-        format!("That link is for {host}, not {this}: mattermost:// links open only for the server you are signed in to.")
+        format!("That link is for {host}, not {this}: mattermost:// links open only for the servers in your list.")
     }
 }
 
@@ -200,6 +245,10 @@ pub enum Jump {
     Finding { link: Link, why: String, switched: bool, from: Option<String>, started: f64 },
     /// Asking me whether to join the channel.
     Confirm(Join),
+    /// Asking me whether to switch to the server the link is for.
+    Elsewhere(Elsewhere),
+    /// I said yes: done before the next frame, as it replaces the whole `App` (`leave_for_link`).
+    Leaving(Elsewhere),
     /// The join is on its way.
     Joining { channel: String, link: Link, from: Option<String>, started: f64 },
     /// Asked the server which channel the message is in (and when it was written).
@@ -213,6 +262,11 @@ pub enum Jump {
 }
 
 impl Jump {
+    /// A question is open: nothing else may take its place.
+    pub fn asking(&self) -> bool {
+        matches!(self, Jump::Confirm(_) | Jump::Elsewhere(_) | Jump::Leaving(_))
+    }
+
     /// The ids to mark while a jump has just arrived.
     pub fn mark(&self, now: f64) -> Option<(&str, &str)> {
         match self {
@@ -386,6 +440,56 @@ impl App {
             self.join_confirmed();
         } else if cancel || out.close {
             self.jump = None;
+        }
+    }
+
+    pub fn ask_elsewhere(&mut self, e: Elsewhere) {
+        self.clear_progress();
+        self.jump = Some(Jump::Elsewhere(e));
+        self.ctx.request_repaint(); // (asked after the frame was drawn)
+    }
+
+    /// "This link is for another server": names it as my list does, with its address, and switches only on a click.
+    pub fn elsewhere_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(Jump::Elsewhere(e)) = &self.jump else { return };
+        let e = e.clone();
+        let name = self.servers.others.iter().find(|o| o.server == e.server).map_or("", |o| o.name.as_str());
+        let (mut go, mut browser, mut cancel) = (false, false, false);
+        // no default: a link from another app opens it, perhaps while one is typing
+        let out = crate::dialog::Dialog::new("other_server", "This link is for another server").keep_on_backdrop().no_default().actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
+                ui.label(crate::kit::muted("Open it by switching to this server of your list?"));
+                if !name.is_empty() {
+                    ui.label(RichText::new(clean_to(name, 64)).strong().color(pal().body));
+                }
+                ui.label(RichText::new(crate::kit::middle(&clean_to(&e.server, 400), 60)).strong().color(pal().body));
+                ui.add(egui::Label::new(RichText::new(clean_to(&e.url, 400)).size(12.0).color(pal().faint)).wrap());
+            });
+            dlg.footer(ui, |ui| {
+                go = crate::kit::primary(ui, "Switch and open", true);
+                browser = !is_app_link(&e.url) && crate::kit::secondary(ui, "Open in browser", true);
+                cancel = crate::kit::secondary(ui, "Cancel", true);
+            });
+        });
+        if go {
+            self.jump = Some(Jump::Leaving(e));
+            ui.ctx().request_repaint();
+        } else if browser {
+            self.jump = None;
+            ui.ctx().open_url(egui::OpenUrl::new_tab(e.url.clone())); // `guard_links` lets this one through
+            self.link_ok = Some(e.url);
+        } else if cancel || out.close {
+            self.jump = None;
+        }
+    }
+
+    /// Switch to the server of a link I chose to open there, and leave the link for its session, like one from outside: it waits for the
+    /// sign-in and the channel list. Only the link goes along; that server is asked with its own token. A refused switch says why.
+    pub fn leave_for_link(&mut self) {
+        let Some(Jump::Leaving(e)) = self.jump.take_if(|j| matches!(j, Jump::Leaving(_))) else { return };
+        self.switch_server(servers::Act::Switch(e.server.clone()));
+        if self.server.is_empty() && self.url == e.server {
+            self.ext_pending.push(&app_link(&e.server, &e.link), std::time::Instant::now());
         }
     }
 
@@ -568,7 +672,7 @@ impl App {
     /// Once per frame: move a jump along, drop it when I went elsewhere or it ran out.
     pub fn jump_tick(&mut self) {
         let Some(j) = self.jump.take() else { return };
-        if !matches!(j, Jump::Confirm(_)) {
+        if !j.asking() {
             self.ctx.request_repaint_after(std::time::Duration::from_millis(200)); // an open question needs no ticking
         }
         match j {
@@ -597,6 +701,10 @@ impl App {
             other => self.jump = Some(other),
         }
     }
+}
+
+fn is_app_link(url: &str) -> bool {
+    url.get(..MM_SCHEME.len()).is_some_and(|p| p.eq_ignore_ascii_case(MM_SCHEME))
 }
 
 #[cfg(test)]
@@ -819,6 +927,60 @@ mod tests {
         // an answer nobody waits for changes nothing
         app.on_located(link, Ok(place(&app, true)));
         assert!(app.jump.is_none());
+    }
+
+    fn others() -> Vec<store::Profile> {
+        ["https://b.test", "https://c.test:8443/chat"].map(|s| store::Profile { server: s.into(), ..Default::default() }).into()
+    }
+
+    #[test]
+    fn a_link_for_another_server_of_the_list_is_known_only_by_its_exact_address() {
+        let at = |url: &str| elsewhere(&others(), url).map(|e| (e.server, e.link));
+        assert_eq!(at("https://b.test/t/pl/abc"), Some(("https://b.test".into(), Link::Post("abc".into()))));
+        assert_eq!(at("mattermost://c.test:8443/chat/t/messages/@Ann"), Some(("https://c.test:8443/chat".into(), Link::Person("ann".into()))));
+        for url in ["http://b.test/t/pl/abc", "https://b.test.evil.example/t/pl/abc", "https://evil-b.test/t/pl/abc", "https://b.test@evil.example/t/pl/abc", "https://b.test:444/t/pl/abc", "https://b.tеst/t/pl/abc", "https://c.test:8443/t/pl/abc", "https://b.test/t/pl/abc?x=1", "https://b.test/"] {
+            assert_eq!(at(url), None, "{url}");
+        }
+        // what is handed to the other server's session reads as the same link there
+        for link in [Link::Post("abc".into()), Link::Person("ann.lee".into()), Link::Channel { team: "t".into(), name: "dev".into() }, Link::Channel { team: "t".into(), name: "a".repeat(40) }] {
+            for o in others() {
+                assert_eq!(parse(&o.server, &app_link(&o.server, &link)), Some(link.clone()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_for_another_server_switches_only_after_a_yes() {
+        let clicked = |app: &mut App, url: &str| {
+            let ctx = app.ctx.clone();
+            ctx.begin_pass(Default::default());
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+            app.guard_links(&ctx);
+            let left = ctx.output(|o| o.commands.len());
+            let _ = ctx.end_pass();
+            left
+        };
+        let url = "https://b.test/t/pl/abc";
+        let mut app = app();
+        (app.stay, app.server, app.user) = (true, "https://a.test".into(), "ann".into());
+        app.servers.others = others();
+        assert_eq!(clicked(&mut app, "https://elsewhere.example/t/pl/abc"), 1, "not of my list: the browser, as before");
+        assert!(app.jump.is_none());
+        assert_eq!(clicked(&mut app, url), 0, "the browser waits for the answer");
+        assert!(app.chan_modal() && matches!(&app.jump, Some(Jump::Elsewhere(e)) if e.server == "https://b.test"));
+        app.jump_tick();
+        app.leave_for_link();
+        assert_eq!(app.server, "https://a.test", "nothing happens before the answer");
+        // "Open in browser"
+        (app.jump, app.link_ok) = (None, Some(url.into()));
+        assert!(clicked(&mut app, url) == 1 && app.jump.is_none());
+
+        clicked(&mut app, url);
+        let Some(Jump::Elsewhere(e)) = app.jump.take() else { panic!() };
+        app.jump = Some(Jump::Leaving(e));
+        app.leave_for_link();
+        assert!(app.server.is_empty() && app.url == "https://b.test" && app.jump.is_none());
+        assert_eq!(app.ext_pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
     }
 
     #[test]

@@ -62,6 +62,9 @@ impl App {
         if self.link_ask.is_none() {
             self.link_ask = asked;
         }
+        if let Some(e) = permalink::take_elsewhere(ctx, &self.servers.others, confirmed.as_deref()) {
+            self.ask_elsewhere(e);
+        }
     }
 
     /// "This link goes somewhere else than it says": shows both and opens only on a click on Open.

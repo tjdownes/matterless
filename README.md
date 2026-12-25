@@ -250,7 +250,8 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/rowmenu.rs` | Sidebar row menus (hover "..."), section title menus, close conversation, mark category as read |
 | `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites) or where the save dialog says, opening with the system only for an allow-list of types, the channel Files window |
 | `src/forward.rs` | Forwarding a message (what may go where) and reminders about one |
-| `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
+| `src/permalink.rs` | Message links: building, recognising links to this server and the others of the list, jumping to a message |
+| `src/around.rs` | The messages around a linked one, when it is too far back to page to |
 | `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader names and live regions, a test that every control in the demo scenes has a name |
 | `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings) and my notification settings |
 | `src/custom_theme.rs` | Custom colours: reads a pasted Mattermost theme, derives the palettes, contrast warnings |

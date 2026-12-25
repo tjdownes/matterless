@@ -2401,8 +2401,8 @@ impl App {
                 self.focus_for_link(ctx, now);
             }
         }
-        // while a join is being asked about, a link from outside waits: the question must not change under the pointer
-        let asking = matches!(self.jump, Some(permalink::Jump::Confirm(_)));
+        // while a join or a switch is being asked about, a link from outside waits: the question must not change under the pointer
+        let asking = self.jump.as_ref().is_some_and(permalink::Jump::asking);
         // nor under a question of the Admin console's (or another window over it), where it could only be dropped
         let held = self.chat_hidden() && self.over_admin();
         if self.ext_pending.expired(std::time::Instant::now()) {
@@ -2421,7 +2421,11 @@ impl App {
                         }
                     }
                 }
-                None => self.status = permalink::foreign_note(&self.server, &url),
+                None => match permalink::elsewhere(&self.servers.others, &url) {
+                    Some(e) if self.leave_admin(false) => self.ask_elsewhere(e),
+                    Some(_) => {} // (the console asks first)
+                    None => self.status = permalink::foreign_note(&self.server, &url),
+                },
             }
             if debug {
                 eprintln!("[matterless] external link handled");
@@ -3157,6 +3161,7 @@ impl eframe::App for App {
         desktop::remember_window(frame);
         self.servers_tick();
         self.server_click(ctx);
+        self.leave_for_link();
         // The one place every status text passes before it is drawn: whatever its source (a server's words included), it is a clean, short line.
         if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
             self.status = clean_to(&self.status, STATUS_MAX);
