@@ -3,7 +3,7 @@
 
 //! The Bot Accounts page, and on the Users page "Add user" and "Revoke all users' sessions". Every change is confirmed first. A new token is
 //! held in memory only until "Done" or until the page is left, and drawn masked.
-use super::accounts::{Ans, Bot, Req, Write, demo_answer, refusal};
+use super::accounts::{Ans, Bot, Req, TOKENS_MAX, Token, TokenAct, Write, demo_answer, refusal};
 use super::actions::Secret;
 use super::confirm::Confirm;
 use super::crud::Page;
@@ -60,6 +60,8 @@ pub struct State {
     form: Option<BotForm>,
     user: Option<UserForm>,
     token_name: String,
+    /// The typed username of the open bot's new owner.
+    new_owner: String,
 }
 
 impl State {
@@ -77,6 +79,7 @@ impl State {
         }
         if id != "bots" {
             self.form = None;
+            self.forget_typed();
             self.page.once.drop_seen();
         }
     }
@@ -104,8 +107,15 @@ impl State {
         self.user = None;
     }
 
+    /// What was typed for the open bot is not meant for the next one.
+    fn forget_typed(&mut self) {
+        self.token_name.clear();
+        self.new_owner.clear();
+    }
+
     /// Back to the list. False: it was showing.
     pub fn back(&mut self) -> bool {
+        self.forget_typed();
         self.form.take().is_some() || self.page.back()
     }
 
@@ -126,7 +136,7 @@ impl State {
 
     /// An answer from the worker. `Some(refused)` when it answered a change (the Users list is then out of date).
     pub fn apply(&mut self, seq: u64, r: Result<Ans, String>) -> Option<bool> {
-        let new_token = matches!(&r, Ok(Ans::Wrote { token: Some(_), .. }));
+        let (wrote, new_token) = (matches!(&r, Ok(Ans::Wrote { .. })), matches!(&r, Ok(Ans::Wrote { token: Some(_), .. })));
         // only one of the two forms can be open: each is dropped with its page
         let form = if self.user.is_some() { Some(USERS) } else { self.form.as_ref().map(|f| f.edit.as_ref().map_or("", |e| e.0.as_str())) };
         let done = self.page.apply(seq, r.map(Into::into), form, refusal)?;
@@ -135,6 +145,9 @@ impl State {
         }
         if new_token {
             self.token_name.clear();
+        }
+        if wrote {
+            self.new_owner.clear();
         }
         Some(done.refused)
     }
@@ -156,7 +169,7 @@ impl State {
             Write::CreateUser { username, .. } => (USERS.into(), format!("user @{}", username.trim())),
             Write::RevokeEveryone => (USERS.into(), "all users".into()),
             Write::CreateBot(v) => (String::new(), format!("bot @{}", v.first().map_or("", |v| v.1.trim()))),
-            Write::PatchBot { id, .. } | Write::SetBot { id, .. } | Write::NewToken { id, .. } => (id.clone(), self.page.pager.open.as_ref().map_or_else(String::new, |b| format!("bot @{}", b.username))),
+            Write::PatchBot { id, .. } | Write::SetBot { id, .. } | Write::NewToken { id, .. } | Write::SetToken { id, .. } | Write::Assign { id, .. } => (id.clone(), self.page.pager.open.as_ref().map_or_else(String::new, |b| format!("bot @{}", b.username))),
         }
     }
 
@@ -253,16 +266,17 @@ fn rows_table(ui: &mut egui::Ui, rows: &[Bot]) -> Option<usize> {
 fn bot_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
     if list::back(ui, &mut st.page.pager, "bots") {
         st.page.quiet();
-        st.token_name.clear();
+        st.forget_typed();
         return;
     }
     let Some(b) = list::loaded(ui, &st.page.pager.detail) else { return };
     let gone = b.off.then(|| "Disabled".to_string());
-    list::sheet(ui, "admin_bot", &format!("@{}", b.username), gone, [("Display name", dash(&b.name).to_string()), ("Description", dash(&b.description).to_string())]);
+    list::sheet(ui, "admin_bot", &format!("@{}", b.username), gone, [("Display name", dash(&b.name).to_string()), ("Description", dash(&b.description).to_string()), ("Owner", dash(&b.owner).to_string())]);
+    let idle = st.page.idle();
+    let token = tokens_view(ui, b, can_write, idle);
     if !can_write {
         return;
     }
-    let idle = st.page.idle();
     let (mut edit, mut toggle, mut make) = (false, false, false);
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
@@ -274,6 +288,9 @@ fn bot_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
         crate::kit::Field::new("New access token: what is it for?", &mut st.token_name).max(255).show(ui);
         make = crate::kit::secondary(ui, "Create token…", idle && !st.token_name.trim().is_empty() && !st.page.once.held());
     }
+    ui.add_space(8.0);
+    crate::kit::Field::new("New owner: username", &mut st.new_owner).max(65).show(ui);
+    let assign = crate::kit::secondary(ui, "Change owner…", idle && !st.new_owner.trim().is_empty());
     let (object, id, stamp, on) = (format!("bot @{}", b.username), b.id.clone(), b.stamp, b.off);
     if edit {
         st.form = Some(BotForm::new(Some(b)));
@@ -284,7 +301,68 @@ fn bot_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
     } else if make {
         let c = Confirm::new(server, "Create a token for", &object, "Whoever holds the token can act as this bot. The token never expires: it works until it is revoked or the bot is disabled.").button("Create token");
         st.ask(c, Write::NewToken { id, description: st.token_name.clone() });
+    } else if assign {
+        let to = st.new_owner.trim().trim_start_matches('@').to_string();
+        let c = Confirm::new(server, "Change the owner of", &object, "The new owner can manage this bot; the present one may no longer be able to.").button("Change owner").details(vec![format!("Owner: {} -> @{to}", dash(&b.owner))]);
+        // (a plugin's owner line does not start with "@")
+        let c = if b.owner.starts_with("The plugin") { c.risk("This bot belongs to a plugin, which may stop finding it.") } else { c };
+        st.ask(c, Write::Assign { id, stamp, to });
+    } else if let Some((t, act)) = token {
+        st.ask(token_question(server, &object, &t, act), Write::SetToken { id, token: t, act });
     }
+}
+
+/// The bot's tokens; the button that was clicked.
+fn tokens_view(ui: &mut egui::Ui, b: &Bot, can_write: bool, idle: bool) -> Option<(Token, TokenAct)> {
+    let muted = |ui: &mut egui::Ui, t: String| drop(ui.label(RichText::new(t).color(pal().muted)));
+    let mut out = None;
+    ui.add_space(8.0);
+    ui.label(RichText::new("Access tokens").strong());
+    let tokens = match &b.tokens {
+        Ok(t) => t,
+        Err(why) => {
+            muted(ui, format!("Not available ({why})"));
+            return None;
+        }
+    };
+    if tokens.is_empty() {
+        muted(ui, "None.".into());
+    } else if tokens.len() >= TOKENS_MAX {
+        muted(ui, format!("Only the first {TOKENS_MAX} are listed."));
+    }
+    for t in tokens {
+        ui.push_id(&t.id, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let life = match t.expires {
+                    0 => "never expires".to_string(),
+                    e if e < chrono::Utc::now().timestamp_millis() => format!("expired {}", list::day(e)),
+                    e => format!("expires {}", list::day(e)),
+                };
+                ui.label(format!("{} ({}{life})", dash(&t.description), if t.on { "" } else { "disabled, " }));
+                if !can_write {
+                    return;
+                }
+                let (label, act) = if t.on { ("Disable token…", TokenAct::Disable) } else { ("Enable token…", TokenAct::Enable) };
+                if crate::kit::secondary(ui, label, idle) {
+                    out = Some((t.clone(), act));
+                }
+                if crate::kit::danger(ui, "Revoke token…", idle) {
+                    out = Some((t.clone(), TokenAct::Revoke));
+                }
+            });
+        });
+    }
+    out
+}
+
+fn token_question(server: &str, bot: &str, t: &Token, act: TokenAct) -> Confirm {
+    let object = format!("a token of {bot}");
+    let c = match act {
+        TokenAct::Revoke => Confirm::new(server, "Revoke", &object, "It stops working at once and for good: whatever uses it needs a new one.").button("Revoke token").typed("REVOKE"),
+        TokenAct::Disable => Confirm::new(server, "Disable", &object, "It stops working at once, until it is enabled again.").button("Disable token"),
+        TokenAct::Enable => Confirm::new(server, "Enable", &object, "Whoever holds it can act as this bot again.").button("Enable token"),
+    };
+    c.details(vec![format!("Token: {}", dash(&t.description)), format!("Token ID: {}", t.id)])
 }
 
 fn bot_form(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
@@ -346,6 +424,36 @@ mod tests {
         assert!(text.contains(MASK) && !text.contains("tokensecret1"), "{text}");
         st.shown_page("users");
         assert!(!st.page.once.held());
+    }
+
+    #[test]
+    fn tokens_are_listed_and_only_revoking_asks_for_a_word() {
+        let ctx = egui::Context::default();
+        let mut st = State::default();
+        st.demo();
+        let text = frame(&ctx, &mut st);
+        for want in ["@ivy", "CI server (never expires)", "Old laptop (disabled, expire", "Disable token…", "Enable token…", "Revoke token…"] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        let t = Token { id: "t1".into(), description: "c\u{202e}i".into(), on: true, expires: 0 };
+        let ask = |act| token_question("s", "bot @b", &t, act);
+        assert_eq!(ask(TokenAct::Revoke).prompt().as_deref(), Some("Type REVOKE to confirm"));
+        assert!(ask(TokenAct::Disable).ready() && ask(TokenAct::Enable).ready());
+        assert_eq!(ask(TokenAct::Revoke).details, ["Token: ci", "Token ID: t1"]);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drop(bots(ui, &mut st, "s", false, |_| ())));
+        out.textures_delta.clear();
+        assert!(!format!("{:?}", out.shapes).contains("Revoke token"), "read-only");
+    }
+
+    #[test]
+    fn what_was_typed_for_one_bot_is_not_there_for_the_next() {
+        let mut st = State::default();
+        for leave in [|st: &mut State| assert!(st.back()), |st: &mut State| st.shown_page("users")] {
+            st.demo();
+            (st.token_name, st.new_owner) = ("ci".into(), "ivy".into());
+            leave(&mut st);
+            assert!(st.token_name.is_empty() && st.new_owner.is_empty());
+        }
     }
 
     #[test]

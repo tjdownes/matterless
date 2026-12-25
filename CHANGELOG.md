@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Admin console: a bot's access tokens and its owner** (bead mtl-b37.27): an open bot lists its tokens (never the token itself), each can be disabled, enabled or revoked for good (typed word), and the bot can be handed to another person. Nothing is sent if the bot or token changed since it was shown. Checked against the server source and with unit tests; not run against a real server.
 - **Fixed: the two bot settings could not be changed** (bead mtl-b37.40): whether people may create bots, and whether bots are disabled when their owner is deactivated, are now in a folded section above the list on the Bot Accounts page of the Admin console.
 - **Docs: contradictions left by merges are gone** (beads mtl-uc4p, mtl-ui9p, mtl-fiyt): README and help no longer say that several servers, the tray icon or live notifications are missing, help says which Admin pages were run against a test server, and each parity matrix has one total. `tools/check-docs.sh` (hooks and CI) now fails on conflict markers, doubled lines, list items and table rows, wrong matrix totals and a few outdated claims.
 - **Fixed: signing in or out, or an expired session, could freeze the window while macOS asked for permission to use the keychain** (bead mtl-08rl). The app now waits in the background; switching servers waits until it is done. Quitting waits up to 10 seconds for your answer, and also finishes removing a server (its session is ended).
