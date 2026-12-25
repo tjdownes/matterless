@@ -25,29 +25,44 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   `tools/check-secrets.sh` refuses to commit files with those names, and the script's `curl` calls never use a proxy.
 - The tests run only with `MATTERLESS_TEST_SERVER` set (`server.sh test` sets it) and refuse any address other than
   `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files.
+- A run takes about 3 to 4 minutes; two of them are the wait for a refused sign-in to be believed.
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
 - Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
   cannot be put back. Test channels and teams are archived and test users and
-  bots deactivated at the end; the server keeps them like that until `wipe`.
+  bots deactivated at the end; the server keeps them like that until `wipe`. A run that was killed puts nothing back: if a later run then fails
+  (for example `permission_defaults_and_reset`, which expects the server's default roles), `wipe` and `up`.
 - Under emulation the server can crash or hang while Docker still calls it healthy (then every request times out). It holds its garbage
   collector back because of that and grows by about 1.3 GiB per run, so `test` restarts it first. Only one
   `test` runs at a time, whichever checkout it is started from.
 
 ## Covered
 
-- **Messages:** sign in and out, send, edit, delete, threads, unread and mention counts, direct messages, live events.
+- **Messages:** sign in and out, send, edit, delete, threads, unread and mention counts, direct messages, live events; what was deleted and edited
+  since a moment (as after being offline), and the edit history.
+- **Live connection of another server** (`servers_live`): the first count; direct messages, mentions, `@channel` and replies in my threads raise it and
+  are announced, chatter only for "all messages"; a muted channel and Do Not Disturb stay quiet (a mention in a muted channel counts); reading elsewhere lowers it; signing out and a wrong token
+  end it. Collapsed reply threads on and off, my preference unset (the server answers 400), and statuses switched off (404).
+- **Live connection of the server on screen:** a session revoked by an administrator brings the login page, for an open connection and a new one.
+- **My account:** username, password, email, one session signed out, access tokens (create, disable, enable, expiry), multi-factor sign-in.
+- **Teams:** invite link (new one, old one refused, join), members and search, team admin, description, member counts, archived channels.
 - **Threads window:** unread and mention counts of a followed thread, mark read, mark unread from a reply, mark all read, follow and unfollow.
 - **Drafts:** channel and thread drafts with priority and a file, edited and deleted, read from a second session.
-- **Scheduled messages:** priority and burn-on-read are kept by the server's answer and by Send now, priority also by an edit; an edit of an old copy is
-  refused; the burn-on-read message is opened and burned.
-- **Files, emoji, bookmarks:** a channel's file list (only its own files, thumbnails, an empty second page, direct messages); custom emoji create, picture,
+- **Scheduled messages:** priority and burn-on-read are kept by the server's answer and by Send now, priority also by an edit, persistent notifications
+  in a direct message; an edit of an old copy is refused; the burn-on-read message is opened and burned.
+- **Files, emoji, bookmarks:** a channel's file list (only its own files, thumbnails, direct messages, a private channel, 51 files, none of an
+  archived channel); custom emoji create, picture,
   react, delete, and the refusal for someone else's; bookmarks for links and files: add, edit, move, delete.
 - **Admin, people:** create a user, edit, email verification, set password, system admin role, activate and deactivate, sessions (one and
-  all), team membership and team admin; bots: create, edit, token, disable, enable.
+  all), team membership and team admin, multi-factor removal; bots: create, edit, token, disable, enable.
 - **Admin, teams and channels:** archive and restore, public and private, allowed domains, members and their admin role, from outside a private channel.
 - **Admin, settings:** saving one setting changes only that one, an old copy is refused, settings set by the environment are locked; purge caches,
-  reload the configuration, invalidate invites (only that the server accepts it), new public link salt (old links stop working), test the site URL.
-- **Admin, permissions and integrations:** a change to the members' role and a channel's moderation, both undone; incoming webhooks
+  reload the configuration, invalidate invites (only that the server accepts it), new public link salt (old links stop working), test the site URL,
+  the file storage and email tests (that they fail with the server's reason), recycle database connections; every setting the pages list exists, except
+  three theme settings of newer servers; four theme and app version settings changed and put back; the two
+  LaTeX settings reach the app.
+- **Admin, permissions and integrations:** a change to the members' role and a channel's moderation, both undone; the server's default roles are the
+  app's defaults, and Reset to defaults leads back to them (bookmark and custom group permissions included); OAuth apps (provider off, create, edit,
+  regenerate, delete, public client); counting and revoking access tokens that live too long; the "plugins are off" explanation; incoming webhooks
   (create, post through, edit, delete), outgoing webhooks (the token survives an edit, regenerate, delete), slash commands (create, run, regenerate, delete).
 
 Every "old copy" case above checks that the app refuses to write over a change made since it read the object.
@@ -55,8 +70,10 @@ Every "old copy" case above checks that the app refuses to write over a change m
 ## Not covered
 
 - Needs a licence that the free Entry one does not include: the delegated administrator roles (system manager, user manager, read-only admin;
-  the server answers "Custom Permission Schemes not supported by current license"), so also what those roles may read, and probably team
-  override schemes. Group-synced teams and channels need a directory server.
-- Not run: "revoke everyone" (it would sign the other tests out), recycling database connections, the email and file storage tests, multi-factor removal,
+  the server answers "Custom Permission Schemes not supported by current license"), so also what those roles may read, and team override schemes
+  (creating one is a 501, which the app explains; that is all that is tested). Group-synced teams and channels need a directory server.
+- Plugins: `compose.yaml` turns them off, so the list, enable, disable and remove are not tested.
+- Not run: "revoke everyone" (it would sign the other tests out), a successful email or S3 test, the password reset email, how formulas look beside the web app,
   and the `null` answer of `/config/environment` (this server always has settings from its environment; a unit test covers it).
+- The live connection of two real servers at once, notification clicks and the keychain.
 - Delivery by the server's own schedule was checked once by hand, with priority and with burn-on-read: its job runs only every few minutes.

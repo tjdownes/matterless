@@ -1182,20 +1182,21 @@ impl App {
         self.recent_searches.clear();
         self.recent_owner.clear();
         let failed = self.wipe_drafts(); // signing out on purpose leaves no unsent text on the disk (a session that the server ended keeps it)
-        self.sign_out_keeping(false);
+        self.sign_out_keeping(false, Cmd::Logout);
         if failed.is_some() {
             self.status = failed.unwrap_or_default();
         }
     }
 
     /// `keep_saved`: leave the saved sign-in in place (a personal access token that the server rejected may only be a hiccup, and
-    /// Mattermost shows a token only once).
-    fn sign_out_keeping(&mut self, keep_saved: bool) {
+    /// Mattermost shows a token only once). `end`: `Logout`, or `Abandon` when the server says the session is over: nothing is left to revoke
+    /// there, and should it be wrong, a good session is not ended.
+    fn sign_out_keeping(&mut self, keep_saved: bool, end: Cmd) {
         self.flush_prefs(true);
         self.give_up_pending();
         self.sync_drafts(); // what is typed now is saved before the boxes are emptied below
         self.flush_remembered(true);
-        self.cmd(Cmd::Logout);
+        self.cmd(end);
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         self.logged_in = false;

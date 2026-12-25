@@ -95,7 +95,7 @@ pub type Req = crud::Req<Write>;
 pub type Ans = crud::Ans<Row>;
 
 /// A failure in words, keeping the server's reason for a refusal.
-fn explain(e: &str) -> String {
+pub(super) fn explain(e: &str) -> String {
     if e.starts_with("501") {
         OFF.into()
     } else if e.starts_with("403") {

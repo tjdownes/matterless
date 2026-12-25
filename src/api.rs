@@ -470,6 +470,8 @@ pub struct Client {
     pub crt: Arc<AtomicBool>,
     /// The id of the live connection, sent with draft writes so that the server does not echo them back to me.
     conn: Arc<Mutex<String>>,
+    /// Mattermost answered some request with 401 since this was last cleared: my session may be over (`worker::live_events` finds out).
+    pub refused: Arc<AtomicBool>,
 }
 
 /// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
@@ -493,10 +495,21 @@ pub fn normalize(input: &str) -> R<String> {
 }
 
 /// 30 s per request, and never follow redirects: the API does not redirect, and a redirect could move credentials to another URL.
-fn agent(base: &str) -> ureq::Agent {
+/// `refused` is set by every 401 of Mattermost's own.
+fn agent(base: &str, refused: Arc<AtomicBool>) -> ureq::Agent {
+    let note = move |req: ureq::http::Request<ureq::SendBody>, next: ureq::middleware::MiddlewareNext| {
+        let r = next.handle(req)?;
+        refused.fetch_or(own_401(&r), Ordering::Relaxed);
+        Ok(r)
+    };
     // Trust what the operating system trusts (including a company CA installed on this computer), not a built-in list.
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).build())
+    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).middleware(note).build())
+}
+
+/// A 401 from Mattermost, not from a gateway in front of it: it puts its version on every answer, also on a refusal (seen on 12.2.1).
+fn own_401(r: &ureq::http::Response<ureq::Body>) -> bool {
+    r.status() == 401 && r.headers().contains_key("x-version-id")
 }
 
 /// No proxy for plain http (localhost only, see `normalize`): ureq would hand it the password and token unencrypted.
@@ -644,7 +657,8 @@ impl Client {
     /// Reuse a saved session token. Nothing is checked here: the first request (`me`) fails with 401 if it has expired.
     pub fn from_token(url: &str, token: &str) -> R<Self> {
         let base = normalize(url)?;
-        Ok(Self { agent: agent(&base), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default() })
+        let refused = Arc::<AtomicBool>::default();
+        Ok(Self { agent: agent(&base, refused.clone()), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default(), refused })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -659,7 +673,8 @@ impl Client {
     /// POST the credentials and take the session token from the `Token` header.
     fn sign_in(url: &str, path: &str, body: Value) -> R<Self> {
         let base = normalize(url)?;
-        let agent = agent(&base);
+        let refused = Arc::<AtomicBool>::default();
+        let agent = agent(&base, refused.clone());
         let mut resp = agent
             .post(format!("{base}/api/v4{path}"))
             .config()
@@ -673,13 +688,13 @@ impl Client {
             return Err(crate::clean_to(&format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")), ERR_MAX).into());
         }
         let token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
-        Ok(Self { base, token, agent, kept: Default::default(), crt: Default::default(), conn: Default::default() })
+        Ok(Self { base, token, agent, kept: Default::default(), crt: Default::default(), conn: Default::default(), refused })
     }
 
     /// What a signed-out client may read of the server's settings (the sign-in services it offers).
     pub fn public_config(url: &str) -> R<(String, Value)> {
         let base = normalize(url)?;
-        let v = agent(&base).get(format!("{base}/api/v4/config/client?format=old")).config().timeout_global(Some(Duration::from_secs(SIGN_IN_SECS))).build().call()?.body_mut().read_json()?;
+        let v = agent(&base, Default::default()).get(format!("{base}/api/v4/config/client?format=old")).config().timeout_global(Some(Duration::from_secs(SIGN_IN_SECS))).build().call()?.body_mut().read_json()?;
         Ok((base, v))
     }
 
@@ -1170,6 +1185,16 @@ impl Client {
             r => r?,
         };
         Ok((v["status"].as_str().ok_or("no status in the answer")?.to_string(), v["dnd_end_time"].as_i64()))
+    }
+
+    /// Whether Mattermost itself says that my session is over; None when it could not be asked. Asked of my status and not of `/users/me`,
+    /// which counts as activity: an unattended app would never reach the server's idle timeout. Statuses switched off is a 404.
+    pub fn session_refused(&self) -> Option<bool> {
+        let ask = || -> R<bool> {
+            let mut r = self.agent.get(format!("{}/api/v4/users/me/status", self.base)).config().http_status_as_error(false).timeout_global(Some(Duration::from_secs(5))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+            Ok(own_401(&r) && r.body_mut().read_json::<Value>().unwrap_or_default()["id"] == "api.context.session_expired.app_error")
+        };
+        ask().ok()
     }
 
     /// My drafts in a team (and in direct and group messages). Entries that do not check out are left out.
@@ -1743,7 +1768,7 @@ pub enum WsEvent {
     Team(crate::teams::TeamEvent),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
-    /// The server rejected the token; retrying would never work.
+    /// The token was rejected, by the server or by a gateway in front of it. `Retry` follows.
     AuthFailed,
     /// The connection is up and answering.
     Connected,
@@ -1819,7 +1844,8 @@ fn ws_fatal(v: &Value) -> bool {
     v["status"] == "FAIL" && (v["error"]["status_code"] == 401 || v["seq_reply"].as_u64().is_none_or(|n| n <= 1))
 }
 
-/// Runs until `stop` is set or the server rejects the token. Reconnects with growing, jittered waits (`backoff`).
+/// Runs until `stop` is set. Reconnects with growing, jittered waits (`backoff`), also after a rejected token (`AuthFailed`, then `Retry`): that
+/// can be a gateway's doing, so `on` decides if the session is over.
 pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
     let url = format!("{}/api/v4/websocket", c.base.replacen("http", "ws", 1));
     let mut attempts = 0u32;
@@ -1835,29 +1861,22 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
         if link.announced {
             link.previous_uptime = started.elapsed();
         }
-        match r {
-            Err(e) if e.is::<AuthFailed>() => {
-                if !stop.load(Ordering::Relaxed) {
-                    on(WsEvent::AuthFailed);
-                }
-                return;
-            }
-            r => {
-                fails = next_fails(fails, link.announced, started.elapsed());
-                if !stop.load(Ordering::Relaxed) {
-                    on(WsEvent::Retry(fails));
-                }
-                // a proxy that is wrong or refuses is something only the user can fix: say so (no credentials in these)
-                if let Err(e) = &r
-                    && e.to_string().starts_with("web proxy:")
-                {
-                    eprintln!("matterless: live connection: {}", crate::clean_to(&e.to_string(), ERR_MAX));
-                }
-                let asked = r.err().and_then(|e| e.downcast_ref::<RateLimited>().map(|l| l.0));
-                let wait = backoff(fails, getrandom::u32().unwrap_or(0)).max(asked.unwrap_or_default());
-                pause(wait, || stop.load(Ordering::Relaxed));
-            }
+        if r.as_ref().is_err_and(|e| e.is::<AuthFailed>()) && !stop.load(Ordering::Relaxed) {
+            on(WsEvent::AuthFailed);
         }
+        fails = next_fails(fails, link.announced, started.elapsed());
+        if !stop.load(Ordering::Relaxed) {
+            on(WsEvent::Retry(fails));
+        }
+        // a proxy that is wrong or refuses is something only the user can fix: say so (no credentials in these)
+        if let Err(e) = &r
+            && e.to_string().starts_with("web proxy:")
+        {
+            eprintln!("matterless: live connection: {}", crate::clean_to(&e.to_string(), ERR_MAX));
+        }
+        let asked = r.err().and_then(|e| e.downcast_ref::<RateLimited>().map(|l| l.0));
+        let wait = backoff(fails, getrandom::u32().unwrap_or(0)).max(asked.unwrap_or_default());
+        pause(wait, || stop.load(Ordering::Relaxed));
     }
 }
 
@@ -2004,7 +2023,7 @@ pub(crate) fn ws_connect(url: &str, proxy: Option<&ureq::Proxy>) -> R<(Ws, Arc<T
     // Only wss:// needs a TLS verifier; building it for plain ws:// (localhost) could fail on a machine with no system certificates for no reason.
     let connector = if url.starts_with("wss:") { Some(tungstenite::Connector::Rustls(ws_tls()?)) } else { None };
     let (ws, _) = tungstenite::client_tls_with_config(url, stream, Some(ws_config()), connector).map_err(|e| -> Box<dyn Error> {
-        // A proxy or newer server may refuse the upgrade itself with 401; that is as final as a FAIL reply.
+        // a proxy or newer server may refuse the upgrade itself with 401
         if let tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) = &e
             && r.status().as_u16() == 401
         {
@@ -2054,7 +2073,6 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                 heard = std::time::Instant::now();
                 let Ok(mut v) = serde_json::from_str::<Value>(&t) else { continue };
                 if ws_fatal(&v) {
-                    // Only a 401 means the session is over; anything else (server hiccup) is retried.
                     return Err(if v["error"]["status_code"] == 401 { Box::new(AuthFailed) } else { "websocket authentication failed".into() });
                 }
                 if v["status"] == "FAIL" {
@@ -2358,7 +2376,7 @@ pub(crate) mod tests {
 
     #[test]
     fn both_connections_can_build_their_certificate_verifier() {
-        let _ = super::agent("https://chat.example.com");
+        let _ = super::agent("https://chat.example.com", Default::default());
         assert!(super::ws_tls().is_ok());
     }
 
@@ -2385,10 +2403,10 @@ pub(crate) mod tests {
         for bad in ["self-signed.badssl.com", "expired.badssl.com", "wrong.host.badssl.com", "untrusted-root.badssl.com"] {
             let e = handshake(bad).expect_err(bad);
             assert!(e.contains("invalid peer certificate"), "{bad}: expected a certificate error, got: {e}");
-            let e = super::agent("https://github.com").get(format!("https://{bad}")).call().expect_err(bad).to_string();
+            let e = super::agent("https://github.com", Default::default()).get(format!("https://{bad}")).call().expect_err(bad).to_string();
             assert!(e.contains("invalid peer certificate"), "{bad} over ureq: expected a certificate error, got: {e}");
         }
-        assert!(super::agent("https://github.com").get("https://github.com").call().is_ok());
+        assert!(super::agent("https://github.com", Default::default()).get("https://github.com").call().is_ok());
     }
 
     #[test]
@@ -2713,6 +2731,27 @@ pub(crate) mod tests {
         assert_eq!(super::Client::login_desktop(&serve(reply), "code").unwrap().token(), "sess");
         let refused = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_vec();
         assert!(super::Client::login_desktop(&serve(refused), "code").is_err());
+    }
+
+    #[test]
+    fn only_mattermosts_own_401_is_about_my_session() {
+        assert_eq!(super::Client::from_token("http://127.0.0.1:1", "t").unwrap().session_refused(), None);
+        let answer = |status: &str, header: &str, body: &str| format!("HTTP/1.1 {status}\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes();
+        let (own, expired) = ("X-Version-Id: 12.2.1\r\n", r#"{"id":"api.context.session_expired.app_error"}"#);
+        for (reply, noted, over) in [
+            (answer("401 Unauthorized", own, expired), true, true),
+            (answer("401 Unauthorized", own, r#"{"id":"api.context.mfa_required.app_error"}"#), true, false),
+            (answer("401 Unauthorized", own, "no"), true, false),
+            (answer("401 Unauthorized", "", expired), false, false),
+            (answer("401 Unauthorized", "", "no"), false, false),
+            (answer("404 Not Found", own, expired), false, false),
+        ] {
+            let ask = || super::Client::from_token(&serve(reply.clone()), "t").unwrap();
+            assert_eq!(ask().session_refused(), Some(over));
+            let c = ask();
+            assert!(c.statuses(&["me".into()]).is_empty()); // (its error is swallowed)
+            assert_eq!(c.clone().refused.load(super::Ordering::Relaxed), noted);
+        }
     }
 
     /// A one-shot local server: reads the request, writes `reply`, closes.
