@@ -10,10 +10,14 @@
 mod draw;
 #[path = "../../src/helper_proto.rs"]
 mod helper_proto;
+#[cfg(unix)]
+mod inherited;
 #[allow(dead_code)] // one half is for the app
 #[path = "../../src/latex_proto.rs"]
 mod latex_proto;
 mod limits;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod sandbox;
 
 use std::io::{stdin, stdout};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -24,12 +28,20 @@ fn main() {
     if cfg!(debug_assertions) && std::env::args().any(|a| a == "--no-limits") {
         ratex_parser::NO_LIMITS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    std::panic::set_hook(Box::new(|_| {})); // nobody reads the message, and to write it takes a system call that `seal` forbids
     let (tx, rx) = channel();
+    let (started, running) = channel();
     // the layout is recursive: far more stack than its nesting limit needs
     let worker = std::thread::Builder::new().stack_size(16 << 20);
-    if limits::set().is_none() || helper_proto::write(&mut stdout(), &[]).is_err() || worker.spawn(move || answer(rx)).is_err() {
+    let work = move || {
+        let _ = started.send(()); // the start of a thread needs more than `seal` leaves
+        answer(rx)
+    };
+    if limits::set().is_none() || worker.spawn(work).is_err() || running.recv().is_err() || limits::seal().is_none() || helper_proto::write(&mut stdout(), &[]).is_err() {
         std::process::exit(1);
     }
+    #[cfg(target_os = "linux")]
+    sandbox::break_out();
     // When the app is gone, this ends, and the process with it, also in the middle of a formula.
     while let Ok(request) = helper_proto::read(&mut stdin(), size_of::<helper_proto::Id>() + latex_proto::MAX_REQUEST) {
         if tx.send(request).is_err() {
