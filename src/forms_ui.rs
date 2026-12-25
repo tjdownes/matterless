@@ -9,7 +9,8 @@ use super::*;
 use crate::forms::{Choice, Entry, Field, Kind, Source};
 use std::ops::Range;
 
-/// Enter in a box does not send a form before it has been open this long without typing: it may have been meant for the message box behind it.
+/// A form is not sent, nor a button in it pressed, before it has been on screen this long without typing: the key or click may have been
+/// meant for the message box behind it, or for the form that was there before.
 pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 /// Most rows a menu shows at once (the filter narrows the rest).
 const MENU_ROWS: usize = 50;
@@ -52,7 +53,7 @@ impl Look {
     /// Note what is wanted now; returns what is known about it.
     fn want(ui: &egui::Ui, salt: egui::Id, source: &Source, query: &str) -> Option<Result<Arc<Vec<Choice>>, String>> {
         let mut l = Self::load(ui.ctx())
-            .filter(|l| l.salt == salt && l.query == query)
+            .filter(|l| l.salt == salt && l.query == query && l.source == *source)
             .unwrap_or_else(|| Look { salt, source: source.clone(), query: query.to_string(), at: ui.input(|i| i.time), seen: 0, sent: None, found: None });
         l.seen = ui.ctx().cumulative_pass_nr();
         let found = l.found.clone();
@@ -104,10 +105,10 @@ impl Menu<'_> {
     }
 
     fn list(&self, ui: &mut egui::Ui, lists: Lists) -> Option<Choice> {
-        let fid = self.salt.with("filter");
+        let fid = filter_id(self.salt);
         let mut filter: String = ui.data(|d| d.get_temp(fid)).unwrap_or_default();
         if !matches!(self.source, Source::Options(o) if o.len() <= 8) {
-            crate::a11y::name(&ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter").char_limit(64)), "Filter");
+            crate::a11y::name(&ui.add(egui::TextEdit::singleline(&mut filter).id(fid).hint_text("Filter").char_limit(64)), "Filter");
             ui.data_mut(|d| d.insert_temp(fid, filter.clone()));
         }
         let query = filter.trim();
@@ -149,9 +150,14 @@ impl Menu<'_> {
     }
 }
 
-/// The menu of a form's field.
-pub fn menu_salt(field: &str) -> egui::Id {
-    egui::Id::NULL.with(("field-menu", field))
+/// The menu of a field of the form with this number.
+pub fn menu_salt(form: u64, field: &str) -> egui::Id {
+    egui::Id::NULL.with(("field-menu", form, field))
+}
+
+/// Where a menu keeps what is typed in its filter.
+pub fn filter_id(salt: egui::Id) -> egui::Id {
+    salt.with("filter")
 }
 
 /// What was asked for by a click in the form.
@@ -168,7 +174,7 @@ pub struct Pen<'a> {
     pub lists: Lists<'a>,
     pub errors: &'a HashMap<String, String>,
     pub files: &'a HashMap<String, Vec<Att>>,
-    /// The text boxes drawn, whose egui state (undo history) is removed with the form.
+    /// The text boxes and menu filters drawn, whose egui state is removed with the form.
     pub boxes: &'a mut HashSet<egui::Id>,
     pub opened: &'a mut std::time::Instant,
     /// Of this opening: the fold of a section belongs to it.
@@ -178,7 +184,7 @@ pub struct Pen<'a> {
     pub focus: bool,
     /// The integration can be asked for the form again.
     pub refreshes: bool,
-    /// A button was pressed and is not answered yet.
+    /// No button can be pressed now: one is not answered yet, or the form has just come.
     pub acting: bool,
     /// Enter in a one-line box.
     pub enter: bool,
@@ -187,7 +193,7 @@ pub struct Pen<'a> {
     pub changed: Option<String>,
 }
 
-const TOLD: &str = "Using this field sends what you have entered so far (except passwords) to the integration.";
+pub const TOLD: &str = "Using this field sends what you have entered so far (except passwords) to the integration.";
 
 /// A check box or radio button without a text of its own, in a grid.
 fn cell(ui: &mut egui::Ui, on: bool, single: bool, name: String) -> bool {
@@ -243,7 +249,9 @@ impl Pen<'_> {
             }
             (Kind::Select { source, multi }, Entry::Chosen(c)) => {
                 let hint = if x.hint.is_empty() { "Choose" } else { &x.hint };
-                let picked = Menu { salt: menu_salt(&x.name), hint, chosen: c, multi: *multi, source, known: &x.known }.show(ui, self.lists);
+                let salt = menu_salt(self.form, &x.name);
+                self.boxes.insert(filter_id(salt));
+                let picked = Menu { salt, hint, chosen: c, multi: *multi, source, known: &x.known }.show(ui, self.lists);
                 if let Some((text, v)) = picked {
                     if *multi {
                         toggle(c, v.clone());

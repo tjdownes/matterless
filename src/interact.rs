@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::forms::{Answer, Choice, Entry, FILES_MAX, Form, Kind, Source, URL_MAX, answer, echoed, form, refreshed, so_far, submission};
-use crate::forms_ui::{Did, Look, Pen, menu_salt};
+use crate::forms_ui::{Did, Look, Pen, SETTLE, menu_salt};
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
 
@@ -79,18 +79,22 @@ pub struct Open {
     sending: Option<u64>,
     /// It came late: it does not take the keyboard.
     late: bool,
-    /// When it opened, or a box last changed before `SETTLE` was over.
+    /// When it opened, was replaced or uncovered, or a box last changed before `SETTLE` was over.
     opened: std::time::Instant,
     /// Not drawn yet.
     new: bool,
     /// The message box I was typing in when it came: it keeps the keyboard until Tab or a click, and the form does not block the window.
     pub typing: Option<egui::Id>,
-    /// The text boxes drawn, whose egui state (undo history) is removed with the form.
+    /// When the form above it closed: for a moment nothing in it can be pressed, or a double-click there would land here.
+    uncovered: Option<std::time::Instant>,
+    /// The text boxes and menu filters drawn, whose egui state (text, undo history) is removed with the form.
     boxes: HashSet<egui::Id>,
     /// Tells this opening from others.
     id: u64,
-    /// What the steps before this one sent: the last step sends all of it, as the web app does.
+    /// What the accepted steps before this one sent, without the fields of this one: the last step sends all of it, as the web app does.
     kept: Map<String, Value>,
+    /// The values of the submit on its way: `kept` once the integration answers with another step.
+    sent: Map<String, Value>,
     /// The names of the passwords in `kept`: they go only with a submit.
     secret: HashSet<String>,
     /// The files chosen, by field name.
@@ -119,8 +123,8 @@ impl Open {
         let start = req.form.fields.iter().map(|f| f.value.clone()).collect();
         Open {
             req, start, late, id,
-            error: String::new(), errors: HashMap::new(), sending: None, opened: std::time::Instant::now(), new: true, typing: None, boxes: HashSet::new(),
-            kept: Map::new(), secret: HashSet::new(), files: HashMap::new(), due: None, asked: None, acting: None, touched: false,
+            error: String::new(), errors: HashMap::new(), sending: None, opened: std::time::Instant::now(), new: true, typing: None, uncovered: None, boxes: HashSet::new(),
+            kept: Map::new(), sent: Map::new(), secret: HashSet::new(), files: HashMap::new(), due: None, asked: None, acting: None, touched: false,
         }
     }
 
@@ -128,18 +132,27 @@ impl Open {
         json!({"type": kind, "url": url, "callback_id": self.req.form.callback_id, "state": self.req.form.state, "channel_id": self.req.channel, "team_id": self.req.team, "submission": submission, "cancelled": false})
     }
 
-    /// The steps before and this one; a field of this step that is empty now does not keep an earlier value.
+    /// What tells the integration that the form was closed: no values.
+    fn cancelled(&self) -> Value {
+        let mut body = self.body("dialog_submission", &self.req.url, Map::new());
+        body["cancelled"] = json!(true);
+        body
+    }
+
+    /// The steps before and this one.
     fn all(&self, now: Map<String, Value>) -> Map<String, Value> {
-        let mut all = self.kept.clone();
-        self.req.form.fields.iter().for_each(|f| drop(all.remove(&f.name)));
-        all.extend(now);
-        all
+        self.kept.clone().into_iter().chain(now).collect()
+    }
+
+    /// A field of the form on screen has the value it has there or none: an earlier step's must not come back when it is emptied or removed.
+    fn drop_replaced(&mut self) {
+        self.req.form.fields.iter().for_each(|f| drop(self.kept.remove(&f.name)));
     }
 
     /// The question for a menu whose choices come from the integration, or None when it is not (or no longer) in this form.
     fn lookup(&self, l: &Look) -> Option<Value> {
         let Source::Dynamic(url) = &l.source else { return None };
-        let f = self.req.form.fields.iter().find(|f| menu_salt(&f.name) == l.salt && matches!(&f.kind, Kind::Select { source, .. } if *source == l.source))?;
+        let f = self.req.form.fields.iter().find(|f| menu_salt(self.id, &f.name) == l.salt && matches!(&f.kind, Kind::Select { source, .. } if *source == l.source))?;
         let mut now = so_far(&self.req.form.fields);
         now.insert("query".into(), json!(l.query));
         now.insert("selected_field".into(), json!(f.name));
@@ -182,8 +195,7 @@ impl Open {
                 if !sent.is_empty() {
                     body["file_ids"] = json!(sent);
                 }
-                self.kept = all;
-                self.secret.extend(self.req.form.fields.iter().filter(|f| f.password()).map(|f| f.name.clone()));
+                self.sent = all;
                 Some(body)
             }
         }
@@ -195,11 +207,14 @@ impl Open {
             return None;
         }
         let (_, field) = self.due.take()?;
+        if field.is_empty() {
+            // no field that says so caused it: nothing entered goes out, and all of it stays when the answer comes
+            self.asked = Some((seq, self.start.clone()));
+            return Some(self.body("refresh", &self.req.form.source_url, Map::new()));
+        }
         let mut all = self.all(so_far(&self.req.form.fields));
         all.retain(|name, _| !self.secret.contains(name));
-        if !field.is_empty() {
-            all.insert("selected_field".into(), json!(field));
-        }
+        all.insert("selected_field".into(), json!(field));
         self.asked = Some((seq, self.values()));
         Some(self.body("refresh", &self.req.form.source_url, all))
     }
@@ -207,6 +222,7 @@ impl Open {
     fn on_refreshed(&mut self, result: &Result<Value, String>) {
         let Some((_, asked)) = self.asked.take() else { return };
         self.error.clear();
+        self.opened = std::time::Instant::now(); // Enter or a click meant for the form before must not submit this one
         match result.as_ref().map(answer) {
             Err(e) => self.error = format!("The form could not be updated: {}", clean_to(e, api::ERR_MAX)),
             Ok(Answer::Errors(error, errors)) => (self.error, self.errors) = (error, errors),
@@ -217,6 +233,7 @@ impl Open {
                 let start = form.fields.iter().map(|f| f.value.clone()).collect();
                 refreshed(&self.req.form.fields, &asked, &mut form);
                 (self.req.form, self.start) = (*form, start);
+                self.drop_replaced();
                 self.files.retain(|name, _| self.req.form.fields.iter().any(|f| f.name == *name && matches!(f.kind, Kind::File { .. })));
             }
         }
@@ -224,7 +241,10 @@ impl Open {
 
     /// Nothing of what was typed (passwords too) may stay in egui's memory.
     fn forget_boxes(&self, ctx: &egui::Context) {
-        ctx.data_mut(|d| self.boxes.iter().for_each(|&id| d.remove::<egui::text_edit::TextEditState>(id)));
+        ctx.data_mut(|d| self.boxes.iter().for_each(|&id| {
+            d.remove::<egui::text_edit::TextEditState>(id);
+            d.remove::<String>(id);
+        }));
         crate::dialog::forget_discard(ctx, "interactive");
     }
 }
@@ -405,8 +425,10 @@ impl App {
                 let mut req = d.req.clone();
                 req.form = *form;
                 d.forget_boxes(&self.ctx);
-                let (id, kept, secret) = (d.id, std::mem::take(&mut d.kept), std::mem::take(&mut d.secret));
-                self.interact.open = Some(Open { kept, secret, ..Open::new(req, false, id) });
+                let (id, kept, mut secret) = (d.id, std::mem::take(&mut d.sent), std::mem::take(&mut d.secret));
+                secret.extend(d.req.form.fields.iter().filter(|f| f.password()).map(|f| f.name.clone()));
+                *d = Open { kept, secret, ..Open::new(req, false, id) };
+                d.drop_replaced();
             }
             Ok(Answer::Done) => return self.close_dialog(),
         }
@@ -476,8 +498,12 @@ impl App {
             }
         }
         self.interact.open = self.interact.under.pop();
-        if let Some(d) = self.interact.open.as_mut().filter(|d| d.req.form.refresh_on_return && !d.req.form.source_url.is_empty()) {
-            d.due = Some((0.0, String::new()));
+        if let Some(d) = &mut self.interact.open {
+            d.opened = std::time::Instant::now();
+            d.uncovered = Some(d.opened);
+            if d.req.form.refresh_on_return && !d.req.form.source_url.is_empty() {
+                d.due.get_or_insert((0.0, String::new()));
+            }
         }
         self.interact.show_next();
     }
@@ -512,6 +538,11 @@ impl App {
             (d.typing, d.opened) = (None, std::time::Instant::now());
         }
         let floating = d.typing.is_some();
+        let settled = d.opened.elapsed() >= SETTLE;
+        let held = d.uncovered.is_some_and(|t| t.elapsed() < SETTLE);
+        if !settled {
+            ui.ctx().request_repaint_after(SETTLE.saturating_sub(d.opened.elapsed())); // the buttons come alive
+        }
         let (mut enter, mut did) = (false, None);
         let out = crate::dialog::Dialog::new("interactive", &title)
             .subtitle("Sent by an integration. Never enter your Mattermost password here.")
@@ -524,6 +555,9 @@ impl App {
             .show(ui, |ui, dlg| {
                 let first = dlg.first_frame || new;
                 dlg.body(ui, |ui, _| {
+                    if held {
+                        ui.disable();
+                    }
                     let f = &mut d.req.form;
                     if !f.intro.is_empty() {
                         ui.add(egui::Label::new(RichText::new(&f.intro).color(pal().body)).wrap());
@@ -534,7 +568,7 @@ impl App {
                     let grab = !d.late && !floating;
                     let mut pen = Pen {
                         lists: (&self.names, &self.channels), errors: &d.errors, files: &d.files, boxes: &mut d.boxes, opened: &mut d.opened, form: d.id,
-                        grab, focus: first && grab, refreshes: !f.source_url.is_empty(), acting: d.acting.is_some(), enter: false, did: None, changed: None,
+                        grab, focus: first && grab, refreshes: !f.source_url.is_empty(), acting: d.acting.is_some() || !settled, enter: false, did: None, changed: None,
                     };
                     let all = 0..f.fields.len();
                     pen.fields(ui, &mut f.fields, all);
@@ -549,18 +583,16 @@ impl App {
                 });
                 dlg.footer(ui, |ui| {
                     let (sending, asking) = (d.sending.is_some(), d.due.is_some() || d.asked.is_some());
-                    let ready = !sending && !asking && d.acting.is_none() && d.req.form.blocked.is_none();
+                    let ready = settled && !sending && !asking && d.acting.is_none() && d.req.form.blocked.is_none();
                     let label = if sending { "Sending…" } else if asking { "Updating…" } else { &d.req.form.submit_label };
                     submit = crate::kit::primary(ui, label, ready) || (enter && ready);
-                    cancel = crate::kit::secondary(ui, "Cancel", true);
+                    cancel = crate::kit::secondary(ui, "Cancel", !held);
                 });
             });
-        if cancel || out.close {
+        if cancel || (out.close && !held) {
             if d.req.form.notify_cancel && d.sending.is_none() {
-                let mut body = d.body("dialog_submission", &d.req.url, Map::new());
-                body["cancelled"] = json!(true);
                 let seq = self.interact.next();
-                self.cmd(Cmd::DialogSubmit { seq, body });
+                self.cmd(Cmd::DialogSubmit { seq, body: d.cancelled() });
             }
             self.interact.open = Some(d);
             self.close_dialog();
@@ -608,7 +640,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms_ui::SETTLE;
 
     #[test]
     fn only_a_dialog_i_caused_here_opens() {
@@ -766,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_into_a_form_beside_a_message_being_typed_counts_at_once() {
+    fn a_click_into_a_form_beside_a_message_being_typed_counts_in_a_box_but_not_yet_on_submit() {
         let two = json!({"trigger_id": "t", "url": "http://x", "dialog": {"title": "Two", "elements": [{"name": "a", "type": "text", "optional": true}, {"name": "b", "type": "text", "optional": true}]}}).to_string();
         for target in ["second box", "Submit"] {
             let (ctx, mut app) = demo_app();
@@ -789,8 +820,11 @@ mod tests {
             }
             let d = app.interact.open.as_ref().unwrap();
             assert_eq!((app.draft.as_str(), d.typing), ("hello", None), "{target}");
-            assert_eq!(d.sending.is_some(), target == "Submit", "{target}");
+            assert!(d.sending.is_none(), "{target}");
             assert_eq!(d.req.form.fields[1].value == Entry::Text("x".into()), target != "Submit", "{target}");
+            rested(&mut app);
+            press(&ctx, &mut app, submit.center());
+            assert!(open(&mut app).sending.is_some(), "after a second it counts");
         }
     }
 
@@ -860,6 +894,18 @@ mod tests {
 
     fn open(app: &mut App) -> &mut Open {
         app.interact.open.as_mut().unwrap()
+    }
+
+    /// As if the form had been on screen for a while.
+    fn rested(app: &mut App) {
+        let d = open(app);
+        (d.opened, d.uncovered) = (d.opened - SETTLE, None);
+    }
+
+    fn button_at(ctx: &egui::Context, app: &mut App, label: &str) -> egui::Pos2 {
+        crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+        frame(ctx, app, vec![]);
+        crate::icons::SEEN.with(|s| s.borrow().iter().find(|(l, _)| l == &format!("button {label}")).unwrap().1.center())
     }
 
     /// Draws frames until `secs` have passed on egui's clock.
@@ -965,6 +1011,9 @@ mod tests {
         assert_eq!(open(&mut app).req.form.title, "Everything", "a form of something else waits");
         let at = text_at(&ctx, &mut app, "Schedule").unwrap();
         press(&ctx, &mut app, at);
+        assert!(open(&mut app).acting.is_none(), "the form has just come");
+        rested(&mut app);
+        press(&ctx, &mut app, at);
         let seq = open(&mut app).acting.expect("the button was pressed");
         app.interact.arrived(parse_event(&json!({"trigger_id": "child", "url": "http://x", "dialog": {"title": "Child"}}).to_string()).unwrap());
         app.on_dialog_executed(seq, Ok("child".into()));
@@ -1033,5 +1082,187 @@ mod tests {
         assert_eq!((&f.value, f.known.as_slice()), (&Entry::Chosen(vec!["osl".into()]), &[("Oslo".to_string(), "osl".to_string())][..]));
         (0..3).for_each(|_| later(&ctx, &mut app, 1.0));
         assert!(app.interact.looking.is_none() && Look::load(&ctx).is_none(), "closed");
+    }
+
+    #[test]
+    fn what_was_typed_does_not_go_out_when_a_form_above_closes() {
+        let (_, mut app) = demo_app();
+        let form = json!({"title": "One", "source_url": "http://x/form", "refresh_on_return": true, "elements": [
+            {"name": "note", "type": "text", "default": "given"}, {"name": "same", "type": "text", "default": "old"}, {"type": "action_button", "action_button": {"url": "/plugins/p/go"}},
+        ]});
+        opened(&mut app, "t", form.clone());
+        let id = open(&mut app).id;
+        open(&mut app).req.form.fields[0].value = Entry::Text("private".into());
+        app.interact.asked_over("child".into(), "u".repeat(26), "team".into(), Some(id));
+        app.interact.arrived(parse_event(&json!({"trigger_id": "child", "url": "http://x", "dialog": {"title": "Child"}}).to_string()).unwrap());
+        app.close_dialog();
+        let d = open(&mut app);
+        let body = d.refresh(1.0, 5).expect("asked for again");
+        assert_eq!((&body["type"], &body["submission"]), (&json!("refresh"), &json!({})));
+        let mut new = form;
+        new["elements"][1]["default"] = json!("new");
+        d.on_refreshed(&Ok(json!({"type": "form", "form": new})));
+        assert_eq!(d.submit().unwrap()["submission"], json!({"note": "private", "same": "new"}), "it stays in the box");
+    }
+
+    #[test]
+    fn a_form_that_changed_or_came_back_cannot_be_sent_at_once() {
+        let two = json!({"type": "form", "form": {"title": "Two", "submit_label": "Delete all", "elements": [{"name": "a", "type": "text", "default": "all"}]}});
+        for how in ["refresh", "next step", "return"] {
+            for by in ["Enter", "click"] {
+                let (ctx, mut app) = demo_app();
+                (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+                opened(&mut app, "t", if how == "return" { two["form"].clone() } else { json!({"title": "One", "submit_label": "Save", "elements": [{"name": "a", "type": "text", "default": "x"}]}) });
+                (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+                rested(&mut app);
+                match how {
+                    "refresh" => {
+                        let values = open(&mut app).values();
+                        open(&mut app).asked = Some((7, values));
+                        app.on_dialog_answer(7, Ok(two.clone()));
+                    }
+                    "next step" => {
+                        open(&mut app).sending = Some(7);
+                        app.on_dialog_answer(7, Ok(two.clone()));
+                    }
+                    _ => {
+                        let id = open(&mut app).id;
+                        app.interact.asked_over("child".into(), "u".repeat(26), "team".into(), Some(id));
+                        app.interact.arrived(password_event_of("child"));
+                        (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+                        let cancel = button_at(&ctx, &mut app, "Cancel");
+                        press(&ctx, &mut app, cancel);
+                        assert_eq!(open(&mut app).req.form.title, "Two");
+                        press(&ctx, &mut app, cancel); // the second click of a double-click
+                        let below = button_at(&ctx, &mut app, "Cancel");
+                        press(&ctx, &mut app, below);
+                        assert_eq!(open(&mut app).req.form.title, "Two", "Cancel does not take the form below along");
+                    }
+                }
+                let act = |app: &mut App| if by == "Enter" {
+                    frame(&ctx, app, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE }]);
+                    frame(&ctx, app, key(egui::Key::Enter));
+                } else {
+                    let at = button_at(&ctx, app, "Delete all");
+                    press(&ctx, app, at);
+                };
+                act(&mut app);
+                assert!(open(&mut app).sending.is_none(), "{how}, {by}");
+                rested(&mut app);
+                (0..2).for_each(|_| frame(&ctx, &mut app, vec![]));
+                act(&mut app);
+                assert!(open(&mut app).sending.is_some(), "{how}, {by}: after a second");
+            }
+        }
+    }
+
+    fn password_event_of(trigger: &str) -> Request {
+        Request { trigger: trigger.into(), ..password_event() }
+    }
+
+    #[test]
+    fn a_removed_field_leaves_nothing_behind() {
+        let (_, mut app) = demo_app();
+        let text = |name: &str| json!({"name": name, "type": "text", "optional": true});
+        let secret = json!({"name": "pw", "type": "text", "subtype": "password"});
+        let step = |fields: Vec<Value>| Ok(json!({"type": "form", "form": {"title": "F", "source_url": "http://x/form", "elements": fields}}));
+        opened(&mut app, "t", json!({"title": "F", "source_url": "http://x/form", "elements": [secret, text("a")]}));
+        let d = open(&mut app);
+        d.req.form.fields[0].value = Entry::Text("hunter2".into());
+        assert_eq!(d.submit().unwrap()["submission"]["pw"], "hunter2");
+        d.sending = Some(1);
+        app.on_dialog_answer(1, Ok(json!({"error": "refused"})));
+        let d = open(&mut app);
+        d.asked = Some((2, d.values()));
+        d.on_refreshed(&step(vec![text("a")]));
+        d.req.form.fields[0].value = Entry::Text("one".into());
+        assert_eq!(d.submit().unwrap()["submission"], json!({"a": "one"}), "the password went with its field");
+        // an accepted step comes along, but not for a field that was shown again and then removed
+        d.sending = Some(3);
+        app.on_dialog_answer(3, step(vec![text("a"), text("b")]));
+        let d = open(&mut app);
+        d.asked = Some((4, d.values()));
+        d.on_refreshed(&step(vec![text("b")]));
+        assert_eq!(d.submit().unwrap()["submission"], json!({}));
+    }
+
+    #[test]
+    fn a_cancel_notice_carries_no_values() {
+        let (_, mut app) = demo_app();
+        opened(&mut app, "t", all_kinds());
+        let d = open(&mut app);
+        d.req.form.fields[0].value = Entry::Text("hunter2".into());
+        d.kept.insert("earlier".into(), json!("step"));
+        let body = d.cancelled();
+        assert_eq!((&body["cancelled"], &body["submission"]), (&json!(true), &json!({})));
+        assert!(!body.to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn forms_are_stacked_only_so_high() {
+        let (_, mut app) = demo_app();
+        opened(&mut app, "f0", json!({"title": "f0"}));
+        for i in 1..=STACK_MAX {
+            let id = open(&mut app).id;
+            app.interact.asked_over(format!("f{i}"), "u".repeat(26), "team".into(), Some(id));
+            app.interact.arrived(password_event_of(&format!("f{i}")));
+            assert_eq!(app.interact.under.len(), i.min(STACK_MAX - 1));
+        }
+    }
+
+    #[test]
+    fn every_field_that_sends_early_says_so_and_text_and_files_never_do() {
+        let o = json!([{"text": "Choice", "value": "a"}]);
+        let grid = json!({"rows": o, "columns": o});
+        for (kind, tells) in [
+            (json!({"type": "text"}), false), (json!({"type": "textarea"}), false), (json!({"type": "file"}), false),
+            (json!({"type": "bool"}), true), (json!({"type": "radio", "options": o}), true), (json!({"type": "select", "options": o}), true),
+            (json!({"type": "checkbox_group", "options": o}), true), (json!({"type": "checkbox_matrix", "matrix_config": grid}), true),
+            (json!({"type": "date"}), true), (json!({"type": "datetime"}), true),
+        ] {
+            let (ctx, mut app) = demo_app();
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            let mut e = kind.clone();
+            (e["name"], e["refresh"]) = (json!("f"), json!(true));
+            opened(&mut app, "t", json!({"title": "F", "source_url": "http://x/form", "elements": [e]}));
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            assert_eq!(text_at(&ctx, &mut app, crate::forms_ui::TOLD).is_some(), tells, "{kind}");
+            if matches!(open(&mut app).req.form.fields[0].kind, Kind::Text { .. }) {
+                frame(&ctx, &mut app, vec![egui::Event::Text("typed".into())]);
+                assert_eq!(open(&mut app).req.form.fields[0].value, Entry::Text("typed".into()));
+            } else if kind["type"] == "file" {
+                let id = open(&mut app).id;
+                app.interact.add_files(id, "f", &[std::env::current_exe().unwrap()], u64::MAX);
+                frame(&ctx, &mut app, vec![]);
+            }
+            assert!(open(&mut app).due.is_none(), "{kind}");
+        }
+        let (ctx, mut app) = demo_app();
+        (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+        opened(&mut app, "t", json!({"title": "F", "elements": [{"name": "f", "type": "select", "data_source": "dynamic", "data_source_url": "/plugins/p/x"}]}));
+        (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+        assert!(text_at(&ctx, &mut app, crate::forms_ui::TOLD).is_some(), "a looked-up menu");
+    }
+
+    #[test]
+    fn a_menu_s_filter_stays_with_its_form() {
+        let menu = json!({"title": "F", "elements": [{"name": "d", "type": "select", "data_source": "dynamic", "data_source_url": "/plugins/p/x"}]});
+        for end in ["closed", "signed out"] {
+            let (ctx, mut app) = demo_app();
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            opened(&mut app, "t", menu.clone());
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            let at = text_at(&ctx, &mut app, "Choose").unwrap();
+            press(&ctx, &mut app, at);
+            let fid = crate::forms_ui::filter_id(menu_salt(open(&mut app).id, "d"));
+            ctx.memory_mut(|m| m.request_focus(fid));
+            frame(&ctx, &mut app, vec![egui::Event::Text("private".into())]);
+            frame(&ctx, &mut app, vec![]);
+            assert_eq!(ctx.data(|d| d.get_temp::<String>(fid)).as_deref(), Some("private"), "{end}");
+            if end == "closed" { app.close_dialog() } else { app.interact.reset(&ctx) }
+            assert!(ctx.data(|d| d.get_temp::<String>(fid)).is_none() && egui::TextEdit::load_state(&ctx, fid).is_none(), "{end}");
+            opened(&mut app, "t2", menu.clone());
+            assert_ne!(crate::forms_ui::filter_id(menu_salt(open(&mut app).id, "d")), fid, "{end}");
+        }
     }
 }

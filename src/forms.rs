@@ -223,7 +223,7 @@ fn field(e: &Value) -> Option<Field> {
     let (kind, value) = match ty {
         "text" | "textarea" => {
             let area = ty == "textarea";
-            let text: String = default.chars().filter(|&c| !c.is_control() || (area && c == '\n')).take(max).collect();
+            let text: String = crate::text::clean_name(default).chars().filter(|&c| !c.is_control() || (area && c == '\n')).take(max).collect();
             (Kind::Text { area, number: sub == "number", password: sub == "password" && !area }, Entry::Text(text))
         }
         "bool" => (Kind::Bool, Entry::Bool(default == "true")),
@@ -655,6 +655,22 @@ mod tests {
         assert!(f.settled() && f.sent().is_err(), "required");
         f.value = Entry::Text("2026-0".into());
         assert!(!f.settled() && so_far(&[f]).is_empty());
+    }
+
+    #[test]
+    fn a_default_text_is_what_it_looks_like() {
+        for ty in ["text", "textarea"] {
+            let f = dialog(json!([{"name": "t", "type": ty, "default": "a\u{202E}b\u{200B}c\u{200E}d"}]));
+            assert_eq!(submission(&f.fields).unwrap()["t"], "abcd", "{ty}");
+        }
+    }
+
+    #[test]
+    fn files_chosen_go_only_with_submit() {
+        let mut f = dialog(json!([{"name": "f", "type": "file"}, {"name": "t", "type": "text", "default": "x"}]));
+        f.fields[0].value = Entry::Chosen(vec!["id".into()]);
+        assert_eq!(Value::Object(so_far(&f.fields)), json!({"t": "x"}));
+        assert_eq!(submission(&f.fields).unwrap()["f"], "id");
     }
 
     #[test]

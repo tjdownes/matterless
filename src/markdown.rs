@@ -1153,6 +1153,7 @@ mod tests {
             assert_eq!(d(&format!("[{t}](https://pаypal.com/x)")).len(), 1, "{t}");
         }
         assert_eq!(d("<https://pаypal.com/x>").len(), 1);
+        assert!(imitates("сосо。com") && imitates("https://www．сосо．com/x"), "the other dots separate the parts too");
         assert_eq!(d("[https://почта.рф/a](https://почта.рф/a) [pаypal](https://x.example) [https://müller.de](https://müller.de)"), vec![]);
         // an image that was turned into a link is a link like any other
         assert_eq!(d("![bank.com](https://evil.example/x.png)").len(), 1);

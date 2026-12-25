@@ -60,9 +60,10 @@ pub fn mixed_letters(s: &str) -> bool {
 /// Is `host`, as someone wrote it, made to be taken for another one? Besides mixed words: a part wholly of look-alikes (`сосо.com`) under an
 /// ending in Latin letters.
 pub fn lookalike_host(host: &str) -> bool {
-    let latin_ending = host.trim_end_matches('.').rsplit('.').next().is_some_and(|t| t.is_ascii());
+    let dot = ['.', '。', '．', '｡']; // all four separate the parts of a host
+    let latin_ending = host.trim_end_matches(dot).rsplit(dot).next().is_some_and(|t| t.is_ascii());
     let alike = |part: &str| part.contains(char::is_alphabetic) && part.chars().filter(|c| c.is_alphabetic()).all(|c| LOOKALIKES.contains(c));
-    mixed_letters(host) || (latin_ending && host.split('.').any(alike))
+    mixed_letters(host) || (latin_ending && host.split(dot).any(alike))
 }
 
 /// Does `c` need a decision (so the fast path cannot return the text as it is)?
@@ -360,10 +361,10 @@ mod tests {
         for t in ["", "Ann Lee", "Сара", "Анна Smith", "Ελένη", "Zoë Müller", "Yıldız", "Nguyễn", "ΔT", "東京Tower", "محمد Ali", "Привет, world"] {
             assert!(!mixed_letters(t), "{t}");
         }
-        for h in ["pаypal.com", "www.pаypal.com", "сосо.com", "а1.com", "ɡithub.com", "login.аррӏе.com."] {
+        for h in ["pаypal.com", "www.pаypal.com", "сосо.com", "а1.com", "ɡithub.com", "сосо。com", "сосо．com", "www｡сосо｡com｡", "login.аррӏе.com."] {
             assert!(lookalike_host(h), "{h}");
         }
-        for h in ["paypal.com", "почта.рф", "яндекс.com", "сосо.рф", "müller.de", "例え.jp", "ελλάδα.gr", "10.0.0.1", "a..b", ""] {
+        for h in ["paypal.com", "почта.рф", "яндекс.com", "сосо.рф", "müller.de", "例え.jp", "ελλάδα.gr", "сосо。рф", "10.0.0.1", "a..b", ""] {
             assert!(!lookalike_host(h), "{h}");
         }
     }
