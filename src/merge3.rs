@@ -9,9 +9,20 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-/// Most steps of all comparisons of one merge. shortcut: past that (about 2,000 changed words on both sides) parts count as changed as a
+/// Most steps of all comparisons of one merge. shortcut: past that (about 1,000 changed words on both sides) parts count as changed as a
 /// whole and both versions are kept; use a linear-space diff if drafts get that long.
-const MAX_CELLS: usize = 4 << 20;
+const MAX_CELLS: usize = 1 << 20;
+
+/// Longest two texts (bytes, together) compared word by word: it is done between two frames. shortcut: longer ones are only looked for in
+/// each other as a whole, else both are kept; merge on a worker thread if drafts get that long.
+const MAX_LEN: usize = 16 << 10;
+
+/// Is `part` in `text` as it is, not as a piece of longer words?
+fn inside(text: &str, part: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() && !no_spaces(c));
+    let apart = |i: usize| !(word(text[..i].chars().next_back()) && word(text[i..].chars().next()));
+    part.is_empty() || text.match_indices(part).any(|(i, _)| apart(i) && apart(i + part.len()))
+}
 
 /// What a merge comes to. There is no "nothing": giving up means both texts.
 #[derive(Debug, PartialEq)]
@@ -37,6 +48,10 @@ pub fn merge(base: Option<&str>, mine: &str, theirs: &str) -> Merged {
     if base.is_none() && theirs.starts_with(mine) && complete("", mine, theirs, theirs) {
         return Merged::Both(theirs.to_string()); // (`mine` is the smaller one, so never the other way round)
     }
+    if mine.len() + theirs.len() > MAX_LEN {
+        let one = if inside(theirs, mine) { theirs } else if inside(mine, theirs) { mine } else { "" };
+        return Merged::Both(if one.is_empty() { format!("{mine}\n{theirs}") } else { one.to_string() });
+    }
     let left = Cell::new(MAX_CELLS);
     // every line begins with its line break, so that a line is the same one wherever it stands
     let own = |s: &str| if s.is_empty() { String::new() } else { format!("\n{s}") };
@@ -53,13 +68,30 @@ pub fn merge(base: Option<&str>, mine: &str, theirs: &str) -> Merged {
     }))
 }
 
-/// How often each word or sign is in a text.
+/// How often each word or sign is in a text. Of a script without spaces also each two characters side by side: the single ones are in many
+/// texts, so they would not tell that what was typed is gone.
 fn count(s: &str) -> HashMap<&str, usize> {
     let mut n = HashMap::new();
-    for w in words(s).into_iter().map(str::trim_start).filter(|w| !w.is_empty()) {
-        *n.entry(w).or_default() += 1;
+    let (mut at, mut last) = (0, None);
+    for w in words(s) {
+        let (start, end) = (at + w.len() - w.trim_start().len(), at + w.len());
+        if start < end {
+            *n.entry(&s[start..end]).or_default() += 1;
+            let single = s[start..].starts_with(no_spaces);
+            if let Some(before) = last.filter(|_| single && start == at) {
+                *n.entry(&s[before..end]).or_default() += 1;
+            }
+            last = single.then_some(start);
+        }
+        at = end;
     }
     n
+}
+
+/// Chinese, Japanese and Korean characters: each counts as a word.
+fn no_spaces(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3005}'..='\u{3007}' | '\u{3040}'..='\u{30ff}' | '\u{3130}'..='\u{318f}' | '\u{31f0}'..='\u{31ff}' | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ff9f}' | '\u{20000}'..='\u{3ffff}')
 }
 
 /// Is every word that one side added still in `out`? (One that the other side took away may be missing once for each.)
@@ -71,22 +103,39 @@ fn complete(base: &str, m: &str, t: &str, out: &str) -> bool {
 }
 
 /// Is every word and sign of `mine` in `theirs`, as often? Then nothing is lost by taking it for a version written after mine.
+/// Too long to tell: no.
 pub fn holds_all(theirs: &str, mine: &str) -> bool {
+    if theirs.len() + mine.len() > MAX_LEN || inside(theirs, mine) {
+        return inside(theirs, mine);
+    }
     let theirs = count(theirs);
     count(mine).iter().all(|(w, n)| theirs.get(w).is_some_and(|x| x >= n))
 }
 
-/// The words and signs of `s` that `text` still has (as often as it has them).
+/// The words and signs of `s` that `text` still has (as often as it has them). Too long to tell: all.
 pub fn still_in(s: &str, text: &str) -> String {
+    if s.len() + text.len() > MAX_LEN {
+        return s.to_string();
+    }
     let mut there = count(text);
-    words(s).into_iter().filter(|w| there.get_mut(w.trim_start()).is_some_and(|n| n.checked_sub(1).map(|x| *n = x).is_some())).collect()
+    let mut out = String::new();
+    for w in words(s) {
+        match there.get_mut(w.trim_start()).filter(|n| **n > 0) {
+            Some(n) => {
+                *n -= 1;
+                out += w;
+            }
+            None => out.push(' '), // (its neighbours must not become one word)
+        }
+    }
+    out
 }
 
 /// Lines that both sides changed: merged by words if they changed different ones, else both versions.
 fn same_lines(b: &[&str], m: &[&str], t: &[&str], left: &Cell<usize>) -> String {
     let (b, m, t) = (b.concat(), m.concat(), t.concat());
     let (bw, mw, tw) = (words(&b), words(&m), words(&t));
-    diff3(&bw, &mw, &tw, left, &|b, m, t| larger(m, t, left).or_else(|| if b.is_empty() { new_line(m, t) } else { None }))
+    diff3(&bw, &mw, &tw, left, &|b, m, t| larger(m, t, left).or_else(|| if b.is_empty() { new_line(m, t) } else { extended(b, m, t, left) }))
         .or_else(|| larger(&mw, &tw, left))
         .filter(|out| complete(&b, &m, &t, out))
         .unwrap_or_else(|| m + &t)
@@ -116,6 +165,19 @@ fn breaks(s: &[&str]) -> bool {
 fn new_line(m: &[&str], t: &[&str]) -> Option<String> {
     let (first, last) = if breaks(t) { (m, t) } else { (t, m) };
     breaks(last).then(|| first.concat() + &last.concat())
+}
+
+/// One side only typed on in the words of `b` ("hel", "hello"), the other left them alone and added some around them: both changes.
+fn extended(b: &[&str], m: &[&str], t: &[&str], left: &Cell<usize>) -> Option<String> {
+    let one = |x: &[&str], y: &[&str]| {
+        if x.len() != b.len() || !x.iter().zip(b).all(|(x, b)| x.trim_start().starts_with(b.trim_start())) || !spend(left, y.len().saturating_mul(b.len())) {
+            return None;
+        }
+        let i = y.windows(b.len()).position(|w| w.iter().zip(b).all(|(y, b)| y.trim_start() == b.trim_start()))?;
+        let gap = &y[i][..y[i].len() - y[i].trim_start().len()];
+        Some(y[..i].concat() + gap + x.concat().trim_start() + &y[i + b.len()..].concat())
+    };
+    one(m, t).or_else(|| one(t, m))
 }
 
 /// What to do where both sides changed a part (what it was, mine, theirs).
@@ -209,7 +271,7 @@ fn words(mut s: &str) -> Vec<&str> {
     while !s.is_empty() {
         let gap = s.find(|c: char| !c.is_whitespace()).unwrap_or(s.len());
         let word = &s[gap..];
-        let len = word.find(|c: char| !c.is_alphanumeric()).unwrap_or(word.len()).max(word.chars().next().map_or(0, char::len_utf8));
+        let len = word.find(|c: char| !c.is_alphanumeric() || no_spaces(c)).unwrap_or(word.len()).max(word.chars().next().map_or(0, char::len_utf8));
         let (w, rest) = s.split_at(gap + len);
         out.push(w);
         s = rest;
@@ -244,6 +306,8 @@ mod tests {
         assert_eq!(merge(None, "note one\n  shared line", "note two\nshared line"), "note one\nnote two\nshared line");
         assert_eq!(merge(Some("( end"), "(end", "( foo end"), "( foo end\n(end", "a word must not grow together with the next");
         assert_eq!(merge(Some("a b"), "a", "b"), "a\nb", "each took the other's word away: nobody emptied the box");
+        let out = merge(Some("a\n\nb"), "a\n", "\nb");
+        assert!(out.contains('a') && out.contains('b'), "only the empty line is in both: {out:?}");
         assert_eq!(super::merge(Some("a"), "", "a"), Merged::Mine, "emptied here, not changed there");
     }
 
@@ -289,6 +353,36 @@ mod tests {
         assert_eq!(merge(None, "same\nmine", "same\ntheirs"), "same\nmine\ntheirs");
         assert_eq!(merge(None, "mine", "theirs"), "mine\ntheirs");
         assert_eq!(merge(None, "cat", "a category"), "a category\ncat", "part of a word is not the word");
+    }
+
+    /// Found by the test below in round 94,458: the words only add up when the whole result is checked, not just each line.
+    #[test]
+    fn a_word_dropped_between_the_lines_is_noticed() {
+        let (base, mine, yours) = ("(\n(\n\n👍 (\nthe\n-\n\n", "(\n(\n\n👍 (\nmine2\n\t-\n\nmine0. the\r\n", "yours0\n(\nyours1, 👍 (\nthe\n-\n\nthe\n\t");
+        let out = merge(Some(base), mine, yours);
+        assert!(complete(base, mine, yours, &out), "{out:?}");
+    }
+
+    #[test]
+    fn a_script_without_spaces_is_merged_by_characters() {
+        assert_eq!(merge(None, "今天开会", "今天开会吧"), "今天开会吧");
+        assert_eq!(merge(Some("今天开会"), "今天下午开会", "今天开会吧"), "今天下午开会吧");
+        assert_eq!(merge(Some("회의"), "오늘 회의", "회의 시작"), "오늘 회의 시작");
+        assert!(holds_all("今天开会吧", "今天开会") && !holds_all("会不会开今天的", "今天开会"), "the characters alone say nothing");
+    }
+
+    #[test]
+    fn a_word_typed_on_is_a_change_of_that_word() {
+        assert_eq!(merge(Some("hel"), "hello", "hel there"), "hello there");
+        assert_eq!(merge(Some("say hel"), "say hello", "now say hel again"), "now say hello again");
+        assert_eq!(merge(Some("hel"), "hello", "help"), "hello\nhelp");
+    }
+
+    #[test]
+    fn what_is_still_in_a_text_does_not_grow_together() {
+        assert_eq!(still_in("the big cat", "the cat").split_whitespace().collect::<Vec<_>>(), ["the", "cat"]);
+        assert_eq!(still_in("the.cat", "the cat").split_whitespace().collect::<Vec<_>>(), ["the", "cat"]);
+        assert_eq!(still_in("a a b", "a"), "a  ");
     }
 
     /// Random edits of random texts (a fixed sequence, so a failure repeats).
@@ -349,7 +443,7 @@ mod tests {
         let text = |n: usize, w: &str| (0..n).map(|i| format!("{w}{i} ")).collect::<String>();
         let out = merge(Some("start"), &text(9_000, "a"), &text(9_000, "b"));
         assert!(out.contains("a8999") && out.contains("b8999"));
-        let base = text(40_000, "w");
+        let base = text(1_200, "w");
         assert_eq!(merge(Some(&base), &format!("x {base}"), &format!("{base}y")), format!("x {base}y"));
     }
 
@@ -359,6 +453,16 @@ mod tests {
         for (mine, theirs) in [("hello world.", "hello there."), ("x the cat", "x the dog"), ("x the the", "x the dog"), ("hello world.", "hello world"), ("cat", "category")] {
             assert!(!holds_all(theirs, mine), "{mine} / {theirs}");
         }
+    }
+
+    #[test]
+    fn texts_too_long_to_compare_are_never_taken_for_each_other() {
+        let long = "some words ".repeat(3_000);
+        assert!(holds_all(&format!("a {long}"), &long) && !holds_all(&format!("{long}and"), "a") && !holds_all(&long, "words some more"));
+        assert_eq!(merge(None, "cat", &format!("{long}category")), format!("cat\n{long}category"));
+        assert_eq!(merge(Some("x"), &long, &format!("a {long}")), format!("a {long}"));
+        assert_eq!(merge(Some(&long), &format!("{long}a"), &format!("{long}b")), format!("{long}a\n{long}b"));
+        assert_eq!(still_in(&long, "some"), long);
     }
 
     #[test]

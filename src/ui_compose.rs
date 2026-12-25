@@ -246,7 +246,7 @@ impl App {
                     return; // asked first: the text stays in the box
                 }
                 let msg = std::mem::take(&mut self.draft);
-                self.draft_over(&ch, "");
+                self.draft_sent(&ch, "", &msg);
                 self.forget_undo(0);
                 let files = std::mem::take(&mut self.attachments);
                 self.status.clear();

@@ -338,7 +338,7 @@ impl App {
 
     /// Why a switch would lose something, if it would.
     fn switch_blocker(&self) -> Option<&'static str> {
-        let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).chain(self.dsync.kept.values().map(|(d, _)| d.text.as_str())).any(|t| !t.trim().is_empty());
+        let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).chain(self.dsync.kept.values().map(|k| k.draft.text.as_str())).any(|t| !t.trim().is_empty());
         if self.servers.removing.is_some() {
             Some("A server is being removed: answer the keychain prompt first, or restart the app.") // also keeps its token from being used, or saved again, meanwhile
         } else if !self.servers.storing.is_empty() {
@@ -349,8 +349,8 @@ impl App {
             Some("Send or remove the attached files first.")
         } else if self.sched.pending() {
             Some("A scheduled message is still being saved or was refused: finish it (open its team) first.")
-        } else if self.send.burn_channels().any(|c| !if self.current.as_deref() == Some(c) { &self.draft } else { self.drafts.get(c).map_or("", String::as_str) }.trim().is_empty()) {
-            Some("Burn-on-read text is never saved: send or clear it first.")
+        } else if self.send.burn_channels().map(|c| format!("c:{c}")).chain(self.dsync.unshared.iter().cloned()).any(|k| !self.box_text(&k).is_empty()) || self.dsync.kept.values().any(|k| k.burns) {
+            Some("Burn-on-read text is never saved: send, clear or dismiss it first.")
         } else if !self.send.unsent.is_empty() || !self.send.in_flight.is_empty() {
             Some("A message is not sent yet: wait for it, or delete it.")
         } else if self.editing.borrow().is_some() {

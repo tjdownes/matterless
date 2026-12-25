@@ -170,7 +170,7 @@ impl App {
                     self.draft.clear();
                 }
                 self.drafts.remove(&id);
-                self.draft_over(&id, "");
+                self.dismiss_mine(&format!("c:{id}"));
                 self.send.kept.remove(&id);
             }
             self.send.unsent.retain(|u| u.error.is_none() || u.opts.burn || !u.root.is_empty() || u.channel != id); // only what the list shows
@@ -234,14 +234,17 @@ impl App {
         self.dsync.dirty = true;
         // a key typed in an open box touches that draft only, however many there are
         if before.is_some_and(|(rest, _)| rest == fp) && failed().next().is_none() {
-            let burns = |c: &str| self.send.burn_channels().any(|b| b == c);
-            let channel = self.current.as_ref().filter(|c| !burns(c)).map(|c| (format!("c:{c}"), &self.draft));
+            let channel = self.current.as_ref().map(|c| (format!("c:{c}"), &self.draft));
             for (key, text) in channel.into_iter().chain(self.thread.as_ref().map(|t| (format!("t:{}", t.root), &t.draft))) {
-                if self.keeps_drafts() && !text.trim().is_empty() {
+                if self.keeps_drafts() && !text.trim().is_empty() && !self.burns(&key) {
                     self.remember_dirty |= self.draft_store.put(&key, text);
                 }
             }
             return;
+        }
+        let burning: Vec<String> = self.dsync.kept.keys().filter(|k| self.burns(k)).cloned().collect();
+        for k in burning {
+            self.dsync.kept.entry(k).and_modify(|k| k.burns = true); // for good: switching it off must not save that text again
         }
         if !self.keeps_drafts() {
             let mut keep = store::Drafts::default();
@@ -266,7 +269,7 @@ impl App {
         live.extend(self.drafts.iter().filter(|(c, _)| self.current.as_ref() != Some(*c)).map(|(c, t)| (format!("c:{c}"), t.as_str())));
         live.extend(self.thread_drafts.iter().filter(|(r, _)| self.thread.as_ref().is_none_or(|th| th.root != **r)).map(|(r, t)| (format!("t:{r}"), t.as_str())));
         // text typed with burn-on-read on stays in memory: it is never written
-        live.retain(|(key, _)| channel_of(key).is_none_or(|c| self.send.burn_channels().all(|b| b != c)));
+        live.retain(|(key, _)| !self.burns(key));
         // messages that failed to send are unsent text too: they come back in their box after a restart, ahead of what is typed there
         let mut kept: Vec<(String, String)> = Vec::new();
         for u in failed() {
@@ -286,7 +289,7 @@ impl App {
         }
         live.extend(kept.iter().map(|(k, t)| (k.clone(), t.as_str())));
         // saved text of a box that now has burn-on-read on
-        let burnt: Vec<store::Draft> = self.draft_store.items.iter().filter(|d| channel_of(&d.key).is_some_and(|c| self.send.burn_channels().any(|b| b == c))).cloned().collect();
+        let burnt: Vec<store::Draft> = self.draft_store.items.iter().filter(|d| self.burns(&d.key)).cloned().collect();
         let changed = self.draft_store.update(&owner, &live);
         for i in 0..self.draft_store.items.len() {
             let d = &self.draft_store.items[i];
@@ -295,11 +298,8 @@ impl App {
                 self.remember_dirty = true;
             }
         }
-        let (kept_changed, went) = self.draft_store.set_kept(self.dsync.kept.values().map(|(d, _)| d).filter(|d| !self.burns(&d.key) && !self.dsync.burns_elsewhere(&d.key)).collect());
-        let mut unshared: Vec<String> = self.dsync.unshared.iter().cloned().collect();
-        unshared.sort();
-        self.remember_dirty |= kept_changed || self.draft_store.unshared != unshared;
-        self.draft_store.unshared = unshared;
+        let (kept_changed, went) = self.draft_store.set_kept(self.dsync.kept.values().filter(|k| !k.burns).map(|k| &k.draft).collect());
+        self.remember_dirty |= kept_changed;
         let copies = self.server_copies(false);
         if self.draft_store.server != copies {
             self.draft_store.server = copies;

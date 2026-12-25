@@ -134,7 +134,7 @@ impl App {
             None => {}
         }
         if let Some((channel, root, msg, files)) = fa.reply.take() {
-            self.draft_over(&channel, &root);
+            self.draft_sent(&channel, &root, &msg);
             self.status.clear();
             self.forget_undo(1);
             self.recall.push(&typing_scope(&channel, &root), &msg);
