@@ -55,13 +55,31 @@ pub(crate) fn global() -> MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Puts something back when the test ends, also when it fails. The closure must not panic.
-pub(crate) struct Undo<F: FnMut()>(pub F);
+/// Puts something back (it is named for the message) when the test ends, also when it fails. The closure must not panic.
+pub(crate) struct Undo<F: FnMut() -> Result<(), String>>(pub &'static str, pub F);
 
-impl<F: FnMut()> Drop for Undo<F> {
+impl<F: FnMut() -> Result<(), String>> Drop for Undo<F> {
     fn drop(&mut self) {
-        (self.0)();
+        if let Err(e) = (self.1)() {
+            eprintln!("{} was not put back: {e}", self.0);
+        }
     }
+}
+
+/// It was refused, and for this reason (a status or the app's words): a timeout is not a refusal.
+pub(crate) fn refused<T>(r: Result<T, impl ToString>, why: &str) -> bool {
+    r.err().map(|e| e.to_string()).is_some_and(|e| e.contains(why) || panic!("expected {why}, got: {e}"))
+}
+
+/// The status a program without an account gets at `url` (a GET, or a POST of `body`): never through a proxy, no redirects.
+pub(crate) fn outsider(url: &str, body: Option<Value>) -> u16 {
+    assert!(local(url), "not on this computer");
+    let agent: ureq::Agent = ureq::Agent::config_builder().proxy(None).max_redirects(0).http_status_as_error(false).timeout_global(Some(Duration::from_secs(30))).build().into();
+    let r = match body {
+        Some(b) => agent.post(url).send_json(b),
+        None => agent.get(url).call(),
+    };
+    r.expect("an answer").status().as_u16()
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -81,10 +99,29 @@ pub(crate) fn unique() -> String {
     format!("it{}x{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros(), N.fetch_add(1, Ordering::Relaxed))
 }
 
+/// A channel that is archived when the test ends (the server has no lasting delete for it by default).
+pub(crate) struct Room(Client, Channel);
+
+impl std::ops::Deref for Room {
+    type Target = Channel;
+    fn deref(&self) -> &Channel {
+        &self.1
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        if let Err(e) = self.0.archive_channel(&self.1.id) {
+            eprintln!("a test channel was not archived: {e}");
+        }
+    }
+}
+
 /// A new channel of alice's with bob in it, so that tests do not see each other's posts: (team id, channel).
-pub(crate) fn room(alice: &Client, bob: &Client) -> (String, Channel) {
+pub(crate) fn room(alice: &Client, bob: &Client) -> (String, Room) {
     let team = alice.teams().unwrap().into_iter().find(|t| t.name == "test").expect("team").id;
     let channel = alice.create_channel(&team, &unique(), "Integration test", "", false).unwrap();
+    let channel = Room(alice.clone(), channel);
     bob.join_channel(&channel.id).unwrap();
     (team, channel)
 }
@@ -115,7 +152,7 @@ fn posts_threads_and_unread_counts() {
     let (alice, bob) = (s.new_session("alice"), s.new_session("bob")); // signed out below
     let me = bob.me().unwrap();
     assert_eq!(me.username, "bob");
-    let (team, channel) = room(&alice, &bob);
+    let (team, channel) = room(&s.login("alice"), &bob);
 
     bob.mark_read(&channel.id).unwrap();
     let root = send(&alice, &channel.id, "", "first");
@@ -145,6 +182,7 @@ fn direct_message_draft_sync_and_scheduled_post() {
     assert_eq!(dm.kind, "D");
     let sent = send(&bob, &dm.id, "", "just us");
     assert!(alice.posts(&dm.id).unwrap().iter().any(|p| p.id == sent.id));
+    bob.delete_post(&sent.id).unwrap();
 
     let draft = Remote { text: "half written".into(), ..Default::default() };
     bob.save_draft(&channel.id, "", Some(&draft)).unwrap();
@@ -208,9 +246,9 @@ fn config_roles_and_moderation() {
 
     let _one = global();
     let description = || admin.get_value("/config").unwrap()["TeamSettings"]["CustomDescriptionText"].as_str().expect("setting").to_string();
-    let patch = |text: &str| admin.raw("PUT", "/config/patch", Some(json!({"TeamSettings": {"CustomDescriptionText": text}}))).map(drop);
+    let patch = |text: &str| admin.raw("PUT", "/config/patch", Some(json!({"TeamSettings": {"CustomDescriptionText": text}}))).map(drop).map_err(|e| e.to_string());
     let before = description();
-    let _undo = Undo(|| drop(patch(&before)));
+    let _undo = Undo("the site description", || patch(&before));
     let after = unique();
     patch(&after).unwrap();
     assert_eq!(description(), after);
@@ -232,13 +270,13 @@ fn files_of_one_channel() {
     let dm = alice.direct(&bob.me().unwrap().id).unwrap();
     let post = |channel: &str, name: &str, bytes: &[u8]| {
         let file = alice.upload(channel, name, bytes, bytes.len() as u64).unwrap();
-        alice.send(channel, "", "with a file", std::slice::from_ref(&file), &SendOpts::default(), "").unwrap();
-        file
+        let post = alice.send(channel, "", "with a file", std::slice::from_ref(&file), &SendOpts::default(), "").unwrap();
+        (file, post.id)
     };
-    let text = post(&channel.id, "notes.txt", b"some notes");
-    let picture = post(&channel.id, "dot.png", &png());
-    let elsewhere = post(&other.id, "notes.txt", b"other notes");
-    let private = post(&dm.id, &format!("{}.txt", unique()), b"between us");
+    let (text, _) = post(&channel.id, "notes.txt", b"some notes");
+    let (picture, _) = post(&channel.id, "dot.png", &png());
+    let (elsewhere, _) = post(&other.id, "notes.txt", b"other notes");
+    let (private, private_post) = post(&dm.id, &format!("{}.txt", unique()), b"between us");
 
     let page = bob.channel_files(&team, &channel.id, &channel.name, 0).unwrap();
     assert_eq!(page.rows.iter().map(|r| (r.id.as_str(), r.name.as_str(), r.thumb)).collect::<Vec<_>>(), [(picture.as_str(), "dot.png", true), (text.as_str(), "notes.txt", false)]);
@@ -249,6 +287,7 @@ fn files_of_one_channel() {
     assert_eq!(there.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [elsewhere.as_str()]);
     let direct = bob.channel_files(&team, &dm.id, &dm.name, 0).unwrap();
     assert!(direct.rows.iter().any(|r| r.id == private), "a direct message's file was not found");
+    alice.delete_post(&private_post).unwrap();
 }
 
 #[test]
@@ -320,7 +359,7 @@ fn custom_emoji() {
     assert_eq!(image::load_from_memory(&bob.emoji_image(&emoji.id).unwrap()).unwrap().width(), 8);
     let post = send(&bob, &channel.id, "", "react");
     alice.add_reaction(&me, &post.id, &name).unwrap();
-    assert!(alice.create_emoji(&me, &name, "png", &png()).is_err(), "a second emoji of the same name was taken");
+    assert!(refused(alice.create_emoji(&me, &name, "png", &png()), "400"), "a second emoji of the same name was taken");
     assert!(bob.delete_emoji(&emoji.id).unwrap_err().to_string().starts_with("403"));
     alice.delete_emoji(&emoji.id).unwrap();
     assert!(!bob.custom_emojis().unwrap().iter().any(|e| e.id == emoji.id));
@@ -389,12 +428,12 @@ fn scheduled_posts_keep_priority_and_burn_on_read() {
     assert_eq!(create("burn later", true), (None, false), "burn-on-read was not kept");
     let of = |msg: &str| list().into_iter().find(|i| i.message == msg);
     let update = |item: Item, text: &str| match scheduled::run(&bob, Op::Update { team: team.clone(), item: Box::new(item), text: text.into(), at_ms: tomorrow + 60_000 }) {
-        SchedAns::Updated(r) => r.is_ok(),
+        SchedAns::Updated(r) => r.map_err(|e| e.why),
         _ => unreachable!(),
     };
     let old = of("urgent later").unwrap();
-    assert!(update(old.clone(), "urgent, edited"));
-    assert!(!update(old, "from an old copy"), "an edit of a copy that has changed since was saved");
+    update(old.clone(), "urgent, edited").unwrap();
+    assert!(refused(update(old, "from an old copy"), "changed on another device"), "an edit of a copy that has changed since was saved");
     let edited = of("urgent, edited").unwrap();
     assert_eq!(Prio::from_json(&edited.raw["priority"]), Some(prio), "the edit lost the priority");
 

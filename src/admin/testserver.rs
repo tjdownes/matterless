@@ -14,8 +14,8 @@ use super::schemes_edit::{self as edit, Changes, ModChanges};
 use super::spaces::{self, Act as SpaceAct, Fresh, Member};
 use super::users::{self, Team};
 use super::{Space, channel_target, channels, team_target, teams};
-use crate::api::{Channel, Client};
-use crate::testserver::{Server, Undo, global, room, unique};
+use crate::api::Client;
+use crate::testserver::{Server, Undo, global, outsider, refused, room, unique};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -25,6 +25,11 @@ fn new_user(admin: &Client, name: &str, password: &str) -> String {
     let w = accounts::Write::CreateUser { email: format!("{name}@example.com"), username: name.into(), first: "In".into(), last: "Test".into(), password: Secret(password.into()) };
     assert!(matches!(accounts::fetch(admin, accounts::Req::Write(Box::new(w))), Ok(accounts::Ans::Wrote { .. })), "the user was not created");
     admin.search_users(name).unwrap().into_iter().find(|u| u.username == name).expect("the new user").id
+}
+
+/// Deactivates a user or a bot (the server has no lasting delete for them by default).
+fn off(admin: &Client, id: &str) -> Result<(), String> {
+    admin.raw("DELETE", &format!("/users/{id}"), None).map(drop).map_err(|e| e.to_string())
 }
 
 fn password() -> String {
@@ -47,6 +52,7 @@ fn users_teams_and_sessions() {
     let admin = s.login("admin");
     let (name, first, second) = (unique(), password(), password());
     let id = new_user(&admin, &name, &first);
+    let _undo = Undo("a test user's deactivation", || off(&admin, &id));
     let login = |password: &str| Client::login(&s.url, &name, password, "");
     let ok = |act| {
         let (r, d) = change(&admin, &id, act);
@@ -79,19 +85,19 @@ fn users_teams_and_sessions() {
     let sessions = d.sessions.unwrap();
     assert_eq!(sessions.len(), 1);
     assert!(ok(Act::RevokeSession(sessions[0].id.clone(), String::new())).sessions.unwrap().is_empty());
-    assert!(one.me().is_err(), "a revoked session still works");
+    assert!(refused(one.me(), "401"), "a revoked session still works");
     let (two, three) = (login(&first).unwrap(), login(&first).unwrap());
     ok(Act::RevokeSessions);
-    assert!(two.me().is_err() && three.me().is_err(), "a revoked session still works");
+    assert!(refused(two.me(), "401") && refused(three.me(), "401"), "a revoked session still works");
 
     ok(Act::SetPassword(Secret(second.clone())));
-    assert!(login(&first).is_err() && login(&second).is_ok(), "the password was not changed");
+    assert!(refused(login(&first), "401") && login(&second).is_ok(), "the password was not changed");
     assert_eq!(ok(Act::SetRole("system_admin")).row.role, "System admin");
     assert_eq!(ok(Act::SetRole("")).row.role, "Member");
     // the other administrator roles need a licence that this server does not have
     assert!(change(&admin, &id, Act::SetRole("system_read_only_admin")).0.unwrap_err().contains("not supported by current license"));
     assert!(ok(Act::SetActive(false)).row.off);
-    assert!(login(&second).is_err(), "a deactivated user signed in");
+    assert!(refused(login(&second), "401"), "a deactivated user signed in");
     assert!(!ok(Act::SetActive(true)).row.off);
     assert!(login(&second).is_ok());
     ok(Act::SetActive(false));
@@ -99,10 +105,9 @@ fn users_teams_and_sessions() {
     // refused before anything is sent: an old copy, and my own account
     let stale = users::read(&admin, &id, &Want::default()).unwrap();
     ok(Act::SetActive(true));
-    assert!(actions::write(&admin, actions::ask("", &stale, Act::SetActive(false)).1).0.is_err());
-    assert!(change(&admin, &admin.me().unwrap().id, Act::SetActive(false)).0.is_err());
+    assert!(refused(actions::write(&admin, actions::ask("", &stale, Act::SetActive(false)).1).0, "changed on the server after"));
+    assert!(refused(change(&admin, &admin.me().unwrap().id, Act::SetActive(false)).0, "your own account"));
     assert!(!ok(Act::RevokeSessions).row.off);
-    ok(Act::SetActive(false));
 }
 
 fn bot(c: &Client, w: accounts::Write) -> Result<(Option<Box<Bot>>, Option<Secret>), String> {
@@ -125,15 +130,16 @@ fn bots_and_their_tokens() {
     let made = bot(&admin, CreateBot(vec![("username", name.clone()), ("display_name", "Robot".into())])).unwrap().0.unwrap();
     assert_eq!((made.username.as_str(), made.name.as_str(), made.off), (name.as_str(), "Robot", false));
     let id = || made.id.clone();
+    let _undo = Undo("a test bot's deactivation", || off(&admin, &made.id));
     let patched = bot(&admin, PatchBot { id: id(), stamp: made.stamp, values: vec![("description", "Beeps".into())] }).unwrap().0.unwrap();
     assert_eq!((patched.description.as_str(), patched.name.as_str()), ("Beeps", "Robot"));
-    assert!(bot(&admin, SetBot { id: id(), stamp: made.stamp, on: false }).is_err(), "an old copy was accepted");
+    assert!(refused(bot(&admin, SetBot { id: id(), stamp: made.stamp, on: false }), "changed on the server after"), "an old copy was accepted");
 
     let token = bot(&admin, NewToken { id: id(), description: "test".into() }).unwrap().1.expect("token");
     let robot = Client::from_token(&s.url, &token.0).unwrap();
     assert_eq!(robot.me().unwrap().username, name);
     let off = bot(&admin, SetBot { id: id(), stamp: patched.stamp, on: false }).unwrap().0.unwrap();
-    assert!(off.off && robot.me().is_err(), "a disabled bot's token still works");
+    assert!(off.off && refused(robot.me(), "401"), "a disabled bot's token still works");
     let listed = (0..100).find_map(|page| match accounts::fetch(&admin, accounts::Req::List(accounts::Query { page, ..Default::default() })) {
         Ok(accounts::Ans::List { rows, more }) => rows.into_iter().find(|b| b.id == made.id).map(Some).or((!more).then_some(None)),
         _ => panic!("no list of bots"),
@@ -141,7 +147,6 @@ fn bots_and_their_tokens() {
     assert!(listed.flatten().is_some_and(|b| b.off), "the disabled bot is not listed");
     let on = bot(&admin, SetBot { id: id(), stamp: off.stamp, on: true }).unwrap().0.unwrap();
     assert!(!on.off && robot.me().is_ok(), "the token does not work after enabling the bot again");
-    bot(&admin, SetBot { id: id(), stamp: on.stamp, on: false }).unwrap();
 }
 
 // ---- teams and channels
@@ -182,8 +187,7 @@ fn team_actions() {
         r.unwrap();
         d
     };
-    // on a failure too, so that the seeded users do not pile up teams
-    let _undo = Undo(|| drop(admin.raw("DELETE", &format!("/teams/{id}"), None)));
+    let _undo = Undo("a test team's archiving", || admin.raw("DELETE", &format!("/teams/{id}"), None).map(drop).map_err(|e| e.to_string()));
     let open = |d: &teams::Detail| (d.row.access, d.joinable);
     assert_eq!(open(&ok(SpaceAct::Privacy(true))), ("Open", Some(true)));
     assert_eq!(open(&ok(SpaceAct::Privacy(false))), ("Invite only", Some(false)));
@@ -211,7 +215,8 @@ fn team_actions() {
 fn channel_actions() {
     let Some(s) = Server::get() else { return };
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
-    let (_, Channel { id, name, .. }) = room(&alice, &bob);
+    let (_, channel) = room(&alice, &bob);
+    let (id, name) = (channel.id.clone(), channel.name.clone());
     let ok = |act| {
         let (r, row, n) = on_channel(&admin, &id, act);
         r.unwrap();
@@ -219,7 +224,7 @@ fn channel_actions() {
     };
     let shown = channel_row(&admin, &id);
     assert_eq!(ok(SpaceAct::Privacy(false)).0.kind, "Private");
-    assert!(spaces::write(&admin, spaces::ask("", &channel_target(&shown), SpaceAct::Archive).1).0.is_err(), "an old copy was accepted");
+    assert!(refused(spaces::write(&admin, spaces::ask("", &channel_target(&shown), SpaceAct::Archive).1).0, "changed on the server after"), "an old copy was accepted");
     // the administrator is not in this private channel: everything below works from outside
     let who = |name: &str| members(&admin, Space::Channel, &id).unwrap().into_iter().find(|m| m.username == name);
     assert!(who("alice").unwrap().admin && who("admin").is_none());
@@ -228,7 +233,7 @@ fn channel_actions() {
     assert!(who("bob").unwrap().admin);
     ok(SpaceAct::Role(who("bob").unwrap(), false));
     assert_eq!(ok(SpaceAct::Remove(who("bob").unwrap())).1, 1);
-    assert!(bob.channel(&id).is_err() && members(&bob, Space::Channel, &id).is_err(), "someone outside can read a private channel");
+    assert!(refused(bob.channel(&id), "403") && refused(members(&bob, Space::Channel, &id), "do not have permission"), "someone outside can read a private channel");
     assert_eq!(ok(SpaceAct::Add("bob".into())).1, 2);
     assert!(bob.channel(&id).is_ok());
 
@@ -270,14 +275,12 @@ fn save(admin: &Client, path: &str, text: &str) -> Result<(), String> {
 }
 
 /// Changes one setting; the old value comes back when the result is dropped. Hold `global()`.
-fn set<'a>(admin: &'a Client, path: &'static str, text: &str) -> Undo<impl FnMut() + 'a> {
+fn set<'a>(admin: &'a Client, path: &'static str, text: &str) -> Undo<impl FnMut() -> Result<(), String> + 'a> {
     let was = PAGES.iter().flat_map(|p| p.1).find(|f| f.path == path).and_then(|f| load(admin).text(f)).expect("the setting's value");
+    // before the change: one that was made although its answer was lost is put back too
+    let undo = Undo(path, move || save(admin, path, &was));
     save(admin, path, text).unwrap();
-    Undo(move || {
-        if let Err(e) = save(admin, path, &was) {
-            eprintln!("{path} was not put back: {e}");
-        }
-    })
+    undo
 }
 
 #[test]
@@ -297,7 +300,7 @@ fn saving_a_setting_changes_only_that_one() {
         assert!(now == same, "another setting changed too");
         // typed from an old copy
         let old = Loaded::new(before.clone(), Value::Null);
-        assert!(config::fetch(&admin, config::Req::Save(typed(&old, "TeamSettings.CustomDescriptionText", "from an old copy"))).is_err());
+        assert!(refused(config::fetch(&admin, config::Req::Save(typed(&old, "TeamSettings.CustomDescriptionText", "from an old copy"))), "changed on the server after"));
     }
     assert!(raw() == before.take(), "the setting was not put back");
 
@@ -332,11 +335,11 @@ fn environment_actions() {
     alice.send(&channel.id, "", "a file", std::slice::from_ref(&file), &Default::default(), "").unwrap();
     let old = alice.public_link(&file).unwrap();
     // someone without an account: the app has no call for that
-    let opens = |link: &str| ureq::get(link).call().is_ok();
-    assert!(opens(&old));
+    let visit = |link: &str| outsider(link, None);
+    assert_eq!(visit(&old), 200);
     ran(Action::NewSalt);
     let new = alice.public_link(&file).unwrap();
-    assert!(!opens(&old) && opens(&new) && old != new, "the old public link still opens");
+    assert_eq!((visit(&old), visit(&new)), (400, 200));
 
     // the site URL is how this computer reaches the container; inside it the server listens on another port
     assert!(run(Action::TestSiteUrl, vec![]).is_err_and(|e| e.contains("not a valid live URL")));
@@ -373,13 +376,13 @@ fn permission_editor_round_trip() {
     let had = before["system_user"].contains(PERM);
     let stale = edit::plan(&scheme, &shown().unwrap(), &Changes::from([((1, PERM), !had)]));
     {
-        let _undo = Undo(|| drop(save(had)));
+        let _undo = Undo("the members' role", || save(had));
         save(!had).unwrap();
         let mut want = before.clone();
         let user = want.get_mut("system_user").unwrap();
         if had { user.remove(PERM) } else { user.insert(PERM.into()) };
         assert!(roles(&admin) == want, "something else changed too");
-        assert!(schemes::fetch(&admin, schemes::Req::SaveRoles(stale)).is_err(), "an old copy was accepted");
+        assert!(refused(schemes::fetch(&admin, schemes::Req::SaveRoles(stale)), "changed on the server after"), "an old copy was accepted");
     }
     assert!(roles(&admin) == before, "the role was not put back");
 }
@@ -400,12 +403,12 @@ fn channel_moderation_round_trip() {
         assert_eq!(patch, json!([{"name": "create_post", "roles": {"members": on}}]));
         schemes::fetch(&admin, schemes::Req::SaveModerations(channel.id.clone(), now, patch)).map(drop).unwrap();
     };
-    let may_post = || bob.send(&channel.id, "", "may I?", &[], &Default::default(), "").is_ok();
+    let may_post = || bob.send(&channel.id, "", "may I?", &[], &Default::default(), "");
     let before = shown();
     set(false);
-    assert!(!may_post(), "a member may still post");
+    assert!(refused(may_post(), "403"), "a member may still post");
     set(true);
-    assert!(may_post() && shown() == before);
+    assert!(may_post().is_ok() && shown() == before);
 }
 
 // ---- webhooks and slash commands
@@ -442,12 +445,13 @@ fn webhooks() {
     assert!(listed(&admin, Kind::Incoming, &team, &made.row.id));
     let renamed = title(&made, "Nightly builds").unwrap().unwrap();
     assert_eq!((renamed.row.name.as_str(), &renamed.values[2]), ("Nightly builds", &channel.name));
-    assert!(title(&made, "from an old copy").is_err());
+    assert!(refused(title(&made, "from an old copy"), "changed on the server after"));
     // what the other program does with the address the app shows
-    let call = |text: &str| ureq::post(renamed.secret(&s.url)).send_json(json!({"text": text})).is_ok();
-    assert!(call("the build is green") && bob.posts(&channel.id).unwrap().iter().any(|p| p.message == "the build is green"));
+    let call = |text: &str| outsider(&renamed.secret(&s.url), Some(json!({"text": text})));
+    assert!(call("the build is green") == 200 && bob.posts(&channel.id).unwrap().iter().any(|p| p.message == "the build is green"));
     delete_hook(&admin, &renamed);
-    assert!(!call("too late") && !listed(&admin, Kind::Incoming, &team, &made.row.id));
+    assert_eq!(call("too late"), 400);
+    assert!(!listed(&admin, Kind::Incoming, &team, &made.row.id));
 
     // nothing in the channel starts with the trigger word, so the address is never called
     let made = create(Kind::Outgoing, vec![("display_name", "Deploys".into()), ("channel", channel.name.clone()), ("trigger_words", unique()), ("callback_urls", "http://127.0.0.1:9/hook".into())]);

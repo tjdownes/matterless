@@ -27,24 +27,26 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files.
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
 - Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
-  cannot be put back. New users, bots, channels and archived teams stay until `wipe`.
+  cannot be put back. Test channels and teams are archived and test users and
+  bots deactivated at the end; the server keeps them like that until `wipe`.
 - Under emulation the server can crash or hang while Docker still calls it healthy (then every request times out). It holds its garbage
-  collector back because of that and grows by about 1.3 GiB per run, so `test` restarts it first.
+  collector back because of that and grows by about 1.3 GiB per run, so `test` restarts it first. Only one
+  `test` runs at a time, whichever checkout it is started from.
 
 ## Covered
 
 - **Messages:** sign in and out, send, edit, delete, threads, unread and mention counts, direct messages, live events.
 - **Threads window:** unread and mention counts of a followed thread, mark read, mark unread from a reply, mark all read, follow and unfollow.
 - **Drafts:** channel and thread drafts with priority and a file, edited and deleted, read from a second session.
-- **Scheduled messages:** priority and burn-on-read are kept by the server's answer, by an edit and by Send now; an edit of an old copy is
+- **Scheduled messages:** priority and burn-on-read are kept by the server's answer and by Send now, priority also by an edit; an edit of an old copy is
   refused; the burn-on-read message is opened and burned.
-- **Files, emoji, bookmarks:** a channel's file list (only its own files, thumbnails, paging, direct messages); custom emoji create, picture,
+- **Files, emoji, bookmarks:** a channel's file list (only its own files, thumbnails, an empty second page, direct messages); custom emoji create, picture,
   react, delete, and the refusal for someone else's; bookmarks for links and files: add, edit, move, delete.
 - **Admin, people:** create a user, edit, email verification, set password, system admin role, activate and deactivate, sessions (one and
   all), team membership and team admin; bots: create, edit, token, disable, enable.
 - **Admin, teams and channels:** archive and restore, public and private, allowed domains, members and their admin role, from outside a private channel.
 - **Admin, settings:** saving one setting changes only that one, an old copy is refused, settings set by the environment are locked; purge caches,
-  reload the configuration, invalidate invites, new public link salt (old links stop working), test the site URL.
+  reload the configuration, invalidate invites (only that the server accepts it), new public link salt (old links stop working), test the site URL.
 - **Admin, permissions and integrations:** a change to the members' role and a channel's moderation, both undone; incoming webhooks
   (create, post through, edit, delete), outgoing webhooks (the token survives an edit, regenerate, delete), slash commands (create, run, regenerate, delete).
 

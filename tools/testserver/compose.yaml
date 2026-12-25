@@ -22,6 +22,7 @@ services:
     # Unlicensed: the server gives itself the free Entry licence. Published for amd64 only.
     image: mattermost/mattermost-enterprise-edition:12.2.1
     platform: linux/amd64
+    mem_limit: 10g # GOMEMLIMIT below is only a target
     depends_on:
       postgres:
         condition: service_healthy

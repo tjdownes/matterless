@@ -141,7 +141,7 @@ pub enum Op {
 
 /// Why nothing was changed, and the server's newer copy when that is the reason.
 pub struct Refusal {
-    why: String,
+    pub(crate) why: String,
     newer: Option<Box<Item>>,
 }
 
