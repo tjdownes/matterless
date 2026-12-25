@@ -174,7 +174,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Profile card (from mention, author, member list, DM row, switcher) | have | `GET /users/{u}` | | | spec 034, 069; help.md "Profiles" |
 | Edit own name, nickname, position | have | `PUT /users/me/patch` | | | spec 034; help.md "Profiles" |
 | Change profile picture | partial (upload built; going back to the default picture is not) | `POST /users/{u}/image`, `DELETE /users/{u}/image` | | P3 | help.md "Profiles"; `mtl-d0x` |
-| Change username or email | partial: email yes, username no | `PUT /users/me/patch`, `PUT /users/{u}/email/verify...` | | P2 | help.md "Your account's security"; `src/security.rs`; `mtl-qm5n` |
+| Change username or email | have | `PUT /users/me/patch` | | | help.md "Your account's security"; `src/security.rs` |
 | Change password | have | `PUT /users/{u}/password` | | | help.md "Your account's security"; `src/security.rs` |
 | Multi-factor setup and removal | have | `POST /users/{u}/mfa/generate`, `/mfa` | | | help.md "Your account's security"; `src/security.rs` |
 | Active sessions, revoke | have | `GET /users/{u}/sessions`, `POST .../sessions/revoke` | | | help.md "Your account's security"; `src/security.rs` |
@@ -244,7 +244,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Create, join, leave, invite, settings, members | have | | | | spec 053; `specs/069-left-panel-parity` |
 | Live team events | have | `WS added_to_team`, `leave_team`, `update_team` | | | spec 053 |
 | Drag to reorder teams | have | `PUT /users/{u}/preferences` (teams_order) | | P3 | `mtl-vvrt`, `mtl-7dd` |
-| Several servers at once | partial | Add, switch, rename, remove; unread and mentions of the others, checked each minute. One signed in at a time (spec 077) | | P3 | `mtl-v69` |
+| Several servers at once | partial | Add, switch, rename, remove; live unread, mentions, notifications and app badge from the others. One on screen at a time (spec 077); not run against a real server | | P3 | `mtl-l5zh` |
 
 ## 13. Deep links
 
@@ -290,7 +290,7 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 4. Threads view, mentions, saved, pinned, recent | 10 | 0 | 0 | 0 | 10 | 100% |
 | 5. Presence and custom status | 6 | 2 | 0 | 2 | 8 | 88% |
 | 6. Notifications | 6 | 4 | 0 | 1 | 10 | 80% |
-| 7. Profile and account | 10 | 3 | 0 | 0 | 13 | 88% |
+| 7. Profile and account | 11 | 2 | 0 | 0 | 13 | 92% |
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
 | 9. Keyboard shortcuts | 12 | 0 | 0 | 1 | 12 | 100% |
 | 10. Accessibility | 7 | 2 | 1 | 0 | 10 | 80% |
@@ -299,6 +299,9 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 13. Deep links | 3 | 0 | 1 | 0 | 4 | 75% |
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
 | 15. Performance and offline behaviour | 6 | 1 | 0 | 0 | 7 | 93% |
+| **Total** | 160 | 15 | 3 | 12 | 178 | **94%** |
+
+**Overall: 94%** (160 have + half of 15 partial, over 178 in-scope items).
 | **Total** | 160 | 15 | 4 | 12 | 179 | **94%** |
 
 **Overall: 94%** (160 have + half of 15 partial, over 179 in-scope items).

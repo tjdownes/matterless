@@ -290,7 +290,7 @@ pub fn line(c: &CustomStatus) -> String {
     [e.as_str(), c.text.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ")
 }
 
-fn now_unix() -> i64 {
+pub fn now_unix() -> i64 {
     Utc::now().timestamp()
 }
 

@@ -8,6 +8,7 @@ use super::*;
 
 impl App {
     pub(crate) fn drain(&mut self) {
+        self.servers.set_level(self.alerts, self.settings.notify);
         self.drain_attach();
         self.pump_uploads();
         while let Ok(mut e) = self.rx.try_recv() {
@@ -18,11 +19,13 @@ impl App {
                 continue;
             }
             match e {
-                Evt::Session { server, token } => self.on_session(server, token),
+                Evt::Session { server, token } => self.on_session(server, token, store::token_set),
                 Evt::SsoOptions(r) => self.on_sso_options(r),
                 Evt::Attempt(_) => {} // recorded by `gate.admit`
                 Evt::Stored(r) => self.on_stored(r),
                 Evt::ServerUnread(server, u) => self.on_server_unread(server, u),
+                Evt::ServerEnded(server, why) => self.on_server_ended(server, why),
+                Evt::ServerPost(n) => self.on_server_post(*n),
                 Evt::Update { manual, result } => self.on_update(manual, result),
                 Evt::UpdateStaged(job, result) => self.on_update_staged(job, result),
                 Evt::ResumeFailed { url, error, expired, pat, unreachable } => self.on_resume_failed(url, error, expired, pat, unreachable),
