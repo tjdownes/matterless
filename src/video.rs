@@ -51,20 +51,29 @@ pub struct Poster {
     pub duration_ms: i64,
 }
 
-/// The helper for video and sound, or for PDF pages, next to the app. Both read hostile files with code that is partly unsafe, and only macOS
-/// has a sandbox for them (`sandbox-exec`): elsewhere this is None, so those two never run unsandboxed. (The LaTeX helper needs no
-/// `sandbox-exec`: `helper::beside_app`, docs/decisions.md.) Windows and Linux: mtl-ff4v.1, mtl-zina.
+/// A helper that reads hostile input, next to the app, on the systems where it may run. Video and sound: macOS, which has `sandbox-exec`
+/// (mtl-ff4v.1). PDF pages: also Linux, where that program shuts itself in and proves it before it reads anything. Formulas: everywhere,
+/// though Windows has no sandbox for them (docs/decisions.md).
 pub(crate) fn beside(name: &str) -> Option<PathBuf> {
-    if !cfg!(target_os = "macos") {
-        return None;
+    may_run(name, std::env::consts::OS).then(|| crate::helper::beside_app(name))??.canonicalize().ok()
+}
+
+fn may_run(name: &str, os: &str) -> bool {
+    match name {
+        "matterless-latex" => true,
+        "matterless-pdf" => matches!(os, "macos" | "linux"),
+        _ => os == "macos",
     }
-    let p = crate::helper::beside_app(name)?.canonicalize().ok()?;
-    // the path goes into the sandbox profile text: refuse anything that could end the quoted string
-    (!p.to_string_lossy().contains(['"', '\\', '\n'])).then_some(p)
 }
 
 pub fn helper_path() -> Option<PathBuf> {
-    beside("video-helper")
+    beside("video-helper").filter(|p| quotable(&p.to_string_lossy()))
+}
+
+/// Whether `ffmpeg_dirs` may put this path into the text of the profile: nothing in it ends the quoted string. (The helper's own path is a
+/// parameter of the profile, not text, and every path on Windows has a backslash.)
+fn quotable(path: &str) -> bool {
+    !path.contains(['"', '\\', '\n'])
 }
 
 /// The folders FFmpeg's libraries are read from: Homebrew's (a development build) or the app bundle's `Contents/Frameworks` (a release:
@@ -78,24 +87,21 @@ fn ffmpeg_dirs(helper: &str) -> String {
     )
 }
 
-/// Deny everything, then allow only what the dynamic loader needs, and `dirs` (sandbox filters), read-only.
-fn profile(helper: &str, dirs: &str) -> String {
-    format!(
-        "(version 1)(deny default)\
-         (allow process-exec (literal \"{helper}\"))\
-         (allow file-read* (subpath \"/usr/lib\") (subpath \"/System/Library\") (subpath \"/System/Volumes/Preboot/Cryptexes\") \
-          (subpath \"/private/var/db/dyld\") {dirs} (literal \"/\") (literal \"/dev/null\"))\
-         (allow file-read-metadata)(allow sysctl-read)\
-         (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))\
-         (allow signal (target self))"
-    )
+/// `src/helper.sb`, and `dirs` (sandbox filters) read-only.
+fn profile(dirs: &str) -> String {
+    // (without a filter that rule would allow every file)
+    let more = if dirs.is_empty() { String::new() } else { format!("(allow file-read* {dirs})") };
+    format!("{}{more}", include_str!("helper.sb"))
 }
 
-/// `helper` under the macOS sandbox, which may also read `dirs`. Nothing of ours reaches it: a clean environment here, and Rust opens its
-/// own descriptors close-on-exec, so only the three pipes pass.
+/// `helper` with a clean environment, on macOS under the sandbox, which may also read `dirs`. (Elsewhere a helper is only started when it
+/// shuts itself in, or needs no sandbox: `beside`.) Files that the app has open can still pass: the helpers close them (`inherited.rs`).
 pub(crate) fn sandboxed(helper: &Path, dirs: &str) -> Process {
-    let mut cmd = Process::new("/usr/bin/sandbox-exec");
-    cmd.env_clear().arg("-p").arg(profile(&helper.to_string_lossy(), dirs)).arg(helper);
+    let mut cmd = Process::new(if cfg!(target_os = "macos") { Path::new("/usr/bin/sandbox-exec") } else { helper });
+    if cfg!(target_os = "macos") {
+        cmd.arg("-D").arg(format!("HELPER={}", helper.display())).arg("-p").arg(profile(dirs)).arg(helper);
+    }
+    cmd.env_clear();
     cmd
 }
 
@@ -195,10 +201,11 @@ pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, s
     };
     let _ = child.kill(); // also the normal end: the helper is single-use
     let end = child.wait();
-    if result.is_err() && end.is_ok_and(|e| e.code() == Some(EXIT_TOO_LARGE)) {
-        return Err("it needs too much memory".into());
+    match end {
+        Ok(e) if result.is_err() && e.code() == Some(EXIT_TOO_LARGE) => Err("it needs too much memory".into()),
+        Ok(e) if result.is_err() && crate::helper::forbidden(e) => Err("the helper was stopped by its sandbox: please report this".into()),
+        _ => result,
     }
-    result
 }
 
 // ---- playback ----
@@ -548,12 +555,22 @@ mod tests {
         p
     }
 
-    /// The LaTeX helper stands in for the two: it is built next to the app on every system.
     #[test]
-    fn helpers_that_need_the_sandbox_are_found_on_macos_only() {
-        assert!(crate::helper::beside_app("matterless-latex").is_some(), "it is there");
-        assert_eq!(beside("matterless-latex").is_some(), cfg!(target_os = "macos"));
-        assert!(cfg!(target_os = "macos") || helper_path().is_none());
+    fn helpers_are_found_only_where_they_may_run() {
+        assert!(beside("matterless-latex").is_some(), "built with the app on every system");
+        let on = |os| ["matterless-latex", "matterless-pdf", "video-helper"].map(|name| may_run(name, os));
+        assert_eq!([on("macos"), on("linux"), on("windows")], [[true; 3], [true, true, false], [true, false, false]]);
+    }
+
+    #[test]
+    fn a_path_is_checked_only_where_it_becomes_profile_text() {
+        // as `canonicalize` gives it on Windows: started as it is
+        let path = r"\\?\C:\Program Files\matterless\matterless-latex.exe";
+        let cmd = sandboxed(Path::new(path), "");
+        let own = if cfg!(target_os = "macos") { cmd.get_args().last().unwrap() } else { cmd.get_program() };
+        assert_eq!(own, path);
+        assert!(quotable("/A b.app/Contents/MacOS/video-helper"));
+        assert!([path, "/a\"b/c", "/a\nb/c"].iter().all(|p| !quotable(p)));
     }
 
     #[test]
@@ -607,6 +624,8 @@ mod tests {
         let tight = Limits { time: Duration::from_secs(20), rss_kib: 1 };
         assert!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &tight, 640, "pages", &|| false).err().unwrap().contains("memory"));
         assert!(ask(Process::new("/bin/sh").args(["-c", &format!("exit {EXIT_TOO_LARGE}")]), 10_000).contains("too much memory"));
+        // not the fault of the file, and `pdf::draw` does not say so
+        assert!(ask(Process::new("/bin/sh").args(["-c", "kill -SYS $$"]), 10_000).starts_with("the helper was stopped by its sandbox"));
         // nobody waits for it any more
         let (t, limits) = (Instant::now(), Limits { time: Duration::from_secs(20), rss_kib: u64::MAX });
         assert_eq!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &limits, 640, "pages", &|| t.elapsed() > Duration::from_millis(300)).err().unwrap(), "cancelled");
@@ -628,9 +647,9 @@ mod tests {
     #[cfg(unix)] // the profile is only used on macOS and the test paths are Unix-style
     fn profile_has_no_write_or_network() {
         let helper = "/A.app/Contents/MacOS/video-helper";
-        let p = profile(helper, &ffmpeg_dirs(helper));
-        assert!(p.contains("(subpath \"/A.app/Contents/Frameworks\")") && !profile(helper, "").contains("homebrew"));
-        assert!(p.starts_with("(version 1)(deny default)") && !p.contains("network") && !p.contains("file-write") && !p.contains("process-fork"));
+        let p = profile(&ffmpeg_dirs(helper));
+        assert!(p.contains("(subpath \"/A.app/Contents/Frameworks\")") && profile("") == include_str!("helper.sb") && !profile("").contains("homebrew"));
+        assert!(p.contains("\n(version 1)\n(deny default)\n") && !p.contains("network") && !p.contains("file-write") && !p.contains("process-fork"));
     }
 
     /// Needs `cargo build -p video-helper` (and FFmpeg) first; run with --ignored.

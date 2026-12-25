@@ -9,6 +9,8 @@
 #[allow(dead_code)] // the app uses the reading half
 #[path = "../../src/video_proto.rs"]
 mod proto;
+#[path = "../../latex-helper/src/inherited.rs"]
+mod inherited;
 
 use ffmpeg_next as ff;
 use ff::ffi;
@@ -375,6 +377,9 @@ fn play_main() -> Result<(), String> {
 
 fn main() {
     let _ = write_msg(&mut io::stdout().lock(), R_HELLO, &[VERSION.as_bytes()]);
+    if inherited::close().is_none() {
+        std::process::exit(1);
+    }
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("poster") => {
