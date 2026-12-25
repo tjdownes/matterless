@@ -146,13 +146,13 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 ## The numbers
 
-Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-25 at commit `35bd833`. Run it to refresh them.
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-25 at commit `79e3bee`. Run it to refresh them.
 
 | What | Value |
 |---|---|
-| Lines of Rust (all crates of the project) | 82,186 in 158 files |
-| Unit tests (`cargo test --workspace`) | 1,359 |
-| Commits | 921 |
+| Lines of Rust (all crates of the project) | 84,018 in 162 files |
+| Unit tests (`cargo test --workspace`) | 1,366 |
+| Commits | 933 |
 | Feature specs (`specs/`) | 77 |
 | Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 693 |
 | Release binary (`target/release/matterless`, stripped) | 31 MB |
