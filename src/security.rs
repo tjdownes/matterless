@@ -180,7 +180,13 @@ fn done(act: &Act, mut v: Value) -> Result<Done, String> {
             let now = me.email.eq_ignore_ascii_case(email);
             Done::Me(me, if now { "Email address changed." } else { "Check the new address: the change takes effect when you follow the link the server sent there." })
         }
-        Act::Username(_) => Done::Me(my_account(v)?, "Username changed."),
+        Act::Username(name) => {
+            let me = my_account(v)?;
+            if me.username != *name {
+                return Err("The server answered with another username.".into());
+            }
+            Done::Me(me, "Username changed.")
+        }
         Act::MfaSetup => {
             let qr = v["qr_code"].as_str().and_then(qr_image);
             Done::Mfa(take(&mut v["secret"])?, qr)
@@ -569,7 +575,7 @@ impl App {
         self.security.win = Some(Window::default());
         self.security_send(Req::Account);
         if self.demo.is_some() {
-            self.on_security(self.security.seq, Reply::Account(Ok(account(&json!({"email": "tj@example.com"}), &json!({"EnableMultifactorAuthentication": "true", "EnableUserAccessTokens": "true"})))));
+            self.on_security(self.security.seq, Reply::Account(Ok(account(&json!({"email": "tj@example.com", "username": "tj"}), &json!({"EnableMultifactorAuthentication": "true", "EnableUserAccessTokens": "true"})))));
         }
     }
 
@@ -645,6 +651,10 @@ impl App {
     fn take_username(&mut self, new: &str) {
         let Some(me) = self.me.as_mut().filter(|m| m.username != new && username_problem(new).is_none()) else { return };
         let old = std::mem::replace(&mut me.username, new.to_string());
+        // the server drops the old name from my mention words, so the copy here must too
+        if let Some(Value::String(keys)) = me.notify_props.as_mut().and_then(|p| p.get_mut("mention_keys")) {
+            *keys = keys.split(',').filter(|k| !k.trim().trim_start_matches('@').eq_ignore_ascii_case(&old)).collect::<Vec<_>>().join(",");
+        }
         self.names.insert(me.id.clone(), new.to_string());
         self.notif.prefs = notify::Prefs::of(me);
         if self.user.trim().eq_ignore_ascii_case(&old) {
@@ -836,6 +846,16 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_with_another_username_is_not_called_a_success() {
+        let act = Act::Username("new.me".into());
+        let reply = |name: &str| outcome(&act, Ok(json!({"id": "u1", "username": name})));
+        assert!(matches!(reply("new.me"), Ok(Done::Me(_, "Username changed."))));
+        for name in ["old", "", "New.me", &"x".repeat(1 << 20)] {
+            assert!(matches!(reply(name), Ok(Done::Lost(e)) if e.len() < 100));
+        }
+    }
+
+    #[test]
     fn a_new_username_is_mine_everywhere_and_a_refusal_changes_nothing() {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
         app.drain();
@@ -853,9 +873,12 @@ mod tests {
         assert!(hits(&app, "new.me") && !hits(&app, &old));
 
         // the answer was lost: the account read again after it has the new name
+        app.me.as_mut().unwrap().notify_props = Some([("mention_keys".to_string(), json!("new.me,@New.me,deploy"))].into());
         app.user = "me@example.com".into();
         app.on_security(app.security.seq, Reply::Account(Ok(account(&json!({"username": "third"}), &json!({})))));
         assert!(app.me.as_ref().unwrap().username == "third" && hits(&app, "third"));
+        let words = format!("{:?}", app.notif.prefs);
+        assert!(!words.contains("new.me") && words.contains("deploy"), "{words}");
         assert_eq!(app.user, "me@example.com", "signed in by email: that still works");
     }
 
