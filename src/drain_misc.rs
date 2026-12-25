@@ -73,7 +73,7 @@ impl App {
     pub(crate) fn on_people(&mut self, q: String, users: Vec<Me>) {
         self.on_details_people(&q, users.clone());
         if let Some(sw) = self.switcher.as_mut().filter(|sw| sw.asked == q) {
-            sw.people = users;
+            *sw.people = users;
         }
     }
 

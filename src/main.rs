@@ -874,6 +874,18 @@ struct Switcher {
     asked: String,
     /// The text waiting for the typing to pause, and when it last changed.
     typed: (String, f64),
+    people: sidebar::Tracked<Vec<Me>>,
+    found: Found,
+}
+
+/// What the switcher lists for `key` (the text, my id, and the stamps of the channels, the names and the people the server found):
+/// labelling and searching every channel in every frame cost too much.
+#[derive(Default)]
+struct Found {
+    key: Option<(String, String, [u64; 3])>,
+    /// Label, id and glyph of the matching channels.
+    chans: Vec<(String, String, Glyph)>,
+    /// The people I have no direct channel with yet.
     people: Vec<Me>,
 }
 
@@ -2249,16 +2261,25 @@ impl App {
         }
     }
 
+    /// Bring `sw.found` up to date with the text, the channels, the names and the people found.
+    fn switcher_find(&self, sw: &mut Switcher) {
+        let me = self.my_id();
+        let stamps = [self.channels.stamp(), self.names.stamp(), sw.people.stamp()];
+        if sw.found.key.as_ref().is_some_and(|(q, m, s)| *q == sw.query && m == me && *s == stamps) {
+            return;
+        }
+        let labels: Vec<String> = self.channels.iter().map(|c| self.label(c)).collect();
+        let glyph = |c: &Channel| match c.kind.as_str() { "P" => Glyph::Ring, "O" => Glyph::Hash, _ => Glyph::Dot };
+        let chans = filter(&labels, &sw.query, 8).into_iter().map(|i| (labels[i].clone(), self.channels[i].id.clone(), glyph(&self.channels[i]))).collect();
+        // People you already have a direct channel with show up as channels above.
+        let has_dm = |id: &str| self.channels.iter().any(|c| c.kind == "D" && dm_other(&c.name, me) == Some(id));
+        let people = sw.people.iter().filter(|u| u.id != me && !has_dm(&u.id)).take(5).cloned().collect();
+        sw.found = Found { key: Some((sw.query.clone(), me.to_string(), stamps)), chans, people };
+    }
+
     /// Ctrl/Cmd+K: filter this team's channels and DMs by name, and search the server for people to message.
     fn switcher_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut sw) = self.switcher.take() else { return };
-        let me = self.my_id().to_string();
-        let items: Vec<(String, String, Glyph)> = self
-            .channels
-            .iter()
-            .map(|c| (self.label(c), c.id.clone(), match c.kind.as_str() { "P" => Glyph::Ring, "O" => Glyph::Hash, _ => Glyph::Dot }))
-            .collect();
-        let labels: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
         let q = sw.query.trim().to_string();
         if q.len() >= 2 && q != sw.asked {
             if sw.typed.0 != q {
@@ -2273,12 +2294,13 @@ impl App {
         } else if q.len() < 2 {
             sw.typed.0.clear();
             sw.asked.clear();
-            sw.people.clear();
+            if !sw.people.is_empty() {
+                sw.people.clear(); // (only then: it moves the stamp)
+            }
         }
-        // People you already have a direct channel with show up as channels above.
-        let has_dm = |id: &str| self.channels.iter().any(|c| c.kind == "D" && dm_other(&c.name, &me) == Some(id));
-        let people: Vec<Me> = sw.people.iter().filter(|u| u.id != me && !has_dm(&u.id)).take(5).cloned().collect();
-        let mut rows: Vec<Hit> = filter(&labels, &sw.query, 8).into_iter().map(Hit::Chan).collect();
+        self.switcher_find(&mut sw);
+        let Found { chans, people, .. } = &sw.found;
+        let mut rows: Vec<Hit> = (0..chans.len()).map(Hit::Chan).collect();
         rows.extend((0..people.len()).map(Hit::Person));
         if !q.is_empty() && people.is_empty() {
             rows.push(Hit::NewDm);
@@ -2311,7 +2333,7 @@ impl App {
                         section(ui, "People");
                     }
                     let clicked = match h {
-                        Hit::Chan(i) => sidebar_row(ui, &items[*i].0, items[*i].2, n == sw.sel, false, 0, RowFlags::default()).clicked(),
+                        Hit::Chan(i) => sidebar_row(ui, &chans[*i].0, chans[*i].2, n == sw.sel, false, 0, RowFlags::default()).clicked(),
                         Hit::Person(i) => {
                             let r = sidebar_row(ui, &people[*i].username, Glyph::Dot, n == sw.sel, false, 0, RowFlags::default());
                             if r.secondary_clicked() || (r.clicked() && ui.input(|s| s.modifiers.shift)) {
@@ -2332,7 +2354,7 @@ impl App {
             });
         });
         match chosen {
-            Some(Hit::Chan(i)) => self.open_channel(items[i].1.clone()),
+            Some(Hit::Chan(i)) => self.open_channel(chans[i].1.clone()),
             Some(Hit::Person(i)) => {
                 self.names.insert(people[i].id.clone(), people[i].username.clone());
                 self.cmd(Cmd::Dm(people[i].id.clone()));
@@ -3591,6 +3613,37 @@ mod tests {
         assert_eq!(pick_channel(None, &[]), None);
         assert_eq!(remembered_id("abc123"), "abc123");
         assert_eq!(remembered_id("../x"), "");
+    }
+
+    #[test]
+    fn the_switcher_lists_what_is_there_now() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        (app.me, *app.channels) = (Some(demo::me()), demo::channels());
+        let me = app.my_id().to_string();
+        let person = |id: &str, name: &str| -> Me { serde_json::from_value(serde_json::json!({"id": id, "username": name})).unwrap() };
+        let mut sw = Switcher { query: "zeb".into(), ..Default::default() };
+        let found = |app: &App, sw: &mut Switcher| {
+            app.switcher_find(sw);
+            (sw.found.chans.iter().map(|c| c.0.clone()).collect::<Vec<_>>().join(","), sw.found.people.len())
+        };
+        assert_eq!(found(&app, &mut sw), (String::new(), 0));
+        *sw.people = vec![person("u-zeb", "zebra"), person(&me, "zeb-me")];
+        assert_eq!(found(&app, &mut sw), (String::new(), 1), "the server's answer, without me");
+        app.channels[0].display_name = "Zebras".into();
+        assert_eq!(found(&app, &mut sw).0, "Zebras", "a renamed channel");
+        let mut dm = app.channels[0].clone();
+        (dm.id, dm.kind, dm.name) = ("d-zeb".into(), "D".into(), format!("u-zeb__{me}"));
+        app.channels.push(dm);
+        assert_eq!(found(&app, &mut sw), ("Zebras".into(), 0), "a direct channel takes the person's place; its name is not known yet");
+        app.names.insert("u-zeb".into(), "zeb".into());
+        assert_eq!(found(&app, &mut sw).0, "Zebras,zeb");
+        sw.query = "zebr".into();
+        assert_eq!(found(&app, &mut sw).0, "Zebras");
+        app.channels.remove(0);
+        assert_eq!(found(&app, &mut sw).0, "");
+        // nothing changed: nothing is made again
+        sw.found.chans.push(("kept".into(), String::new(), Glyph::Dot));
+        assert_eq!(found(&app, &mut sw).0, "kept");
     }
 
     fn burn_app() -> App {
