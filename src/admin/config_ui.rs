@@ -289,7 +289,8 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
         }
         let due = changes(loaded, fields, edits);
         if page == "password"
-            && let Some(rule) = password_rule(loaded, due.as_deref().unwrap_or_default())
+            && let Ok(typed) = &due
+            && let Some(rule) = password_rule(loaded, typed)
         {
             muted(ui, &rule);
         }

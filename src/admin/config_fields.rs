@@ -176,7 +176,7 @@ const CUSTOMIZATION: &[Field] = &[
     f("ServiceSettings.EnableOnboardingFlow", "Enable onboarding", Flag),
     f("ThemeSettings.EnableThemeSelection", "People may choose a theme", Flag),
     f("ThemeSettings.AllowCustomThemes", "People may make custom themes", Flag),
-    f("ThemeSettings.AllowedThemes", "Allowed themes, one per line (empty for all)", List),
+    f("ThemeSettings.AllowedThemes", "Allowed themes, one per line: denim, sapphire, quartz, indigo, onyx (empty for all)", List),
     f("ThemeSettings.DefaultTheme", "Default theme", Choice(THEMES)),
     f("ThemeSettings.DefaultFollowOSAppearance", "New accounts follow the system's light or dark mode", Flag),
     f("ThemeSettings.DefaultLightTheme", "Default light theme", Choice(LIGHT_THEMES)),

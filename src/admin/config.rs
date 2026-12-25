@@ -268,10 +268,12 @@ fn way_in(loaded: &Loaded, changes: &[Change]) -> Option<&'static str> {
     None
 }
 
-/// What a new password will have to be, with the typed changes applied. `None`: the server did not send the length.
+/// What a new password will have to be, with the typed changes applied. `None`: no length the server would accept.
 pub fn password_rule(loaded: &Loaded, changes: &[Change]) -> Option<String> {
     let min = "PasswordSettings.MinimumLength";
     let length = changes.iter().find(|c| c.field.path == min).map(|c| c.to.0.trim().to_string()).or_else(|| raw(&loaded.cfg, min).as_i64().map(|n| n.to_string()))?;
+    // the server takes 5 to 72
+    let length = length.parse::<u32>().ok().filter(|n| (5..=72).contains(n))?;
     let kinds = [("Lowercase", "a lowercase letter"), ("Uppercase", "an uppercase letter"), ("Number", "a number"), ("Symbol", "a symbol")];
     let need: Vec<&str> = kinds.iter().filter(|k| loaded.get_bool(changes, &format!("PasswordSettings.{}", k.0))).map(|k| k.1).collect();
     let with = if need.is_empty() { String::new() } else { format!(", with at least {}", need.join(", ")) };
@@ -524,6 +526,7 @@ mod tests {
         let c = changes(&l, page("password"), &edits(&[("PasswordSettings.MinimumLength", "14"), ("PasswordSettings.Lowercase", "false")])).unwrap();
         assert_eq!(password_rule(&l, &c).unwrap(), "New passwords will need 14 to 72 characters.");
         assert_eq!(password_rule(&Loaded::new(json!({}), Value::Null), &[]), None);
+        assert_eq!(password_rule(&Loaded::new(json!({"PasswordSettings": {"MinimumLength": 100}}), Value::Null), &[]), None);
     }
 
     #[test]
