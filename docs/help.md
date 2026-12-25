@@ -596,7 +596,7 @@ The channel's top bar has icon buttons, left to right: Notifications (bell with 
 
 ## About, the logo and the licence
 
-The window and the login screen show the matterless logo. Click **About** at the top of the sidebar (or **About matterless** on the login screen) to see the version, the licence (GNU GPL version 3 or later, no warranty), that matterless is unofficial and not made by Mattermost, the notices for the parts it uses, the address of the source code, and the **Check for updates** button and the time of the last check (see [Updates](#updates)). **Third-party licences** opens the licence text of every library and bundled font (scroll; very long lines are cut, the file `THIRD-PARTY-NOTICES.md` has them whole); **Back** or **Esc** returns to the About window, and **Esc** again (or the **x**) closes it.
+The window and the login screen show the matterless logo. Click **About** at the top of the sidebar (or **About matterless** on the login screen) to see the version, the licence (GNU GPL version 3 or later, no warranty), that matterless is unofficial and not made by Mattermost, the notices for the parts it uses, the address of the source code, and the **Check for updates** button and the time of the last check (see [Updates](#updates)). **Third-party licences** opens the licence text of every library and bundled font, for the macOS, Linux and Windows builds (scroll; very long lines are cut, the file `THIRD-PARTY-NOTICES.md` has them whole); **Back** or **Esc** returns to the About window, and **Esc** again (or the **x**) closes it.
 
 ## Updates
 

@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: third-party notices were missing the Windows libraries' licence texts (bead mtl-53n)**: `THIRD-PARTY-NOTICES.md`, shipped in every installer, now covers the macOS, Linux and Windows builds, says which platform uses each library, and includes the licences of code and data that libraries carry in subfolders. CI fails when it is stale. The MSI already published still has the old file.
 - **Fixed: editing your name in Your profile could strip characters it needs** (the zero-width non-joiner of Persian and Indic names; bead mtl-k2v).
 - **Sign out that the server did not confirm now says so** on the sign-in screen (bead mtl-18m).
 - **Fixed: a channel list read just before you muted or unmuted could briefly undo the click** (bead mtl-xd9).
