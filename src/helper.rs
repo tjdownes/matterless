@@ -19,15 +19,11 @@ const START_TIME: Duration = Duration::from_secs(10);
 const MAX_ENDS: usize = 5;
 pub const WINDOW: Duration = Duration::from_secs(60);
 
-/// A program that is installed next to the app.
+/// A program that is installed next to the app. (The tests run from deeper in target/debug: deps, or build/matterless/<hash>/out since Rust 1.101.)
 pub fn beside_app(name: &str) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let mut dir = exe.parent()?;
-    if dir.file_name().is_some_and(|n| n == "deps") {
-        dir = dir.parent()?; // `cargo test` runs from target/debug/deps
-    }
-    let p = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    p.is_file().then_some(p)
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let up = if cfg!(test) { 5 } else { 1 };
+    std::env::current_exe().ok()?.ancestors().skip(1).take(up).map(|dir| dir.join(&file)).find(|p| p.is_file())
 }
 
 #[derive(Debug, PartialEq)]

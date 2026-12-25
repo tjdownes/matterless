@@ -33,9 +33,10 @@ struct Capped;
 static HEAP: Capped = Capped;
 static USED: AtomicUsize = AtomicUsize::new(0);
 
-/// What an allocation is counted as: no allocator gives out less than 16 bytes, and many tiny ones would otherwise count for nothing.
+/// What an allocation is counted as: with 16 bytes of the allocator's own (one byte takes 32 from glibc), or many tiny ones would count for
+/// far less than they take.
 fn cost(layout: Layout) -> usize {
-    layout.size().max(layout.align()).max(1).next_multiple_of(16)
+    (layout.size().max(layout.align()) + 16).next_multiple_of(16)
 }
 
 /// Ends the process at once: nothing is cleaned up, allocated or reported.
@@ -63,7 +64,11 @@ unsafe impl GlobalAlloc for Capped {
         if USED.fetch_add(cost(layout), Relaxed).saturating_add(cost(layout)) > MEMORY {
             quit(OUT_OF_MEMORY);
         }
-        unsafe { System.alloc(layout) }
+        let at = unsafe { System.alloc(layout) };
+        if at.is_null() {
+            quit(OUT_OF_MEMORY); // the limit of the whole process came first
+        }
+        at
     }
 
     unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
@@ -135,7 +140,7 @@ pub fn renew_time() -> Option<()> {
     Some(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::process::{Command, ExitStatus};
@@ -147,11 +152,37 @@ mod tests {
 
     #[test]
     fn the_limits_hold() {
-        for (name, code) in [("nothing_opens", 0), ("tiny_pieces", OUT_OF_MEMORY), ("aborts", ABORTED)] {
+        #[cfg(unix)]
+        let each = [("nothing_opens", 0), ("tiny_pieces", OUT_OF_MEMORY), ("aborts", ABORTED)];
+        #[cfg(windows)]
+        let each = [("the_job_holds", 0), ("tiny_pieces", OUT_OF_MEMORY)];
+        for (name, code) in each {
             assert_eq!(alone(name).code(), Some(code), "{name}");
         }
     }
 
+    /// Memory that `Capped` does not count, and other processes.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run by the_limits_hold"]
+    #[allow(unsafe_code)]
+    fn the_job_holds() {
+        let starts = || Command::new(std::env::current_exe().unwrap()).arg("--list").output().is_ok_and(|o| o.status.success());
+        let all = Layout::from_size_align(PROCESS_MEMORY, 16).unwrap();
+        // SAFETY: the size is not 0, and what was given out goes back once, with the same layout.
+        let fits = || unsafe {
+            let at = System.alloc(all);
+            if !at.is_null() {
+                System.dealloc(at, all);
+            }
+            !at.is_null()
+        };
+        assert!(starts() && fits());
+        set().unwrap();
+        assert!(!starts() && !fits());
+    }
+
+    #[cfg(unix)]
     #[test]
     #[ignore = "run by the_limits_hold"]
     fn nothing_opens() {
@@ -161,7 +192,7 @@ mod tests {
         assert!(std::net::UdpSocket::bind("127.0.0.1:0").is_err() && std::net::TcpStream::connect("127.0.0.1:9").is_err_and(|e| e.raw_os_error() == Some(libc::EMFILE)));
     }
 
-    /// Never more than twice the limit in real memory, however small the pieces.
+    /// They take more than their size: the limit of the process may come first, and ends it the same way.
     #[test]
     #[ignore = "run by the_limits_hold"]
     fn tiny_pieces() {
@@ -171,6 +202,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     #[ignore = "run by the_limits_hold"]
     fn aborts() {
