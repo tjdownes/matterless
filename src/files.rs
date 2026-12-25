@@ -771,7 +771,7 @@ impl App {
                                 let info = preview::row_info(r);
                                 if preview::can_view(&info) && crate::kit::secondary_tip(ui, "Preview", true, "See it here") {
                                     view = Some(info);
-                                } else if self.video_ok && preview::is_sound(&info) && crate::kit::secondary_tip(ui, "Play", true, "Listen to it here") {
+                                } else if self.video_ok && preview::can_play(&info, false) && crate::kit::secondary_tip(ui, "Play", true, "Play it here") {
                                     play = Some(info);
                                 }
                                 if public_link && crate::kit::secondary_tip(ui, "Copy public link", true, preview::LINK_HINT) {

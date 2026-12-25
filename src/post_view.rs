@@ -120,6 +120,8 @@ pub(crate) struct Prepared {
     pub(crate) spots: Vec<(std::ops::Range<usize>, String)>,
     /// Images written in the message, offered as click-to-load pictures under it (`markdown::image_urls`).
     pub(crate) images: Vec<String>,
+    /// `youtube::in_text`
+    pub(crate) videos: Vec<youtube::Video>,
 }
 
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
@@ -168,7 +170,7 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostVi
         spots.extend(formulas);
         spots.sort_by_key(|(r, _)| r.start);
         let images = if plain { Vec::new() } else { markdown::image_urls(text) };
-        cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images });
+        cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images, videos: youtube::in_text(text) });
     }
     drop(guard);
     let p = &cache[key];
@@ -454,8 +456,11 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
             if crate::preview::can_view(f) && ui.small_button("Preview").on_hover_text("Read it here").clicked() {
                 action.image = Some(f.clone());
             }
-            if v.video_ok && crate::preview::is_sound(f) && ui.small_button("Play").on_hover_text("Listen to it here").clicked() {
+            if v.video_ok && crate::preview::can_play(f, burn) && ui.small_button("Play").on_hover_text("Play it here").clicked() {
                 action.video = Some(f.clone());
+            }
+            if let Some(why) = embeds::why(&f.id) {
+                ui.label(RichText::new(format!("No preview: {why}")).size(11.0).color(pal().away));
             }
             if burn {
                 ui.label(RichText::new("view only").size(11.0).color(pal().faint));

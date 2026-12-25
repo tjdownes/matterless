@@ -349,7 +349,7 @@ struct Session {
     /// Custom emoji pictures: small, and never queued behind big pictures.
     media_emoji: Sender<Key>,
     /// The video the player wants (it must not wait behind posters).
-    play_video: Sender<String>,
+    play_video: Sender<crate::mediathreads::Play>,
     /// Pages of the PDF in the viewer.
     pdf: Sender<Option<crate::pdf::Job>>,
     /// Its own background threads and limits, so that a server that hangs delays nothing of the next one. The threads end with the session,
@@ -733,8 +733,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             };
             let _ = queue.send(key);
         }
-        Cmd::PlayVideo(id) => {
-            let _ = session.play_video.send(id);
+        Cmd::PlayVideo { id, size, burn, closed } => {
+            let _ = session.play_video.send(crate::mediathreads::Play { id, size, burn, closed });
         }
         Cmd::Pdf(job) => {
             let _ = session.pdf.send(job);

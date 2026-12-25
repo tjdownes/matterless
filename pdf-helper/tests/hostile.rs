@@ -49,6 +49,7 @@ fn ask(file: &[u8], page: usize) -> Answer {
     let input = file.to_vec();
     std::thread::spawn(move || to.write_all(&(input.len() as u64).to_le_bytes()).and_then(|()| to.write_all(&input)));
     let reader = std::thread::spawn(move || {
+        read_hello(&mut from).unwrap();
         let mut got = vec![];
         while let Ok(m) = read_msg(&mut from) {
             got.push(m);
@@ -264,6 +265,6 @@ fn it_does_not_work_without_the_sandbox() {
 fn a_forbidden_system_call_ends_the_process() {
     for (call, end) in [("open", None), ("unlink", Some(31)), ("socket", Some(31)), ("kill", Some(31)), ("fork", Some(31)), ("exec", Some(31))] {
         let o = program().args(["0", "9", &format!("--break-out={call}")]).stdin(Stdio::null()).output().unwrap();
-        assert_eq!((std::os::unix::process::ExitStatusExt::signal(&o.status), o.stdout.is_empty()), (end, end.is_some()), "{call}"); // 31: SIGSYS
+        assert_eq!((std::os::unix::process::ExitStatusExt::signal(&o.status), o.stdout.len() == 5 + VERSION.len()), (end, end.is_some()), "{call}"); // 31: SIGSYS, after no more than the greeting
     }
 }
