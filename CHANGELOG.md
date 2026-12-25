@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Release packages are always built from scratch** (bead mtl-arjc, developers): the packaging workflows no longer restore a build cache, as `ci.yml` never did.
 - **Release workflows share their tag check and draft upload** (bead mtl-utjb, developers): `tools/check-tag.sh` and `tools/attach-release.sh`, tested by `tools/test-release.sh`. All three uploads now also check the tag's form, and the checksums before a draft is created.
 - **Small safeguards from the first security audit** (bead mtl-d8x): a test keeps the release build from ending the whole app on an error in a decoder, the macOS link handler accepts an empty event, the help says who can receive `mattermost://` links, and the rules for changes in the Admin console are written down in `src/admin/mod.rs`.
 - **The macOS bundle script stops when a library cannot be copied or read** (bead mtl-dcfl), instead of going on to a later, unclear error; `tools/stats.sh` stops when the tests fail instead of printing a wrong count.

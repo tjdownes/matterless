@@ -19,6 +19,13 @@ Status: the macOS pipeline has run (dry run and the v0.5.0 tag). The Windows and
 
 `tools/test-release.sh` runs both against a scratch repository and a stand-in for `gh`, and fails when a workflow uses an action that is not pinned by its full commit SHA. `tools/check.sh` and CI run it.
 
+## Pinned tools
+
+What ends up in a release, or builds it, is fixed by a hash or a version in this repository, so that nobody else's update changes a release unseen:
+
+- **Actions** by full commit SHA (`tools/test-release.sh` fails otherwise). GitHub can enforce it as well, also for actions that other actions use: Settings > Actions > General > "Require actions to be pinned to a full-length commit SHA" (off on 2026-12-25; the owner's switch). Turn it on after a run of each workflow has been green.
+- **No build cache.** Every package is compiled from the locked sources. A cache written by any run on `next` can be read by a tag's run, and it would carry compiled code into a release that nobody reviewed. It costs about 6 minutes per packaging run.
+
 ## Windows (`.github/workflows/package-windows.yml`, spec 072 phase 1b)
 
 It builds `matterless-<version>-windows-x86_64.msi`, the portable `.zip` (`matterless.exe`, `matterless-latex.exe`, LICENSE, THIRD-PARTY-NOTICES.md) and `SHA256SUMS-windows` (its own name, so it does not overwrite the macOS `SHA256SUMS`). It uses no secrets and has no `release` environment. On a pull request that touches `packaging/windows/**`, `latex-helper/**`, the workflow, `Cargo.toml` or `Cargo.lock`, and on a manual run, it builds, test-installs and uploads the files as a workflow artifact (14 days). On a `v*` tag it also checks the tag against `Cargo.toml` and `main`, then a separate job (the only one with `contents: write`) attaches the files to the DRAFT release, creating the draft if missing and refusing a published one. Publishing stays yours.
