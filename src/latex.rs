@@ -35,7 +35,8 @@ const SCALE: f32 = 1.21;
 enum Slot {
     Waiting,
     Failed,
-    Ready(TextureHandle),
+    /// Its picture, and how much of it is below the line of text (a share of its height).
+    Ready(TextureHandle, f32),
 }
 
 #[derive(Default)]
@@ -60,7 +61,7 @@ struct State {
 impl State {
     fn full(&self) -> bool {
         let pixels = |s: &Slot| match s {
-            Slot::Ready(t) => t.resolution().iter().product(),
+            Slot::Ready(t, _) => t.resolution().iter().product(),
             Slot::Waiting => MAX_PIXELS,
             Slot::Failed => 0,
         };
@@ -140,8 +141,8 @@ pub fn is_plain(ctx: &egui::Context, text: &str) -> bool {
     markdown::is_plain(text) && !(text.contains('$') && text.len() <= markdown::MAX_RICH && inline_on(ctx))
 }
 
-/// The picture of a formula and its size in points, or None: not drawn yet, or it cannot be (show the source).
-fn picture(ui: &egui::Ui, source: &str, display: bool) -> Option<(TextureHandle, Vec2)> {
+/// The picture of a formula, its size in points and how much of it hangs below the line (a share of its height), or None: not drawn yet, or it cannot be (show the source).
+fn picture(ui: &egui::Ui, source: &str, display: bool) -> Option<(TextureHandle, Vec2, f32)> {
     #[cfg(test)]
     CALLS.set(CALLS.get() + 1);
     if !settings::show_latex() || source.len() > MAX_SOURCE || source.trim().is_empty() {
@@ -154,8 +155,8 @@ fn picture(ui: &egui::Ui, source: &str, display: bool) -> Option<(TextureHandle,
     let mut s = lock(&all);
     if let Some((slot, drawn)) = s.kept.get_mut(&key) {
         *drawn = now;
-        let Slot::Ready(t) = slot else { return None };
-        return Some((t.clone(), t.resolution_vec2() / ppp));
+        let Slot::Ready(t, below) = slot else { return None };
+        return Some((t.clone(), t.resolution_vec2() / ppp, *below));
     }
     if s.full() {
         s.kept.retain(|_, (slot, drawn)| matches!(slot, Slot::Waiting) || *drawn + 2 >= now);
@@ -213,7 +214,7 @@ fn draw_waiting(ctx: &egui::Context, all: &Shared, helper: &Arc<Helper>) {
             note_bad(&mut lock(&BAD.1), BAD.0.hash_one(key.source.as_str()));
         }
         let side = ctx.input(|i| i.max_texture_side); // (egui panics on a larger one)
-        let drawn = if let Answer::Reply(r) = &answer { image(r).filter(|i| i.resolution().iter().all(|s| *s <= side)).map(|i| ctx.load_texture("latex", i, egui::TextureOptions::LINEAR)) } else { None };
+        let drawn = if let Answer::Reply(r) = &answer { image(r).filter(|(i, _)| i.resolution().iter().all(|s| *s <= side)).map(|(i, below)| Slot::Ready(ctx.load_texture("latex", i, egui::TextureOptions::LINEAR), below)) } else { None };
         let Some(mut s) = mine() else { return };
         s.forbidden |= answer == Answer::Forbidden; // (only this formula stays as typed: others may well work)
         if answer == Answer::Unavailable {
@@ -221,15 +222,16 @@ fn draw_waiting(ctx: &egui::Context, all: &Shared, helper: &Arc<Helper>) {
             s.give_up_waiting();
             ctx.request_repaint_after(helper::WINDOW);
         } else if let Some(kept) = s.kept.get_mut(&key) {
-            kept.0 = drawn.map_or(Slot::Failed, Slot::Ready);
+            kept.0 = drawn.unwrap_or(Slot::Failed);
         }
         ctx.request_repaint();
     }
 }
 
-fn image(reply: &[u8]) -> Option<ColorImage> {
-    let (size, pixels) = decode_picture(reply)?;
-    Some(ColorImage::new(size, pixels.iter().map(|&[r, g, b, a]| Color32::from_rgba_premultiplied(r, g, b, a)).collect()))
+fn image(reply: &[u8]) -> Option<(ColorImage, f32)> {
+    let p = decode_picture(reply)?;
+    let image = ColorImage::new(p.size, p.pixels.iter().map(|&[r, g, b, a]| Color32::from_rgba_premultiplied(r, g, b, a)).collect());
+    Some((image, p.below as f32 / p.size[1] as f32))
 }
 
 /// Formulas that ended the helper (hashes with a random key, no text), for as long as the app runs: also after another sign-in, where
@@ -256,7 +258,7 @@ pub fn block(ui: &mut egui::Ui, lang: &str, code: &str, width: f32) -> bool {
         return false;
     }
     let source = code.trim_end();
-    let Some((texture, size)) = picture(ui, source, true) else { return false };
+    let Some((texture, size, _)) = picture(ui, source, true) else { return false };
     const MARGIN: f32 = 6.0;
     const BUTTON: f32 = 30.0;
     let look = ui.visuals();
@@ -279,7 +281,25 @@ pub fn block(ui: &mut egui::Ui, lang: &str, code: &str, width: f32) -> bool {
 /// The image address of the formula `spot` (`$...$`, from `prepare`), once drawn.
 pub fn uri(ui: &egui::Ui, spot: &str) -> Option<String> {
     let source = spot.strip_prefix('$')?.strip_suffix('$')?;
-    picture(ui, source, false).map(|(t, size)| custom_emoji::sized_uri(&t, size.x, size.y))
+    let (t, size, below) = picture(ui, source, false)?;
+    let (above, below) = hang(size.y, below * size.y, ui.text_style_height(&egui::TextStyle::Body));
+    Some(format!("{}/{}/{}", custom_emoji::sized_uri(&t, size.x, size.y), above / size.y, below / size.y))
+}
+
+/// Most that a formula reaches into the lines above and below its own, in points: into their empty space, not their letters.
+const MAX_HANG: f32 = 4.0;
+
+/// How far a picture of `height` points, `below` of them below a line of text `line` high, reaches out of the line above and below it. The
+/// line itself is not made taller for that, so a fraction stands on the baseline of the words around it.
+/// shortcut: what reaches further (a matrix) makes the line taller, and words before it stay at the top; the viewer places words one by one
+fn hang(height: f32, below: f32, line: f32) -> (f32, f32) {
+    ((height - below - line).clamp(0.0, MAX_HANG), below.clamp(0.0, MAX_HANG))
+}
+
+/// What `uri` says of `hang`, as shares of the picture's height (the Markdown viewer's `HANG` hook).
+pub fn hang_of(uri: &str) -> Option<(f32, f32)> {
+    let mut parts = uri.strip_prefix(custom_emoji::SCHEME)?.split('/').skip(3).map(|p| p.parse().ok().filter(|n| (0.0..1.0).contains(n)));
+    Some((parts.next()??, parts.next()??))
 }
 
 /// `source` as the alt text of an image: every character that could mean something in Markdown is escaped.
@@ -396,6 +416,38 @@ mod tests {
 
     fn is_bad(source: &str) -> bool {
         lock(&BAD.1).contains(&BAD.0.hash_one(source))
+    }
+
+    #[test]
+    fn a_fraction_hangs_out_of_the_line_and_a_matrix_makes_it_taller() {
+        assert_eq!(hang(10.0, 0.0, 18.0), (0.0, 0.0));
+        assert_eq!(hang(22.0, 2.5, 18.0), (1.5, 2.5));
+        assert_eq!(hang(80.0, 30.0, 18.0), (MAX_HANG, MAX_HANG));
+        assert_eq!(hang_of("ml-emoji://7/20/22/0.25/0.125"), Some((0.25, 0.125)));
+        for other in ["ml-emoji://7/20/20", "ml-emoji://7/20/20/1", "ml-emoji://7/20/20/NaN/0", "ml-emoji://7/20/20/0/2", "https://x.example/1/2/3/0.1/0.1"] {
+            assert_eq!(hang_of(other), None, "{other}");
+        }
+    }
+
+    /// The words around a fraction are on one line, and so is what comes after it.
+    #[test]
+    fn a_fraction_does_not_move_the_words_around_it() {
+        let ctx = ctx_with(true, true);
+        ctx.enable_accesskit();
+        let _ = egui_commonmark_backend::misc::HANG.set(hang_of);
+        ctx.add_texture_loader(Arc::new(custom_emoji::Loader));
+        let (text, spots) = prepare(&ctx, r"before $\frac{1}{2}$ after", &Default::default());
+        let mut cache = egui_commonmark::CommonMarkCache::default();
+        let mut show = |ui: &mut egui::Ui| {
+            let t = markdown::pictured(&text, &spots, |n| uri(ui, n));
+            egui_commonmark::CommonMarkViewer::new().show(ui, &mut cache, &t);
+        };
+        settle(&ctx, &mut show);
+        let mut out = ctx.run_ui(Default::default(), &mut show);
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let bottom = |name: &str| nodes.iter().find(|(_, n)| n.label().or(n.value()).is_some_and(|l| l.trim() == name)).and_then(|(_, n)| n.bounds()).unwrap_or_else(|| panic!("{name}")).y1;
+        assert!((bottom("before") - bottom("after")).abs() < 0.1, "{} {}", bottom("before"), bottom("after"));
     }
 
     #[test]
@@ -797,7 +849,7 @@ mod tests {
                 big(ui);
                 let s = shared(ui.ctx());
                 let s = lock(&s);
-                let held: usize = s.kept.values().map(|(s, _)| match s { Slot::Ready(t) => t.resolution().iter().product(), Slot::Waiting => MAX_PIXELS, Slot::Failed => 0 }).sum();
+                let held: usize = s.kept.values().map(|(s, _)| match s { Slot::Ready(t, _) => t.resolution().iter().product(), Slot::Waiting => MAX_PIXELS, Slot::Failed => 0 }).sum();
                 assert!(held <= MAX_KEPT_PIXELS, "{held}");
             });
         }
@@ -886,7 +938,7 @@ mod tests {
             let ask = || {
                 let t = Instant::now();
                 let Answer::Reply(r) = h.ask(key(&s).encode()) else { panic!("{name}") };
-                (std::hint::black_box(image(&r)).expect(name).resolution(), t.elapsed().as_secs_f64() * 1e3)
+                (std::hint::black_box(image(&r)).expect(name).0.resolution(), t.elapsed().as_secs_f64() * 1e3)
             };
             let (size, first) = ask();
             let mut t: Vec<f64> = (0..1001).map(|_| ask().1).collect();

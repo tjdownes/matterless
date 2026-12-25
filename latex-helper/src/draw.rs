@@ -22,6 +22,8 @@ const MAX_ITEMS: usize = 5_000;
 /// rasterizer's memory grows with the length of the edges, so a tall thin shape is not cheap.
 const MAX_PAINTED: f64 = 64e6;
 const EDGE: f64 = 64.0;
+/// How far a line of text goes below its baseline, in ems.
+const TEXT_DEPTH: f64 = 0.2;
 /// The painting is given up after this much processor time for the formula (`time_used`): before that ends the process (`renew_time`).
 const MAX_TIME: Duration = Duration::from_millis(400);
 
@@ -48,9 +50,10 @@ fn lay_out(r: &Request) -> Option<DisplayList> {
 /// Paints a laid-out formula, `em` pixels to the em. None: too big, or it needs a character the KaTeX fonts do not have.
 fn draw(list: &DisplayList, em: f64, display: bool, deadline: Duration) -> Option<Vec<u8>> {
     let pad = (em * 0.1).ceil(); // slanted letters lean out of their box
-    // A line of text is aligned at its bottom: there the picture ends as far below the baseline as the text does, with nothing added.
-    // shortcut: a formula taller than the line (a fraction) sits a few points off the words beside it; the viewer has no baseline to align to
-    let (depth, top) = if display { (list.depth, pad) } else { (list.depth.max(0.2), 0.0) };
+    // A line of text is aligned at its bottom: there the picture ends as far below the baseline as the text does, with nothing added. What
+    // goes further down (a fraction) is said with the picture, so the app can let it hang below the line.
+    let (depth, top) = if display { (list.depth, pad) } else { (list.depth.max(TEXT_DEPTH), 0.0) };
+    let below = if display { 0.0 } else { (depth - TEXT_DEPTH) * em };
     let (w, h) = ((list.width * em + 2.0 * pad).ceil(), ((list.height + depth) * em + 2.0 * top).ceil());
     let fits = |side: f64| (1.0..=MAX_SIDE as f64).contains(&side); // (not for NaN)
     if !fits(w) || !fits(h) || (w * h) as usize > MAX_PIXELS || (list.items.len() > MAX_ITEMS && !unlimited()) {
@@ -91,10 +94,16 @@ fn draw(list: &DisplayList, em: f64, display: bool, deadline: Duration) -> Optio
             }
             DisplayItem::Line { x, y, width, thickness, color, dashed } => {
                 let t = (thickness * em).max(1.0) / em;
-                let line = Rect::new(0.0, -t / 2.0, *width, t / 2.0);
-                // shortcut: a dashed line is drawn solid but fainter; draw the dashes if someone misses them
-                let color = if *dashed { &Color { a: color.a * 0.5, ..*color } } else { color };
-                paint(line.to_path(0.1), color, place(*x, *y, em), false)?;
+                // (dashes like those RaTeX makes of a vertical line; each is painted alone, so each counts for the limits)
+                let dash = if *dashed { 4.0 * t } else { *width };
+                if *dashed && (width.is_nan() || *width * em > MAX_SIDE as f64) {
+                    return None; // (so the loop is short)
+                }
+                let mut from = 0.0;
+                while from < *width {
+                    paint(Rect::new(from, -t / 2.0, (from + dash).min(*width), t / 2.0).to_path(0.1), color, place(*x, *y, em), false)?;
+                    from += 2.0 * dash;
+                }
             }
             DisplayItem::Rect { x, y, width, height, color } => paint(Rect::new(0.0, 0.0, *width, *height).to_path(0.1), color, place(*x, *y, em), false)?,
             DisplayItem::Path { x, y, commands, fill, color } => {
@@ -113,7 +122,7 @@ fn draw(list: &DisplayList, em: f64, display: bool, deadline: Duration) -> Optio
     ctx.flush();
     let mut out = vello_cpu::Pixmap::new(w, h);
     ctx.render(&mut out, &mut vello_cpu::Resources::new());
-    Some(encode_picture(w, h, out.data_as_u8_slice()))
+    Some(encode_picture(w, h, below.round() as u16, out.data_as_u8_slice()))
 }
 
 fn bez(commands: &[PathCommand]) -> BezPath {
@@ -193,7 +202,7 @@ mod tests {
     }
 
     fn inked(i: &[u8]) -> usize {
-        decode_picture(i).unwrap().1.iter().filter(|p| p[3] > 0).count()
+        decode_picture(i).unwrap().pixels.iter().filter(|p| p[3] > 0).count()
     }
 
     #[test]
@@ -203,7 +212,7 @@ mod tests {
             assert!(inked(&i) > 50, "{s}");
         }
         // the text colour, and the formula's own
-        let has = |s: &str, c: [u8; 4]| decode_picture(&render(&key(s)).unwrap()).unwrap().1.contains(&c);
+        let has = |s: &str, c: [u8; 4]| decode_picture(&render(&key(s)).unwrap()).unwrap().pixels.contains(&c);
         assert!(has(r"\rule{1em}{1em}", DARK) && has(r"\color{red}\rule{1em}{1em}", [255, 0, 0, 255]));
     }
 
@@ -295,6 +304,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_dashed_line_has_gaps_and_is_bounded() {
+        let line = |width: f64, dashed| DisplayList { items: vec![DisplayItem::Line { x: 0.0, y: 0.5, width, thickness: 0.04, color: Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, dashed }], width: 10.0, height: 1.0, depth: 0.0 };
+        let ink = |l: DisplayList| draw(&l, 50.0, true, time_used() + Duration::from_secs(60)).map(|p| inked(&p));
+        let (solid, dashed) = (ink(line(10.0, false)).unwrap(), ink(line(10.0, true)).unwrap());
+        assert!((solid * 4 / 10..solid * 6 / 10).contains(&dashed), "{solid} {dashed}");
+        for bad in [f64::NAN, f64::INFINITY, 1e12] {
+            assert!(ink(line(bad, true)).is_none(), "{bad}");
+        }
+        // thousands of them are given up in time
+        let mut many = line(150.0, true);
+        many.items = vec![many.items[0].clone(); MAX_ITEMS];
+        assert!(draw(&many, 50.0, true, time_used() + MAX_TIME).is_none());
+        assert!(inked(&render(&key(r"\begin{array}{c:c}a&b\\\hdashline c&d\end{array}")).unwrap()) > 0);
+    }
+
+    /// A formula in a line of text says how far it goes below the line.
+    #[test]
+    fn what_hangs_below_the_line_is_said() {
+        let below = |s: &str, display| decode_picture(&render(&Request { display, ..key(s) }).unwrap()).unwrap().below;
+        assert_eq!((below("x", false), below(r"\frac{1}{2}", true)), (0, 0));
+        assert!((3..8).contains(&below(r"\frac{1}{2}", false)), "{}", below(r"\frac{1}{2}", false)); // 0.345 em deep, of which 0.2 are the line's
+    }
+
     /// Large formulas of an ordinary kind, which must be drawn.
     fn large() -> Vec<(&'static str, String)> {
         let matrix = |kind: &str, n: usize, cell: &dyn Fn(usize, usize) -> String| {
@@ -366,7 +399,7 @@ mod tests {
                 peak.store(0, Relaxed);
                 let mut t: Vec<f64> = (0..5).map(|_| { let t = std::time::Instant::now(); std::hint::black_box(render(&key(&s))); t.elapsed().as_secs_f64() * 1e3 }).collect();
                 t.sort_by(f64::total_cmp);
-                println!("{name:<28} median {:7.2} ms, max {:7.2} ms, {:4} MB, {:?}", t[2], t[4], peak.load(Relaxed) >> 20, render(&key(&s)).and_then(|i| Some(decode_picture(&i)?.0)));
+                println!("{name:<28} median {:7.2} ms, max {:7.2} ms, {:4} MB, {:?}", t[2], t[4], peak.load(Relaxed) >> 20, render(&key(&s)).and_then(|i| Some(decode_picture(&i)?.size)));
             }
         }).unwrap().join().unwrap();
         over.store(true, Relaxed);
