@@ -9,6 +9,8 @@ pub(crate) const MAX_INPUT_DEPTH: usize = 32;
 const MAX_LAYOUT_WORK: usize = 8_000;
 /// matterless: what a node drawn as a long path is charged, next to 1 for a glyph.
 const PATH_WORK: usize = 32;
+/// matterless: levels after which a node is charged once more.
+const COPY_DEPTH: usize = 4;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DepthExceeded;
@@ -102,12 +104,22 @@ pub(crate) fn parse_nodes_logical_depth(nodes: &[ParseNode]) -> usize {
 }
 
 fn analyze_nodes(nodes: &[ParseNode]) -> (usize, usize) {
+    let (depth, work, _) = analyze_nodes_at(nodes, 0);
+    (depth, work)
+}
+
+/// matterless: the depth, the work, and whether there is a `\middle`, of nodes that are `outer` levels deep already.
+fn analyze_nodes_at(nodes: &[ParseNode], outer: usize) -> (usize, usize, bool) {
+    // matterless: how often a node is laid out, and how often if there is a `\middle` anywhere: every \left...\right around one is
+    // laid out twice, and which one it belongs to is not worked out
+    type Weight = [usize; 2];
+
     #[derive(Clone, Copy)]
     struct Visit<'a> {
         node: &'a ParseNode,
         depth: usize,
         suppress_group_cost: bool,
-        weight: usize,
+        weight: Weight,
     }
 
     fn push_node<'a>(
@@ -115,7 +127,7 @@ fn analyze_nodes(nodes: &[ParseNode]) -> (usize, usize) {
         node: &'a ParseNode,
         depth: usize,
         suppress_group_cost: bool,
-        weight: usize,
+        weight: Weight,
     ) {
         stack.push(Visit {
             node,
@@ -129,7 +141,7 @@ fn analyze_nodes(nodes: &[ParseNode]) -> (usize, usize) {
         stack: &mut Vec<Visit<'a>>,
         nodes: &'a [ParseNode],
         depth: usize,
-        weight: usize,
+        weight: Weight,
     ) {
         for node in nodes.iter().rev() {
             push_node(stack, node, depth, false, weight);
@@ -137,9 +149,10 @@ fn analyze_nodes(nodes: &[ParseNode]) -> (usize, usize) {
     }
 
     let mut max_depth = 0usize;
-    let mut work = 0usize;
+    let mut work = [0usize; 2];
+    let mut middle = false;
     let mut stack = Vec::new();
-    push_nodes(&mut stack, nodes, 0, 1);
+    push_nodes(&mut stack, nodes, 0, [1, 1]);
 
     while let Some(visit) = stack.pop() {
         let own_work = match visit.node {
@@ -176,20 +189,29 @@ fn analyze_nodes(nodes: &[ParseNode]) -> (usize, usize) {
                 ..
             }
             | ParseNode::AccentUnder { .. } => PATH_WORK,
+            // matterless: text that is copied with the node, but never drawn
+            ParseNode::Href { href, .. } => 1 + href.len() / 32,
+            ParseNode::Html { attributes, .. } => {
+                1 + attributes.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() / 32
+            }
+            ParseNode::Middle { .. } => {
+                middle = true;
+                1
+            }
             _ => 1,
         };
-        work = work.saturating_add(visit.weight.saturating_mul(own_work));
-        let child_weight =
-            visit
-                .weight
-                // matterless: CdArrow too, its labels are laid out twice (2^n when nested)
-                .saturating_mul(
-                    if matches!(visit.node, ParseNode::Pmb { .. } | ParseNode::CdArrow { .. }) {
-                        2
-                    } else {
-                        1
-                    },
-                );
+        // matterless: the layout copies a node once for each level around it
+        let own_work = own_work.saturating_mul(1 + (outer + visit.depth) / COPY_DEPTH);
+        for (work, weight) in work.iter_mut().zip(visit.weight) {
+            *work = work.saturating_add(weight.saturating_mul(own_work));
+        }
+        // matterless: CdArrow too, its labels are laid out twice (2^n when nested)
+        let twice = match visit.node {
+            ParseNode::Pmb { .. } | ParseNode::CdArrow { .. } => [2, 2],
+            ParseNode::LeftRight { .. } => [1, 2],
+            _ => [1, 1],
+        };
+        let child_weight = [0, 1].map(|i| visit.weight[i].saturating_mul(twice[i]));
         max_depth = max_depth.max(visit.depth);
         match visit.node {
             ParseNode::Atom { .. }
@@ -336,19 +358,22 @@ fn analyze_nodes(nodes: &[ParseNode]) -> (usize, usize) {
                 }
             }
             ParseNode::ProofTree { tree, .. } => {
-                let (depth, payload_work) = analyze_proof_branch(tree);
+                let (depth, payload_work, payload_middle) = analyze_proof_branch(tree, outer + visit.depth + 1);
                 max_depth = max_depth.max(visit.depth + depth);
-                work = work.saturating_add(visit.weight.saturating_mul(payload_work));
+                middle |= payload_middle;
+                for (work, weight) in work.iter_mut().zip(visit.weight) {
+                    *work = work.saturating_add(weight.saturating_mul(payload_work));
+                }
             }
         }
     }
 
-    (max_depth, work)
+    (max_depth, work[usize::from(middle)], middle)
 }
 
 // Compute both quantities together: separate recursive depth/work walks would
 // themselves double the work at each proof tree nested inside a conclusion.
-fn analyze_proof_branch(branch: &ProofBranch) -> (usize, usize) {
+fn analyze_proof_branch(branch: &ProofBranch, outer: usize) -> (usize, usize, bool) {
     struct Frame<'a> {
         branch: &'a ProofBranch,
         next_premise: usize,
@@ -363,6 +388,7 @@ fn analyze_proof_branch(branch: &ProofBranch) -> (usize, usize) {
         work: 1,
     }];
     let mut completed_child_depth = None;
+    let mut middle = false;
 
     while let Some(frame) = stack.last_mut() {
         if let Some((depth, work)) = completed_child_depth.take() {
@@ -392,7 +418,8 @@ fn analyze_proof_branch(branch: &ProofBranch) -> (usize, usize) {
         .into_iter()
         .flatten()
         {
-            let (depth, work) = analyze_nodes(payload);
+            let (depth, work, payload_middle) = analyze_nodes_at(payload, outer);
+            middle |= payload_middle;
             payload_depth = payload_depth.max(depth);
             frame.work = frame.work.saturating_add(work);
         }
@@ -400,12 +427,12 @@ fn analyze_proof_branch(branch: &ProofBranch) -> (usize, usize) {
         let depth = 1 + payload_depth.max(frame.max_premise_depth);
         stack.pop();
         if stack.is_empty() {
-            return (depth, work);
+            return (depth, work, middle);
         }
         completed_child_depth = Some((depth, work));
     }
 
-    (0, 0)
+    (0, 0, false)
 }
 
 #[cfg(test)]

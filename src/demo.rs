@@ -198,6 +198,7 @@ impl crate::App {
     pub(crate) fn demo_start(&mut self, tx: std::sync::mpsc::SyncSender<Evt>) {
         let Some(run) = self.demo.as_mut() else { return };
         let scene = run.scene();
+        self.settings.show_latex = scene == "latex";
         if let Some(s) = &run.shot {
             self.settings.theme = s.theme;
         }

@@ -2473,6 +2473,7 @@ impl App {
         }
         self.pins.live_edit(&p);
         self.cmdst.edited(&p);
+        latex::scrub(&self.ctx);
     }
 
     /// A post is gone (deleted, burned, or its time ran out): out of every list and cache. A burn-on-read message I had opened is announced.
@@ -3125,6 +3126,7 @@ impl eframe::App for App {
             self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
             self.window_focused = false; // nobody is looking: notify even for the open channel
             self.drain();
+            latex::tick(ctx, true);
             self.update_badge(ctx);
             self.sweep_burns(ctx);
         }
@@ -3610,16 +3612,20 @@ mod tests {
         app.player = Some(player::Player::new(&file));
         app.files.insert("f-1".into(), PicState::Missing);
         app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
-        assert!(latex::holds(&app.ctx, Some("secret")));
-        app.drop_post("a".into(), String::new());
-        assert!(!latex::holds(&app.ctx, None));
-        latex::holds(&app.ctx, Some("in a message that is not one of burn-on-read"));
-        app.drop_post("another".into(), String::new());
-        assert!(!latex::holds(&app.ctx, None));
+        let ctx = app.ctx.clone();
+        assert!(latex::scrubbed_by(&ctx, || app.drop_post("a".into(), String::new())));
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
         assert!(!app.files.contains_key("f-1") && app.prepared.borrow().is_empty());
         assert!(app.burn.burned.contains("a") && !app.burn.burns.contains_key("a"));
         assert!(app.announce.1.starts_with("Message burned"));
+        // the formulas also go for any other message that is deleted or changed, and with the switch
+        assert!(latex::scrubbed_by(&ctx, || app.drop_post("another".into(), String::new())));
+        assert!(latex::scrubbed_by(&ctx, || app.on_edited(burn_post("b", "u-ann", "x"))));
+        assert!(!latex::scrubbed_by(&ctx, || { let same = app.settings; app.latex_switched(&same) }));
+        app.prepared.borrow_mut().insert("c".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
+        let before = app.settings;
+        app.settings.show_latex = !before.show_latex;
+        assert!(latex::scrubbed_by(&ctx, || app.latex_switched(&before)) && app.prepared.borrow().is_empty());
         // a second drop (the live echo) announces nothing new
         app.announce = Default::default();
         app.drop_post("a".into(), String::new());

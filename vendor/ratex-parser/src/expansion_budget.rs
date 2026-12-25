@@ -35,10 +35,10 @@ impl Cost {
 }
 
 const DEFAULT_LIMITS: Cost = Cost {
-    // matterless: upstream 100,000 tokens, 8 MiB and 100,000 nodes
+    // matterless: upstream 100,000 tokens and 8 MiB
     tokens: 10_000,
     bytes: 512 * 1024,
-    nodes: 10_000,
+    nodes: 100_000,
 };
 
 #[derive(Clone, Debug)]

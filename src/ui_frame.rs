@@ -115,6 +115,7 @@ impl App {
         let screen = if self.boot.splash() { 0 } else if !self.logged_in { 1 } else { 2 };
         ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_screen"), screen, motion::SLOW));
         settings::set_view(&self.settings);
+        latex::tick(ui.ctx(), false);
         embeds::set_direct_auto(!self.settings.ask_before_direct_pictures);
         // "ask before loading from other sites" switches the lookups off too
         social::set_on(!self.settings.no_social_previews && !self.settings.ask_before_direct_pictures);

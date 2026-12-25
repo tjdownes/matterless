@@ -1134,6 +1134,10 @@ impl<'a> Parser<'a> {
         }
 
         let accent_count = chars.len() - split_idx - 1;
+        // matterless: each is a node that no other limit counts
+        if accent_count > MAX_ACCENTS {
+            return Err(ParseError::new("Too many accents", Some(nucleus)));
+        }
         self.depth_budget
             .ensure_additional(accent_count)
             .map_err(|_| ParseError::new("Recursion limit exceeded", Some(nucleus)))?;
@@ -1229,6 +1233,9 @@ impl<'a> Parser<'a> {
         Ok(parse)
     }
 }
+
+/// matterless: most combining accents on one letter.
+const MAX_ACCENTS: usize = 4;
 
 /// matterless: longest size (`-1.25em`) that is read.
 const MAX_SIZE_TEXT: usize = 64;

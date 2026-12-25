@@ -728,9 +728,8 @@ fn handle_aligned(
         }
     }
 
-    // matterless: upstream makes `explicit_cols` columns; the layout reads only those that a row uses
     if !is_aligned {
-        num_cols = num_cols.min(explicit_cols);
+        num_cols = explicit_cols;
     }
 
     let mut cols = Vec::new();
