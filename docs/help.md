@@ -142,6 +142,13 @@ The server button under the teams on the far left lists your servers, with the c
 - **Add server…** opens the sign-in form. To go back without adding, use **Switch to …** under the form.
 - Choose a server to switch to it. It signs in again with its saved session; without **Stay signed in**, or if the sign-in could not be saved (a red line said so), you sign in each time, and the session you leave is ended on its server (a personal access token is not revoked).
 - **Rename this server…** changes the name in the list (empty: the address is shown).
+- **Remove …** forgets another server: its saved sign-in and unsent drafts are deleted from this computer and the session is ended on the server (a personal access token is not revoked). Switch away from a server to remove it.
+- The button shows a count of mentions, or a dot for unread messages, on the other servers, kept up to date live. The Dock, taskbar, tray and window title count them too, also while you are signed out of the current server. Only servers you stay signed in to take part.
+- A direct message or mention on another server raises a desktop notification that starts with that server's name. It follows your notification settings, muted channels and Do Not Disturb on that server, and this app's Alerts switch and notification level. **Clicking it** (macOS) switches to that server and opens the message; if the switch is refused (see below), the reason shows at the bottom of the window. Messages that arrived while a server could not be reached only show in the count.
+- At most 5 notifications in 10 seconds come from one server; the count includes the rest.
+- **While the app runs you show as online on every server in the list you stay signed in to** (Away after 5 minutes without input). Mattermost then sends you no email notifications from them, and phone notifications that you set to come only when away or offline stay quiet.
+- A server that has signed you out says **(signed out)** in the list (after a second try 5 minutes later), and one whose saved sign-in could not be read says so. Choose it to sign in again.
+- **Remove …** forgets another server: its saved sign-in and unsent drafts are deleted from this computer and the session is ended on the server (a personal access token is not revoked). If the saved sign-in cannot be deleted, the server stays in the list so that you can try again. Switch away from a server to remove it.
 - **Remove …** forgets another server: its saved sign-in and unsent drafts are deleted from this computer and the session is ended on the server (a personal access token is not revoked). If the saved sign-in cannot be deleted, the server stays in the list so that you can try again. While your system asks for permission to use the keychain, the menu says **Removing …** and you cannot switch servers: answer the prompt, or restart the app. Switch away from a server to remove it.
 - If a server does not confirm that the session ended, after a switch or a removal, a line names it once no sign-in is running: the session may still be valid there.
 - The button shows a count of mentions, or a dot for unread messages, on the other servers. It is checked once a minute, only for servers you stay signed in to. There are no live notifications from them.
@@ -679,6 +686,7 @@ Settings > Advanced > **Check for updates** switches the daily check off (it is 
 
 ## Not supported yet
 
+Fetching a picture from a link in message text yourself (only the previews the server made for such links show, see Link previews), SOCKS proxies and the system proxy settings (see Web proxy above for what does work), clicking a notification to open the channel on Windows and Linux, a time-zone setting, a date-and-time "clear after", channel roles, converting group messages to channels, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
 SOCKS proxies and the system proxy settings (see Web proxy above for what does work), clicking a notification to open the channel on Windows and Linux, a time-zone setting, a date-and-time "clear after", live notifications from a server you are not on, and video on systems other than macOS. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting

@@ -241,6 +241,8 @@ pub struct Incoming<'a> {
     /// A direct or group message.
     pub direct: bool,
     pub thread: Thread,
+    /// The server says it names me (a keyword, a group, a thread I follow), whatever the words look like here.
+    pub named: bool,
 }
 
 /// What a new post does for me.
@@ -261,7 +263,7 @@ pub fn decide(post: &Incoming, channel: &ChannelProps, prefs: &Prefs) -> Verdict
         return Verdict::default();
     }
     let by_thread = matches!((prefs.comments, post.thread), (Comments::Any, Thread::Mine | Thread::Joined) | (Comments::Root, Thread::Mine));
-    let named = by_thread || prefs.names_me(post.message, channel.ignores_channel_mentions());
+    let named = post.named || by_thread || prefs.names_me(post.message, channel.ignores_channel_mentions());
     let level = if channel.desktop == Level::Default { prefs.desktop } else { channel.desktop };
     let desktop = match level {
         Level::All => true,
@@ -464,7 +466,7 @@ mod tests {
     }
 
     fn post<'a>(message: &'a str) -> Incoming<'a> {
-        Incoming { message, mine: false, direct: false, thread: Thread::None }
+        Incoming { message, mine: false, direct: false, thread: Thread::None, named: false }
     }
 
     fn prefs(props: &str) -> Prefs {

@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Several Mattermost servers, one signed-in at a time (spec 077). The current server's settings are the top-level fields of `Config`
+//! Several Mattermost servers, one on screen at a time (spec 077; `servers_live` keeps the others connected). The current server's settings are the top-level fields of `Config`
 //! (as with one server); the others wait in `Config::others`. Switching builds a new `App`, so nothing of one server can reach the next.
 
 use super::*;
-use std::{mem::{replace, take}, sync::{Mutex, mpsc}, time::Duration};
+use std::{mem::{replace, take}, sync::{Mutex, PoisonError, atomic::{AtomicU8, Ordering}, mpsc}};
 use store::{Config, Profile};
 
-/// How often the other servers are asked for unread messages.
-const ASK_EVERY: Duration = Duration::from_secs(60);
+/// Seconds between two notifications about one channel of another server.
+const TOLD_GAP: f64 = 3.0;
+/// And at most `TOLD_MAX` from one server in `TOLD_SPAN` seconds: it chooses the channel ids. The badge counts the rest.
+const TOLD_MAX: usize = 5;
+const TOLD_SPAN: f64 = 10.0;
 const NAME_MAX: usize = 40;
 
 /// What the list shows for a server: its name, else its address without the scheme.
@@ -69,8 +72,16 @@ pub struct State {
     pub act: Option<Act>,
     /// The unsaved edits I was warned about: asking to switch again with the same ones drops them.
     discard_asked: Option<HashMap<String, String>>,
-    /// Dropping it ends the thread that asks the other servers.
-    watch: Option<mpsc::Sender<()>>,
+    /// The live connections of the others, by address; dropping one ends it.
+    live: HashMap<String, servers_live::Link>,
+    /// Why a server's connection ended, by address.
+    ended: HashMap<String, &'static str>,
+    /// What the app wants to hear about (`servers_live::level`), shared with the connections.
+    level: Arc<AtomicU8>,
+    /// The last notifications: server, channel, when.
+    told: Vec<(String, String, f64)>,
+    /// The clicked notification's server and post. One slot; it outlives a switch, which replaces the whole `App`.
+    clicked: Arc<Mutex<Option<(String, String)>>>,
     /// Sign-outs of servers left or removed that failed (host, why), until `servers_tick` can show them.
     failed: Failed,
 }
@@ -99,58 +110,37 @@ impl State {
         self.dlg.is_some()
     }
 
-    /// Start (again) asking the other servers that have a saved sign-in.
+    /// Connect to the other servers that have a saved sign-in, and end the connections to any others. Those that go on are not disturbed.
     pub fn watch(&mut self, out: &worker::Out) {
-        self.watch = None;
-        let servers: Vec<String> = self.others.iter().filter(|p| p.stay_signed_in).map(|p| p.server.clone()).collect();
-        if servers.is_empty() {
-            return;
+        let want: Vec<&String> = self.others.iter().filter(|p| p.stay_signed_in).map(|p| &p.server).collect();
+        self.live.retain(|s, _| want.contains(&s));
+        for s in want {
+            self.live.entry(s.clone()).or_insert_with(|| {
+                self.ended.remove(s);
+                servers_live::connect(s, out, &self.level)
+            });
         }
-        let (tx, rx) = mpsc::channel();
-        self.watch = Some(tx);
-        let out = out.clone();
-        thread::spawn(move || ask_loop(servers, &out, &rx));
+    }
+
+    /// Tell the connections which messages the app would show; they send no others.
+    pub fn set_level(&self, alerts: bool, mode: settings::NotifyMode) {
+        self.level.store(servers_live::level(alerts, mode), Ordering::Relaxed);
+    }
+
+    /// Another server's line in the list.
+    fn row(&self, name: &str, server: &str) -> String {
+        match (self.unread.get(server), self.ended.get(server)) {
+            (Some((_, n @ 1..)), _) => format!("{name}  ({n} mentions)"),
+            (Some((true, _)), _) => format!("{name}  (unread)"),
+            (_, Some(why)) => format!("{name}  ({why})"),
+            _ => name.to_string(),
+        }
     }
 
     /// All the other servers together: (something unread, mentions).
-    fn total(&self) -> (bool, i64) {
+    pub fn total(&self) -> (bool, i64) {
         self.unread.values().fold((false, 0), |a, u| (a.0 || u.0, a.1.saturating_add(u.1)))
     }
-}
-
-/// Each client holds one server's address and that server's token, and its answers are tagged with the same address.
-fn ask_loop(servers: Vec<String>, out: &worker::Out, stop: &mpsc::Receiver<()>) {
-    let mut clients: Vec<(String, api::Client)> = servers.into_iter().filter_map(|s| {
-        let (token, _) = store::token_get(&s).ok().flatten()?;
-        let c = api::Client::from_token(&s, &token).ok()?;
-        Some((s, c))
-    }).collect();
-    while !clients.is_empty() {
-        clients.retain(|(s, c)| match c.server_unread() {
-            Ok(v) => {
-                out.send(Evt::ServerUnread(s.clone(), unread_total(&v)));
-                true
-            }
-            Err(e) if e.to_string().starts_with("401") => { // (`Client::call` words the status into the error)
-                out.send(Evt::ServerUnread(s.clone(), (false, 0)));
-                false
-            }
-            Err(_) => true, // offline for now: the last answer stays
-        });
-        if stop.recv_timeout(ASK_EVERY) != Err(mpsc::RecvTimeoutError::Timeout) {
-            break;
-        }
-    }
-}
-
-/// (something unread, mentions) from `GET /users/me/teams/unread`.
-/// shortcut: without asking whether collapsed threads are on there, an unread reply in a thread not followed shows the dot too.
-fn unread_total(v: &serde_json::Value) -> (bool, i64) {
-    v.as_array().into_iter().flatten().take(1000).fold((false, 0), |(unread, mentions), e| {
-        let n = |k: &str| e[k].as_i64().unwrap_or(0).max(0);
-        let m = n("mention_count");
-        (unread || m > 0 || n("msg_count") > 0, mentions.saturating_add(m))
-    })
 }
 
 impl App {
@@ -176,6 +166,62 @@ impl App {
         if self.servers.others.iter().any(|p| p.server == server) {
             self.servers.unread.insert(server, u);
         }
+    }
+
+    /// Signed out there, or the saved sign-in cannot be read: the list says so, and an old count would mislead.
+    pub(crate) fn on_server_ended(&mut self, server: String, why: &'static str) {
+        if self.servers.others.iter().any(|p| p.server == server) {
+            self.servers.unread.remove(&server);
+            self.servers.ended.insert(server, why);
+        }
+    }
+
+    /// Announce a message on another server, if the app's switches want it and its channel was not announced just now.
+    pub(crate) fn on_server_post(&mut self, n: servers_live::Note) {
+        if let Some((title, body)) = self.server_note(&n) {
+            let (clicked, ctx) = (self.servers.clicked.clone(), self.ctx.clone());
+            notify::show(title, body, self.settings.sound, move || {
+                *clicked.lock().unwrap_or_else(PoisonError::into_inner) = Some((n.server, n.post));
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    /// The title, which names the server, and the text; `None`: nothing is shown.
+    fn server_note(&mut self, n: &servers_live::Note) -> Option<(String, String)> {
+        let p = self.servers.others.iter().find(|p| p.server == n.server)?; // removed meanwhile
+        let told = &mut self.servers.told;
+        told.retain(|t| self.now - t.2 < TOLD_SPAN);
+        let full = told.iter().filter(|t| t.0 == n.server).count() >= TOLD_MAX;
+        let just_now = told.iter().any(|t| t.0 == n.server && t.1 == n.channel && self.now - t.2 < TOLD_GAP);
+        if !servers_live::wanted(n.asked, self.settings.notify, self.alerts) || full || just_now {
+            return None;
+        }
+        told.push((n.server.clone(), n.channel.clone(), self.now));
+        Some((format!("{}: {}", label(&p.name, &p.server), n.title), n.body.clone()))
+    }
+
+    /// A clicked notification of another server: switch there (unless I am there by now), then open the message like a link from outside,
+    /// which waits for the sign-in and the channel list. A refused switch says why on the status line.
+    pub(crate) fn server_click(&mut self, ctx: &egui::Context) {
+        if self.busy || (self.logged_in && self.server.is_empty()) {
+            return; // a sign-in is on its way: the click waits for it
+        }
+        let Some((server, post)) = self.servers.clicked.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+        self.show_window(ctx);
+        if self.current_server() != server {
+            self.switch_server(Act::Switch(server.clone()));
+        }
+        if self.current_server() == server {
+            let place = server.split_once("://").map_or(server.as_str(), |s| s.1);
+            self.ext_pending.push(&format!("mattermost://{place}/_/pl/{post}"), std::time::Instant::now()); // (the team part is not looked at)
+        }
+        ctx.request_repaint();
+    }
+
+    /// The address of the server on screen: the session's, else the one on the sign-in form.
+    fn current_server(&self) -> &str {
+        if self.server.is_empty() { &self.url } else { &self.server }
     }
 
     /// A session began on `server`; `saved` is the settings file as it was. A different current server is kept in the list when there
@@ -299,6 +345,9 @@ impl App {
         next.update.checking = false; // the answer of a running check goes nowhere now
         next.video_prefs = take(&mut self.video_prefs);
         (next.badge, next.badge_focused) = (take(&mut self.badge), self.badge_focused);
+        next.servers.clicked = self.servers.clicked.clone();
+        next.servers.unread = take(&mut self.servers.unread); // the badge keeps its count while the connections come back
+        next.servers.unread.retain(|s, _| next.servers.others.iter().any(|p| p.server == *s));
         next.tray = take(&mut self.tray); // the menu, the Dock and the quit hook hold its signals
         next.tray.back = None; // a channel of the old server
         next.servers.failed = take(&mut self.servers.failed);
@@ -419,12 +468,7 @@ impl App {
                 let _ = ui.selectable_label(true, name);
                 continue;
             };
-            let text = match self.servers.unread.get(server) {
-                Some((_, n @ 1..)) => format!("{name}  ({n} mentions)"),
-                Some((true, _)) => format!("{name}  (unread)"),
-                _ => name.clone(),
-            };
-            if ui.button(text).clicked() {
+            if ui.button(self.servers.row(name, server)).clicked() {
                 self.servers.act = Some(Act::Switch(server.clone()));
                 ui.close();
             }
@@ -508,6 +552,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
     use super::*;
 
     fn draft(owner: &str, text: &str) -> store::Drafts {
@@ -886,12 +931,120 @@ mod tests {
         assert!(app.servers.others.is_empty() && app.servers.total() == (false, 0) && app.logged_in);
     }
 
+    fn note(channel: &str, asked: bool) -> servers_live::Note {
+        servers_live::Note { server: "https://b.test".into(), channel: channel.into(), post: "p1".into(), title: "bob".into(), body: "hi".into(), asked }
+    }
+
     #[test]
-    fn unread_sums_every_entry_direct_messages_included() {
-        let v = serde_json::json!([{"team_id": "t1", "msg_count": 4, "mention_count": 1}, {"team_id": "", "msg_count": 2, "mention_count": 2}, {"team_id": "t2", "msg_count": -3}]);
-        assert_eq!(unread_total(&v), (true, 3));
-        assert_eq!(unread_total(&serde_json::json!([{"msg_count": 0, "mention_count": 0}])), (false, 0));
-        assert_eq!(unread_total(&serde_json::json!({"message": "no"})), (false, 0));
+    fn another_servers_message_is_announced_with_its_name_once_in_a_while() {
+        let mut app = on_a();
+        app.alerts = true;
+        app.settings.notify = settings::NotifyMode::Mentions;
+        assert_eq!(app.server_note(&note("c1", false)), None);
+        assert_eq!(app.server_note(&note("c1", true)), Some(("Bee: bob".into(), "hi".into())), "chatter before it does not use up its turn");
+        assert_eq!(app.server_note(&note("c1", true)), None, "one per channel every 3 s");
+        assert!(app.server_note(&note("c2", true)).is_some());
+        app.now += TOLD_GAP;
+        assert!(app.server_note(&note("c1", true)).is_some());
+        // a server that invents channels gets its five, then waits
+        let shown = (0..1000).filter(|i| app.server_note(&note(&format!("x{i}"), true)).is_some()).count();
+        assert_eq!(shown, TOLD_MAX - 3);
+        app.servers.others.push(Profile { server: "https://c.test".into(), ..Default::default() });
+        assert!(app.server_note(&servers_live::Note { server: "https://c.test".into(), ..note("c1", true) }).is_some(), "another server has its own five");
+        app.now += TOLD_SPAN;
+        assert!(app.server_note(&note("c1", true)).is_some());
+        assert_eq!(app.servers.told.len(), 1, "old ones are forgotten");
+        app.now += TOLD_SPAN;
+        app.alerts = false;
+        assert_eq!(app.server_note(&note("c3", true)), None);
+        app.alerts = true;
+        app.servers.others.clear();
+        assert_eq!(app.server_note(&note("c3", true)), None, "removed meanwhile");
+    }
+
+    #[test]
+    fn a_server_that_signed_me_out_loses_its_count_and_says_why() {
+        let mut app = on_a();
+        app.on_server_unread("https://b.test".into(), (true, 3));
+        app.on_server_ended("https://b.test".into(), servers_live::SIGNED_OUT);
+        app.on_server_ended("https://gone.test".into(), servers_live::SIGNED_OUT);
+        assert_eq!((app.servers.total(), app.servers.ended.len()), ((false, 0), 1));
+        assert_eq!(app.servers.row("Bee", "https://b.test"), "Bee  (signed out)");
+        app.on_server_unread("https://b.test".into(), (true, 0));
+        assert_eq!(app.servers.row("Bee", "https://b.test"), "Bee  (unread)");
+    }
+
+    #[test]
+    fn the_connections_hear_which_messages_the_app_wants() {
+        let mut app = on_a();
+        for (alerts, mode, level) in [(true, settings::NotifyMode::Mentions, 1), (false, settings::NotifyMode::All, 2), (true, settings::NotifyMode::All, 0)] {
+            (app.alerts, app.settings.notify) = (alerts, mode);
+            app.drain();
+            assert_eq!(app.servers.level.load(Ordering::Relaxed), level);
+        }
+    }
+
+    #[test]
+    fn a_clicked_notification_switches_and_then_opens_the_message() {
+        let click = |app: &mut App, server: &str| {
+            *app.servers.clicked.lock().unwrap() = Some((server.into(), "p1".into()));
+            let ctx = app.ctx.clone();
+            app.server_click(&ctx);
+        };
+        let waiting = |app: &mut App| app.ext_pending.take(true, std::time::Instant::now()).and_then(|u| permalink::parse("https://b.test", &u));
+        let mut app = on_a();
+        // refused: something would be lost
+        app.send.in_flight.insert(1, Default::default());
+        click(&mut app, "https://b.test");
+        assert!(app.server == "https://a.test" && app.status.contains("not sent") && waiting(&mut app).is_none());
+        app.send.in_flight.clear();
+        // a server that is not listed any more
+        click(&mut app, "https://gone.test");
+        assert!(app.server == "https://a.test" && waiting(&mut app).is_none());
+        // the slot outlives the switch
+        let slot = app.servers.clicked.clone();
+        click(&mut app, "https://b.test");
+        assert_eq!(app.url, "https://b.test");
+        assert_eq!(waiting(&mut app), Some(permalink::Link::Post("p1".into())));
+        *slot.lock().unwrap() = Some(("https://b.test".into(), "p2".into()));
+        // while signing in the click waits, then opens without another switch
+        let ctx = app.ctx.clone();
+        app.busy = true;
+        app.server_click(&ctx);
+        assert!(waiting(&mut app).is_none());
+        app.busy = false;
+        app.server_click(&ctx);
+        assert_eq!(waiting(&mut app), Some(permalink::Link::Post("p2".into())));
+        assert_eq!(app.servers.others.len(), 1);
+    }
+
+    #[test]
+    fn the_app_badge_counts_the_other_servers_signed_in_or_not() {
+        let mut app = on_a();
+        let ctx = app.ctx.clone();
+        app.unread.clear();
+        app.caps.crt = false;
+        app.unread.insert("c1".into(), (4, 2));
+        app.on_server_unread("https://b.test".into(), (true, 3));
+        app.update_badge(&ctx);
+        assert_eq!(app.badge, "5");
+        app.logged_in = false;
+        app.update_badge(&ctx);
+        assert_eq!(app.badge, "3");
+        app.on_server_unread("https://b.test".into(), (true, 0));
+        app.update_badge(&ctx);
+        assert_eq!(app.badge, "•");
+        app.on_server_unread("https://b.test".into(), (false, 0));
+        app.update_badge(&ctx);
+        assert_eq!(app.badge, "");
+    }
+
+    #[test]
+    fn only_servers_with_a_kept_sign_in_get_a_connection() {
+        let mut app = on_a(); // (b.test does not stay signed in)
+        app.servers.live.insert("https://gone.test".into(), Default::default());
+        app.servers.watch(&app.events);
+        assert!(app.servers.live.is_empty());
     }
 
     #[test]
