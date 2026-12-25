@@ -41,8 +41,8 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 ## Covered
 
 - **Messages:** sign in and out, send, edit, delete, threads, unread and mention counts, direct messages, live events; what was deleted and edited
-  since a moment (as after being offline, also in a channel that was empty before), and the edit history; image links with the server's image
-  proxy on.
+  since a moment (as after being offline, also in a channel that was empty before), and the edit history; what the server makes
+  of an image's address with its image proxy on.
 - **Channel management:** rename and web name (a taken one is refused), public and private, channel admin on and off, archive and restore, a
   group message made a channel with its messages, what a plain member and an outsider may not, and the live event.
 - **Live connection of another server** (`servers_live`): the first count; direct messages, mentions, `@channel` and replies in my threads raise it and

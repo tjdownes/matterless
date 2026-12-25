@@ -904,11 +904,12 @@ fn mails_and_their_links() {
     let mine = login(&next).unwrap(); // (the reset ended the other sessions)
 
     // a new address counts only once its link was followed
-    let _undo_verify = set(&admin, "EmailSettings.RequireEmailVerification", "true");
+    let undo_verify = set(&admin, "EmailSettings.RequireEmailVerification", "true");
     let new = format!("{}@example.net", me.name);
     let Ok(Done::Me(now, note)) = my(&mine, MyAct::Email { email: new.clone(), password: Secret(next) }) else { panic!("the email was not changed") };
     assert!(now.email == address && note.starts_with("Check the new address"));
     assert_eq!(post("/users/email/verify", json!({"token": token_in(&mail(&inbox, &new), "token=")})), 200);
+    drop(undo_verify);
     assert_eq!(mine.me().unwrap().email, new);
 
     // invitations, until they are cancelled

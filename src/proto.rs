@@ -438,7 +438,7 @@ pub(crate) enum Evt {
     Details { id: String, seq: u64, result: Result<Loaded, String> },
     Patched { id: String, win: u64, result: Result<Channel, String> },
     Converted { id: String, win: u64, result: Result<Channel, String> },
-    Archived { team: String, seq: u64, result: Result<Vec<Channel>, String> },
+    Archived { team: String, seq: u64, result: Result<(Vec<Channel>, Option<String>), String> },
     Restored { team: String, id: String, win: u64, result: Result<Channel, String> },
     /// The channel list is out of date; the user and team it names, if any (ignored when it names another user or team).
     ChannelsStale(Option<String>, Option<String>),

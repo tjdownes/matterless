@@ -84,6 +84,24 @@ pub fn thread_path(team: &str, thread: &str, suffix: &str) -> R<String> {
 
 /// How many public channels the browser keeps at most; the filter box asks the server for the rest.
 pub const BROWSE_MAX: usize = 5000;
+
+/// Every page of a list of channels up to `BROWSE_MAX`, and a sentence when it is not the whole list: it was cut there, or a later page
+/// failed (what was read is kept). Ends at a page that is not full or brings nothing new (a server that ignores the page number).
+fn all_pages(mut page: impl FnMut(usize) -> R<Vec<Channel>>) -> R<(Vec<Channel>, Option<String>)> {
+    let (mut all, mut seen) = (Vec::new(), std::collections::HashSet::new());
+    for n in 0..BROWSE_MAX / BROWSE_PAGE {
+        let rows = match page(n) {
+            Err(e) if n > 0 => return Ok((all, Some(format!("Some archived channels are missing: {e}")))),
+            r => r?,
+        };
+        let (full, before) = (rows.len() >= BROWSE_PAGE, all.len());
+        all.extend(rows.into_iter().filter(|c| seen.insert(c.id.clone())));
+        if !full || all.len() == before {
+            return Ok((all, None));
+        }
+    }
+    Ok((all, Some(format!("Only the first {BROWSE_MAX} archived channels are listed."))))
+}
 /// Channels per page of the browser (the server's own maximum `per_page`).
 pub const BROWSE_PAGE: usize = 200;
 
@@ -1677,18 +1695,10 @@ impl Client {
         self.channel_of(self.call("PUT", &format!("/channels/{}/privacy", safe_id(id)?), Some(body))?)
     }
 
-    /// Archived channels of a team that the server shows this user, at most `BROWSE_MAX`.
-    pub fn archived_channels(&self, team: &str) -> R<Vec<Channel>> {
-        let (team, mut all) = (safe_id(team)?, Vec::new());
-        for page in 0..BROWSE_MAX / BROWSE_PAGE {
-            let rows: Vec<Channel> = self.get(&format!("/teams/{team}/channels/deleted?page={page}&per_page={BROWSE_PAGE}"))?;
-            let full = rows.len() >= BROWSE_PAGE;
-            all.extend(rows);
-            if !full {
-                break;
-            }
-        }
-        Ok(all)
+    /// Archived channels of a team that the server shows this user, and why some may be missing (see `all_pages`).
+    pub fn archived_channels(&self, team: &str) -> R<(Vec<Channel>, Option<String>)> {
+        let team = safe_id(team)?;
+        all_pages(|page| self.get(&format!("/teams/{team}/channels/deleted?page={page}&per_page={BROWSE_PAGE}")))
     }
 
     pub fn restore_channel(&self, id: &str) -> R<Channel> {
@@ -2286,6 +2296,22 @@ pub(crate) mod tests {
         assert_eq!(ids(&f)[0], "p0");
         let last = f.posts.last().unwrap().create_at as usize;
         assert!((9_900..12_000).contains(&last), "{last}");
+    }
+
+    #[test]
+    fn a_paged_list_ends_keeps_what_it_read_and_says_what_is_missing() {
+        use super::*;
+        let rows = |from: usize, n: usize| (from..from + n).map(|i| serde_json::from_value(json!({"id": format!("c{i}"), "type": "O", "display_name": "", "name": ""})).unwrap()).collect::<Vec<Channel>>();
+        let run = |answer: &dyn Fn(usize) -> R<Vec<Channel>>| {
+            let mut asked = 0;
+            let r = all_pages(|n| { asked += 1; answer(n) });
+            (asked, r.map(|(l, note)| (l.len(), note.unwrap_or_default())).map_err(|e| e.to_string()))
+        };
+        assert_eq!(run(&|n| Ok(rows(n * BROWSE_PAGE, if n == 0 { BROWSE_PAGE } else { 1 }))), (2, Ok((BROWSE_PAGE + 1, String::new()))));
+        assert_eq!(run(&|_| Ok(rows(0, BROWSE_PAGE))), (2, Ok((BROWSE_PAGE, String::new()))), "the same page again");
+        assert_eq!(run(&|n| if n == 0 { Ok(rows(0, BROWSE_PAGE)) } else { Err("500".into()) }), (2, Ok((BROWSE_PAGE, "Some archived channels are missing: 500".into()))));
+        assert_eq!(run(&|_| Err("403".into())), (1, Err("403".into())));
+        assert_eq!(run(&|n| Ok(rows(n * BROWSE_PAGE, BROWSE_PAGE))), (25, Ok((BROWSE_MAX, "Only the first 5000 archived channels are listed.".into()))));
     }
 
     #[test]

@@ -53,6 +53,7 @@ case "${1:-}" in
       seed
       trap - EXIT
     fi
+    mmctl user verify admin alice bob >/dev/null # one test makes the server ask for it (also for a server seeded before)
     echo "server.sh: up at $URL (users admin, alice, bob; passwords in $STATE/seed.json)"
     ;;
   test)
