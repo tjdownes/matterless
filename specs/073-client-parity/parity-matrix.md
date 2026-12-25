@@ -219,13 +219,13 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Names for buttons, rows, avatars (screen reader tree) | have | | | | spec 055; `src/a11y.rs` |
 | New message and "Connection lost" announced | have | | | | spec 055; help.md "Accessibility" |
 | Verified with VoiceOver and other readers | partial | | | P2 | written for AccessKit, not tried with a reader; `mtl-0w0` |
-| Keyboard-only use: Tab order, Esc closes, menus | have | | | | spec 055, i6wm dialog kit (menus and viewer close buttons: `mtl-i6wm.1`, `.2`), `mtl-i6wm.4` for checks |
+| Keyboard-only use: Tab order, Esc closes, menus | have | | | | spec 055, i6wm dialog kit (`mtl-i6wm.1`, `.2`); initial focus, Enter default, focus kept in the window (`mtl-i6wm.4`, tested in `src/dialog.rs`) |
 | Focus returns to the box after a window closes | have | | | P3 | `mtl-x2n` |
 | Contrast AA in both themes (tested) | have | | | | spec 055; help.md |
 | Text size (four steps) | have | | | | spec 055 |
 | Reduce motion (setting) | have | | | | spec 070 |
 | Follow the OS reduced-motion and text-size settings | missing | | | P4 | `mtl-q0k` |
-| Full accessibility review | partial | | | P2 | `mtl-3ax` |
+| Full accessibility review | partial | | | P2 | `mtl-3ax`: names, focus and contrast covered by tests (admin console not included); a reader and keyboard walkthrough by a person is `mtl-0w0` |
 
 ## 11. Themes
 

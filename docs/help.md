@@ -525,7 +525,8 @@ What counts as a mention follows your Mattermost settings (read when you sign in
 - **Focus**: when the last window closes, the keyboard goes back to the message box (or the reply box, if you were typing there).
 - **Screen readers**: buttons, sidebar rows (with unread, muted and presence), avatars, message actions and list rows have names. A new message in the open channel is read out, and so is "Connection lost". This relies on the operating system's accessibility support (VoiceOver on a Mac) and has not been tried with every reader.
 - **Contrast**: all themes meet WCAG AA (4.5:1) for text, checked by a test.
-- **Keyboard only**: every window closes with Esc; see the shortcuts above. Settings has a **Keyboard shortcuts** tab.
+- **Keyboard only**: every window closes with Esc; see the shortcuts above. Settings has a **Keyboard shortcuts** tab. In a window, Tab and Shift+Tab stay inside it, and Space or Enter presses the focused button.
+- **Enter in windows**: in a one-line box, Enter presses the window's main button. A question opens with its main button focused, so Enter answers yes; questions that delete, discard or leave something, and the ones that send or change something for other people or in bulk (**@all**, saving over someone else's message, **Send now**, making or removing an admin, marking many channels read, joining a channel from a link), focus nothing, so choose with Tab.
 - **Text size** (Settings, Display): Small, Default, Large or Extra large; the whole window scales.
 - **Play animations** (Settings, Display): turn off to show animated emoji and GIFs as a still first frame.
 - **Reduce motion** (Settings, Display): turn on to make screens, dialogs and lists change instantly instead of fading in. Off by default. Nothing is redrawn while the app is idle either way.

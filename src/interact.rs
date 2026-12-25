@@ -437,7 +437,7 @@ pub fn menu(ui: &mut egui::Ui, salt: egui::Id, placeholder: &str, chosen: &[Stri
             _ => true,
         };
         if big {
-            ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter").char_limit(64));
+            crate::a11y::name(&ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter").char_limit(64)), "Filter");
             ui.data_mut(|d| d.insert_temp(fid, filter.clone()));
         }
         let want = filter.to_lowercase();
@@ -554,6 +554,7 @@ impl App {
             .subtitle("Sent by an integration. Never enter your Mattermost password here.")
             .size(crate::dialog::Size::Medium)
             .keep_on_backdrop()
+            .no_default() // it arrives from the server while one may be typing
             .dirty(dirty)
             .actions()
             .show(ui, |ui, dlg| {

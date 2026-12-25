@@ -241,7 +241,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites) or where the save dialog says, opening with the system only for an allow-list of types, the channel Files window |
 | `src/forward.rs` | Forwarding a message (what may go where) and reminders about one |
 | `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
-| `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader live-region helpers |
+| `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader names and live regions, a test that every control in the demo scenes has a name |
 | `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings) and my notification settings |
 | `src/settings.rs` | Preferences (theme, clock, density, notifications), the theme palettes and the fixed-size Settings window |
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |

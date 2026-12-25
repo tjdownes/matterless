@@ -1445,7 +1445,11 @@ impl App {
             (None, true) => "Delete for everyone?",
             (None, false) => "Delete this message?",
         };
-        let out = dialog::Dialog::new("confirm_delete", title).actions().show(ui, |ui, dlg| {
+        let mut d = dialog::Dialog::new("confirm_delete", title).actions();
+        if save.is_some() {
+            d = d.no_default(); // asked by the Enter that saved the edit: a second one must not answer
+        }
+        let out = d.show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 if let Some(who) = &author {
                     ui.label(kit::muted(&format!("Written by {who}.")));
