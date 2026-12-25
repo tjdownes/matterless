@@ -174,7 +174,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Profile card (from mention, author, member list, DM row, switcher) | have | `GET /users/{u}` | | | spec 034, 069; help.md "Profiles" |
 | Edit own name, nickname, position | have | `PUT /users/me/patch` | | | spec 034; help.md "Profiles" |
 | Change profile picture | partial (upload built; going back to the default picture is not) | `POST /users/{u}/image`, `DELETE /users/{u}/image` | | P3 | help.md "Profiles"; `mtl-d0x` |
-| Change username or email | missing | `PUT /users/me/patch`, `PUT /users/{u}/email/verify...` | | P2 | `mtl-9t9` |
+| Change username or email | have | `PUT /users/me/patch` | | | help.md "Your account's security"; `src/security.rs` |
 | Change password | missing | `PUT /users/{u}/password` | | P2 | `mtl-9t9` |
 | Multi-factor setup and removal | missing | `POST /users/{u}/mfa/generate`, `/mfa` | | P2 | `mtl-9t9` |
 | Active sessions, revoke | missing | `GET /users/{u}/sessions`, `POST .../sessions/revoke` | | P2 | `mtl-9t9` |

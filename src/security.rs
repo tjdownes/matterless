@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! My account's security (bead mtl-9t9): password, email, multi-factor, where I am signed in, and personal access tokens.
+//! My account's security (bead mtl-9t9): password, email, username, multi-factor, where I am signed in, and personal access tokens.
 //! Passwords, codes, the MFA secret and a new token live in `Secret`s (zeroed when dropped), only while their page is open, and are
 //! never written anywhere. A write is sent once, never retried. The server decides what is allowed.
 //! Endpoints were read in the server source (`channels/api4/user.go`, `channels/app/session.go`).
@@ -12,8 +12,9 @@ use crate::admin::{Answer as Confirmed, Confirm, Secret};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 
-/// The server's longest password (bytes), token description (bytes) and most rows asked for.
+/// The server's longest password (bytes), username, token description (bytes) and most rows asked for.
 const PASSWORD_MAX: usize = 72;
+const USERNAME_MAX: usize = 64;
 const DESCRIPTION_MAX: usize = 255;
 const ROWS: usize = 100;
 /// Longest MFA secret or token taken from the server (it sends 32 and 26 characters).
@@ -29,17 +30,19 @@ enum Tab {
     #[default]
     Password,
     Email,
+    Username,
     Mfa,
     Sessions,
     Tokens,
 }
 
-const TABS: [(Tab, &str); 5] = [(Tab::Password, "Password"), (Tab::Email, "Email"), (Tab::Mfa, "Multi-factor"), (Tab::Sessions, "Sessions"), (Tab::Tokens, "Access tokens")];
+const TABS: [(Tab, &str); 6] = [(Tab::Password, "Password"), (Tab::Email, "Email"), (Tab::Username, "Username"), (Tab::Mfa, "Multi-factor"), (Tab::Sessions, "Sessions"), (Tab::Tokens, "Access tokens")];
 
 /// What I need to know about my account and the server's rules.
 #[derive(Debug, Default, PartialEq, Clone)]
 pub struct Account {
     email: String,
+    username: String,
     /// "" for an account with a password here; otherwise who manages it ("ldap", "saml", "google"…).
     auth: String,
     mfa_on: bool,
@@ -72,6 +75,7 @@ pub struct Token {
 pub enum Act {
     Password { current: Secret, new: Secret },
     Email { email: String, password: Secret },
+    Username(String),
     MfaSetup,
     MfaActivate(Secret),
     MfaRemove,
@@ -89,7 +93,8 @@ pub enum Done {
     Mfa(Secret, Option<egui::ColorImage>),
     /// A new access token: shown once. `endless` is its id when an expiry was asked for and the server did not set one.
     Token { token: Secret, endless: Option<String> },
-    Email(Box<Me>, String),
+    /// My account as it is now, and what to say.
+    Me(Box<Me>, &'static str),
     /// No usable answer: the change may or may not have been made (the reason).
     Lost(String),
 }
@@ -139,6 +144,7 @@ fn request(act: &Act) -> (&'static str, &'static str, Value) {
     match act {
         Act::Password { current, new } => ("PUT", "/users/me/password", json!({"current_password": current.0, "new_password": new.0})),
         Act::Email { email, password } => ("PUT", "/users/me/patch", json!({"email": email, "password": password.0})),
+        Act::Username(name) => ("PUT", "/users/me/patch", json!({"username": name})),
         Act::MfaSetup => ("POST", "/users/me/mfa/generate", json!({})),
         Act::MfaActivate(code) => ("PUT", "/users/me/mfa", json!({"activate": true, "code": code.0.trim()})),
         Act::MfaRemove => ("PUT", "/users/me/mfa", json!({"activate": false})),
@@ -169,7 +175,12 @@ fn done(act: &Act, mut v: Value) -> Result<Done, String> {
     };
     Ok(match act {
         Act::Password { .. } => Done::Note("Password changed."),
-        Act::Email { email, .. } => Done::Email(Box::new(serde_json::from_value(v).map_err(|_| "The server's answer could not be read.")?), email.clone()),
+        Act::Email { email, .. } => {
+            let me = my_account(v)?;
+            let now = me.email.eq_ignore_ascii_case(email);
+            Done::Me(me, if now { "Email address changed." } else { "Check the new address: the change takes effect when you follow the link the server sent there." })
+        }
+        Act::Username(_) => Done::Me(my_account(v)?, "Username changed."),
         Act::MfaSetup => {
             let qr = v["qr_code"].as_str().and_then(qr_image);
             Done::Mfa(take(&mut v["secret"])?, qr)
@@ -186,6 +197,21 @@ fn done(act: &Act, mut v: Value) -> Result<Done, String> {
         Act::TokenDisable(_) => Done::Note("Token disabled."),
         Act::TokenEnable(_) => Done::Note("Token enabled."),
     })
+}
+
+fn my_account(v: Value) -> Result<Box<Me>, String> {
+    serde_json::from_value(v).map(Box::new).map_err(|_| "The server's answer could not be read.".to_string())
+}
+
+/// Why the server would refuse `name` as a username (`IsValidUsername` in its `model/user.go`; it lowercases first, as our caller does).
+fn username_problem(name: &str) -> Option<&'static str> {
+    if !(1..=USERNAME_MAX).contains(&name.len()) || !name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_')) {
+        Some("Use 1 to 64 letters (a to z), digits, dots, dashes and underscores.")
+    } else if matches!(name, "all" | "channel" | "matterbot" | "system") {
+        Some("This username is reserved.")
+    } else {
+        None
+    }
 }
 
 fn qr_image(b64: &str) -> Option<egui::ColorImage> {
@@ -205,6 +231,7 @@ fn account(me: &Value, config: &Value) -> Account {
     let on = |k: &str| config[k].as_str() == Some("true");
     Account {
         email: s(&me["email"], 128),
+        username: s(&me["username"], USERNAME_MAX),
         auth: s(&me["auth_service"], 32),
         mfa_on: me["mfa_active"].as_bool().unwrap_or(false),
         mfa_allowed: on("EnableMultifactorAuthentication"),
@@ -272,6 +299,7 @@ struct Window {
     again: Secret,
     email: String,
     email_password: Secret,
+    username: String,
     mfa: Option<(Secret, Option<egui::TextureHandle>)>,
     code: Secret,
     description: String,
@@ -396,6 +424,22 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
             ui.add_space(8.0);
             if (crate::kit::primary(ui, "Change email", ready) || enter) && ready {
                 act = Some(Act::Email { email: email.to_string(), password: std::mem::take(&mut w.email_password) });
+            }
+        }
+        Tab::Username if !a.auth.is_empty() => managed(ui, "The username"),
+        Tab::Username => {
+            ui.label(format!("Your username is @{}.", a.username));
+            let field = crate::kit::Field::new("New username", &mut w.username).help("The server may lock usernames. Text that mentions the old name stays as it is.").max(USERNAME_MAX).show(ui);
+            let name = w.username.trim().to_lowercase();
+            let problem = username_problem(&name).filter(|_| !name.is_empty());
+            if let Some(p) = problem {
+                ui.colored_label(pal().danger, p);
+            }
+            let ready = on && !name.is_empty() && problem.is_none() && name != a.username;
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(8.0);
+            if (crate::kit::primary(ui, "Change username", ready) || enter) && ready {
+                act = Some(Act::Username(name));
             }
         }
         Tab::Mfa if !matches!(a.auth.as_str(), "" | "ldap") => managed(ui, "Multi-factor authentication"),
@@ -549,7 +593,9 @@ impl App {
                 if r.as_ref().is_ok_and(|a| a.mfa_on) {
                     (w.mfa, w.code) = (None, Secret::default());
                 }
+                let name = r.as_ref().map_or_else(|_| String::new(), |a| a.username.clone());
                 w.account = Some(r);
+                self.take_username(&name); // changed elsewhere, or by a change whose answer was lost
             }
             Reply::Sessions(r) => w.sessions = Some(r),
             Reply::Tokens(r) => w.tokens = Some(r),
@@ -579,18 +625,31 @@ impl App {
                 w.description.clear();
                 reload = Some(Req::Tokens);
             }
-            Reply::Done(Ok(Done::Email(me, asked))) => {
-                let now = me.email.eq_ignore_ascii_case(&asked);
-                w.notice = Some(Ok(if now { "Email address changed.".to_string() } else { "Check the new address: the change takes effect when you follow the link the server sent there.".to_string() }));
-                w.email.clear();
+            Reply::Done(Ok(Done::Me(me, note))) => {
+                w.notice = Some(Ok(note.to_string()));
+                (w.email, w.username) = Default::default();
                 reload = Some(Req::Account);
                 if me.id == self.my_id() {
+                    self.take_username(&me.username);
+                    self.notif.prefs = notify::Prefs::of(&me); // the server drops the old name from my mention words too
                     self.me = Some(*me);
                 }
             }
         }
         if let Some(r) = reload {
             self.security_send(r);
+        }
+    }
+
+    /// My username is now `new`: my own messages, what counts as a mention of me, and the name the sign-in form offers.
+    fn take_username(&mut self, new: &str) {
+        let Some(me) = self.me.as_mut().filter(|m| m.username != new && username_problem(new).is_none()) else { return };
+        let old = std::mem::replace(&mut me.username, new.to_string());
+        self.names.insert(me.id.clone(), new.to_string());
+        self.notif.prefs = notify::Prefs::of(me);
+        if self.user.trim().eq_ignore_ascii_case(&old) {
+            self.user = new.to_string();
+            self.save_settings();
         }
     }
 
@@ -683,6 +742,7 @@ mod tests {
         let id = || "x".repeat(26);
         assert_eq!(line(Act::Password { current: secret("a"), new: secret("b") }), r#"PUT /users/me/password {"current_password":"a","new_password":"b"}"#);
         assert_eq!(line(Act::Email { email: "a@b.c".into(), password: secret("p") }), r#"PUT /users/me/patch {"email":"a@b.c","password":"p"}"#);
+        assert_eq!(line(Act::Username("new.me".into())), r#"PUT /users/me/patch {"username":"new.me"}"#);
         assert_eq!(line(Act::MfaSetup), "POST /users/me/mfa/generate {}");
         assert_eq!(line(Act::MfaActivate(secret(" 123456 "))), r#"PUT /users/me/mfa {"activate":true,"code":"123456"}"#);
         assert_eq!(line(Act::MfaRemove), r#"PUT /users/me/mfa {"activate":false}"#);
@@ -763,6 +823,40 @@ mod tests {
         assert_eq!(app.security.win.as_ref().and_then(|w| w.notice.clone()), Some(Err("401 Unauthorized: bad code".to_string())));
         app.security = app.security.next_session();
         assert!(!app.security_modal() && app.security.seq > old);
+    }
+
+    #[test]
+    fn a_username_is_checked_as_the_server_does() {
+        for ok in ["a", "1st", "tj.downes-2_x", "-", &"x".repeat(64)] {
+            assert_eq!(username_problem(ok), None, "{ok}");
+        }
+        for bad in ["", "Tj", "a b", "a:b", "@a", "é", "all", "channel", "matterbot", "system", &"x".repeat(65)] {
+            assert!(username_problem(bad).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_new_username_is_mine_everywhere_and_a_refusal_changes_nothing() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        app.drain();
+        let mut me = app.me.clone().unwrap();
+        let old = me.username.clone();
+        app.user = old.to_uppercase();
+        app.open_security();
+        let hits = |app: &App, name: &str| format!("{:?}", app.notif.prefs).contains(&format!("\"@{name}\""));
+        app.on_security(app.security.seq, Reply::Done(Err("400 Bad Request: An account with that username already exists.".into())));
+        assert!(app.me.as_ref().unwrap().username == old && matches!(&app.security.win.as_ref().unwrap().notice, Some(Err(e)) if e.contains("already exists")));
+
+        me.username = "new.me".into();
+        app.on_security(app.security.seq, Reply::Done(Ok(Done::Me(Box::new(me.clone()), "Username changed."))));
+        assert_eq!((app.me.as_ref().unwrap().username.as_str(), app.names[&me.id].as_str(), app.user.as_str()), ("new.me", "new.me", "new.me"));
+        assert!(hits(&app, "new.me") && !hits(&app, &old));
+
+        // the answer was lost: the account read again after it has the new name
+        app.user = "me@example.com".into();
+        app.on_security(app.security.seq, Reply::Account(Ok(account(&json!({"username": "third"}), &json!({})))));
+        assert!(app.me.as_ref().unwrap().username == "third" && hits(&app, "third"));
+        assert_eq!(app.user, "me@example.com", "signed in by email: that still works");
     }
 
     #[test]

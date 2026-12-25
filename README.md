@@ -220,7 +220,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/spell.rs`, `spell-win/` | Spell check in the message, reply and edit boxes: the computer's own checker (macOS, Windows; the third crate with unsafe code) or its Hunspell dictionaries (Linux) |
 | `src/extlink.rs` | accept rules and the pending slot for such links |
 | `src/desktop.rs` | Badge text, window title and the setter for the app icon (Dock, Windows taskbar, Linux launcher), the rule for the connection banner |
-| `src/security.rs` | My account's security: password, email, multi-factor, signed-in sessions and personal access tokens |
+| `src/security.rs` | My account's security: password, email, username, multi-factor, signed-in sessions and personal access tokens |
 | `src/recall.rs` | Ctrl+Up / Ctrl+Down: bring back the messages sent from a box |
 | `src/wsproxy.rs` | The live connection through a web proxy (`CONNECT`, with the usual verified TLS to the server inside) |
 | `src/launcher.rs` | Linux launcher count over D-Bus (`com.canonical.Unity.LauncherEntry`), safe Rust on zbus |

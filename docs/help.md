@@ -74,9 +74,10 @@ How to use matterless 0.5.0. Settings marked **(account)** live on your Mattermo
 
 ### Your account's security
 
-**Settings > Security > Open security settings** has five pages. The server decides what is allowed and shows its own reason when it refuses; nothing is retried.
+**Settings > Security > Open security settings** has six pages. The server decides what is allowed and shows its own reason when it refuses; nothing is retried.
 
 - **Password**: your current password and the new one twice. **Email**: the new address and your current password; if the server verifies addresses, the old one stays until you follow the link it sends. Accounts that sign in through another service (SAML, Google, GitLab, LDAP) are told to change these there.
+- **Username**: 1 to 64 letters (a to z), digits, dots, dashes and underscores; capitals become small letters. The server refuses a name that is taken, or any change when your administrator locked usernames, and says so. Accounts that sign in through another service change it there. Messages that already mention the old name are not changed.
 - **Multi-factor**: **Set up** shows a QR code and key for an authenticator app, then asks for its code; **Remove** asks first. Offered for password and LDAP accounts when the server has it switched on.
 - **Sessions**: where your account is signed in (the server does not say which one is this app), with **Sign out** for each (not for access-token sessions: disable or delete the token instead). Signing out the one this app uses signs you out here.
 - **Access tokens**: create (with an expiry in days, which some servers require; released Mattermost servers up to 11.7 ignore the expiry and make a token that never expires, and the window warns you and offers to delete it), disable, enable and delete. A new token is shown **once**: copy it before you leave; closing the window asks first. Copying puts it on the clipboard, where other programs can read it.
