@@ -497,11 +497,13 @@ pub fn normalize(input: &str) -> R<String> {
 }
 
 /// 30 s per request, and never follow redirects: the API does not redirect, and a redirect could move credentials to another URL.
-/// `refused` is set by every 401 of Mattermost's own.
+/// `refused` is set by every 401 of Mattermost's own, whichever thread asked: `worker::live_events` alone decides what it means.
 fn agent(base: &str, refused: Arc<AtomicBool>) -> ureq::Agent {
     let note = move |req: ureq::http::Request<ureq::SendBody>, next: ureq::middleware::MiddlewareNext| {
+        // the image proxy passes the other site's status on, under Mattermost's own header (`imageproxy/local.go`, `ServeImage`)
+        let third_party = req.uri().path().ends_with("/api/v4/image");
         let r = next.handle(req)?;
-        refused.fetch_or(own_401(&r), Ordering::Relaxed);
+        refused.fetch_or(!third_party && own_401(&r), Ordering::Relaxed);
         Ok(r)
     };
     // Trust what the operating system trusts (including a company CA installed on this computer), not a built-in list.
@@ -2983,6 +2985,14 @@ pub(crate) mod tests {
         }
         assert_eq!([false, true].map(|lost| super::answer_lost(&ureq::Error::HostNotFound, lost)), [false, true]);
         assert!(super::answer_lost(&ureq::Error::Timeout(ureq::Timeout::Global), false));
+    }
+
+    #[test]
+    fn a_401_the_image_proxy_passes_on_says_nothing_about_my_session() {
+        let base = scripted(|_, _| Some(reply("401 Unauthorized", 0, "")));
+        let c = super::Client::from_token(&base, "t").unwrap();
+        assert!(c.proxied_image("https://other.example/a.png").is_err() && !c.refused.load(super::Ordering::Relaxed));
+        assert!(c.avatar("u1").is_err() && c.refused.load(super::Ordering::Relaxed), "a picture of Mattermost's own counts");
     }
 
     #[test]

@@ -200,7 +200,8 @@ fn submit(pool: &Pool, lane: Lane, out: &Out, fail: Fail, run: Task) {
 
 /// Run `f(client, out)` in the background pool: for the calls that are user-triggered or slow, so the worker keeps serving the ordered
 /// ones. `f` answers through `out` itself; `fail` says what is answered if it panics or the queue is full. A job still waiting when the
-/// session is signed out is dropped unrun.
+/// session is signed out is dropped unrun. A job that is refused with 401 reports that like any other failure and decides nothing about the
+/// session: every request of a client tells `live_events` of it (`Client::refused`).
 fn bg(s: &Session, out: &Out, fail: Fail, f: impl FnOnce(&Client, &Out) + Send + 'static) {
     bg_in(Lane::Asked, s, out, fail, f);
 }
@@ -1650,6 +1651,25 @@ mod tests {
                 let (expired, error) = failed.expect("an answer");
                 assert_eq!((expired, error.contains("without saying")), (over, !over), "{answer} {pat}");
             }
+        }
+    }
+
+    #[test]
+    fn a_refused_background_job_is_a_hint_for_the_one_session_check() {
+        for (answer, hint) in [(OVER, true), (GATEWAY, false)] {
+            let (base, _conns) = fake(channel().0, move |p| p.contains("/preferences/").then_some(answer));
+            let ((out, _rx), mut sess, client) = (out(), None, Client::from_token(&base, "t").unwrap());
+            let me = client.me().unwrap();
+            install(SignedIn { client, pat: false, fresh: false, me, teams: vec![], order: None, caps: Default::default() }, &mut sess, &out);
+            let s = sess.as_ref().unwrap();
+            for run in [bg, bg_rest] {
+                s.refused.store(false, Ordering::Relaxed);
+                let (tx, rx) = channel();
+                run(s, &out, Fail::Silent, Box::new(move |c: &Client, _: &Out| tx.send(c.favorite_ids().is_err()).unwrap()));
+                assert!(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+                assert_eq!(s.refused.load(Ordering::Relaxed), hint);
+            }
+            s.stop.store(true, Ordering::Relaxed);
         }
     }
 
