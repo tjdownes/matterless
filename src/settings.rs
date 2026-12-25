@@ -852,6 +852,9 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     *c |= switch_not(ui, "Website link previews (account)", "Cards for the links in messages. Off: no preview cards.", &mut s.hide_link_previews);
     *c |= switch_not(ui, "Show pictures that messages link to (account)", "Other Mattermost apps call this expanded image previews. Off: they are not shown here at all.", &mut s.hide_inline_images);
     *c |= kit::switch_row(ui, "Show LaTeX formulas (experimental)", "Where your server allows them. Off: formulas stay as typed. A separate small program with limits on memory and time draws them.", &mut s.show_latex).changed();
+    if let Some(why) = crate::latex::trouble(ui.ctx()).filter(|_| s.show_latex) {
+        ui.label(kit::muted(why));
+    }
     *c |= switch_not(ui, "Show join and leave messages (account)", "Off: who joined, left, was added or removed is not listed, except when it is about you.", &mut s.hide_join_leave);
     *c |= switch_not(ui, "Play animations", "Off: animated emoji and GIFs show their first frame only.", &mut s.still_images);
     *c |= kit::switch_row(ui, "Reduce motion", "Off by default. On: screens, dialogs and lists change instantly instead of fading or sliding.", &mut s.reduce_motion).changed();

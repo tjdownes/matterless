@@ -25,6 +25,7 @@ pub fn ask<T: serde::de::DeserializeOwned + zbus::zvariant::Type>(service: &str,
 }
 
 /// A setting of the desktop, through the settings portal (GNOME, KDE and others).
+/// shortcut: `ReadOne` came with version 2 of the portal; on an older desktop nothing is read (`Read` nests its answer once more).
 pub fn setting(namespace: &str, key: &str) -> Option<zbus::zvariant::OwnedValue> {
     ask("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "ReadOne", &(namespace, key))
 }

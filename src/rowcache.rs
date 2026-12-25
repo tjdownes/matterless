@@ -183,6 +183,12 @@ impl Anchor {
         self.at = Some((id.to_string(), y));
     }
 
+    /// Rows are about to appear above the anchor row: it stays the anchor while they are measured, also when one of them turns out to reach
+    /// into the view.
+    pub fn keep(&mut self) {
+        self.hold = self.at.as_ref().map(|(id, _)| id.clone());
+    }
+
     pub fn reset(&mut self) {
         self.at = None;
         self.fix = None;

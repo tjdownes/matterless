@@ -226,6 +226,7 @@ impl App {
     pub(crate) fn on_older(&mut self, p: Vec<Post>) {
         self.loading_older = None;
         self.more_history = p.len() >= PAGE;
+        self.anchor.keep();
         self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
         let hide = self.me.as_ref().filter(|_| self.settings.hide_join_leave).map(|m| m.username.as_str());
         if let Some(first) = channel_posts(&self.posts, hide).first() {
