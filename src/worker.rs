@@ -266,6 +266,8 @@ struct Session {
     media_emoji: Sender<Key>,
     /// The video the player wants (it must not wait behind posters).
     play_video: Sender<String>,
+    /// Pages of the PDF in the viewer.
+    pdf: Sender<Option<crate::pdf::Job>>,
 }
 
 pub(crate) fn worker(rx: Receiver<Cmd>, out: Out) {
@@ -396,7 +398,8 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     let media_video = media_loop(&c, out, &stop, move |c, out, key| load_poster(c, out, &video_cache, key));
     let media_emoji = media_loop(&c, out, &stop, load_emoji);
     let play_video = spawn_play_thread(c.clone(), out.clone(), stop.clone(), cache);
-    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video });
+    let pdf = crate::pdf::spawn_thread(c.clone(), out.clone(), stop.clone());
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video, pdf });
     Ok(())
 }
 
@@ -486,6 +489,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::PlayVideo(id) => {
             let _ = session.play_video.send(id);
+        }
+        Cmd::Pdf(job) => {
+            let _ = session.pdf.send(job);
         }
         Cmd::EditPost { id, message } => match c.edit_post(&id, &message) {
             Ok(p) => out.send(Evt::PostEdited(p)),

@@ -17,6 +17,9 @@ pub const MAX_MEDIA: u64 = 64 << 20;
 pub const MAX_PAYLOAD: usize = 17 << 20;
 pub const MAX_SIDE: u32 = 2048;
 
+/// A helper that would need more memory than it may have ends with this exit code.
+pub const EXIT_TOO_LARGE: i32 = 3;
+
 pub const R_META: u8 = 1; // text "key=value\n..."
 pub const R_FRAME: u8 = 2; // u32 w, u32 h, i64 pts_ms, then w*h*4 bytes RGBA
 pub const R_AUDIO: u8 = 3; // i64 pts_ms, then f32 little-endian interleaved stereo at the rate the app asked for
