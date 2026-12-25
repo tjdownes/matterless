@@ -5,6 +5,7 @@
 //! and private channels, make channel admins, rename, change public/private, and turn a group message into a channel (spec 061). The pure rules are at the top, with tests; the window is an `impl App` block.
 
 use super::*;
+use crate::text::one_line;
 use std::time::Duration;
 
 /// How long the people box must be still before the server is asked.
@@ -15,11 +16,6 @@ pub const MEMBERS_PAGE: usize = 200;
 const PAGES_MAX: usize = 25;
 pub const HEADER_MAX: usize = 1024;
 pub const PURPOSE_MAX: usize = 250;
-
-/// Text from the server on one line: whitespace runs become one space, control and invisible characters go, cut to `max` characters.
-pub fn one_line(s: &str, max: usize) -> String {
-    clean_to(&s.split_whitespace().collect::<Vec<_>>().join(" "), max)
-}
 
 /// A header for the edit box: line breaks kept, every line cleaned, at most `HEADER_MAX` characters.
 fn clean_header(s: &str) -> String {

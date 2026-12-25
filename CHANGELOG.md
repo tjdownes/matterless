@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **A name padded with invisible characters now ends in "…"** (bead mtl-8hsn), so a file called `a.pdf`, a thousand hidden characters and `.exe` no longer reads `a.pdf`. Long hostile texts are read only at their start, by one helper instead of seven copies.
 - **Loading earlier messages keeps your place** also when a picture just above turns out taller than estimated (bead mtl-hf84): before, what you were reading could move down by the height of a picture and stay there. It can still show in the wrong place for one frame.
 - The bar above the messages shows the text of a channel's header without its Markdown marks: "Build status", not `[Build status](https://…)` (bead mtl-ohsc). Formula boxes no longer run past the right edge of the messages.
 - Files window: a file without a picture shows a file icon instead of an empty square (bead mtl-yd7v).

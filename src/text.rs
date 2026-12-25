@@ -74,7 +74,7 @@ pub fn clean(s: &str) -> Cow<'_, str> {
     clean_as(s, Mode::Message)
 }
 
-/// A name (or other short text from the server) without anything invisible; line breaks stay, `de_name` and `clean_to` remove them.
+/// A name (or other short text from the server) without anything invisible; line breaks stay, `flat` and `one_line` remove them.
 pub fn clean_name(s: &str) -> Cow<'_, str> {
     clean_as(s, Mode::Name)
 }
@@ -115,6 +115,36 @@ fn clean_as(s: &str, mode: Mode) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// The start of `s` that is looked at to show `max` characters of it, so that a huge or padded text costs no more than a long one; and whether
+/// there is more. Real text has fewer than three invisible characters for each visible one.
+fn head(s: &str, max: usize) -> (&str, bool) {
+    s.char_indices().nth(max.saturating_mul(4)).map_or((s, false), |(i, _)| (&s[..i], true))
+}
+
+/// `s` cut to `max` characters, with "…" if anything was left out, here or before (`more`). Nothing visible is just "".
+fn cut(mut s: String, max: usize, more: bool) -> String {
+    let end = s.char_indices().nth(max).map(|(i, _)| i);
+    s.truncate(end.unwrap_or(s.len()));
+    if end.is_some() || (more && !s.is_empty()) {
+        s.push('…');
+    }
+    s
+}
+
+/// Text from the server on one line (`clean_to` elsewhere): cleaned like a name, control characters and line breaks gone, at most `max`
+/// characters and "…".
+pub fn flat(s: &str, max: usize) -> String {
+    let (s, more) = head(s, max);
+    cut(clean_name(s).chars().filter(|c| !c.is_control()).collect(), max, more)
+}
+
+/// `flat` for a text of several words or lines: every run of spaces and line breaks becomes one space, and those around it go.
+pub fn one_line(s: &str, max: usize) -> String {
+    let (s, more) = head(s.trim_start(), max);
+    let spaced: String = s.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+    cut(clean_name(&spaced).split_whitespace().collect::<Vec<_>>().join(" "), max, more)
+}
+
 /// For `#[serde(deserialize_with = "crate::text::de")]`: text such as a channel purpose or header (lines kept), cleaned strictly when it arrives.
 pub fn de<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     <String as serde::Deserialize>::deserialize(d).map(|s| clean_name(&s).into_owned())
@@ -122,7 +152,7 @@ pub fn de<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 
 /// Like `de` for a name that is drawn on one line (usernames, channel and team names): line breaks and tabs go too.
 pub fn de_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    <String as serde::Deserialize>::deserialize(d).map(|s| clean_name(&s).chars().filter(|c| !c.is_control()).collect())
+    <String as serde::Deserialize>::deserialize(d).map(|s| flat(&s, usize::MAX))
 }
 
 #[cfg(test)]
@@ -216,5 +246,58 @@ mod tests {
         // but the dangerous ones go from the same text
         assert_eq!(clean("שלום\u{202E}\u{200F}abc\u{2067}"), "שלום\u{200F}abc");
         assert!(dirty("a\u{202E}b"));
+    }
+
+    /// What the callers of the one-line helpers showed before `flat` and `one_line` replaced six copies of them (mtl-8hsn).
+    #[test]
+    fn the_one_line_helpers_show_what_their_callers_always_did() {
+        let family = "👨\u{200D}👩\u{200D}👧";
+        let word = |n: usize| "word ".repeat(n);
+        for (given, max, flat, line) in [
+            ("", 5, "", ""),
+            ("plain", 5, "plain", "plain"),
+            ("plain!", 5, "plain…", "plain…"),
+            ("a  b", 9, "a  b", "a b"),
+            ("  a\r\n\tb ", 9, "  ab ", "a b"),
+            ("a\u{A0}\u{3000}b", 9, "a\u{A0}\u{3000}b", "a b"),
+            ("a\u{0}b\u{7}c", 9, "abc", "abc"),
+            ("report\u{202E}fdp.exe", 20, "reportfdp.exe", "reportfdp.exe"),
+            ("ad\u{200B}min\u{200F}", 5, "admin", "admin"),
+            (family, 9, family, family),
+            ("שלום עולם", 9, "שלום עולם", "שלום עולם"),
+            ("नमस्ते  दुनिया", 20, "नमस्ते  दुनिया", "नमस्ते दुनिया"),
+            ("日本語の名前", 3, "日本語…", "日本語…"),
+            (&word(3), 12, "word word wo…", "word word wo…"),
+            (&word(3), 10, "word word …", "word word …"),
+        ] {
+            assert_eq!(crate::clean_to(given, max), flat, "{given:?}");
+            assert_eq!(one_line(given, max), line, "{given:?}");
+            assert_eq!(crate::embeds::plain(given, max), if given == family { "" } else { line }, "{given:?}"); // (a preview needs a letter or digit)
+        }
+        assert_eq!(crate::pins::one_line(&word(80)), format!("{}…", word(32)));
+        // cut without an ellipsis: a person's full name in the suggestions, and the lines of a confirmation
+        let person = |full: &str| crate::complete::person_item("ann", full).unwrap().1;
+        assert_eq!(person(" Ann \n Lee\u{202E} "), "@ann  Ann Lee");
+        assert_eq!(person(&"é".repeat(90)), format!("@ann  {}", "é".repeat(40)));
+        let c = crate::admin::Confirm::new(&"s".repeat(130), "Delete\n", "a\u{200B}  b\u{202E}", "x\ty");
+        assert_eq!((c.title().as_str(), c.lines()), ("Delete a  b?", [format!("Server: {}", "s".repeat(120)), "Object: a  b".into(), "Effect: xy".into()]));
+        #[derive(serde::Deserialize)]
+        struct N(#[serde(deserialize_with = "de_name")] String);
+        let long = format!("\"a\\n b\\u202e{}\"", "c".repeat(5000));
+        assert_eq!(serde_json::from_str::<N>(&long).unwrap().0, format!("a b{}", "c".repeat(5000)), "a name from the server is cleaned, never cut");
+    }
+
+    #[test]
+    fn a_huge_or_padded_text_is_read_only_at_its_start_and_says_so() {
+        // what the invisible padding pushes out is announced, so a file's real extension cannot be hidden behind it
+        assert_eq!(flat(&format!("a.pdf{}.exe", "\u{200B}".repeat(100)), 10), "a.pdf…");
+        assert_eq!(one_line(&format!("{}first {} last", " ".repeat(1000), " ".repeat(1000)), 10), "first…");
+        assert_eq!(flat(&"\u{200B}".repeat(1000), 10), "", "nothing visible stays nothing, so that callers use their fallback");
+        assert_eq!(flat(&"x".repeat(1000), 10), format!("{}…", "x".repeat(10)));
+        assert_eq!(one_line("a \u{200B} b", 10), "a b", "a space that only an invisible character split is one space");
+        let huge = "word ".repeat(2_000_000);
+        let t = std::time::Instant::now();
+        (0..1000).for_each(|_| assert_eq!(one_line(&huge, 4), "word…"));
+        assert!(t.elapsed().as_millis() < 1000, "the cost does not grow with the text");
     }
 }
