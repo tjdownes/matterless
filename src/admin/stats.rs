@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The read-only report pages of the Admin console (spec 060): Edition and License, Site Statistics and Team Statistics.
+//! The read-only report pages of the Admin console (spec 060): Edition and License, Site Statistics, Team Statistics and Workspace Optimization
+//! (whose checks are in `checks.rs`).
 //! Every answer is a list of label and value lines. Server data is hostile: text is cleaned and capped, numbers that are missing, negative
 //! or not numbers show as "Not available", and only the named fields are read (the license's customer email and id are not).
 //! Nothing here changes anything on the server. The advanced counts are asked for only on request (FR-012).
 //! shortcut: the team picker holds the first 200 teams; add a search box if a server has more.
 use super::charts::{self, Chart};
+use super::checks::{self, Check};
 use super::list::{self, cl, friendly, page_of, reason, title};
 use super::teams;
 use crate::api::{Client, safe_id};
@@ -15,7 +17,7 @@ use crate::settings::pal;
 use eframe::egui::{self, RichText};
 use serde_json::Value;
 
-const FORBIDDEN: &str = "The server does not let you see this. Ask a system administrator for permission.";
+pub(super) const FORBIDDEN: &str = "The server does not let you see this. Ask a system administrator for permission.";
 const TEAMS_MAX: usize = 200;
 /// Names in each of the team's two user lists.
 const USERS_MAX: usize = 5;
@@ -31,6 +33,7 @@ pub enum Req {
     Team(String),
     /// The daily charts of a team, or of the whole server (empty).
     Charts(String),
+    Checks,
 }
 
 pub enum Ans {
@@ -38,10 +41,11 @@ pub enum Ans {
     /// (id, title) of the teams to pick from, and whether there are more.
     Teams(Vec<(String, String)>, bool),
     Charts(Vec<Chart>),
+    Checks(Vec<Check>),
 }
 
 /// A number of an analytics answer (`[{name, value}]`); the server sends -1 for what it did not count.
-fn number(rows: &Value, name: &str) -> Option<u64> {
+pub(super) fn number(rows: &Value, name: &str) -> Option<u64> {
     let v = rows.as_array()?.iter().take(50).find(|r| r["name"] == name)?["value"].as_f64()?;
     (v >= 0.0 && v.is_finite()).then_some(v as u64)
 }
@@ -178,6 +182,7 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
             }
             lines
         }
+        Req::Checks => return checks::fetch(c).map(Ans::Checks),
         Req::Charts(id) => {
             let team = if id.is_empty() { String::new() } else { format!("&team_id={}", safe_id(&id).map_err(|e| e.to_string())?) };
             return Ok(Ans::Charts(charts::KINDS.iter().map(|(title, name)| Chart::new(title, best(&format!("/analytics/old?name={name}{team}")))).collect()));
@@ -225,6 +230,7 @@ pub struct StatsState {
     team: Slot<Lines>,
     /// Of the whole server, and of the picked team.
     charts: [Slot<Vec<Chart>>; 2],
+    checks: Slot<Vec<Check>>,
 }
 
 impl StatsState {
@@ -239,6 +245,7 @@ impl StatsState {
         for slot in [&mut self.edition, &mut self.site, &mut self.advanced, &mut self.team] {
             slot.take(seq, &mut r, |a| if let Ans::Lines(l) = a { Some(l) } else { None });
         }
+        self.checks.take(seq, &mut r, |a| if let Ans::Checks(c) = a { Some(c) } else { None });
         for slot in &mut self.charts {
             slot.take(seq, &mut r, |a| if let Ans::Charts(c) = a { Some(c) } else { None });
         }
@@ -255,6 +262,7 @@ impl StatsState {
             self.teams = Slot { seq: u64::MAX, data: Some(Ok((t, more))) };
         }
         self.pick = "t0".into();
+        self.checks = Slot { seq: u64::MAX, data: Some(Ok(checks::demo())) };
         self.charts = [(); 2].map(|()| Slot { seq: u64::MAX, data: Some(Ok(charts::demo())) });
     }
 }
@@ -272,6 +280,7 @@ pub fn demo_answer(req: &Req) -> Ans {
         Req::Site => site_lines(&rows),
         Req::Advanced => advanced_lines(&n(&[("session_count", 63), ("command_count", 5), ("incoming_webhook_count", 3), ("outgoing_webhook_count", 1), ("total_file_count", 812), ("total_file_size", 734_003_200)])),
         Req::Teams => return Ans::Teams(vec![("t0".into(), "Engineering".into()), ("t1".into(), "Design".into())], false),
+        Req::Checks => return Ans::Checks(checks::demo()),
         Req::Charts(_) => return Ans::Charts(charts::demo()),
         Req::Team(_) => team_lines(&rows, Ok(&serde_json::json!({"total_member_count": 19, "active_member_count": 17}))),
     })
@@ -340,6 +349,11 @@ pub fn site(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
     let more = on_request(ui, "Load advanced statistics", &mut st.advanced, &mut st.count, || Req::Advanced, tiles);
     let charts = on_request(ui, "Load charts", &mut st.charts[0], &mut st.count, || Req::Charts(String::new()), |ui, c| draw_charts(ui, c));
     out.or(more).or(charts)
+}
+
+pub fn workspace(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
+    head(ui, "Workspace Optimization");
+    report(ui, &mut st.checks, &mut st.count, || Req::Checks, |ui, c| checks::draw(ui, c))
 }
 
 pub fn team(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
@@ -458,7 +472,7 @@ mod tests {
             out.textures_delta.clear();
             asked
         };
-        for page in [edition, site] {
+        for page in [edition, site, workspace] {
             assert!(run(&mut s, page).is_some());
             assert!(run(&mut s, page).is_none());
         }
@@ -472,7 +486,7 @@ mod tests {
         s.apply(seq, Ok(Ans::Charts(charts::demo())));
         assert!(matches!(&s.charts[1].data, Some(Ok(c)) if c.len() == 3) && s.charts[0].data.is_none());
         s.demo();
-        for page in [edition, site, team] {
+        for page in [edition, site, team, workspace] {
             assert!(run(&mut s, page).is_none());
         }
     }

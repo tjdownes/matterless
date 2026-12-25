@@ -13,6 +13,7 @@ mod accounts_ui;
 mod actions;
 mod channels;
 mod charts;
+mod checks;
 mod config;
 mod config_fields;
 mod config_ui;

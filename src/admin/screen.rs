@@ -384,10 +384,11 @@ impl App {
                 let can = schemes::Can { channels: channels.is_some_and(|p| access.can_read(p)), edit: can_write, edit_override: access.may("sysconsole_write_user_management_system_roles"), moderate: channels.is_some_and(|p| access.can_write(p)) };
                 schemes_ask = schemes::view(ui, &mut a.schemes, can, server);
             }
-            "edition" | "site_stats" | "team_stats" => {
+            "edition" | "site_stats" | "team_stats" | "workspace" => {
                 let view = match at {
                     "edition" => stats::edition,
                     "site_stats" => stats::site,
+                    "workspace" => stats::workspace,
                     _ => stats::team,
                 };
                 ask = view(ui, &mut a.stats).map(|(seq, req)| Cmd::AdminStats { epoch, seq, req });
@@ -569,7 +570,7 @@ mod tests {
         for size in [(900.0, 500.0), (692.0, 385.0), (1920.0, 1080.0)] {
             let ctx = egui::Context::default();
             let mut app = app(&ctx, "users");
-            for scene in ["users", "user", "teams", "team", "channels", "channel", "incoming_hooks", "outgoing_hooks", "commands", "bots", "oauth_apps", "plugins", "smtp", "all_settings", "edition", "site_stats", "team_stats", "logs", "permissions"] {
+            for scene in ["users", "user", "teams", "team", "channels", "channel", "incoming_hooks", "outgoing_hooks", "commands", "bots", "oauth_apps", "plugins", "smtp", "all_settings", "edition", "site_stats", "team_stats", "workspace", "logs", "permissions"] {
                 app.admin.open = None;
                 app.demo_admin(scene);
                 let mut texts = vec![];
