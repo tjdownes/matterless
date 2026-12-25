@@ -627,8 +627,8 @@ fn backoff(fails: u32, random: u32) -> Duration {
     Duration::from_millis(base + u64::from(random) % (base / 2))
 }
 
-/// Seconds each sign-in step (login, `me`, `teams`) may take. Worst case a new login waits this long behind a hung restore, which
-/// stops after its current call (`worker::stale`). shortcut: the steps still run on the one worker thread (bead mtl-st1q).
+/// Seconds each sign-in step (login, `me`, `teams`) may take. They run on a thread of their own (`worker::begin`), which stops after its
+/// current call once a newer attempt started (`worker::stale`).
 const SIGN_IN_SECS: u64 = 10;
 
 /// True when the server could not be reached or its gateway failed (no route, DNS, refused, timed out, HTTP 5xx such as 502/503/504).
@@ -2777,6 +2777,44 @@ pub(crate) mod tests {
             }
         });
         url
+    }
+
+    /// A local server that hands every request, with its body, to `handle` ("POST /api/v4/posts") and writes back the whole answer it gives.
+    /// None: it hangs up without a word.
+    pub(crate) fn scripted(handle: impl Fn(&str, &str) -> Option<String> + Send + Sync + 'static) -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let handle = std::sync::Arc::new(handle);
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let handle = handle.clone();
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let (mut first, mut len) = (String::new(), 0);
+                    r.read_line(&mut first).unwrap();
+                    loop {
+                        let mut line = String::new();
+                        if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        len = line.to_lowercase().strip_prefix("content-length:").map_or(len, |n| n.trim().parse().unwrap());
+                    }
+                    let mut body = vec![0; len];
+                    r.read_exact(&mut body).unwrap();
+                    if let Some(answer) = handle(first.trim_end().trim_end_matches(" HTTP/1.1"), &String::from_utf8(body).unwrap()) {
+                        let _ = s.write_all(answer.as_bytes());
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    /// `body` as a whole answer with `status`, and `clock` (ms) in its `Date`.
+    pub(crate) fn reply(status: &str, clock: i64, body: &str) -> String {
+        let date = chrono::DateTime::from_timestamp_millis(clock).unwrap().format("%a, %d %b %Y %H:%M:%S GMT");
+        format!("HTTP/1.1 {status}\r\nDate: {date}\r\nX-Version-Id: 12\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
     }
 
     #[test]

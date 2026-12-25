@@ -16,7 +16,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex, OnceLock, PoisonError,
-        mpsc::{Receiver, Sender, SyncSender, sync_channel},
+        mpsc::{Receiver, RecvTimeoutError, SendError, Sender, SyncSender, sync_channel},
     },
     thread,
     time::{Duration, Instant},
@@ -271,9 +271,74 @@ struct Session {
     pdf: Sender<Option<crate::pdf::Job>>,
 }
 
+/// What a sign-in ended with, before anything of it is shown.
+struct SignedIn {
+    client: Client,
+    pat: bool,
+    /// This sign-in made the session on the server: nobody else can use its token.
+    fresh: bool,
+    me: Me,
+    teams: Vec<Team>,
+    order: Option<String>,
+    caps: priority::Caps,
+}
+
+impl SignedIn {
+    /// Nobody waits for it any more: don't leave a live token on the server. A resumed one stays valid for the next start.
+    fn give_up(self) {
+        if self.fresh {
+            let _ = self.client.logout();
+        }
+    }
+}
+
+/// The account, or the event that says why not.
+type Answer = Result<SignedIn, Box<Evt>>;
+
+/// A sign-in on its way (`begin`): its attempt, and where its answer arrives. Dropped: its thread cleans up after itself.
+struct Signing(u64, Receiver<Answer>);
+
+/// How often the worker looks for the answer of a sign-in between the commands.
+const SIGNING_LOOK: Duration = Duration::from_millis(20);
+
 pub(crate) fn worker(rx: Receiver<Cmd>, out: Out) {
-    let mut sess = None;
-    for cmd in rx {
+    let (mut sess, mut signing) = (None, None::<Signing>);
+    loop {
+        let cmd = match &signing {
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(_) => rx.recv_timeout(SIGNING_LOOK),
+        };
+        // (when the window is gone, the one on its way is still finished)
+        let answer = match (&signing, &cmd) {
+            (Some(s), Err(RecvTimeoutError::Disconnected)) => s.1.recv().ok(),
+            (Some(s), _) => s.1.try_recv().ok(),
+            _ => None,
+        };
+        if let Some(answer) = answer
+            && let Some(Signing(attempt, _)) = signing.take()
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| signed_in(answer, attempt, &mut sess, &out))).is_err()
+        {
+            out.send(Evt::Err(PANICKED.into()));
+        }
+        let cmd = match cmd {
+            Ok(cmd) => cmd,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        match cmd {
+            Cmd::Login { attempt, .. } | Cmd::LoginToken { attempt, .. } | Cmd::LoginSso { attempt, .. } | Cmd::Resume { attempt, .. } | Cmd::SsoOptions { attempt, .. } => {
+                signing = Some(begin(cmd, attempt, &mut sess, &out));
+                continue;
+            }
+            Cmd::Abandon => signing = None,
+            // it must end on the server too, so it is waited for (the window has moved on)
+            Cmd::Logout => {
+                if let Some(Signing(_, answer)) = signing.take() && let Ok(Ok(a)) = answer.recv() {
+                    install(a, &mut sess, &out);
+                }
+            }
+            _ => {}
+        }
         // what a panicking send needs to give its text back
         let send = if let Cmd::Send { channel, root, msg, send_id, .. } = &cmd { Some((channel.clone(), root.clone(), msg.clone(), *send_id)) } else { None };
         // and a panicking scheduled-message request its answer: only that releases the box
@@ -298,7 +363,7 @@ pub(crate) fn set_gen(g: u64) {
 }
 
 fn stale(attempt: u64) -> bool {
-    LIVE_GEN.load(Ordering::Relaxed) != attempt
+    LIVE_GEN.load(Ordering::Relaxed) > attempt
 }
 
 const CANCELLED: &str = "sign-in cancelled";
@@ -314,19 +379,70 @@ fn stop_session(sess: &mut Option<Session>, logout: bool) -> Option<String> {
     s.client.logout().err().filter(|e| !is_unauthorized(e.as_ref())).map(|e| e.to_string()) // 401: already ended
 }
 
-/// Load the account, then start the live connection. Fails on an expired token before anything is shown.
-fn start(c: Client, revoke_on_failure: bool, pat: bool, attempt: u64, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
-    let r = start_inner(c.clone(), pat, attempt, sess, out);
+/// Start a sign-in on a thread of its own, so that a server that hangs holds up neither the ordered commands nor the next attempt. The worker
+/// alone sends its events (`signed_in`), after this marker, so they are never taken for those of another attempt.
+fn begin(cmd: Cmd, attempt: u64, sess: &mut Option<Session>, out: &Out) -> Signing {
+    out.send(Evt::Attempt(attempt));
+    // a second login must not leave the first session's socket running
+    if !matches!(cmd, Cmd::SsoOptions { .. }) && let Some(old) = sess.take() {
+        old.stop.store(true, Ordering::Relaxed);
+        thread::spawn(move || stop_session(&mut Some(old), true));
+    }
+    let (tx, rx) = sync_channel(0); // from hand to hand: an answer that nobody takes comes back here
+    thread::spawn(move || {
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sign_in(cmd))).unwrap_or_else(|_| Err(Box::new(Evt::Err(PANICKED.into()))));
+        if let Err(SendError(Ok(a))) = tx.send(answer) {
+            a.give_up();
+        }
+    });
+    Signing(attempt, rx)
+}
+
+/// The network part of a sign-in (or of the look at the sign-ins a server offers).
+fn sign_in(cmd: Cmd) -> Answer {
+    let shown = |e: Box<dyn Error>| Box::new(Evt::Err(e.to_string()));
+    match cmd {
+        Cmd::Login { url, user, pass, mfa, attempt } => Client::login(&url, &user, &pass, &mfa).and_then(|c| load(c, true, false, attempt)).map_err(shown),
+        Cmd::LoginSso { url, code, attempt } => Client::login_desktop(&url, &code).and_then(|c| load(c, true, false, attempt)).map_err(shown),
+        Cmd::LoginToken { url, token, attempt } => {
+            let token = token.trim();
+            if token.is_empty() {
+                return Err(Box::new(Evt::Err("Enter your personal access token.".into())));
+            }
+            if token.chars().any(char::is_whitespace) {
+                return Err(Box::new(Evt::Err("A token has no spaces or line breaks: check what you pasted.".into())));
+            }
+            Client::from_token(&url, token).and_then(|c| load(c, false, true, attempt)).map_err(shown)
+        }
+        Cmd::Resume { url, token, pat, attempt } => {
+            let c = Client::from_token(&url, &token);
+            c.as_ref().map_err(|e| e.to_string().into()).and_then(|c| load(c.clone(), false, pat, attempt)).map_err(|e| {
+                let refused = is_unauthorized(e.as_ref()) || (pat && e.to_string().starts_with(TOKEN_REJECTED));
+                // a gateway's 401 is no reason to forget the saved sign-in
+                let expired = refused && c.is_ok_and(|c| c.session_refused() == Some(true));
+                let error = if refused && !expired { "it, or a gateway in front of it, answered 401 without saying that your session is over".into() } else { e.to_string() };
+                Box::new(Evt::ResumeFailed { url, pat, expired, unreachable: is_unreachable(e.as_ref()), error })
+            })
+        }
+        Cmd::SsoOptions { url, .. } => Err(Box::new(Evt::SsoOptions(Client::public_config(&url).map(|(base, v)| (base, crate::sso::providers(&v))).map_err(|e| e.to_string())))),
+        _ => unreachable!("not a sign-in"),
+    }
+}
+
+/// Load the account. Fails on an expired token before anything is shown.
+fn load(c: Client, fresh: bool, pat: bool, attempt: u64) -> Result<SignedIn, Box<dyn Error>> {
+    let r = load_inner(&c, fresh, pat, attempt);
     // For a fresh login, don't leave a live token on the server when we could not finish signing in.
     // Never for a resumed token: a network blip must not destroy a session that is still valid.
-    if r.is_err() && revoke_on_failure {
+    if r.is_err() && fresh {
         let _ = c.logout();
     }
     r
 }
 
-fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
-    stop_session(sess, true); // a second login must not leave the first session's socket running
+fn load_inner(c: &Client, fresh: bool, pat: bool, attempt: u64) -> Result<SignedIn, Box<dyn Error>> {
+    // between the steps: the user gave up or started another sign-in
+    let go_on = || if stale(attempt) { Err(CANCELLED) } else { Ok(()) };
     let me = c.me().map_err(|e| -> Box<dyn Error> {
         if pat && is_unauthorized(e.as_ref()) {
             format!("{TOKEN_REJECTED}: it may be wrong or revoked, or your administrator may have turned personal access tokens off.").into()
@@ -334,19 +450,29 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
             e
         }
     })?;
-    if stale(attempt) {
-        return Err(CANCELLED.into()); // between the steps: the user gave up or started another sign-in
-    }
-    out.send(Evt::Me(me));
-    let t = c.teams()?;
-    if stale(attempt) {
-        return Err(CANCELLED.into());
-    }
+    go_on()?;
+    let teams = c.teams()?;
+    go_on()?;
     let order = c.teams_order().ok();
-    out.send(Evt::Teams(teams::order(t, order.as_deref().unwrap_or_default())));
-    out.send(Evt::TeamsOrderRead(order));
     let caps = c.caps();
     c.crt.store(caps.crt, Ordering::Relaxed); // before any channel request
+    Ok(SignedIn { client: c.clone(), pat, fresh, me, teams, order, caps })
+}
+
+/// A sign-in has ended: show the account and start its session, or say why not.
+fn signed_in(answer: Answer, attempt: u64, sess: &mut Option<Session>, out: &Out) {
+    match answer {
+        Ok(a) if stale(attempt) => drop(thread::spawn(move || a.give_up())),
+        Ok(a) => install(a, sess, out),
+        Err(e) => out.send(*e),
+    }
+}
+
+/// Tell the window about the account, then start the live connection and the session's threads.
+fn install(SignedIn { client: c, pat, me, teams, order, caps, .. }: SignedIn, sess: &mut Option<Session>, out: &Out) {
+    out.send(Evt::Me(me));
+    out.send(Evt::Teams(teams::order(teams, order.as_deref().unwrap_or_default())));
+    out.send(Evt::TeamsOrderRead(order));
     out.send(Evt::Caps(caps));
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
@@ -363,7 +489,6 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     let play_video = spawn_play_thread(c.clone(), out.clone(), stop.clone(), cache);
     let pdf = crate::pdf::spawn_thread(c.clone(), out.clone(), stop.clone());
     *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video, pdf });
-    Ok(())
 }
 
 /// When the server is asked if my session is over: at most this often after a hint, this often without one, and how long after a yes again.
@@ -437,45 +562,10 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
 /// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Deleted`, `Posts`, `Older`, `Thread`, `Read`,
 /// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Users`, `Resolve`, `Locate`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
 /// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
-/// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`).
+/// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`). The
+/// sign-ins never get here: `worker` hands them to `begin`.
 fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
     match cmd {
-        Cmd::Login { url, user, pass, mfa, attempt } => {
-            out.send(Evt::Attempt(attempt));
-            return start(Client::login(&url, &user, &pass, &mfa)?, true, false, attempt, sess, out);
-        }
-        Cmd::LoginToken { url, token, attempt } => {
-            out.send(Evt::Attempt(attempt));
-            let token = token.trim();
-            if token.is_empty() {
-                return Err("Enter your personal access token.".into());
-            }
-            if token.chars().any(char::is_whitespace) {
-                return Err("A token has no spaces or line breaks: check what you pasted.".into());
-            }
-            return start(Client::from_token(&url, token)?, false, true, attempt, sess, out);
-        }
-        Cmd::SsoOptions { url, attempt } => {
-            out.send(Evt::Attempt(attempt));
-            out.send(Evt::SsoOptions(Client::public_config(&url).map(|(base, v)| (base, crate::sso::providers(&v))).map_err(|e| e.to_string())));
-            return Ok(());
-        }
-        Cmd::LoginSso { url, code, attempt } => {
-            out.send(Evt::Attempt(attempt));
-            return start(Client::login_desktop(&url, &code)?, true, false, attempt, sess, out);
-        }
-        Cmd::Resume { url, token, pat, attempt } => {
-            out.send(Evt::Attempt(attempt));
-            let c = Client::from_token(&url, &token);
-            if let Err(e) = c.as_ref().map_err(|e| e.to_string().into()).and_then(|c| start(c.clone(), false, pat, attempt, sess, out)) {
-                let refused = is_unauthorized(e.as_ref()) || (pat && e.to_string().starts_with(TOKEN_REJECTED));
-                // a gateway's 401 is no reason to forget the saved sign-in
-                let expired = refused && c.is_ok_and(|c| c.session_refused() == Some(true));
-                let error = if refused && !expired { "it, or a gateway in front of it, answered 401 without saying that your session is over".into() } else { e.to_string() };
-                out.send(Evt::ResumeFailed { url, pat, expired, unreachable: is_unreachable(e.as_ref()), error });
-            }
-            return Ok(());
-        }
         Cmd::Logout => {
             if let Some(e) = stop_session(sess, true) {
                 out.send(Evt::LogoutFailed(e));
@@ -1255,6 +1345,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::tests::{reply, scripted};
     use crate::servers_live::tests::fake;
     use std::sync::{atomic::AtomicUsize, mpsc::channel};
 
@@ -1264,6 +1355,90 @@ mod tests {
 
     fn task(f: impl FnOnce() + Send + 'static) -> Task {
         Box::new(f)
+    }
+
+    /// A sign-in attempt that the other tests, which start their own, never make stale.
+    const ATTEMPT: u64 = u64::MAX;
+
+    /// What a Mattermost with nothing in it answers.
+    fn account(what: &str) -> Option<String> {
+        let body = match what.trim_start_matches("GET /api/v4") {
+            "POST /api/v4/users/login" => return Some(reply("200 OK", 0, "{}").replacen("\r\n", "\r\nToken: sess\r\n", 1)),
+            "/users/me" => r#"{"id":"me","username":"ann"}"#,
+            "/users/me/teams" => "[]",
+            _ => "{}",
+        };
+        Some(reply("200 OK", 0, body))
+    }
+
+    /// A server that answers like `account`, `/users/me` only once the sender is used or gone, and tells of every request.
+    fn slow() -> (String, Sender<()>, Receiver<String>) {
+        let ((go, wait), (tx, asked)) = (channel::<()>(), channel());
+        let wait = Mutex::new(wait);
+        let base = scripted(move |what, _| {
+            let _ = tx.send(what.to_string());
+            if what == "GET /api/v4/users/me" {
+                let _ = wait.lock().unwrap().recv();
+            }
+            account(what)
+        });
+        (base, go, asked)
+    }
+
+    fn start() -> (Sender<Cmd>, Receiver<Evt>) {
+        let ((tx, cmds), (evts, rx)) = (channel(), sync_channel(EVT_QUEUE));
+        thread::spawn(move || worker(cmds, Out(evts, egui::Context::default(), None)));
+        (tx, rx)
+    }
+
+    fn login(url: &str, attempt: u64) -> Cmd {
+        Cmd::Login { url: url.into(), user: "ann".into(), pass: "x".into(), mfa: String::new(), attempt }
+    }
+
+    fn until<T>(rx: &Receiver<T>, what: &str, mut is: impl FnMut(&T) -> bool) -> Vec<T> {
+        let mut got = Vec::new();
+        while !got.last().is_some_and(&mut is) {
+            got.push(rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("no {what}")));
+        }
+        got
+    }
+
+    const LOGOUT: &str = "POST /api/v4/users/logout";
+
+    #[test]
+    fn a_hung_sign_in_holds_up_neither_the_next_one_nor_its_events() {
+        let (hung, go, asked) = slow();
+        let (cmds, rx) = start();
+        cmds.send(login(&hung, ATTEMPT - 1)).unwrap();
+        until(&asked, "first sign-in", |a| a.ends_with("/users/me"));
+        cmds.send(login(&scripted(|what, _| account(what)), ATTEMPT)).unwrap();
+        let got = until(&rx, "session", |e| matches!(e, Evt::Session { .. }));
+        let shown: Vec<_> = got.iter().filter(|e| matches!(e, Evt::Attempt(_) | Evt::Me(_) | Evt::Teams(_) | Evt::Err(_))).collect();
+        assert!(matches!(shown[..], [Evt::Attempt(a), Evt::Attempt(ATTEMPT), Evt::Me(_), Evt::Teams(_)] if *a == ATTEMPT - 1));
+        // the first one goes on: its session, which nobody will use, is ended, and the window hears nothing of it
+        drop(go);
+        until(&asked, "sign-out of the unused session", |a| a == LOGOUT);
+        assert!(!rx.try_iter().any(|e| matches!(e, Evt::Attempt(_) | Evt::Me(_) | Evt::Teams(_) | Evt::Err(_))));
+    }
+
+    #[test]
+    fn a_sign_in_that_is_given_up_or_signed_out_of_leaves_no_session() {
+        for (end, resumed) in [(Cmd::Abandon, false), (Cmd::Logout, false), (Cmd::Abandon, true), (Cmd::Logout, true)] {
+            let revoked = !resumed || matches!(end, Cmd::Logout); // (a resumed session stays valid for the next start)
+            let (base, go, asked) = slow();
+            let (cmds, rx) = start();
+            cmds.send(if resumed { Cmd::Resume { url: base, token: "t".into(), pat: false, attempt: ATTEMPT } } else { login(&base, ATTEMPT) }).unwrap();
+            until(&asked, "sign-in", |a| a.ends_with("/users/me"));
+            cmds.send(end).unwrap();
+            cmds.send(Cmd::Favs).unwrap(); // needs a session
+            drop(go);
+            until(&rx, "refusal", |e| matches!(e, Evt::Err(e) if e == "not logged in"));
+            let mut seen = Vec::new();
+            while let Ok(a) = asked.recv_timeout(Duration::from_millis(500)) {
+                seen.push(a);
+            }
+            assert_eq!(seen.iter().filter(|a| *a == LOGOUT).count(), usize::from(revoked), "resumed: {resumed}, {seen:?}");
+        }
     }
 
     #[test]
