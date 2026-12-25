@@ -329,6 +329,15 @@ pub fn switch_row(ui: &mut egui::Ui, label: &str, desc: &str, on: &mut bool) -> 
     r
 }
 
+/// egui's own radio buttons and check boxes in `f` with a ring around the empty ones: its grey fill alone is hard to see, most of all on white.
+pub fn outlined<R>(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, ui.visuals().weak_text_color());
+        f(ui)
+    })
+    .inner
+}
+
 /// One of a few exclusive options as a row: a radio circle, the label, a description under it. The whole row is the hit area.
 pub fn radio_row(ui: &mut egui::Ui, on: bool, label: &str, desc: &str) -> Response {
     let p = pal();

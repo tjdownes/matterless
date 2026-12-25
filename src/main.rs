@@ -3006,8 +3006,8 @@ impl App {
                                 if pw.lost_focus() { pw } else { mf }
                             };
                             match store::storage() {
-                                store::Storage::Keychain => drop(ui.checkbox(&mut self.stay, "Stay signed in on this computer")),
-                                store::Storage::File => drop(ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)")),
+                                store::Storage::Keychain => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in on this computer"))),
+                                store::Storage::File => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)"))),
                                 store::Storage::Off => {
                                     let mut unavailable = false; // a disabled box must not look ticked
                                     ui.add_enabled(false, egui::Checkbox::new(&mut unavailable, "Stay signed in (unavailable: keychain off)"));

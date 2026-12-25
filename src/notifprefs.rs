@@ -251,7 +251,7 @@ impl App {
                 crate::kit::section_header(ui, "Desktop notifications");
                 for l in [Level::Default, Level::All, Level::Mention, Level::Nothing] {
                     let text = if l == Level::Default { format!("Default ({global})") } else { level_name(l).to_string() };
-                    ui.radio_value(&mut d.draft.desktop, l, text);
+                    crate::kit::outlined(ui, |ui| ui.radio_value(&mut d.draft.desktop, l, text));
                 }
                 crate::kit::section_header(ui, "Mark the channel unread for");
                 crate::kit::segmented(ui, &mut d.draft.mark_mentions_only, &[(false, "All new messages"), (true, "Only mentions (muted)")]);

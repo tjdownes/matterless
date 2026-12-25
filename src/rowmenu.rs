@@ -373,7 +373,7 @@ impl App {
             let recent = if direct { self.settings.sort_dms_recent } else { self.settings.sort_channels_recent };
             kit::menu_separator(ui);
             for (text, r) in [("Sort alphabetically", false), ("Sort by recent activity", true)] {
-                if ui.radio(recent == r, text).clicked() {
+                if crate::kit::outlined(ui, |ui| ui.radio(recent == r, text)).clicked() {
                     acts.sec = Some(SecAct::Sort(bit, r));
                     ui.close();
                 }
@@ -384,7 +384,7 @@ impl App {
             ui.menu_button("Show…", |ui| {
                 kit::menu(ui);
                 for n in DM_LIMITS {
-                    if ui.radio(self.settings.dm_shown() == n as usize, format!("{n} conversations")).clicked() {
+                    if crate::kit::outlined(ui, |ui| ui.radio(self.settings.dm_shown() == n as usize, format!("{n} conversations"))).clicked() {
                         acts.sec = Some(SecAct::DmLimit(n));
                         ui.close();
                     }

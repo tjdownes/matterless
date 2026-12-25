@@ -598,7 +598,7 @@ impl App {
                             }
                             (Kind::Bool, Entry::Bool(b)) => {
                                 let text = if x.hint.is_empty() { x.label.as_str() } else { x.hint.as_str() };
-                                ui.checkbox(b, text);
+                                crate::kit::outlined(ui, |ui| ui.checkbox(b, text));
                             }
                             (Kind::Select { source, multi }, Entry::Chosen(c)) => {
                                 let hint = if x.hint.is_empty() { "Choose" } else { &x.hint };
@@ -615,7 +615,7 @@ impl App {
                             }
                             (Kind::Radio(o), Entry::Chosen(c)) => {
                                 for (text, v) in o.iter() {
-                                    if ui.radio(c.first() == Some(v), text).clicked() {
+                                    if crate::kit::outlined(ui, |ui| ui.radio(c.first() == Some(v), text)).clicked() {
                                         *c = vec![v.clone()];
                                     }
                                 }

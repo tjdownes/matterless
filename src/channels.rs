@@ -797,10 +797,10 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(crate::kit::caption(&result_count(rows.len(), waiting || arch_loading || (pages && d.more))));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.checkbox(&mut d.hide_joined, "Hide joined");
+                                crate::kit::outlined(ui, |ui| ui.checkbox(&mut d.hide_joined, "Hide joined"));
                                 if d.kind != TypeFilter::Archived {
                                     let mut hide = !d.show_archived;
-                                    if ui.checkbox(&mut hide, "Hide archived").changed() {
+                                    if crate::kit::outlined(ui, |ui| ui.checkbox(&mut hide, "Hide archived")).changed() {
                                         d.show_archived = !hide;
                                     }
                                 }

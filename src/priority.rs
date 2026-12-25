@@ -555,12 +555,12 @@ fn popover(ui: &mut egui::Ui, caps: &Caps, p: &mut Prio) {
     }
     ui.separator();
     if caps.ack {
-        ui.checkbox(&mut p.ack, "Request acknowledgement");
+        crate::kit::outlined(ui, |ui| ui.checkbox(&mut p.ack, "Request acknowledgement"));
         ui.label(egui::RichText::new("An acknowledgement button will appear with your message").size(11.5).color(pal().muted));
     }
     if p.level == Level::Urgent && caps.persistent {
         ui.add_space(4.0);
-        ui.checkbox(&mut p.persistent, "Send persistent notifications");
+        crate::kit::outlined(ui, |ui| ui.checkbox(&mut p.persistent, "Send persistent notifications"));
         ui.label(egui::RichText::new(format!("Recipients will be notified every {} minutes until they acknowledge or reply", caps.interval_min)).size(11.5).color(pal().muted));
     }
 }
