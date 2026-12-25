@@ -1629,7 +1629,7 @@ mod tests {
         let ((hung, stuck), (fine, asked)) = (server(Some(wait)), server(None));
         let (cmds, rx) = on(&hung);
         calls().into_iter().for_each(|c| cmds.send(c).unwrap());
-        (1..POOL_THREADS).for_each(|_| drop(stuck.recv_timeout(Duration::from_secs(10)).expect("a request on every thread"))); // (a kept one may be free)
+        (POOL_KEPT..POOL_THREADS).for_each(|_| drop(stuck.recv_timeout(Duration::from_secs(10)).expect("a request on every shared thread"))); // (the kept ones may be free)
         cmds.send(Cmd::Abandon).unwrap();
         cmds.send(Cmd::Resume { url: fine, token: "t".into(), pat: false, attempt: ATTEMPT }).unwrap();
         until(&rx, "session", |e| matches!(e, Evt::Session { .. }));
