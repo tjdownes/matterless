@@ -467,8 +467,6 @@ impl App {
         }
     }
 
-    /// A preference changed elsewhere (`preferences_changed`, `preference_changed`; `deleted` for `preferences_deleted`): conversations I
-    /// closed or opened on another device, favorites, the sidebar settings and the emoji skin tone. My own unconfirmed changes win.
     /// Say so when a change of mine was never answered and the server's state took over.
     pub fn note_lost(&mut self, lost: usize) {
         if lost > 0 {
@@ -476,6 +474,8 @@ impl App {
         }
     }
 
+    /// A preference changed elsewhere (`preferences_changed`, `preference_changed`; `deleted` for `preferences_deleted`): conversations I
+    /// closed or opened on another device, favorites, the sidebar settings and the emoji skin tone. My own unconfirmed changes win.
     pub fn on_prefs_live(&mut self, list: Vec<serde_json::Value>, deleted: bool) {
         let mut lost = 0;
         for p in &list {
