@@ -89,10 +89,14 @@ impl App {
         }
     }
 
-    pub(crate) fn on_picture(&mut self, key: Key, picture: Option<media::Rgba>) {
-        if picture.is_some() {
-            self.picture_retry.remove(&key);
+    pub(crate) fn on_picture(&mut self, key: Key, picture: Result<media::Rgba, String>) {
+        match (&picture, &key) {
+            (Ok(_), _) => _ = self.picture_retry.remove(&key),
+            (Err(why), Key::Picture(id)) if embeds::is_link_key(id) => embeds::note_failure(id, why), // shown on the link's card
+            (Err(why), Key::Emoji(id)) => embeds::note_failure(&format!("emoji:{id}"), why),
+            _ => {}
         }
+        let picture = picture.ok();
         let texture = |name: String, p: media::Rgba, ctx: &egui::Context| ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR);
         match key {
             // a new picture that fails to load leaves the one I have
@@ -162,7 +166,7 @@ mod tests {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
         let key = Key::Picture("f".into());
         for wait in PICTURE_RETRY {
-            app.on_picture(key.clone(), None);
+            app.on_picture(key.clone(), Err("offline".into()));
             app.on_picture_later(key.clone());
             app.now += wait - 1.0;
             app.picture_retry_tick();
@@ -171,7 +175,7 @@ mod tests {
             app.picture_retry_tick();
             assert!(!app.files.contains_key("f"), "asked for again when next drawn");
         }
-        app.on_picture(key.clone(), None);
+        app.on_picture(key.clone(), Err("offline".into()));
         app.on_picture_later(key);
         app.now += 1e6;
         app.picture_retry_tick();

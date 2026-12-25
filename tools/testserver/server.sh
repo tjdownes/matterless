@@ -17,6 +17,7 @@ STATE=$HOME/.matterless-testserver
 
 dc() { docker compose -p matterless-testserver -f compose.yaml ${ENVFILE:+--env-file "$ENVFILE"} "$@"; }
 mmctl() { dc exec -T mattermost /mattermost/bin/mmctl --local "$@"; }
+curl() { command curl --noproxy '*' "$@"; } # never through a proxy (http_proxy, ~/.curlrc): it would see the passwords
 random() { openssl rand -hex 12; }
 field() { python3 -I -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
 
