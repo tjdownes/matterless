@@ -468,7 +468,7 @@ impl App {
     }
 
     /// A preference changed elsewhere (`preferences_changed`, `preference_changed`; `deleted` for `preferences_deleted`): conversations I
-    /// closed or opened on another device, the sidebar settings and the emoji skin tone. My own unconfirmed changes win.
+    /// closed or opened on another device, favorites, the sidebar settings and the emoji skin tone. My own unconfirmed changes win.
     /// Say so when a change of mine was never answered and the server's state took over.
     pub fn note_lost(&mut self, lost: usize) {
         if lost > 0 {
@@ -486,6 +486,10 @@ impl App {
             if p["category"] == "teams_order" {
                 // deleted: back to alphabetical
                 self.team_order_changed(if deleted { String::new() } else { teams::order_value(&serde_json::json!([p])) });
+                continue;
+            }
+            if p["category"] == "favorite_channel" {
+                self.on_favorite_live(p["name"].as_str().unwrap_or(""), !deleted && p["value"] == "true");
                 continue;
             }
             if let Some((name, closed)) = serverprefs::conversation_pref(p) {
