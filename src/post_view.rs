@@ -110,6 +110,8 @@ pub(crate) struct Prepared {
     pub(crate) spots: Vec<(std::ops::Range<usize>, String)>,
     /// Images written in the message, offered as click-to-load pictures under it (`markdown::image_urls`).
     pub(crate) images: Vec<String>,
+    /// `youtube::in_text`
+    pub(crate) videos: Vec<youtube::Video>,
 }
 
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
@@ -158,7 +160,7 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostVi
         spots.extend(formulas);
         spots.sort_by_key(|(r, _)| r.start);
         let images = if plain { Vec::new() } else { markdown::image_urls(text) };
-        cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images });
+        cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images, videos: youtube::in_text(text) });
     }
     drop(guard);
     let p = &cache[key];
