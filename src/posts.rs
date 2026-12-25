@@ -115,10 +115,10 @@ pub(crate) fn apply_edit(posts: &mut [Post], edited: &Post, pin_locked: bool) ->
     }
 }
 
-/// Remove a deleted post (and, if it was a thread root, its replies). Returns whether anything was removed.
-pub(crate) fn apply_delete(posts: &mut Vec<Post>, id: &str) -> bool {
+/// Remove deleted posts (and, of a thread root, its replies). Returns whether anything was removed.
+pub(crate) fn apply_delete(posts: &mut Vec<Post>, ids: &HashSet<String>) -> bool {
     let before = posts.len();
-    posts.retain(|p| p.id != id && p.root_id != id);
+    posts.retain(|p| !ids.contains(&p.id) && !ids.contains(&p.root_id));
     posts.len() != before
 }
 
@@ -312,9 +312,9 @@ mod tests {
         assert!(apply_edit(&mut posts, &edited, false)); // our own request and the live echo: same result
         assert_eq!((posts[0].message.as_str(), posts[0].edit_at, posts[0].reply_count), ("changed", 99, 4));
         assert!(!apply_edit(&mut posts, &post("zzz", "", 5), false)); // not in this list
-        assert!(apply_delete(&mut posts, "b"));
-        assert!(!apply_delete(&mut posts, "b"));
-        assert!(apply_delete(&mut posts, "a")); // a deleted root takes its replies with it
+        assert!(apply_delete(&mut posts, &["b".into()].into()));
+        assert!(!apply_delete(&mut posts, &["b".into()].into()));
+        assert!(apply_delete(&mut posts, &["a".into()].into())); // a deleted root takes its replies with it
         assert!(posts.is_empty());
     }
 

@@ -220,12 +220,10 @@ impl App {
         if drops == self.drops {
             self.drops_healed = drops; // an answer for an older drop has nothing to end
         }
-        for (id, root) in list {
-            // shortcut: the root's count may have been read after this delete, so it is lowered only for a reply known here; for another
-            // one it can stay too high until the root is loaded again
-            let known = self.counted_replies.contains(&id);
-            self.drop_post(id, if known { root } else { String::new() }); // (a held reply knows its root itself)
-        }
+        // shortcut: the root's count may have been read after this delete, so it is lowered only for a reply known here; for another
+        // one it can stay too high until the root is loaded again (a held reply knows its root itself)
+        let list = list.into_iter().map(|(id, root)| if self.counted_replies.contains(&id) { (id, root) } else { (id, String::new()) }).collect();
+        self.drop_posts(list);
     }
 
     pub(crate) fn on_older(&mut self, p: Vec<Post>) {
@@ -377,5 +375,19 @@ mod tests {
         assert_eq!(app.posts[0].reply_count, 3, "the count was read without it");
         app.on_deleted(0, vec![gone("held"), gone("counted")]);
         assert_eq!((app.posts.len(), app.posts[0].reply_count), (1, 1));
+    }
+
+    #[test]
+    fn many_deletes_at_once_do_what_one_by_one_did() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let post = |id: &str, root: &str, replies: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "someone", "channel_id": "c", "message": "hi", "create_at": 1, "root_id": root, "reply_count": replies})).unwrap() };
+        app.posts = vec![post("root", "", 5), post("r1", "root", 0), post("r2", "root", 0), post("other", "", 1), post("o1", "other", 0), post("kept", "", 0)];
+        *app.editing.borrow_mut() = Some(("r2".into(), "text".into(), false));
+        let gone = |id: &str, root: &str| (id.to_string(), root.to_string());
+        app.counted_replies.insert("r1".into()); // so that its second entry reaches the guard against counting twice
+        // a reply twice, and a root whose loaded reply is not named
+        app.on_deleted(0, vec![gone("r1", "root"), gone("r2", "root"), gone("r1", "root"), gone("other", "")]);
+        assert_eq!(app.posts.iter().map(|p| (p.id.as_str(), p.reply_count)).collect::<Vec<_>>(), [("root", 3), ("kept", 0)]);
+        assert!(app.editing.borrow().is_none() && ["r1", "r2", "other"].iter().all(|id| app.deleted.contains(*id)));
     }
 }

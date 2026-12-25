@@ -152,10 +152,12 @@ impl PinState {
         }
     }
 
-    pub fn live_delete(&mut self, id: &str) {
+    pub fn live_delete(&mut self, ids: &HashSet<String>) {
         for d in [self.pinned.as_mut(), self.saved.as_mut()].into_iter().flatten() {
-            d.heights.remove(id);
-            if apply_delete(&mut d.posts, id) {
+            for id in ids {
+                d.heights.remove(id);
+            }
+            if apply_delete(&mut d.posts, ids) {
                 d.rev += 1;
             }
         }

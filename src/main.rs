@@ -2508,61 +2508,76 @@ impl App {
 
     /// A post is gone (deleted, burned, or its time ran out): out of every list and cache. A burn-on-read message I had opened is announced.
     fn drop_post(&mut self, id: String, event_root: String) {
-        let gone = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).cloned();
-        let was_open = self.burn.burns.remove(&id).is_some();
-        if let Some(p) = gone.filter(priority::is_burn) {
-            if self.burn.burned.len() > 5000 {
-                self.burn.burned.clear();
-            }
-            self.burn.burned.insert(id.clone());
-            if was_open {
-                self.announce_flip = !self.announce_flip;
-                self.announce = (p.channel_id.clone(), format!("Message burned{}", if self.announce_flip { "\u{200b}" } else { "" }));
-            }
-            self.scrub_burn(&p);
+        self.drop_posts(vec![(id, event_root)]);
+    }
+
+    /// `drop_post` for many (id, root from the event), going through the lists once: a catch-up can name 1,000.
+    fn drop_posts(&mut self, list: Vec<(String, String)>) {
+        if list.is_empty() {
+            return;
         }
-        // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
-        self.edit_stash.remove(&id);
-        let first_time = self.deleted.insert(id.clone());
-        self.cmdst.notes.retain(|n| n.id != id);
+        let ids: HashSet<String> = list.iter().map(|(id, _)| id.clone()).collect();
+        // what is known of those held here: the root, and all of a burn-on-read message
+        let held = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).filter(|p| ids.contains(&p.id));
+        let mut held: HashMap<String, (String, Option<Post>)> = held.map(|p| (p.id.clone(), (p.root_id.clone(), priority::is_burn(p).then(|| p.clone())))).collect();
+        let mut fewer: HashMap<String, i64> = HashMap::new(); // replies gone, by root
+        for (id, event_root) in list {
+            let (known_root, burn) = held.remove(&id).unwrap_or_default();
+            let was_open = self.burn.burns.remove(&id).is_some();
+            if let Some(p) = burn {
+                if self.burn.burned.len() > 5000 {
+                    self.burn.burned.clear();
+                }
+                self.burn.burned.insert(id.clone());
+                if was_open {
+                    self.announce_flip = !self.announce_flip;
+                    self.announce = (p.channel_id.clone(), format!("Message burned{}", if self.announce_flip { "\u{200b}" } else { "" }));
+                }
+                self.scrub_burn(&p);
+            }
+            self.edit_stash.remove(&id);
+            self.edit_backup.remove(&id);
+            self.row_heights.remove(&id);
+            self.prepared.borrow_mut().remove(&id);
+            // a deleted reply lowers its root's reply count (the event carries the root even when the reply is not loaded)
+            let root = if event_root.is_empty() { known_root } else { event_root };
+            // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
+            if self.deleted.insert(id.clone()) && !root.is_empty() {
+                self.counted_replies.remove(&id);
+                *fewer.entry(root).or_default() += 1;
+            }
+        }
         if self.deleted.len() > 5000 {
-            self.deleted.clear(); // events cover every channel; the set only needs to outlive a refetch in flight
-            self.deleted.insert(id.clone());
+            self.deleted.clone_from(&ids); // events cover every channel; the set only needs to outlive a refetch in flight
         }
-        self.edit_backup.remove(&id);
-        // a deleted reply lowers its root's reply count (the event carries the root even when the reply is not loaded)
-        let known_root = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| p.root_id.clone());
-        let root = if event_root.is_empty() { known_root.unwrap_or_default() } else { event_root };
-        if first_time && !root.is_empty() {
-            self.counted_replies.remove(&id);
-            if let Some(r) = self.posts.iter_mut().find(|p| p.id == root) {
-                r.reply_count = r.reply_count.saturating_sub(1);
+        if !fewer.is_empty() {
+            for p in &mut self.posts {
+                p.reply_count = p.reply_count.saturating_sub(fewer.get(&p.id).copied().unwrap_or(0));
             }
         }
-        apply_delete(&mut self.posts, &id);
-        if self.thread.as_ref().is_some_and(|t| t.root == id) {
+        self.cmdst.notes.retain(|n| !ids.contains(&n.id));
+        apply_delete(&mut self.posts, &ids);
+        if self.thread.as_ref().is_some_and(|t| ids.contains(&t.root)) {
             self.close_thread();
         } else if let Some(t) = self.thread.as_mut() {
-            apply_delete(&mut t.posts, &id);
+            apply_delete(&mut t.posts, &ids);
         }
-        self.row_heights.remove(&id);
-        self.pins.live_delete(&id);
-        self.prepared.borrow_mut().remove(&id);
+        self.pins.live_delete(&ids);
         latex::scrub(&self.ctx);
-        if self.editing.borrow().as_ref().is_some_and(|(e, ..)| *e == id) {
+        if self.editing.borrow().as_ref().is_some_and(|(e, ..)| ids.contains(e)) {
             *self.editing.borrow_mut() = None;
             self.status = "The message you were editing was deleted.".into();
         }
-        if self.confirm_post.as_ref().is_some_and(|(c, _)| *c == id) {
+        if self.confirm_post.as_ref().is_some_and(|(c, _)| ids.contains(c)) {
             self.confirm_post = None;
         }
-        if self.post_dlg.as_ref().is_some_and(|d| d.post() == id) {
+        if self.post_dlg.as_ref().is_some_and(|d| ids.contains(d.post())) {
             self.post_dlg = None;
         }
-        if self.history.open.as_ref().is_some_and(|h| h.post == id) {
+        if self.history.open.as_ref().is_some_and(|h| ids.contains(&h.post)) {
             self.history.open = None;
         }
-        if self.unburned.as_ref().is_some_and(|(_, u)| *u == id) {
+        if self.unburned.as_ref().is_some_and(|(_, u)| ids.contains(u)) {
             self.unburned = None;
         }
     }
