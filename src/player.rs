@@ -12,6 +12,7 @@ use crate::media;
 use crate::settings::pal;
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, vec2};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 /// Volume and mute are kept between videos (until the app closes).
@@ -125,8 +126,32 @@ impl FrameQueue {
 
 // ---- the player ----
 
+/// The running helper, the sound device if there is one, and why not if there is none.
+type Opened = Result<(Session, Option<AudioOut>, Option<String>), String>;
+
+/// Open the sound device, start the helper and hand both over; then stay until the player lets go of the device, and close it. A thread
+/// of its own: each of these can take longer than a frame may. When the player is gone already, everything ends here.
+fn open(bytes: Arc<Vec<u8>>, sound: bool, ctx: &egui::Context, tx: &Sender<Opened>) {
+    let (audio, device, note) = match AudioOut::open() {
+        Ok((a, d)) => (Some(a), Some(d), None),
+        Err(e) if sound => {
+            let _ = tx.send(Err(format!("This cannot be played: {e}.")));
+            return ctx.request_repaint();
+        }
+        Err(e) => (None, None, Some(e)),
+    };
+    let (c, ring) = (ctx.clone(), audio.as_ref().map(|a| (a.ring.clone(), a.rate)));
+    let _ = tx.send(Session::start(bytes, ring, move || c.request_repaint()).map(|s| (s, audio, note)));
+    ctx.request_repaint();
+    if let Some(d) = device {
+        d.close_after_use();
+    }
+}
+
 enum State {
     Downloading,
+    /// `open` is at work.
+    Opening(Receiver<Opened>),
     Open,
     Failed(String),
 }
@@ -232,7 +257,7 @@ impl Player {
         &self.id
     }
 
-    /// The whole file arrived (or did not): open the sound device and start the helper.
+    /// The whole file arrived (or did not): the sound device is opened and the helper started, in the background.
     pub fn on_bytes(&mut self, ctx: &egui::Context, bytes: Result<Arc<Vec<u8>>, String>) {
         if !matches!(self.state, State::Downloading) {
             return;
@@ -241,20 +266,9 @@ impl Player {
             Ok(b) => b,
             Err(e) => return self.fail(format!("The {} could not be downloaded: {e}", self.noun())),
         };
-        match AudioOut::open() {
-            Ok(a) => self.audio = Some(a),
-            Err(e) if self.sound => return self.fail(format!("This cannot be played: {e}.")),
-            Err(e) => self.note = Some(e),
-        }
-        let c = ctx.clone();
-        let ring = self.audio.as_ref().map(|a| (a.ring.clone(), a.rate));
-        match Session::start(bytes, ring, move || c.request_repaint()) {
-            Ok(s) => {
-                self.sess = Some(s);
-                self.state = State::Open;
-            }
-            Err(e) => self.fail(e),
-        }
+        let ((tx, rx), sound, ctx) = (channel(), self.sound, ctx.clone());
+        std::thread::spawn(move || open(bytes, sound, &ctx, &tx));
+        self.state = State::Opening(rx);
     }
 
     fn fail(&mut self, why: String) {
@@ -333,6 +347,14 @@ impl Player {
 
     /// Take what the helper has sent, move the clock, pick the picture. Returns when the next look is due.
     fn update(&mut self, ctx: &egui::Context, prefs: &VideoPrefs, now: Instant) -> Option<Duration> {
+        if let State::Opening(rx) = &self.state {
+            match rx.try_recv() {
+                Ok(Ok((sess, audio, note))) => (self.sess, self.audio, self.note, self.state) = (Some(sess), audio, note, State::Open),
+                Ok(Err(why)) => self.fail(why),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.fail("The player could not be started.".into()),
+            }
+        }
         if let Some(a) = &self.audio {
             a.set_gain(prefs.volume, prefs.muted);
         }
@@ -547,8 +569,8 @@ impl Player {
         match &self.state {
             State::Downloading => say(&loading, pal().faint),
             State::Failed(why) => say(why, Color32::from_rgb(0xff, 0xb0, 0xa8)),
-            State::Open if !self.meta => say("Starting…", pal().faint),
-            State::Open => {}
+            State::Open if self.meta => {}
+            State::Opening(_) | State::Open => say("Starting…", pal().faint),
         }
         if self.meta && !matches!(self.state, State::Failed(_)) {
             if self.sound {
