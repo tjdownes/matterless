@@ -507,13 +507,66 @@ pub(crate) fn notice_text(p: &Post) -> String {
 
 /// A system notice (joined, left, header changed...): a muted line with its time, no avatar, no actions.
 pub(crate) fn draw_notice(ui: &mut egui::Ui, p: &Post, v: &PostView) {
+    let id = row_id(ui, p);
     let row = ui.horizontal_top(|ui| {
         time_label(ui, when(p.create_at), v.twelve, 10.0, Some(48.0));
-        ui.add(egui::Label::new(RichText::new(notice_text(p)).color(pal().muted)).wrap());
+        // a label in two steps, to give its text the id of the row
+        let (pos, galley, label) = egui::Label::new(RichText::new(notice_text(p)).color(pal().muted)).wrap().layout_in_ui(ui);
+        let text = notice_stop(ui, id, label.rect, label.sense, p);
+        egui::text_selection::LabelSelectionState::label_text_selection(ui, &text, pos, galley, pal().muted, Stroke::NONE);
     });
     if v.reveal.is_some_and(|(a, b)| p.id == a || p.id == b) {
         ui.painter().rect_filled(row.response.rect.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), pal().accent.gamma_multiply(0.16));
     }
+}
+
+/// The keyboard and screen reader stop of a message (Tab reaches it): its name, and it comes into view when it gets the focus.
+fn message_stop(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, p: &Post, v: &PostView) -> egui::Response {
+    let stop = ui.interact(rect, id, Sense::focusable_noninteractive());
+    stop.widget_info(|| {
+        let who = clean_to(p.props.bot.name(v.caps).unwrap_or_else(|| v.names.get(&p.user_id).map_or("?", String::as_str)), 40);
+        let who = if p.props.bot.bot { format!("{who} (bot)") } else { who };
+        let text: String = p.preview_text().chars().take(400).collect(); // (cut first: this runs for every row while a screen reader is on)
+        egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", if priority::is_burn(p) { "burn-on-read message".to_string() } else { clean_to(&text, 160) }))
+    });
+    crate::a11y::follow(ui, &stop);
+    stop
+}
+
+/// The screen reader stop of a system notice: its text.
+fn notice_stop(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, sense: Sense, p: &Post) -> egui::Response {
+    let stop = ui.interact(rect, id, sense);
+    stop.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, notice_text(p)));
+    crate::a11y::follow(ui, &stop);
+    stop
+}
+
+fn stop_salt(p: &Post) -> (&'static str, &str) {
+    ("msg-focus", &p.id)
+}
+
+/// The id of a row's stop, asked of the list's `Ui`; `draw_post` gets the same one inside its `push_id(&p.id)`.
+pub(crate) fn row_id(ui: &egui::Ui, p: &Post) -> egui::Id {
+    ui.make_persistent_id(egui::IdSalt::new(&p.id)).with(stop_salt(p))
+}
+
+/// A row out of view: a gap of height `h`. With a screen reader connected (`named`) it is still in the tree, by name only, under the id it
+/// has when it is drawn, so the reader and the focus stay on it as it scrolls into view.
+pub(crate) fn skip_row(ui: &mut egui::Ui, p: &Post, h: f32, named: bool, v: &PostView, ask: &mut Vec<String>) {
+    let (_, gap) = ui.allocate_space(vec2(1.0, (h - ui.spacing().item_spacing.y).max(0.0))); // allocate_space adds item spacing itself
+    if !named {
+        return;
+    }
+    let rect = egui::Rect::from_min_size(gap.min, vec2(ui.available_width(), gap.height()));
+    let id = row_id(ui, p);
+    if p.is_system() {
+        notice_stop(ui, id, rect, Sense::hover(), p);
+        return;
+    }
+    if !v.names.contains_key(&p.user_id) {
+        ask.push(p.user_id.clone());
+    }
+    message_stop(ui, id, rect, p, v);
 }
 
 /// A message's time; hovering it shows the full date. With `gutter`, it is centered in that width (the avatar column).
@@ -578,8 +631,11 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                     let eid = ui.make_persistent_id(("edit-message", &p.id));
                     let focused = ui.memory(|m| m.has_focus(eid)) && !v.modal_open;
                     let enter = focused && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), text));
-                    let esc = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                    let out = egui::TextEdit::multiline(text).id(eid).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2).show(ui);
+                    // a menu over the box (spelling suggestions) closes first
+                    let esc = focused && !egui::Popup::is_any_open(ui.ctx()) && crate::ui_frame::esc_press(ui).is_some_and(|m| m.is_none());
+                    // `escape`: or egui takes the focus away on Esc before `focused` is read
+                    let keys = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, tab: false };
+                    let out = egui::TextEdit::multiline(text).id(eid).event_filter(keys).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2).show(ui);
                     crate::spell::mark(ui, &out, text);
                     let r = out.response.response;
                     crate::a11y::name(&r, "Edit message");
@@ -737,12 +793,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         }
         // A keyboard stop for the message (Tab reaches it, and the bar's buttons are the next stops): the bar shows while the message or one
         // of its buttons has the focus, not only under the pointer.
-        let stop = ui.interact(rect, ui.make_persistent_id(("msg-focus", &p.id)), Sense::focusable_noninteractive());
-        stop.widget_info(|| {
-            let who = clean_to(as_name.unwrap_or_else(|| v.names.get(&p.user_id).map_or("?", String::as_str)), 40);
-            let who = if p.props.bot.bot { format!("{who} (bot)") } else { who };
-            egui::WidgetInfo::labeled(egui::Role::Article, true, format!("Message from {who}: {}. Tab for actions", if priority::is_burn(p) { "burn-on-read message".to_string() } else { clean_to(p.preview_text(), 160) }))
-        });
+        let stop = message_stop(ui, ui.make_persistent_id(stop_salt(p)), rect, p, v);
         let focus_id = ui.make_persistent_id(("bar-focus", &p.id));
         let bar_focus = ui.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(false);
         let kbd = stop.has_focus() || bar_focus;
@@ -961,6 +1012,28 @@ fn icon_dots(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
 mod tests {
     use super::*;
     use crate::theme;
+
+    #[test]
+    fn esc_cancels_the_edit() {
+        let ctx = egui::Context::default();
+        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        };
+        for _ in 0..8 {
+            frame(&mut app, vec![]);
+        }
+        let me = app.my_id().to_string();
+        let id = app.posts.iter().rev().find(|p| p.user_id == me && !p.is_system()).map(|p| p.id.clone()).expect("a post of mine");
+        app.begin_edit(id, "changed".into());
+        for _ in 0..4 {
+            frame(&mut app, vec![]);
+        }
+        assert!(app.editing.borrow().is_some());
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(app.editing.borrow().is_none());
+    }
 
     #[test]
     fn file_names_are_shown_safely() {

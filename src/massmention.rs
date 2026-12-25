@@ -193,8 +193,9 @@ mod app_tests {
         ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
     }
 
+    /// Pressed and let go (without the release egui takes the next press for a repeat).
     fn enter() -> Vec<egui::Event> {
-        vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]
+        [true, false].map(|pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }).to_vec()
     }
 
     /// Press Enter in the channel box (0) or the reply box (1).

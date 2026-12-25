@@ -265,7 +265,7 @@ pub struct Req {
 }
 
 pub struct Ans {
-    rows: Vec<Member>,
+    pub(super) rows: Vec<Member>,
     more: bool,
 }
 

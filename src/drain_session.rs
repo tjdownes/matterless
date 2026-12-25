@@ -126,6 +126,12 @@ impl App {
         }
     }
 
+    /// The live connection came up (0) or failed `fails` times in a row.
+    pub(crate) fn on_retry(&mut self, fails: u32) {
+        self.ws_fails = fails;
+        self.drops = self.drops.wrapping_add(u32::from(fails > 0));
+    }
+
     pub(crate) fn on_resync(&mut self) {
         self.drafts_stale();
         // without a channel list there is nothing to compare with: what waited before the start is not "missed"
@@ -141,18 +147,22 @@ impl App {
         self.team_unread_asked = -1000.0;
         self.cats_request();
         self.retry_commands();
-        if self.custom.reread() {
-            self.cmd(Cmd::CustomEmoji);
-        }
+        self.custom.reconnected();
         self.presence_asked = -1000.0; // events may have been missed: ask again now
         if let Some(t) = self.team_id().map(String::from) {
             self.cmd(Cmd::Channels(t));
         }
-        // what is held now is older than the pages asked for below: see `reconcile`
-        self.resync_held = self.posts.iter().chain(self.thread.iter().flat_map(|t| &t.posts)).map(|p| p.id.clone()).collect();
         if let Some(ch) = self.current.clone() {
             self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
+            // before the page, whose reply counts are without the deleted replies already (0: the channel had no posts)
+            if self.history_known && self.deletes_known > 0 {
+                self.cmd(Cmd::Deleted { channel: ch.clone(), since: self.deletes_known, drops: self.drops });
+            } else {
+                self.drops_healed = self.drops; // nothing to ask
+            }
             self.cmd(Cmd::Posts(ch));
+        } else {
+            self.drops_healed = self.drops;
         }
         if let Some(th) = &self.thread {
             self.cmd(Cmd::Thread(th.root.clone(), th.cap));

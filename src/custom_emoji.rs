@@ -14,6 +14,7 @@ use std::collections::HashMap;
 /// The list is read in pages of `PER_PAGE`, at most `MAX_PAGES` of them (a server with more has the rest left out).
 pub const PER_PAGE: usize = 200;
 pub const MAX_PAGES: usize = 10;
+const REREAD_SECS: f64 = 600.0;
 /// Decoded pictures kept in memory (64 x 64 RGBA at most, 16 KB each); the least recently drawn go first.
 const MAX_TEXTURES: usize = 128;
 /// Of those, about this many may be animations (up to 40 frames of 16 KB each): the ones not drawn in the last frames are dropped first, so
@@ -103,6 +104,10 @@ pub struct State {
     loading: bool,
     /// Additions were announced (or may have been missed) while a read was under way: it may not hold them, so read once more.
     stale: bool,
+    /// The connection was lost and came back since the last read.
+    missed: bool,
+    /// Not read again for a reconnect before this time.
+    next_read: f64,
     /// Changes with the list, for whoever keeps something derived from it.
     version: u64,
     /// None until the first answer; the error is the server's reason, shown only in the picker.
@@ -129,8 +134,22 @@ impl State {
         self.loading = true;
     }
 
-    /// After a reconnect additions may have been missed: true (and marked as under way) when the list should be read again.
-    pub fn reread(&mut self) -> bool {
+    /// After a reconnect additions may have been missed: the list is read again, but at most every `REREAD_SECS` (up to `MAX_PAGES` requests
+    /// each time, and a bad line reconnects often).
+    pub fn reconnected(&mut self) {
+        self.missed = true;
+    }
+
+    /// Once per frame, `now` in seconds: true (and marked as under way) when the read owed since a reconnect is due.
+    pub fn reread_due(&mut self, now: f64) -> bool {
+        if !self.missed || now < self.next_read {
+            return false;
+        }
+        (self.missed, self.next_read) = (false, now + REREAD_SECS);
+        self.reread()
+    }
+
+    fn reread(&mut self) -> bool {
         self.stale |= self.loading; // asked again once the read under way has landed
         let due = !self.loading && self.list.is_some();
         if due {
@@ -413,6 +432,23 @@ mod tests {
         assert!(!s.retry() && s.error().is_none());
         s.set_list(Err("timeout".into()));
         assert!(s.error().is_none(), "a failed re-read keeps the list");
+    }
+
+    #[test]
+    fn reconnects_read_the_list_again_at_most_every_ten_minutes() {
+        let mut s = State::default();
+        s.started();
+        s.set_list(Ok(vec![]));
+        assert!(!s.reread_due(50.0), "no reconnect, no read");
+        s.reconnected();
+        assert!(s.reread_due(100.0), "the first one at once");
+        s.set_list(Ok(vec![]));
+        s.reconnected();
+        s.reconnected();
+        assert!(!s.reread_due(100.0 + REREAD_SECS - 1.0));
+        assert!(s.reread_due(100.0 + REREAD_SECS), "owed, not forgotten");
+        s.set_list(Ok(vec![]));
+        assert!(!s.reread_due(1e9));
     }
 
     #[test]

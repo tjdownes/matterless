@@ -76,6 +76,14 @@ pub(crate) struct FrameActs {
     pub leavable: Option<(String, String, bool)>,
 }
 
+/// A new press of Esc, with the modifiers it was pressed with (a key held after closing a window or menu must not go on to do more).
+pub(crate) fn esc_press(ui: &egui::Ui) -> Option<egui::Modifiers> {
+    ui.input(|i| i.events.iter().find_map(|e| match e {
+        egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, modifiers, .. } => Some(*modifiers),
+        _ => None,
+    }))
+}
+
 impl App {
     /// The start of a frame: events, ticks, window title, theme and zoom, the boot timeout.
     pub(crate) fn frame_start(&mut self, ui: &mut egui::Ui) {
@@ -249,12 +257,7 @@ impl App {
         if taken {
             return;
         }
-        // a new press only (a key held after closing a window must not go on to mark things), with the modifiers it was pressed with
-        let press = ui.input(|i| i.events.iter().find_map(|e| match e {
-            egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, modifiers, .. } => Some(*modifiers),
-            _ => None,
-        }));
-        let Some(m) = press.filter(|m| !m.alt && !m.command && !m.ctrl) else { return };
+        let Some(m) = esc_press(ui).filter(|m| !m.alt && !m.command && !m.ctrl) else { return };
         if m.shift {
             self.ask_read_all();
         } else {
