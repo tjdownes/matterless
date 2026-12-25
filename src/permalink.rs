@@ -383,10 +383,12 @@ impl App {
     pub fn join_link_ui(&mut self, ui: &mut egui::Ui) {
         let Some(Jump::Confirm(j)) = &self.jump else { return };
         let title = format!("Join # {}?", j.name);
+        let team = self.teams.iter().find(|t| t.id == j.team).map_or("", |t| t.display_name.as_str());
+        let what = format!("The link points into a public channel of the team {} that you have not joined. Joining adds you as a member, and others in it can see that.", clean_to(team, 64));
         let (mut go, mut cancel) = (false, false);
         // no default: it opens when the server answers, perhaps while one is typing
         let out = crate::dialog::Dialog::new("join_link", &title).keep_on_backdrop().no_default().actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| drop(ui.label(crate::kit::muted("The link points into a public channel you have not joined. Joining adds you as a member, and others in it can see that."))));
+            dlg.body(ui, |ui, _| drop(ui.label(crate::kit::muted(&what))));
             dlg.footer(ui, |ui| {
                 go = crate::kit::primary(ui, "Join channel", true);
                 cancel = crate::kit::secondary(ui, "Cancel", true);

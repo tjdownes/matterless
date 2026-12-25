@@ -253,7 +253,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | `https://server/team/pl/{id}` and channel links open in the app | have | | | | spec 030; help.md "Links to messages" |
 | `mattermost://` links (macOS, Windows, Linux) | have | | | | spec 031, 072; `src/extlink.rs`, `src/instance.rs`; Windows and Linux written, not run |
 | `/team/messages/@user` direct-message links | missing | | | P4 | `mtl-j14` |
-| Link to another team or unjoined channel: switch or join | have | | | | `src/permalink.rs`; `~channel` chips of unjoined channels stay `mtl-bnf` |
+| Link to another team or unjoined channel: switch or join | have | | | | `src/permalink.rs`; `~channel` links of unjoined public channels ask before joining |
 
 ## 14. File preview
 

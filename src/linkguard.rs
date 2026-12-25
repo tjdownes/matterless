@@ -35,6 +35,7 @@ impl App {
             me: self.me.as_ref().map_or(String::new(), |m| m.username.to_ascii_lowercase()),
             channels: self.channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P")).map(|c| c.name.to_ascii_lowercase()).collect(),
             server: self.server.clone(),
+            named: vec![],
             team: self.teams.get(self.team).map(|t| t.name.clone()).unwrap_or_default(),
         };
     }

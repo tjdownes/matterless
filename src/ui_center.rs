@@ -17,7 +17,7 @@ fn channel_texts(ui: &mut egui::Ui, c: &Channel, view: &PostView) {
         if !text.trim().is_empty() {
             crate::kit::section_header(ui, name);
             // its own id scope: two Markdown texts in one place must not share widget ids
-            ui.push_id(name, |ui| markdown_body(ui, &format!("{name}:{}", c.id), capped(text.trim()), view));
+            ui.push_id(name, |ui| markdown_body(ui, &format!("{name}:{}", c.id), capped(text.trim()), &[], view));
         }
     }
 }

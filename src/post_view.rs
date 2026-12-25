@@ -135,8 +135,8 @@ fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut e
 }
 
 /// A message's text as Markdown (also the channel header and purpose): hostile characters and images removed, links that show another
-/// address than they go to watched. `key` names the cached result of `markdown::prepare`.
-pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostView) {
+/// address than they go to watched. `key` names the cached result of `markdown::prepare`; `named` is `PostProps::channels` of a message.
+pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, named: &[(String, String)], v: &PostView) {
     let plain = latex::is_plain(ui.ctx(), text);
     if plain && !text::dirty(text) {
         ui.add(egui::Label::new(RichText::new(text).color(pal().body)).wrap());
@@ -152,7 +152,9 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostVi
     // valid while the text and the known names are unchanged (an edit with the same length must still re-render)
     if cache.get(key).is_none_or(|p| p.text != text || p.known_gen != v.known_gen) {
         // a plain text that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
-        let (prepared, formulas) = if plain { (text::clean(text).into_owned(), Vec::new()) } else { latex::prepare(ui.ctx(), text, v.known) };
+        // shortcut: copies all known names, once per message that names a channel I am not in; share them if that shows in a profile
+        let known = named.iter().any(|(n, _)| !v.known.channels.contains(n)).then(|| markdown::Known { named: named.to_vec(), ..v.known.clone() });
+        let (prepared, formulas) = if plain { (text::clean(text).into_owned(), Vec::new()) } else { latex::prepare(ui.ctx(), text, known.as_ref().unwrap_or(v.known)) };
         guard.extend(markdown::disguised_links(&prepared));
         let mut spots = if plain { Vec::new() } else { markdown::emoji_spots(&prepared, |n| v.custom.id(n).is_some()) };
         spots.extend(formulas);
@@ -661,7 +663,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             {
                 jumbo::draw(ui, &pieces, v.custom, v.now);
             } else if !p.message.is_empty() || p.props.cards.is_empty() {
-                folded(ui, &p.id, &p.message, |ui| markdown_body(ui, &p.id, &p.message, v));
+                folded(ui, &p.id, &p.message, |ui| markdown_body(ui, &p.id, &p.message, &p.props.channels, v));
             }
             if p.edit_at > 0 && !editing_this {
                 // the server shows the history to the author only

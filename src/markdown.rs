@@ -11,7 +11,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::{collections::HashSet, ops::Range};
 
 /// What the app knows, so that `@name` and `~channel` are styled only when they are real. Names are lower case.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Known {
     pub users: HashSet<String>,
     /// My own username: a mention of me is drawn stronger.
@@ -21,6 +21,8 @@ pub struct Known {
     /// Server address and team URL name, to build the link a `~channel` opens (empty: channels are left alone).
     pub server: String,
     pub team: String,
+    /// Channels I am not in that this one message names, by its own `props` (see `PostProps::channels`): (name, team URL name).
+    pub named: Vec<(String, String)>,
 }
 
 /// Link target of an `@user` mention. It is not a web address: `take_mentions` takes it out of the frame's output, and
@@ -407,11 +409,12 @@ fn escaped(s: &str) -> String {
     s.chars().flat_map(|c| if matches!(c, '_' | '*' | '~' | '`' | '[' | ']' | '\\') { vec!['\\', c] } else { vec![c] }).collect()
 }
 
-/// Rewrite `@user` (a user I know, or `@channel` `@all` `@here`) and `~channel` (one I am in) as links, so they are drawn highlighted.
+/// Rewrite `@user` (a user I know, or `@channel` `@all` `@here`) and `~channel` (one I am in, or that the server names with the message) as
+/// links, so they are drawn highlighted.
 /// A mention of me is bold, and it and `@channel` `@all` `@here` are highlighted. Only text is touched: code, links, images, HTML and reference definitions are left exactly as they are
 /// (found with the parser, as for emoji). A click on a user opens their card and on a channel opens it (see `take_mentions`, `permalink`).
 fn styled_names(text: &str, k: &Known) -> String {
-    if !text.contains('#') && (!text.contains(['@', '~']) || (k.users.is_empty() && k.channels.is_empty())) {
+    if !text.contains('#') && (!text.contains(['@', '~']) || (k.users.is_empty() && k.channels.is_empty() && k.named.is_empty())) {
         return text.to_string();
     }
     let skip = protected(text);
@@ -514,10 +517,11 @@ fn name_link(text: &str, i: usize, marker: char, k: &Known) -> Option<(usize, St
     }
     let name = &rest[..rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))).unwrap_or(rest.len())];
     let lower = name.to_ascii_lowercase();
-    if name.is_empty() || rest[name.len()..].starts_with('~') || !k.channels.contains(&lower) {
-        return None; // not a channel I am in, or `~word~` (struck through)
+    if name.is_empty() || rest[name.len()..].starts_with('~') {
+        return None; // `~word~` (struck through)
     }
-    let url = crate::permalink::channel_link(&k.server, &k.team, &lower)?;
+    let team = if k.channels.contains(&lower) { &k.team } else { &k.named.iter().find(|(n, _)| *n == lower)?.1 };
+    let url = crate::permalink::channel_link(&k.server, team, &lower)?;
     Some((name.len() + 1, format!("[{}]({url})", escaped(&format!("~{name}")))))
 }
 
@@ -968,7 +972,7 @@ mod tests {
     }
 
     fn known() -> Known {
-        Known {
+        Known { named: vec![],
             users: ["tj", "bob", "ann_lee", "tj.smith"].map(String::from).into(),
             me: "tj".into(),
             channels: ["town-square", "dev_ops"].map(String::from).into(),
@@ -990,6 +994,19 @@ mod tests {
             assert_eq!(styled_names(plain, &k), plain);
         }
         assert!(prepare("#bug", &k).contains("ml-tag:bug"));
+    }
+
+    #[test]
+    fn a_channel_the_server_names_with_the_message_is_a_link_to_this_server() {
+        let props = crate::priority::PostProps::from_json(&serde_json::json!({"channel_mentions": {
+            "plans": {"display_name": "Plans", "team_name": "ops"}, "bad": {"team_name": "../x"}, "odd": 7, "town-square": {"team_name": "other"}}}));
+        let k = Known { named: props.channels, users: HashSet::new(), channels: ["town-square".to_string()].into(), server: "https://chat.example.com".into(), team: "team".into(), me: String::new() };
+        assert_eq!(prepare("see ~Plans.", &k), "see [\\~Plans](https://chat.example.com/ops/channels/plans).");
+        assert_eq!(prepare("~town-square", &k), "[\\~town-square](https://chat.example.com/team/channels/town-square)", "the one I am in");
+        for t in ["~bad", "~odd", "~other", "`~plans`"] {
+            assert_eq!(prepare(t, &k), t);
+        }
+        assert_eq!(prepare("~plans", &Known { named: vec![], ..k }), "~plans");
     }
 
     #[test]
