@@ -7,6 +7,7 @@
 use super::actions::Secret;
 use super::config::{Ans, Change, Field, Input, Loaded, PAGES, Req, changes, diff_line, needs_restart, password_rule, refused};
 use super::confirm::{Answer, Confirm};
+use super::env_actions::{self, Action};
 use super::list::{FORM_W, friendly, sticky};
 use crate::kit;
 use crate::post_view::clean_to;
@@ -31,8 +32,8 @@ pub struct State {
     notice: Option<String>,
     /// The page drawn last.
     page: &'static str,
-    /// The open question and the changes it would save.
-    confirm: Option<(Confirm, Vec<Change>)>,
+    /// The open question and the request it would send.
+    confirm: Option<(Confirm, Req)>,
     /// The settings on their way, and whether they need a server restart.
     sent: (Vec<&'static str>, bool),
 }
@@ -102,6 +103,8 @@ impl State {
         match req {
             Req::Load => self.loading = true,
             Req::Save(_) => self.saving = true,
+            // counts as a write on its way: nothing else is sent meanwhile, and its outcome is still told after closing
+            Req::Run(_) => (self.saving, self.sent, self.notice) = (true, Default::default(), None),
         }
         (self.seq, req)
     }
@@ -115,6 +118,13 @@ impl State {
         self.loading = false;
         match r {
             Ok(Ans::Loaded(l)) => self.loaded = Some(*l),
+            Ok(Ans::Ran(action, after)) => {
+                self.notice = Some(action.done().into());
+                // read again on the next frame when it could not be read here
+                if action.changes_config() {
+                    self.loaded = after.map(|l| *l);
+                }
+            }
             Ok(Ans::Saved(after, ignored)) => {
                 let restart = if self.sent.1 { " Some of these may take effect only after a server restart." } else { "" };
                 self.notice = Some(match &after {
@@ -129,7 +139,7 @@ impl State {
                 let forbidden = e.starts_with("403");
                 let e = friendly(&e, FORBIDDEN);
                 // after a failed save nobody knows for sure what the server holds: the edits stay, the values are read again on request
-                self.error = Some(if saved { format!("{e} Check with Reload before saving again.") } else { e });
+                self.error = Some(if saved && !self.sent.0.is_empty() { format!("{e} Check with Reload before saving again.") } else { e });
                 return forbidden;
             }
         }
@@ -142,10 +152,12 @@ impl State {
         match c.show(ui) {
             Answer::Pending => self.confirm = Some((c, w)),
             Answer::Cancelled => {}
-            Answer::Confirmed if !may || self.saving || self.loading => self.error = Some("Nothing was saved: your permissions changed, or another request is still on its way.".into()),
+            Answer::Confirmed if !may || self.saving || self.loading => self.error = Some("Nothing was sent: your permissions changed, or another request is still on its way.".into()),
             Answer::Confirmed => {
-                self.sent = (w.iter().map(|c| c.field.path).collect(), needs_restart(&w));
-                return Some(self.request(Req::Save(w)));
+                if let Req::Save(w) = &w {
+                    self.sent = (w.iter().map(|c| c.field.path).collect(), needs_restart(w));
+                }
+                return Some(self.request(w));
             }
         }
         None
@@ -244,7 +256,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
         reload = kit::secondary(ui, "Reload", !st.loading && !st.saving);
         if st.loading || st.saving {
             ui.spinner();
-            muted(ui, if st.saving { "Saving..." } else { "Reading the settings..." });
+            muted(ui, if st.saving { "Working..." } else { "Reading the settings..." });
         }
     });
     if reload {
@@ -297,6 +309,24 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
         if !can_write {
             return None;
         }
+        let actions = Action::on_page(page);
+        let mut pressed = None;
+        if !actions.is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for &a in actions {
+                    if kit::secondary(ui, a.label(), !*saving && !*loading) {
+                        pressed = Some(a);
+                    }
+                }
+            });
+        }
+        if let Some(a) = pressed {
+            match changes(loaded, fields, edits).and_then(|c| env_actions::ask(server, a, loaded, c)) {
+                Ok(q) => *confirm = Some(q),
+                Err(e) => st.error = Some(e),
+            }
+        }
         ui.add_space(6.0);
         let problem = match &due {
             Err(e) => Some(e.clone()),
@@ -319,7 +349,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
             fields.iter().for_each(|f| drop(edits.remove(f.path)));
         }
         if save && let Ok(c) = due {
-            *confirm = Some((question(server, title, &c), c));
+            *confirm = Some((question(server, title, &c), Req::Save(c)));
         }
     }
     None
@@ -367,6 +397,24 @@ mod tests {
         let (seq, _) = st.request(Req::Save(Vec::new()));
         st.apply(seq, Ok(Ans::Saved(Some(Box::new(demo())), vec!["SMTP port"])));
         assert!(st.notice.as_deref().is_some_and(|n| n.contains("did not change: SMTP port")) && st.edits.is_empty() && !st.saving);
+    }
+
+    #[test]
+    fn an_action_keeps_the_edits_and_reloads_only_what_it_may_have_changed() {
+        let mut st = State::default();
+        let (seq, _) = st.request(Req::Load);
+        st.apply(seq, Ok(Ans::Loaded(Box::new(demo()))));
+        st.edits.insert("EmailSettings.SMTPPort", Secret("1".into()));
+        let ask = |action| env_actions::ask("chat", action, &demo(), Vec::new()).unwrap().1;
+        let (seq, _) = st.request(ask(Action::PurgeCaches));
+        st.apply(seq, Ok(Ans::Ran(Action::PurgeCaches, None)));
+        assert!(st.loaded.is_some() && st.edits.len() == 1 && st.notice.is_some() && !st.saving);
+        let (seq, _) = st.request(ask(Action::ReloadConfig));
+        st.apply(seq, Err("500: broke".into()));
+        assert!(st.error.as_deref() == Some("500: broke"), "no advice about saving after an action: {:?}", st.error);
+        let (seq, _) = st.request(ask(Action::ReloadConfig));
+        st.apply(seq, Ok(Ans::Ran(Action::ReloadConfig, None)));
+        assert!(st.loaded.is_none() && st.edits.len() == 1, "read again on the next frame");
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! Right before writing the configuration is read again: a changed or newly locked key stops the save. Afterwards it is read once more, because
 //! the server silently keeps what a role may not write.
 use super::actions::Secret;
+use super::env_actions::{self, Action, Run};
 pub use super::config_fields::{Field, Input, PAGES};
 use crate::api::Client;
 use crate::post_view::clean_to;
@@ -16,7 +17,7 @@ use std::collections::HashMap;
 /// What a masked setting reads as (the server's `FakeSetting`).
 const MASK: &str = "********************************";
 /// Stands for the credentials taken out of an address; never sent back.
-const HIDDEN: &str = "://***@";
+pub(super) const HIDDEN: &str = "://***@";
 /// Longest value kept for showing and editing.
 const VALUE_MAX: usize = 4000;
 /// Most rows of the All Settings page.
@@ -53,12 +54,16 @@ const SSO: [&str; 6] = ["GitLabSettings", "GoogleSettings", "Office365Settings",
 pub enum Req {
     Load,
     Save(Vec<Change>),
+    /// A test or another action (`env_actions.rs`).
+    Run(Run),
 }
 
 pub enum Ans {
     Loaded(Box<Loaded>),
     /// The patch was accepted. `None`: reading it back failed. The labels are those of changes the server did not apply.
     Saved(Option<Box<Loaded>>, Vec<&'static str>),
+    /// An action was done; the settings read again, when it may have changed them.
+    Ran(Action, Option<Box<Loaded>>),
 }
 
 /// One changed setting, as text: what it was when shown and what it should become.
@@ -183,6 +188,10 @@ impl Loaded {
         !matches!(raw(&self.env, path), Value::Null | Value::Bool(false))
     }
 
+    pub(super) fn cfg(&self) -> &Value {
+        &self.cfg
+    }
+
     pub fn text(&self, field: &Field) -> Option<String> {
         text_in(&self.cfg, field)
     }
@@ -197,7 +206,7 @@ impl Loaded {
 }
 
 /// The value to send for a typed text.
-fn value(input: &Input, text: &str) -> Option<Value> {
+pub(super) fn value(input: &Input, text: &str) -> Option<Value> {
     Some(match input {
         Input::Flag => json!(text == "true"),
         Input::Int => json!(text.trim().parse::<i64>().ok()?),
@@ -295,7 +304,7 @@ pub fn needs_restart(changes: &[Change]) -> bool {
 }
 
 /// The patch: the settings that must be sent back as they are, then the changes. Nothing else.
-fn patch(fresh: &Value, changes: &[Change]) -> Value {
+pub(super) fn patch(fresh: &Value, changes: &[Change]) -> Value {
     let mut body = Map::new();
     let mut put = |path: &str, v: Value| {
         let (s, k) = path.split_once('.').unwrap_or((path, ""));
@@ -344,7 +353,7 @@ fn locks_readable(env: &Value) -> bool {
     env.is_object() || env.is_null()
 }
 
-fn read(c: &Client) -> Result<(Value, Value), String> {
+pub(super) fn read(c: &Client) -> Result<(Value, Value), String> {
     let cfg = c.get_value("/config").map_err(|e| e.to_string())?;
     if !cfg.is_object() {
         return Err("The server's configuration could not be read.".into());
@@ -360,6 +369,7 @@ fn read(c: &Client) -> Result<(Value, Value), String> {
 /// Runs on a worker thread.
 pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
     match req {
+        Req::Run(r) => env_actions::run(c, r),
         Req::Load => read(c).map(|(cfg, env)| Ans::Loaded(Box::new(Loaded::new(cfg, env)))),
         Req::Save(changes) => {
             let (cfg, env) = read(c)?;
