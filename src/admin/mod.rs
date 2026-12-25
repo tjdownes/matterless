@@ -6,7 +6,7 @@
 //! The pages are filled in by their own beads; each placeholder says what will be there. The only changes made to the server are the
 //! confirmed ones to a user (`actions.rs`), to a team or channel (`spaces.rs`), to webhooks and slash commands (`hooks.rs`),
 //! to bots, new users and sessions (`accounts.rs`), to the server's configuration (`config.rs`), to roles and channel moderation
-//! (`schemes_edit.rs`), and the user report export (`reports.rs`).
+//! (`schemes_edit.rs`), to team override schemes (`schemes_team.rs`), and the user report export (`reports.rs`).
 mod accounts;
 mod accounts_ui;
 mod actions;
@@ -25,6 +25,7 @@ mod perms;
 mod reports;
 mod schemes;
 mod schemes_edit;
+mod schemes_team;
 mod screen;
 mod spaces;
 mod stats;
@@ -455,9 +456,14 @@ impl App {
         }
         let access = self.admin.access.clone().unwrap_or_default();
         let may_on = |page| self.admin.open.is_some() && pages::find(page).is_some_and(|p| access.can_write(p));
-        let edit = may_on("permissions") && (!self.admin.schemes.on_override() || access.may("sysconsole_write_user_management_system_roles"));
+        let write = may_on("permissions");
+        let edit = write && (!self.admin.schemes.on_override() || access.may("sysconsole_write_user_management_system_roles"));
         let moderate = may_on("channels");
-        if let Some((seq, req)) = self.admin.schemes.show_confirm(ui, |r| if matches!(r, SchemesReq::SaveModerations(..)) { moderate } else { edit }) {
+        if let Some((seq, req)) = self.admin.schemes.show_confirm(ui, |r| match r {
+            SchemesReq::SaveModerations(..) => moderate,
+            SchemesReq::Team(_) => write,
+            _ => edit,
+        }) {
             self.send_admin_schemes(seq, req);
         }
     }
