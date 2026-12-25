@@ -195,13 +195,13 @@ pub struct Me {
     pub delete_at: i64,
     /// Their time zone (automatic, else manual); only a name the zone database knows is kept.
     #[serde(default, deserialize_with = "zone")]
-    pub timezone: Option<chrono_tz::Tz>,
+    pub timezone: Option<jiff::tz::TimeZone>,
     /// A system administrator (from `roles`).
     #[serde(default, rename = "roles", deserialize_with = "admin")]
     pub admin: bool,
 }
 
-fn zone<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<chrono_tz::Tz>, D::Error> {
+fn zone<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<jiff::tz::TimeZone>, D::Error> {
     Ok(crate::profile::zone_of(&Value::deserialize(d)?))
 }
 
@@ -866,7 +866,7 @@ impl Client {
             Some(t) => format!("/teams/{}/posts/search", safe_id(t)?),
             None => "/posts/search".to_string(),
         };
-        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, chrono::Local::now().offset().local_minus_utc()))?;
+        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, jiff::ZonedDateTime::now().offset().seconds()))?;
         let full = l.order.len() >= crate::searchq::PER_PAGE as usize;
         Ok((newest_first(l), full))
     }

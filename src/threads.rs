@@ -410,7 +410,7 @@ impl App {
     /// The read mark of a thread: now, or its newest reply held if the server's clock is ahead of mine.
     fn read_at(&self, root: &str) -> i64 {
         let newest = self.thread.iter().filter(|t| t.root == root).flat_map(|t| t.posts.iter().map(|p| p.create_at)).max();
-        chrono::Utc::now().timestamp_millis().max(newest.unwrap_or(0))
+        jiff::Timestamp::now().as_millisecond().max(newest.unwrap_or(0))
     }
 
     fn send_read(&mut self, root: String, at: i64) {
@@ -919,7 +919,7 @@ mod tests {
 
         // a reply from a server ahead of my clock moves the mark past it
         app.open_thread("old".into());
-        let late = chrono::Utc::now().timestamp_millis() + 3_600_000;
+        let late = jiff::Timestamp::now().as_millisecond() + 3_600_000;
         app.thread.as_mut().unwrap().posts = vec![serde_json::from_value(json!({"id": "x", "user_id": "o", "channel_id": "c", "message": "m", "create_at": late})).unwrap()];
         assert_eq!(app.read_at("old"), late);
 

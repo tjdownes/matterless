@@ -58,7 +58,7 @@ fn op_of(name: &str) -> Option<Op> {
 
 /// `YYYY-MM-DD` and a real calendar date.
 pub fn valid_date(s: &str) -> bool {
-    chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok() && s.len() == 10
+    jiff::civil::Date::strptime("%Y-%m-%d", s).is_ok() && s.len() == 10
 }
 
 /// Split into tokens. A quote opens a phrase that runs to the next quote (or the end); anything odd is just a word.

@@ -573,8 +573,8 @@ pub(crate) fn skip_row(ui: &mut egui::Ui, p: &Post, h: f32, named: bool, v: &Pos
 }
 
 /// A message's time; hovering it shows the full date. With `gutter`, it is centered in that width (the avatar column).
-fn time_label(ui: &mut egui::Ui, t: Option<chrono::DateTime<chrono::Local>>, twelve: bool, size: f32, gutter: Option<f32>) {
-    let label = egui::Label::new(RichText::new(t.map(|d| settings::format_time(&d, twelve)).unwrap_or_default()).size(size).color(pal().faint));
+fn time_label(ui: &mut egui::Ui, t: Option<jiff::ZonedDateTime>, twelve: bool, size: f32, gutter: Option<f32>) {
+    let label = egui::Label::new(RichText::new(t.as_ref().map(|d| settings::format_time(d.time(), twelve)).unwrap_or_default()).size(size).color(pal().faint));
     let r = match gutter {
         Some(w) => ui.add_sized([w, 14.0], label.truncate()),
         None => ui.add(label),
@@ -949,7 +949,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
                     crate::kit::menu(ui);
                     for d in &crate::custom_status::DndFor::ALL[1..] {
                         if ui.button(d.label()).clicked() {
-                            action.remind = Some((p.id.clone(), d.end(&chrono::Local::now())));
+                            action.remind = Some((p.id.clone(), d.end(&jiff::ZonedDateTime::now())));
                         }
                     }
                     if ui.button("Custom…").clicked() {

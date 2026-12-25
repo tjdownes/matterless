@@ -7,7 +7,7 @@
 use super::*;
 use crate::api::{safe_id, Client};
 use crate::forward::{reminder_time, when_field, PostDlg, MAX_POST};
-use chrono::TimeZone;
+use jiff::ZonedDateTime;
 use serde_json::{json, Value};
 
 /// shortcut: at most this many are listed (the soonest first); page the list if someone schedules more.
@@ -66,16 +66,14 @@ impl Item {
 }
 
 /// A time (ms) as the picker's field shows it, in `now`'s zone.
-fn stamp<Tz: TimeZone>(ms: i64, now: &chrono::DateTime<Tz>) -> String
-where Tz::Offset: std::fmt::Display {
-    now.timezone().timestamp_millis_opt(ms).single().map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+pub(crate) fn stamp(ms: i64, now: &ZonedDateTime) -> String {
+    jiff::Timestamp::from_millisecond(ms).map(|t| t.to_zoned_datetime(now.time_zone().clone()).strftime("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
 /// The time (ms) an edit asks for. An untouched field keeps the original to the millisecond: the field has neither seconds nor which
 /// of a repeated (daylight saving) hour was meant.
-fn edit_time<Tz: TimeZone>(field: &str, original: i64, now: &chrono::DateTime<Tz>) -> Option<i64>
-where Tz::Offset: std::fmt::Display {
-    if original > now.timestamp_millis() && field == stamp(original, now) {
+fn edit_time(field: &str, original: i64, now: &ZonedDateTime) -> Option<i64> {
+    if original > now.timestamp().as_millisecond() && field == stamp(original, now) {
         Some(original)
     } else {
         reminder_time(field, now).map(|s| s * 1000)
@@ -386,7 +384,7 @@ impl App {
                 if let Some(Dlg::Edit { team, mut item, mut text, mut when, .. }) = edit {
                     let mut error = why;
                     if let Some(newer) = newer {
-                        let now = chrono::Local::now();
+                        let now = ZonedDateTime::now();
                         if when == stamp(item.at, &now) {
                             when = stamp(newer.at, &now); // an untouched time follows the other device
                         }
@@ -519,7 +517,7 @@ impl App {
         dialog::forget_discard(&self.ctx, "sched_edit");
         self.post_dlg = Some(PostDlg::Scheduled(match act {
             Side::Edit(_) => {
-                let when = stamp(item.at, &chrono::Local::now());
+                let when = stamp(item.at, &ZonedDateTime::now());
                 Dlg::Edit { team: self.sched.team.clone(), text: item.message.clone(), item, when, error: None }
             }
             Side::Send(_) => Dlg::Confirm { item, send: true },
@@ -529,7 +527,7 @@ impl App {
 
     /// Draw one of the windows; `false`: it is done.
     pub(crate) fn sched_dlg(&mut self, ui: &mut egui::Ui, d: &mut Dlg) -> bool {
-        let now = chrono::Local::now();
+        let now = ZonedDateTime::now();
         // milliseconds
         let at = match &*d {
             Dlg::New { when, .. } => reminder_time(when, &now).map(|s| s * 1000),
@@ -794,10 +792,9 @@ mod tests {
 
     #[test]
     fn an_untouched_time_is_kept_exactly() {
-        let zone = chrono_tz::America::New_York;
-        let now = zone.with_ymd_and_hms(2027, 11, 1, 0, 0, 0).unwrap();
+        let now = "2027-11-01T00:00[America/New_York]".parse().unwrap();
         // 01:30 on 7 November 2027 happens twice: the first one, with seconds, must stay as it is
-        let first = zone.with_ymd_and_hms(2027, 11, 7, 1, 30, 42).earliest().unwrap().timestamp_millis() + 5;
+        let first = "2027-11-07T01:30:42-04:00".parse::<jiff::Timestamp>().unwrap().as_millisecond() + 5;
         assert_eq!(edit_time("2027-11-07 01:30", first, &now), Some(first));
         assert_ne!(edit_time("2027-11-07 01:31", first, &now), Some(first));
         assert_eq!(edit_time(&stamp(1_000, &now), 1_000, &now), None, "an overdue one needs a new time");

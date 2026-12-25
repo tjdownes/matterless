@@ -29,7 +29,7 @@ No Electron, no embedded web app: it talks to your server's REST API and WebSock
 
 ## Why matterless
 
-- **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 26 MB, a macOS `.app` of about 79 MB including the helper programs and the FFmpeg libraries (measured, see [Numbers](#the-numbers)).
+- **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 25 MB, a macOS `.app` of about 79 MB including the helper programs and the FFmpeg libraries (measured, see [Numbers](#the-numbers)).
 - **Fast by design.** The UI thread never waits for the network: ordered requests go through one worker thread, slow ones through a bounded pool, the WebSocket has its own thread. An idle window with nothing uploading requests no repaint (a focused text box wakes it twice a second for the cursor). Frame cost is measured in a headless benchmark (budgets in [docs/audits](docs/audits/README.md)).
 - **Careful with your data.** Sign-in token in the OS keychain, passwords never stored, certificates checked against the system trust store with no "ignore errors" switch, no telemetry, hostile text and files handled defensively (see [Security and privacy](#security-and-privacy)).
 - **Free software.** GPL-3.0-or-later, with the dependency licences reviewed (open questions, such as the bundled fonts, are listed in [docs/licence-audit.md](docs/licence-audit.md)).
@@ -155,10 +155,10 @@ Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-25 at commit `79e3bee`
 | Commits | 933 |
 | Feature specs (`specs/`) | 77 |
 | Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 693 |
-| Release binary (`target/release/matterless`, stripped) | 26 MB |
+| Release binary (`target/release/matterless`, stripped) | 25 MB |
 | macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
 | Screenshots (`docs/screenshots/`) | 34 |
-| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 0 (6 "unmaintained" notices; see [docs/audits](docs/audits/)) |
+| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 0 (4 "unmaintained" notices; see [docs/audits](docs/audits/)) |
 
 ## Security and privacy
 

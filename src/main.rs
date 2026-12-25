@@ -27,6 +27,7 @@ mod signin_window;
 mod sso;
 mod custom_emoji;
 mod custom_theme;
+mod dates;
 #[cfg_attr(not(any(test, feature = "demo")), path = "demo_off.rs")]
 mod demo;
 mod autostart;
@@ -157,7 +158,6 @@ use sidebar::{Glyph, Presence, RowArt, RowFlags, SIDEBAR_FOOT, SIDEBAR_HEAD, sec
 use widgets::{avatar, avatar_at, avatar_color, avatar_texture, day_divider, field, initials, new_messages_line};
 use store::Config;
 use teams::{TeamConfirm, TeamsDlg};
-use chrono::{Local, TimeZone};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
 use std::{
     collections::{HashMap, HashSet},
@@ -368,8 +368,9 @@ const MAX_PICTURES: usize = 16;
 /// Webhook pictures kept as textures, apart from the attached ones: decoded at 96 px (36 KB each, about 9 MB in all).
 const MAX_ICONS: usize = 256;
 
-fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
-    Local.timestamp_millis_opt(ms).single()
+/// A time (ms) in the time zone of this computer.
+fn when(ms: i64) -> Option<jiff::ZonedDateTime> {
+    Some(jiff::Timestamp::from_millisecond(ms).ok()?.to_zoned_datetime(jiff::tz::TimeZone::system()))
 }
 
 /// What to fetch for a file that is shown.
@@ -3950,7 +3951,7 @@ mod tests {
         // the time of the notice, and the time in the header above the message after it: each shows the full date after the pointer rests
         let texts = demo_texts(&ctx, &mut app, secs, None);
         let y_of = |needle: &str| texts.iter().find(|t| t.0.contains(needle)).unwrap_or_else(|| panic!("{needle} is not drawn")).1.y;
-        let time = settings::format_time(&when(at).unwrap(), app.settings.is_12h(&app.lang));
+        let time = settings::format_time(when(at).unwrap().time(), app.settings.is_12h(&app.lang));
         for row in [y_of("zed left"), y_of("after the notice") - 20.0] {
             let pos = texts.iter().filter(|t| t.0 == time).min_by_key(|t| (t.1.y - row).abs() as i32).expect("a time is drawn").1 + vec2(4.0, 4.0);
             demo_texts(&ctx, &mut app, secs, Some(egui::pos2(1.0, 1.0)));

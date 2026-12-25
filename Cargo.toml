@@ -32,7 +32,6 @@ demo = []
 [dependencies]
 base64 = "0.23" # the proxy password of the live connection (src/wsproxy.rs); already in the tree through ureq (MIT or Apache-2.0)
 cpal = "0.18.2" # sound output for the video player (Apache-2.0); no optional backends
-chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
 eframe = { version = "0.38.1", features = ["persistence"] }
 egui_commonmark = { version = "0.27.0", default-features = false, features = ["pulldown_cmark"] }
@@ -62,8 +61,10 @@ taskbar-badge = { path = "taskbar-badge" } # the badge picture, also drawn on th
 # The tray icon (src/tray.rs, spec 076; MIT or Apache-2.0). No default features: they bring GTK on Linux.
 tray-icon = { version = "0.29", default-features = false }
 update-core = { path = "update-core" } # the signed update manifest rules, shared with update-tool (spec 072)
+# dates and time zones (MIT or Unlicense). `tz-fat` is the default (faster lookups), `tzdb-zoneinfo` reads the system's zone rules, and the bundled
+# rules serve Windows, which has none, and other people's zones (src/dates.rs)
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo", "tzdb-bundle-always"] }
 rfd = "0.18"
-chrono-tz = { version = "0.10.4", default-features = false }
 
 [build-dependencies]
 miniz_oxide = "0.9"

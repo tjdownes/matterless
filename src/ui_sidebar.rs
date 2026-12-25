@@ -217,7 +217,7 @@ impl App {
                 ui.painter().text(name_rect.right_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, my_emoji, FontId::proportional(13.0), pal().text);
             }
             if let Some(end) = self.my_custom().and_then(|c| c.expires) {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs((end - chrono::Utc::now().timestamp()).clamp(1, 60) as u64)); // so it disappears when it ends
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs((end - jiff::Timestamp::now().as_second()).clamp(1, 60) as u64)); // so it disappears when it ends
             }
             if open_profile {
                 self.open_my_profile();

@@ -180,7 +180,7 @@ impl<W: std::io::Write> std::io::Write for UntilStopped<'_, W> {
 }
 
 fn save(c: &Client, file: File, stopped: &dyn Fn() -> bool) -> Result<Ans, String> {
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S");
     let (path, name) = match file {
         File::Log => ("/logs/download", format!("mattermost-logs-{stamp}.log")),
         File::SupportPacket => ("/system/support_packet", format!("mattermost-support-packet-{stamp}.zip")),

@@ -148,7 +148,7 @@ def add_text(label, text):
 
 for p in binary:
     d = os.path.dirname(p["manifest_path"])
-    files = []  # also the licences of vendored code and data in subdirectories (aws-lc, ring's fiat, chrono-tz's tz, ...)
+    files = []  # also the licences of vendored code and data in subdirectories (aws-lc, ring's fiat, ...)
     for root, dirs, names in os.walk(d):
         dirs[:] = sorted(x for x in dirs if x != "tests")
         under = os.path.relpath(root, d)
