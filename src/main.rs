@@ -1156,7 +1156,7 @@ impl App {
             announce_flip: false,
             last_tick: std::time::Instant::now(),
             events: out2,
-            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
+            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, seen: cfg.update_seen, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
             alerts: cfg.notifications,
             settings: cfg.settings,
             settings_open: None,
@@ -1375,7 +1375,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).

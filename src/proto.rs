@@ -243,7 +243,7 @@ pub(crate) enum Evt {
     /// The update check ended (spec 072): `manual` when the user asked from About. `Ok(None)`: this version is the newest. Needs no sign-in.
     Update { manual: bool, result: Result<Option<update_core::Offer>, String> },
     /// The download and checks of an update ended; the flag says which request (a cancelled one's answer is dropped).
-    UpdateStaged(std::sync::Arc<std::sync::atomic::AtomicBool>, Result<Box<crate::update_install::Staged>, String>),
+    UpdateStaged(std::sync::Arc<std::sync::atomic::AtomicBool>, Result<crate::update::Install, String>),
     Session { server: String, token: String },
     /// Another server (spec 077): its address, whether something is unread there, and the mentions.
     ServerUnread(String, (bool, i64)),
