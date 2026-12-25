@@ -8,7 +8,7 @@ use crate::api::{Channel, Client, THREAD_CAP, WsEvent, ws_loop};
 use crate::draftsync::Remote;
 use crate::priority::SendOpts;
 use serde_json::{Value, json};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc};
+use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Only plain http on this computer: the tests create, delete and change server settings.
@@ -29,8 +29,9 @@ impl Server {
             return None;
         };
         assert!(local(&url), "MATTERLESS_TEST_SERVER must be http://localhost or http://127.0.0.1");
-        let seed = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/testserver/.seed.json")).expect("no .seed.json: run tools/testserver/server.sh up");
-        Some(Server { url, passwords: serde_json::from_str(&seed).expect("unreadable .seed.json") })
+        let home = std::env::var("HOME").expect("HOME");
+        let seed = std::fs::read_to_string(format!("{home}/.matterless-testserver/seed.json")).expect("no seed.json: run tools/testserver/server.sh up");
+        Some(Server { url, passwords: serde_json::from_str(&seed).expect("unreadable seed.json") })
     }
 
     fn login(&self, user: &str) -> Client {
@@ -39,7 +40,9 @@ impl Server {
 }
 
 fn unique() -> String {
-    format!("it{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos())
+    // the clock alone repeats: tests run in parallel and macOS ticks in microseconds
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!("it{}x{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros(), N.fetch_add(1, Ordering::Relaxed))
 }
 
 /// A new channel of alice's with bob in it, so that tests do not see each other's posts: (team id, channel).
@@ -92,7 +95,7 @@ fn posts_threads_and_unread_counts() {
     assert!(!alice.posts(&channel.id).unwrap().iter().any(|p| p.id == reply.id));
     bob.logout().unwrap();
     alice.logout().unwrap();
-    assert!(bob.me().is_err(), "a signed-out token still works");
+    assert!(bob.me().unwrap_err().to_string().contains("401"), "a signed-out token was not refused");
 }
 
 #[test]
@@ -175,7 +178,7 @@ fn config_roles_and_moderation() {
     let read = description();
     patch(&before).unwrap();
     assert_eq!(read, after);
-    assert!(alice.get_value("/config").is_err(), "a plain user read the server settings");
+    assert!(alice.get_value("/config").unwrap_err().to_string().contains("403"), "a plain user was not refused the server settings");
 
     let roles = admin.post_value("/roles/names", json!(["system_user", "channel_user"])).unwrap();
     assert_eq!(roles.as_array().map(Vec::len), Some(2));

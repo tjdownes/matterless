@@ -12,8 +12,10 @@ set -eu
 cd -P "$(dirname "$0")"
 umask 077
 URL=http://127.0.0.1:18065
+# One server per user, whichever checkout starts it: its passwords live with it, not in a checkout.
+STATE=$HOME/.matterless-testserver
 
-dc() { docker compose -p matterless-testserver -f compose.yaml "$@"; }
+dc() { docker compose -p matterless-testserver -f compose.yaml ${ENVFILE:+--env-file "$ENVFILE"} "$@"; }
 mmctl() { dc exec -T mattermost /mattermost/bin/mmctl --local "$@"; }
 random() { openssl rand -hex 12; }
 field() { python3 -I -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
@@ -27,31 +29,33 @@ seed() {
   mmctl team users add test admin alice bob
   mmctl channel create --team test --name project --display-name Project
   mmctl channel users add test:project admin alice bob
-  # posts need an author, so these go through the API as alice; the password and token stay off the command line
+  # posts need an author, so these go through the API as alice. (mmctl above takes passwords as arguments: random ones for this server only.)
   token=$(printf '{"login_id":"alice","password":"%s"}' "$alice" | curl -fsS -D - -o /dev/null --data-binary @- "$URL/api/v4/users/login" | tr -d '\r' | awk 'tolower($1)=="token:"{print $2}')
   api() { printf 'Authorization: Bearer %s\n' "$token" | curl -fsS -H @- "$@"; }
   channel=$(api "$URL/api/v4/teams/name/test/channels/name/project" | field id)
   for text in "Hello from the test server" "A second message" "@bob a mention"; do
     api -o /dev/null --data-binary "{\"channel_id\":\"$channel\",\"message\":\"$text\"}" "$URL/api/v4/posts"
   done
-  printf '{"admin":"%s","alice":"%s","bob":"%s"}\n' "$admin" "$alice" "$bob" > .seed.json
+  printf '{"admin":"%s","alice":"%s","bob":"%s"}\n' "$admin" "$alice" "$bob" > "$STATE/seed.json"
 }
 
 case "${1:-}" in
   pull) MMT_DB_PASSWORD=unused dc pull ;;
   up)
-    [ -f .env ] || printf 'MMT_DB_PASSWORD=%s\n' "$(random)" > .env
+    mkdir -p "$STATE"
+    [ -f "$STATE/env" ] || printf 'MMT_DB_PASSWORD=%s\n' "$(random)" > "$STATE/env"
+    ENVFILE=$STATE/env
     dc up -d --pull never --wait --wait-timeout 900 || { echo "server.sh: did not start. 'server.sh pull' downloads missing images; 'docker compose -p matterless-testserver logs' says more; 'server.sh wipe' starts over." >&2; exit 1; }
-    if [ ! -f .seed.json ]; then
+    if [ ! -f "$STATE/seed.json" ]; then
       # not `seed || ...`: that would switch `set -e` off inside it
       trap 'echo "server.sh: seeding failed; run server.sh wipe and then up again" >&2' EXIT
       seed
       trap - EXIT
     fi
-    echo "server.sh: up at $URL (users admin, alice, bob; passwords in $PWD/.seed.json)"
+    echo "server.sh: up at $URL (users admin, alice, bob; passwords in $STATE/seed.json)"
     ;;
   test) cd ../.. && MATTERLESS_TEST_SERVER=$URL cargo test --bin matterless testserver:: -- --include-ignored ;;
   down) MMT_DB_PASSWORD=unused dc down ;;
-  wipe) MMT_DB_PASSWORD=unused dc down -v && rm -f .env .seed.json ;;
+  wipe) MMT_DB_PASSWORD=unused dc down -v && rm -f "$STATE/env" "$STATE/seed.json" ;;
   *) echo "usage: server.sh pull|up|test|down|wipe" >&2; exit 2 ;;
 esac

@@ -49,4 +49,4 @@
 - **Server 12.2.1, unlicensed enterprise image.** Why: newest release at the time; without a licence it takes the Entry licence, as the owner's server has. Undo: the tag in `tools/testserver/compose.yaml`.
 - **`server.sh up` never downloads; `server.sh pull` does.** Why: a download needs the owner's permission. Undo: drop `--pull never`.
 - **The tests live in `src/testserver.rs`, not `tests/`.** Why: the app is a binary crate. `scheduled::new_body` became `pub(crate)` for them. Undo: delete the file and its `mod` line.
-- **Not in CI yet.** Why: it has not run once, and it needs a 1 GB image. Undo: add a job that runs `server.sh pull`, `up`, `test`.
+- **Not in CI yet.** Why: it needs a 1 GB image and has only run on one Mac. Undo: add a job that runs `server.sh pull`, `up`, `test`.

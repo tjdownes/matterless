@@ -35,6 +35,7 @@ services:
       MM_SERVICESETTINGS_ENABLESECURITYFIXALERT: "false"
       MM_LOGSETTINGS_ENABLEDIAGNOSTICS: "false"
       MM_PLUGINSETTINGS_ENABLE: "false"
+      MM_EMAILSETTINGS_SENDPUSHNOTIFICATIONS: "false" # no calls to the public push service
     # the image is distroless (no shell, no curl). The long start period is for amd64 emulation on an arm64 Mac.
     healthcheck:
       test: ["CMD", "/mattermost/bin/mmctl", "system", "status", "--local"]
