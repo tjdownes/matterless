@@ -2,7 +2,7 @@
 name = "pdf-helper"
 version = "0.5.0"
 edition = "2024"
-description = "Draws one page of an untrusted PDF for matterless (macOS only: a separate, sandboxed process, not linked into the app)"
+description = "Draws one page of an untrusted PDF for matterless (macOS and Linux: a separate, sandboxed process, not linked into the app)"
 license = "GPL-3.0-or-later"
 publish = false
 
@@ -13,6 +13,11 @@ path = "src/main.rs"
 [dependencies]
 hayro = "0.10" # the PDF renderer: pure Rust, no C, no downloads (MIT or Apache-2.0; its built-in fonts and character maps are BSD-3-Clause)
 libc = "0.2" # setrlimit, sigaction, _exit; already in the tree (MIT or Apache-2.0)
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# the sandbox (latex-helper/src/sandbox.rs, shared): both build what the kernel wants in plain Rust, without a C library
+landlock = "0.4.8" # MIT or Apache-2.0
+seccompiler = "0.5" # from Firecracker (Apache-2.0 or BSD-3-Clause)
 
 [dev-dependencies]
 miniz_oxide = "0.8" # compresses the hostile files of the tests; already in the tree
