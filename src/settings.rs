@@ -770,7 +770,7 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         s.hide_inline_images = !pics;
         *c = true;
     }
-    *c |= ui.checkbox(&mut s.show_latex, "Show LaTeX formulas").on_hover_text("Where your server allows them. Off: formulas stay as typed.").changed();
+    *c |= ui.checkbox(&mut s.show_latex, "Show LaTeX formulas (experimental)").on_hover_text("Where your server allows them. Off: formulas stay as typed. A message made to do harm could use a lot of memory.").changed();
     let mut joins = !s.hide_join_leave;
     if ui.checkbox(&mut joins, "Show join and leave messages (account)").on_hover_text("Off: who joined, left, was added or removed is not listed, except when it is about you.").changed() {
         s.hide_join_leave = !joins;
@@ -1010,6 +1010,15 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) ->
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn latex_is_off_unless_the_config_says_on() {
+        let on = |json: &str| serde_json::from_str::<Settings>(json).unwrap().show_latex;
+        for off in ["{}", r#"{"hide_latex": false}"#, r#"{"hide_latex": true}"#, r#"{"show_latex": false}"#, r#"{"show_latex": "true"}"#, r#"{"show_latex": 1}"#, r#"{"show_latex": null}"#, r#"{"show_latex": [true]}"#] {
+            assert!(!on(off), "{off}");
+        }
+        assert!(on(r#"{"show_latex": true}"#));
+    }
+
     #[test]
     fn an_old_config_without_the_formatting_bar_loads_with_it_off() {
         let s: Settings = serde_json::from_str(r#"{"fold_mask": 3}"#).unwrap();

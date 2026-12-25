@@ -171,12 +171,15 @@ fn analyze_nodes_at(nodes: &[ParseNode], outer: usize) -> (usize, usize, bool) {
             ParseNode::Array {
                 body,
                 hlines_before_row,
+                cols,
                 ..
             } => {
                 let columns = body.iter().map(Vec::len).max().unwrap_or(0);
+                // matterless: the column specs count too, they are copied with the node
+                let specs = 1 + cols.as_ref().map_or(0, Vec::len);
                 let padded_work = body
                     .iter()
-                    .fold(1usize, |work, row| work.saturating_add(columns - row.len()));
+                    .fold(specs, |work, row| work.saturating_add(columns - row.len()));
                 hlines_before_row
                     .iter()
                     .fold(padded_work, |work, rules| work.saturating_add(rules.len()))

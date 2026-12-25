@@ -729,7 +729,8 @@ fn handle_aligned(
     }
 
     if !is_aligned {
-        num_cols = explicit_cols;
+        // matterless: upstream makes `explicit_cols` of them, also for an empty array, and the layout copies them at every level
+        num_cols = num_cols.min(explicit_cols);
     }
 
     let mut cols = Vec::new();

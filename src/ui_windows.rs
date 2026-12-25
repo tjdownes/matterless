@@ -70,7 +70,7 @@ impl App {
         }
     }
 
-    /// **Show LaTeX formulas** may have changed: `$...$` in messages is then prepared differently.
+    /// The switch for LaTeX formulas may have changed: `$...$` in messages is then prepared differently.
     pub(crate) fn latex_switched(&mut self, before: &settings::Settings) {
         if before.show_latex != self.settings.show_latex {
             self.prepared.borrow_mut().clear();

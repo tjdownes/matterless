@@ -6,7 +6,8 @@ input and some of upstream's limits are missing or too high for a chat app. `src
 
 | File | Change | Why |
 |---|---|---|
-| `src/environments.rs` | `alignat` takes at most 100 column pairs | the count drove a loop: 39 bytes took 26 GB |
+| `src/environments.rs` | `alignat` takes at most 100 column pairs, and makes no more columns than a row uses | the count drove a loop: 39 bytes took 26 GB; empty arrays of 200 columns took 134 MB |
+| `src/stack_safety.rs` | the column specs of an array count as nodes | the layout copies them at every level |
 | `src/parser.rs` | an unbraced size is at most 64 bytes | the text was matched again for every token: 1 KB took more than 10 s |
 | `src/parser.rs` | at most 4 combining accents on one letter | each is a node that no other limit counts: 2.6 KB took 151 MB |
 | `src/parser.rs`, `src/macro_expander.rs` | ligatures, Unicode scripts and macro arguments no longer insert or remove inside a list | quadratic time |

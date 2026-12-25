@@ -2547,6 +2547,15 @@ impl App {
         }
     }
 
+    /// What goes on while the window is hidden, where no frame is drawn.
+    fn hidden_tick(&mut self, ctx: &egui::Context) {
+        self.window_focused = false; // nobody is looking: notify even for the open channel
+        self.drain();
+        latex::tick(ctx, true);
+        self.update_badge(ctx);
+        self.sweep_burns(ctx);
+    }
+
     /// Messages whose time ran out are dropped, and a repaint is asked for the next one.
     fn sweep_burns(&mut self, ctx: &egui::Context) {
         let gone: Vec<String> = self.burn.burns.iter().filter(|(_, d)| d.left_ms() <= 0).map(|(k, _)| k.clone()).collect();
@@ -3135,11 +3144,7 @@ impl eframe::App for App {
         let hidden = self.tray.hidden || ctx.input(|i| i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true));
         if hidden {
             self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
-            self.window_focused = false; // nobody is looking: notify even for the open channel
-            self.drain();
-            latex::tick(ctx, true);
-            self.update_badge(ctx);
-            self.sweep_burns(ctx);
+            self.hidden_tick(ctx);
         }
         self.tray_tick(ctx);
         self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed); // (`ui` does not run while hidden)

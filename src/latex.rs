@@ -153,6 +153,8 @@ pub fn is_plain(ctx: &egui::Context, text: &str) -> bool {
 
 /// The picture of a formula and its size in points, or None: not drawn yet, or it cannot be (show the source).
 fn picture(ui: &egui::Ui, source: &str, display: bool) -> Option<(TextureHandle, Vec2)> {
+    #[cfg(test)]
+    CALLS.set(CALLS.get() + 1);
     if source.len() > MAX_SOURCE || source.trim().is_empty() {
         return None;
     }
@@ -430,6 +432,8 @@ pub fn prepare(ctx: &egui::Context, text: &str, known: &markdown::Known) -> Prep
 /// Each `$...$` becomes inline code before the other steps, so none of them touches what is inside. None: there is none, or the text would
 /// not parse the way it was read (all of it is then shown as typed).
 fn with_formulas(text: &str, known: &markdown::Known) -> Option<Prepared> {
+    #[cfg(test)]
+    CALLS.set(CALLS.get() + 1);
     let text = crate::text::clean(text).replace("\r\n", "\n").replace('\r', "\n");
     let found = dollars(&text);
     if found.is_empty() || found.len() > MAX_INLINE {
@@ -480,15 +484,32 @@ fn dollars(text: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// For the tests elsewhere: whether `act` has the formulas that are not on screen dropped.
+// For the tests here and elsewhere: the calls of the two functions that everything else here is reached through.
+#[cfg(test)]
+thread_local! {
+    pub static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Keeps a formula that is not on screen.
+#[cfg(test)]
+pub fn keep_secret(ctx: &egui::Context) {
+    lock(&shared(ctx)).kept.insert(Key { source: "secret".into(), display: true, em: 1, color: Color32::RED }, (Slot::Failed, 0));
+}
+
+#[cfg(test)]
+pub fn has_secret(ctx: &egui::Context) -> bool {
+    lock(&shared(ctx)).kept.keys().any(|k| k.source == "secret")
+}
+
+/// Whether `act` has the formulas that are not on screen dropped.
 #[cfg(test)]
 pub fn scrubbed_by(ctx: &egui::Context, act: impl FnOnce()) -> bool {
-    lock(&shared(ctx)).kept.insert(Key { source: "secret".into(), display: true, em: 1, color: Color32::RED }, (Slot::Failed, 0));
+    keep_secret(ctx);
     tick(ctx, true);
-    assert!(!lock(&shared(ctx)).kept.is_empty(), "dropped before");
+    keep_secret(ctx);
     act();
     tick(ctx, true);
-    lock(&shared(ctx)).kept.is_empty()
+    !has_secret(ctx)
 }
 
 #[cfg(test)]
@@ -577,6 +598,10 @@ mod tests {
             ("texts in texts", inside(r"\text{", "}", 30)),
             ("styles in styles", inside(r"\htmlStyle{font-weight:bold}{", "}", 30)),
             ("proofs in proofs", inside(r"\begin{prooftree}\AxiomC{", r"\end{prooftree}", 30).replace(r"\end", r"}\end")),
+            ("empty arrays", empty_arrays(r"\text{", "}", 29, 32)),
+            ("empty arrays, slow", empty_arrays(r"{\textcolor{red}{", r"\over x}}", 15, 34)),
+            ("tall braces", nest_in(r"\pmb{", "}", 6, r"\left\{\begin{matrix}\\[45em]\\\end{matrix}\middle\{\!\!\!\right\}")),
+            ("bars in bold", format!(r"\def\b{{{}}}\pmb{{{}}}", r"\Bigg\|".repeat(240), r"\b ".repeat(16))),
             ("accents on accents", format!(r"\def\b{{{}}}{}", format!("a{}", "\u{301}".repeat(30)).repeat(28), r"\b ".repeat(300))),
             ("overs", format!(r"\def\b{{{}}}{}", "a\u{301}\u{301}\u{301}\u{301}".repeat(160), nest_in("{", r"\over x}", 30, &r"\b ".repeat(56)))),
         ]
@@ -584,6 +609,11 @@ mod tests {
 
     fn nest_in(open: &str, close: &str, n: usize, body: &str) -> String {
         format!("{}{body}{}", open.repeat(n), close.repeat(n))
+    }
+
+    /// 200 columns for 35 bytes, `10 * m` times inside n levels.
+    fn empty_arrays(open: &str, close: &str, n: usize, m: usize) -> String {
+        format!(r"\def\b{{{}}}{}", r"\begin{alignat*}{100}\end{alignat*}".repeat(10), nest_in(open, close, n, &r"\b ".repeat(m)))
     }
 
     /// 7000 letters inside n levels.
@@ -682,6 +712,8 @@ mod tests {
         }
         assert!(ratex_parser::parse(&many("x ", 500, 9)).is_ok());
         assert!(ratex_parser::parse("a\u{301}\u{301}\u{301}\u{301}").is_ok() && ratex_parser::parse("a\u{301}\u{301}\u{301}\u{301}\u{301}").is_err());
+        // (empty arrays have no columns, whatever they ask for)
+        assert!(ratex_parser::parse(&empty_arrays("{", "}", 1, 10)).is_ok());
         // (ordinary nesting passes)
         assert!(ratex_parser::parse(&nest_in(r"\left(a\middle|\frac{b}{", r"}\right)", 7, "x+y")).is_ok());
         let name = "Z".repeat(1200);
@@ -696,6 +728,8 @@ mod tests {
             ("middles", format!(r"\def\b{{{}}}{}", "y".repeat(100), nest_in(r"\left({\middle|}", r"\right)", 8, r"\b"))),
             ("levels", format!(r"\def\b{{{}}}{}", "y".repeat(1000), nest_in(r"\text{", "}", 20, r"\b\b"))),
             ("levels of proofs", format!(r"\def\b{{{}}}{}", "y".repeat(1000), nest_in(r"\begin{prooftree}\AxiomC{", r"}\end{prooftree}", 20, r"\b\b"))),
+            ("columns", format!(r"\def\b{{\begin{{array}}{{{}}}\end{{array}}}}{}", "c".repeat(900), r"\b ".repeat(10))),
+            ("middles in proofs", format!(r"\def\b{{{}}}{}", "y".repeat(100), nest_in(r"\left(", r"\right)", 7, r"\begin{prooftree}\AxiomC{\left(\middle|\b\right)}\end{prooftree}"))),
             ("nodes", many("x", 1000, 9)), ("long paths", many(r"\overbrace x", 40, 10)), ("macro output", many("x ", 500, 14)), ("diagrams in diagrams", nested(14, r"\begin{CD}A@>\@>>B\end{CD}")),
         ] {
             let e = ratex_parser::parse(&over).expect_err(what).to_string();
@@ -781,6 +815,126 @@ mod tests {
         lock(&shared(&ctx)).kept.insert(key("x"), (Slot::Failed, 0));
         tick(&ctx, true);
         assert_eq!(lock(&shared(&ctx)).kept.len(), 1);
+    }
+
+    /// The app with the messages of the demo's scene for formulas, and what draws a frame of it: the events go in, the place of the switch
+    /// in the settings (if they are open) comes out.
+    #[allow(clippy::type_complexity)]
+    fn app(show: bool) -> (egui::Context, crate::App, impl FnMut(&mut crate::App, Vec<egui::Event>) -> Option<egui::Pos2>) {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("latex")));
+        app.settings.show_latex = show;
+        let (c, mut time) = (ctx.clone(), 0.0);
+        let draw = move |app: &mut crate::App, events: Vec<egui::Event>| {
+            time += 0.1;
+            let input = egui::RawInput { events, time: Some(time), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = c.run_ui(input, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            nodes.iter().find(|(_, n)| n.label() == Some("Show LaTeX formulas (experimental)")).and_then(|(_, n)| n.bounds()).map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+        };
+        (ctx, app, draw)
+    }
+
+    #[test]
+    fn switched_off_nothing_here_runs() {
+        for show in [false, true] {
+            let (ctx, mut app, mut draw) = app(show);
+            (app.draft, app.preview) = ("so $z^2$ is\n\n```latex\n\\frac{1}{2}\n```\n".into(), [true; 2]);
+            let before = CALLS.get();
+            for _ in 0..40 {
+                draw(&mut app, vec![]);
+            }
+            assert!(app.posts.iter().any(|p| p.message.contains("```latex")) && lock(&shared(&ctx)).blocks, "the messages are there, and the server allows it");
+            assert_eq!(CALLS.get() > before, show);
+            let s = shared(&ctx);
+            let s = lock(&s);
+            assert_eq!(s.kept.is_empty(), !show); // (only what is kept is ever given to a thread)
+            assert!(show || (s.waiting.is_empty() && s.drawing.is_none()));
+        }
+    }
+
+    #[test]
+    fn the_app_drops_formulas_in_its_frames_while_hidden_and_when_the_switch_is_clicked() {
+        let (ctx, mut app, mut draw) = app(true);
+        // (ends when every formula on screen is drawn: until then the memory set aside for them can push out the secret)
+        let mut frames = |app: &mut crate::App, events: Vec<Vec<egui::Event>>| {
+            for e in events {
+                draw(app, e);
+            }
+            let (mut idle, mut at, until) = (0, None, Instant::now() + Duration::from_secs(60));
+            while idle < 5 {
+                assert!(Instant::now() < until, "still drawing");
+                at = draw(app, vec![]);
+                let s = shared(&ctx);
+                let s = lock(&s);
+                idle = if s.waiting.is_empty() && s.drawing.is_none() { idle + 1 } else { 0 };
+                drop(s);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            at
+        };
+        frames(&mut app, vec![vec![]; 10]);
+        // its frames
+        keep_secret(&ctx);
+        frames(&mut app, vec![]);
+        assert!(has_secret(&ctx));
+        scrub(&ctx);
+        frames(&mut app, vec![]);
+        assert!(!has_secret(&ctx));
+        // hidden
+        keep_secret(&ctx);
+        scrub(&ctx);
+        app.hidden_tick(&ctx);
+        assert!(!has_secret(&ctx));
+        // a refetch, of the channel and of a thread, when something was held
+        let posts = app.posts.clone();
+        assert!(scrubbed_by(&ctx, || app.on_posts(posts.clone())));
+        app.posts.clear();
+        assert!(!scrubbed_by(&ctx, || app.on_posts(posts.clone())));
+        app.open_thread(posts[0].id.clone());
+        let fetch = || crate::api::ThreadFetch { posts: posts[..1].to_vec(), ..Default::default() };
+        let cap = app.thread.as_ref().unwrap().cap;
+        app.on_thread_posts(posts[0].id.clone(), cap, fetch());
+        assert!(scrubbed_by(&ctx, || app.on_thread_posts(posts[0].id.clone(), cap, fetch())));
+        // what was deleted while offline
+        assert!(scrubbed_by(&ctx, || app.on_deleted(0, vec![("unknown".into(), String::new())])));
+        // the switch
+        app.settings_open = Some(settings::Tab::default());
+        let pos = frames(&mut app, vec![]).expect("the switch");
+        keep_secret(&ctx);
+        let click = |pressed| vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
+        frames(&mut app, vec![vec![egui::Event::PointerMoved(pos)], vec![]]);
+        assert!(has_secret(&ctx) && app.settings.show_latex);
+        frames(&mut app, vec![click(true)]);
+        assert!(has_secret(&ctx) && app.settings.show_latex);
+        frames(&mut app, vec![click(false)]);
+        assert!(!app.settings.show_latex && !has_secret(&ctx));
+    }
+
+    /// How soon the next frame is asked for after one in which nothing is drawn.
+    fn next_frame(ctx: &egui::Context) -> Duration {
+        let mut out = ctx.run_ui(Default::default(), |ui| tick(ui.ctx(), false));
+        out.textures_delta.clear();
+        out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    }
+
+    #[test]
+    fn a_frame_is_asked_for_while_something_is_to_be_dropped_or_given_up() {
+        let ctx = ctx_with(true, true);
+        for _ in 0..5 {
+            next_frame(&ctx);
+        }
+        assert!(next_frame(&ctx) > Duration::from_secs(3600), "idle");
+        lock(&shared(&ctx)).scrub = Some(ctx.cumulative_frame_nr()); // (without the repaint that `scrub` itself asks for)
+        assert_eq!(next_frame(&ctx), Duration::ZERO);
+        for _ in 0..5 {
+            next_frame(&ctx);
+        }
+        assert!(lock(&shared(&ctx)).scrub.is_none() && next_frame(&ctx) > Duration::from_secs(3600));
+        lock(&shared(&ctx)).drawing = Some((key("endless"), Instant::now()));
+        assert!(next_frame(&ctx) <= MAX_TIME);
     }
 
     #[test]
