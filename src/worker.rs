@@ -385,7 +385,12 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
             _ => None,
         };
         match e {
-            WsEvent::Post(p, kind, _) => out.send(Evt::PostedLive(*p, kind)),
+            WsEvent::Post(p, kind, data) => {
+                if let Some(t) = teams::team_post(&p, &kind, data) {
+                    out.send(Evt::TeamPost(t));
+                }
+                out.send(Evt::PostedLive(*p, kind));
+            }
             WsEvent::PostEdited(p) => out.send(Evt::PostEdited(*p)),
             WsEvent::Ephemeral(p) => out.send(Evt::Ephemeral(*p)),
             WsEvent::PostDeleted(id, root) => out.send(Evt::PostDeleted(id, root)),
@@ -1026,6 +1031,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             bg(c, out, Fail::Silent, move |c, out| {
                 if let Ok(v) = c.team_unread() {
                     out.send(Evt::TeamUnread(teams::parse_unread(&v, c.crt())));
+                }
+            });
+        }
+        Cmd::TeamMuted(team) => {
+            bg(c, out, Fail::Silent, move |c, out| {
+                if let Ok(list) = c.members(&team) {
+                    out.send(Evt::TeamMuted(team, list.into_iter().filter(crate::api::Member::muted).map(|m| m.channel_id).collect()));
                 }
             });
         }

@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **The unread dots and numbers of your other teams change at once** (bead mtl-u1d): a new message is counted from the live event, no longer by asking the server up to every 5 seconds while messages arrive. The counts are still read at sign-in, after a reconnect and every 60 seconds, and within 5 seconds where the event is not enough (replies with collapsed threads, the first message in a team after signing in).
 - **Profile card: Add to channel asks first and tells channels with the same name apart** (bead mtl-uaka): the list shows each channel's `~handle` and whether it is private, and a question names the person, the channel and the team before anyone is added. The card is a little wider, so its four buttons no longer touch the edge.
 - **Profile card: Add to channel is offered only where you may add members** (bead mtl-bgni), read from your roles in the team and its channels; the button is not there without such a channel. **Last online** is not shown when the server's setting or the person's own setting hides it, as in the web app.
 - **Direct Messages: a conversation with yourself, and deactivated people are labelled** (bead mtl-yab0.19). **Your profile** has **Message yourself**, and the Direct Messages window lists you as *(you)*. People whose account is deactivated are listed only while you have a conversation with them, and a click opens it; they cannot be picked for a new message.

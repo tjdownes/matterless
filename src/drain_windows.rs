@@ -46,7 +46,9 @@ impl App {
             }
             Evt::Browse { team, term, page, seq, result } => self.on_browse(team, term, page, seq, result),
             Evt::ChanCounts { win, counts } => self.on_chan_counts(win, counts),
-            Evt::TeamUnread(m) => self.team_unread = m,
+            Evt::TeamUnread(m) => self.on_team_unread(m),
+            Evt::TeamPost(p) => self.on_team_post(p),
+            Evt::TeamMuted(team, muted) => self.on_team_muted(team, muted),
             Evt::TeamsNow(t, note) => self.on_teams_now(t, note),
             Evt::TeamsOrderRead(order) => self.team_order = order,
             Evt::TeamsOrderSaved { order, error } => self.on_team_order_saved(order, error),

@@ -622,7 +622,12 @@ struct App {
     team_admin: HashMap<String, bool>,
     team_unread: HashMap<String, (i64, i64)>,
     team_unread_asked: f64,
+    /// Read the counts again within 5 seconds (else 60): something happened that this app cannot count itself.
     team_unread_soon: bool,
+    /// A message was counted here while (or since) the counts were asked for: that answer may lack it.
+    team_unread_moved: bool,
+    /// The muted channels of the other teams, once read; `None`: asked for.
+    team_muted: HashMap<String, Option<HashSet<String>>>,
     /// The team order the server is known to have (None: not read, so a move must not overwrite it), and how many saves are in flight.
     team_order: Option<String>,
     order_pending: u32,
@@ -1078,6 +1083,8 @@ impl App {
             team_unread: HashMap::new(),
             team_unread_asked: -1000.0,
             team_unread_soon: false,
+            team_unread_moved: false,
+            team_muted: HashMap::new(),
             team_order: None,
             order_pending: 0,
             open_team_after: None,
@@ -1299,6 +1306,7 @@ impl App {
         self.team_admin.clear();
         self.team_epoch += 1;
         self.team_unread.clear();
+        self.team_muted.clear();
         self.team_unread_asked = -1000.0;
         self.open_team_after = None;
         self.attachments.clear();
@@ -2727,7 +2735,6 @@ impl App {
                 let v = self.verdict(&p, true);
                 self.maybe_notify(&p, None, true, v);
             }
-            self.team_unread_soon |= !matches!(channel_type.as_deref(), Some("D" | "G")) && p.user_id != self.my_id(); // maybe another team's post
             // a direct message is in every team's list, so one still missing after a reload is worth asking for again
             let again = if matches!(channel_type.as_deref(), Some("D" | "G")) { drain_posts::UNKNOWN_RETRIES } else { 0 };
             self.unknown_channels.entry(p.channel_id).or_insert_with(|| {

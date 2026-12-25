@@ -129,7 +129,7 @@ pub(crate) fn unread_total(v: &[Value], crt: bool) -> (bool, i64) {
 }
 
 /// Whether a list of the event (`mentions`: whom it names; `followers`: whom it is worth telling as followers of its thread) has me in it.
-fn lists_me(data: &Value, key: &str, me: &str) -> bool {
+pub fn lists_me(data: &Value, key: &str, me: &str) -> bool {
     data[key].as_str().and_then(|s| serde_json::from_str::<Vec<String>>(s).ok()).is_some_and(|l| l.iter().any(|u| u == me))
 }
 

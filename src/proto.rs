@@ -92,6 +92,8 @@ pub(crate) enum Cmd {
     SavedList { team: String, page: u32 },
     /// Unread counts of every team; my teams read again; the open teams I could join; join or leave a team (spec 053).
     TeamUnread,
+    /// Which channels of this team are muted.
+    TeamMuted(String),
     TeamsRefresh,
     /// Save my team order (my id, comma-separated team ids).
     TeamsOrder { me: String, order: String },
@@ -369,6 +371,9 @@ pub(crate) enum Evt {
     AdminPlugins { epoch: u64, seq: u64, result: Result<admin::PluginsAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
+    /// A message in a channel (not a direct or group message) as its event tells it, for the other teams' counts. Before its `PostedLive`.
+    TeamPost(teams::TeamPost),
+    TeamMuted(String, std::collections::HashSet<String>),
     TeamsNow(Vec<Team>, Option<String>),
     /// The saved team order as the server has it; None: it could not be read.
     TeamsOrderRead(Option<String>),
