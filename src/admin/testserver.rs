@@ -48,6 +48,10 @@ fn change(admin: &Client, id: &str, act: Act) -> (Result<String, String>, users:
     (r, *d.expect("the user read again"))
 }
 
+pub(crate) fn revoke_sessions(admin: &Client, id: &str) {
+    change(admin, id, Act::RevokeSessions).0.unwrap();
+}
+
 #[test]
 #[ignore = "needs the local test server"]
 fn users_teams_and_sessions() {
@@ -254,9 +258,9 @@ fn channel_actions() {
 
 // ---- settings
 
-fn load(admin: &Client) -> Loaded {
-    match config::fetch(admin, config::Req::Load).unwrap() {
-        config::Ans::Loaded(l) => *l,
+fn load(admin: &Client) -> Result<Loaded, String> {
+    match config::fetch(admin, config::Req::Load)? {
+        config::Ans::Loaded(l) => Ok(*l),
         _ => unreachable!(),
     }
 }
@@ -268,7 +272,7 @@ fn typed(now: &Loaded, path: &str, text: &str) -> Vec<Change> {
 }
 
 fn save(admin: &Client, path: &str, text: &str) -> Result<(), String> {
-    let changes = typed(&load(admin), path, text);
+    let changes = typed(&load(admin)?, path, text);
     if changes.is_empty() {
         return Ok(());
     }
@@ -280,7 +284,7 @@ fn save(admin: &Client, path: &str, text: &str) -> Result<(), String> {
 
 /// Changes one setting; the old value comes back when the result is dropped. Hold `global()`.
 pub(crate) fn set<'a>(admin: &'a Client, path: &'static str, text: &str) -> Undo<impl FnMut() -> Result<(), String> + 'a> {
-    let was = PAGES.iter().flat_map(|p| p.1).find(|f| f.path == path).and_then(|f| load(admin).text(f)).expect("the setting's value");
+    let was = PAGES.iter().flat_map(|p| p.1).find(|f| f.path == path).and_then(|f| load(admin).unwrap().text(f)).expect("the setting's value");
     // before the change: one that was made although its answer was lost is put back too
     let undo = Undo(path, move || save(admin, path, &was));
     save(admin, path, text).unwrap();
@@ -309,7 +313,7 @@ fn saving_a_setting_changes_only_that_one() {
     assert!(raw() == before.take(), "the setting was not put back");
 
     // tools/testserver/compose.yaml sets the site URL by an environment variable
-    let now = load(&admin);
+    let now = load(&admin).unwrap();
     assert!(now.locked("ServiceSettings.SiteURL") && !now.locked("TeamSettings.SiteName"));
     assert!(typed(&now, "ServiceSettings.SiteURL", "http://elsewhere.example.com").is_empty());
 }
@@ -321,7 +325,7 @@ fn environment_actions() {
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let _one = global();
     let run = |action, changes| {
-        let (_, req) = env_actions::ask("", action, &load(&admin), changes)?;
+        let (_, req) = env_actions::ask("", action, &load(&admin)?, changes)?;
         config::fetch(&admin, req)
     };
     let ran = |action| match run(action, vec![]).unwrap() {
@@ -645,7 +649,7 @@ print('%06d'%((struct.unpack('>I',h[o:o+4])[0]&0x7fffffff)%1000000),end='')";
 #[ignore = "needs the local test server"]
 fn every_setting_of_the_pages_exists() {
     let Some(s) = Server::get() else { return };
-    let now = load(&s.login("admin"));
+    let now = load(&s.login("admin")).unwrap();
     let missing: Vec<&str> = PAGES.iter().flat_map(|p| p.1).filter(|f| now.text(f).is_none()).map(|f| f.path).collect();
     // of newer servers: the page says "not available"
     assert_eq!(missing, ["ThemeSettings.DefaultFollowOSAppearance", "ThemeSettings.DefaultLightTheme", "ThemeSettings.DefaultDarkTheme"]);
@@ -657,7 +661,7 @@ fn theme_settings() {
     let Some(s) = Server::get() else { return };
     let admin = s.login("admin");
     let _one = global();
-    let text = |path: &str| PAGES.iter().flat_map(|p| p.1).find(|f| f.path == path).and_then(|f| load(&admin).text(f)).unwrap();
+    let text = |path: &str| PAGES.iter().flat_map(|p| p.1).find(|f| f.path == path).and_then(|f| load(&admin).unwrap().text(f)).unwrap();
     for (path, to) in [("ThemeSettings.AllowCustomThemes", "false"), ("ThemeSettings.AllowedThemes", "denim\nonyx"), ("ThemeSettings.DefaultTheme", "onyx"), ("ServiceSettings.MinimumDesktopAppVersion", "1.0.0")] {
         let was = text(path);
         {
@@ -693,7 +697,7 @@ fn connection_tests_and_database() {
     let admin = s.login("admin");
     let _one = global();
     let run = |action, typed: &[(&'static str, &str)]| {
-        let now = load(&admin);
+        let now = load(&admin).unwrap();
         let find = |path: &str| PAGES.iter().flat_map(|p| p.1).find(|f| f.path == path).expect("a setting on a page");
         let changes = typed.iter().map(|(path, to)| Change { field: find(path), was: now.text(find(path)).unwrap(), to: Secret(to.to_string()) }).collect();
         config::fetch(&admin, env_actions::ask("", action, &now, changes)?.1).map(drop)
@@ -705,7 +709,7 @@ fn connection_tests_and_database() {
     let before = admin.get_value("/config").unwrap();
     run(Action::TestFiles, &[]).unwrap(); // its own disk
     assert!(refused(run(Action::TestFiles, &typed), "Unable to authenticate against the file storage"));
-    // Mattermost 12.2.1 ignores what was typed and tests its saved mail server, port 10025 (newer source does not)
+    // Mattermost 12.2.1 ignores what was typed and tests its saved mail server, port 10025 (newer source does not; mtl-nf4s)
     assert!(refused(run(Action::TestEmail, &mail), ":10025: connect: connection refused"));
     run(Action::RecycleDb, &[]).unwrap();
     assert!(admin.me().is_ok() && admin.get_value("/config").unwrap() == before, "a test was saved");

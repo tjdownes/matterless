@@ -29,7 +29,8 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
 - Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
   cannot be put back. Test channels and teams are archived and test users and
-  bots deactivated at the end; the server keeps them like that until `wipe`.
+  bots deactivated at the end; the server keeps them like that until `wipe`. A run that was killed puts nothing back: if a later run then fails
+  (for example `permission_defaults_and_reset`, which expects the server's default roles), `wipe` and `up`.
 - Under emulation the server can crash or hang while Docker still calls it healthy (then every request times out). It holds its garbage
   collector back because of that and grows by about 1.3 GiB per run, so `test` restarts it first. Only one
   `test` runs at a time, whichever checkout it is started from.
@@ -39,8 +40,9 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - **Messages:** sign in and out, send, edit, delete, threads, unread and mention counts, direct messages, live events; what was deleted and edited
   since a moment (as after being offline), and the edit history.
 - **Live connection of another server** (`servers_live`): the first count; direct messages, mentions, `@channel` and replies in my threads raise it and
-  are announced, chatter only for "all messages"; a muted channel and Do Not Disturb stay quiet; reading elsewhere lowers it; signing out and a wrong token
+  are announced, chatter only for "all messages"; a muted channel and Do Not Disturb stay quiet (a mention in a muted channel counts); reading elsewhere lowers it; signing out and a wrong token
   end it. Collapsed reply threads on and off, my preference unset (the server answers 400), and statuses switched off (404).
+- **Live connection of the server on screen:** a session revoked by an administrator brings the login page, for an open connection and a new one.
 - **My account:** username, password, email, one session signed out, access tokens (create, disable, enable, expiry), multi-factor sign-in.
 - **Teams:** invite link (new one, old one refused, join), members and search, team admin, description, member counts, archived channels.
 - **Threads window:** unread and mention counts of a followed thread, mark read, mark unread from a reply, mark all read, follow and unfollow.

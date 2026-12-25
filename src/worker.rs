@@ -19,6 +19,7 @@ use std::{
         mpsc::{Receiver, Sender, SyncSender, sync_channel},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 /// Events the user interface may be queued up to: more than a busy session ever has waiting.
@@ -349,45 +350,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     out.send(Evt::Caps(caps));
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
-    thread::spawn(move || {
-        let gate = s2.clone();
-        ws_loop(c2, s2, move |e| {
-            if gate.load(Ordering::Relaxed) {
-                return; // this session was stopped: its late events must not touch the next one
-            }
-            match e {
-                WsEvent::Post(p, kind, _) => o2.send(Evt::PostedLive(*p, kind)),
-                WsEvent::PostEdited(p) => o2.send(Evt::PostEdited(*p)),
-                WsEvent::Ephemeral(p) => o2.send(Evt::Ephemeral(*p)),
-                WsEvent::PostDeleted(id, root) => o2.send(Evt::PostDeleted(id, root)),
-                WsEvent::Reaction(add, r) => o2.send(Evt::ReactionChanged(add, r)),
-                WsEvent::Ack(add, a) => o2.send(Evt::AckChanged(add, a)),
-                WsEvent::BurnRead(id, who) => o2.send(Evt::BurnRead(id, who)),
-                WsEvent::BurnAllRead(id, at) => o2.send(Evt::BurnAllRead(id, at)),
-                WsEvent::Status(u, s, e) => o2.send(Evt::Statuses(vec![(u, s, e)])),
-                WsEvent::UserProps(u, c) => o2.send(Evt::UserProps(u, c)),
-                WsEvent::MemberMuted(c, u, on) => o2.send(Evt::MemberMuted(c, u, on)),
-                WsEvent::EmojiAdded(e) => o2.send(Evt::EmojiLive(e)),
-                WsEvent::Unread(c, at) => o2.send(Evt::UnreadAt(c, at)),
-                WsEvent::Prefs(list, deleted) => o2.send(Evt::PrefsLive(list, deleted)),
-                WsEvent::Typing(c, u) => o2.send(Evt::Typing(c, u, std::time::Instant::now())),
-                WsEvent::Dialog(r) => o2.send(Evt::Dialog(r)),
-                WsEvent::Threads => o2.send(Evt::ThreadsStale),
-                WsEvent::Scheduled => o2.send(Evt::SchedStale),
-                WsEvent::Bookmarks(c) => o2.send(Evt::BookmarksStale(c)),
-                WsEvent::Team(t) => o2.send(Evt::TeamEvent(t)),
-                WsEvent::ChannelChanged => o2.send(Evt::ChannelsStale(None, None)),
-                WsEvent::ChannelMember(u, t) => o2.send(Evt::ChannelsStale(u, t)),
-                WsEvent::Categories(t) => o2.send(Evt::CatsStale(t)),
-                WsEvent::Reconnected => o2.send(Evt::Resync),
-                WsEvent::Draft(deleted, d) => o2.send(Evt::DraftLive(deleted, d)),
-                WsEvent::AuthFailed => o2.send(Evt::SessionEnded),
-                WsEvent::Viewed | WsEvent::Socket(_) | WsEvent::Tick => {} // for the servers not on screen (`servers_live`)
-                WsEvent::Connected => o2.send(Evt::Retry(0)),
-                WsEvent::Retry(n) => o2.send(Evt::Retry(n)),
-            }
-        })
-    });
+    thread::spawn(move || live_events(c2, &o2, s2));
     out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
     // Avatars are small and many; attached pictures are big and slow. Separate threads so a slow picture never holds up the avatars.
     let cache = VideoCache::default();
@@ -401,6 +364,74 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     let pdf = crate::pdf::spawn_thread(c.clone(), out.clone(), stop.clone());
     *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video, pdf });
     Ok(())
+}
+
+/// Whether to ask the server now if my session is over, `since` the last time. Mattermost does not say so on the live connection: an open one
+/// stays open and silent, a new one is closed without a word. `hint`: the connection dropped, or a request was answered with 401.
+fn session_check_due(since: Duration, hint: bool) -> bool {
+    since >= Duration::from_secs(if hint { 30 } else { 300 })
+}
+
+/// Two 401s with a `wait` between them end the session: one may be a gateway's or a restarting server's. Any other error says nothing.
+fn session_over(ask: impl Fn() -> Result<Me, Box<dyn Error>>, wait: impl FnOnce() -> bool) -> bool {
+    let refused = || ask().is_err_and(|e| is_unauthorized(e.as_ref()));
+    refused() && wait() && refused()
+}
+
+/// The live connection of the server on screen, until `stop` is set or the server ends the session.
+pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>) {
+    let gate = stop.clone();
+    let mut checked = Instant::now(); // (signing in has just asked)
+    ws_loop(c.clone(), stop, move |e| {
+        if gate.load(Ordering::Relaxed) {
+            return; // this session was stopped: its late events must not touch the next one
+        }
+        let hint = match e {
+            WsEvent::Retry(_) => Some(true),
+            WsEvent::Tick => Some(c.refused.load(Ordering::Relaxed)),
+            _ => None,
+        };
+        match e {
+            WsEvent::Post(p, kind, _) => out.send(Evt::PostedLive(*p, kind)),
+            WsEvent::PostEdited(p) => out.send(Evt::PostEdited(*p)),
+            WsEvent::Ephemeral(p) => out.send(Evt::Ephemeral(*p)),
+            WsEvent::PostDeleted(id, root) => out.send(Evt::PostDeleted(id, root)),
+            WsEvent::Reaction(add, r) => out.send(Evt::ReactionChanged(add, r)),
+            WsEvent::Ack(add, a) => out.send(Evt::AckChanged(add, a)),
+            WsEvent::BurnRead(id, who) => out.send(Evt::BurnRead(id, who)),
+            WsEvent::BurnAllRead(id, at) => out.send(Evt::BurnAllRead(id, at)),
+            WsEvent::Status(u, s, e) => out.send(Evt::Statuses(vec![(u, s, e)])),
+            WsEvent::UserProps(u, c) => out.send(Evt::UserProps(u, c)),
+            WsEvent::MemberMuted(c, u, on) => out.send(Evt::MemberMuted(c, u, on)),
+            WsEvent::EmojiAdded(e) => out.send(Evt::EmojiLive(e)),
+            WsEvent::Unread(c, at) => out.send(Evt::UnreadAt(c, at)),
+            WsEvent::Prefs(list, deleted) => out.send(Evt::PrefsLive(list, deleted)),
+            WsEvent::Typing(c, u) => out.send(Evt::Typing(c, u, Instant::now())),
+            WsEvent::Dialog(r) => out.send(Evt::Dialog(r)),
+            WsEvent::Threads => out.send(Evt::ThreadsStale),
+            WsEvent::Scheduled => out.send(Evt::SchedStale),
+            WsEvent::Bookmarks(c) => out.send(Evt::BookmarksStale(c)),
+            WsEvent::Team(t) => out.send(Evt::TeamEvent(t)),
+            WsEvent::ChannelChanged => out.send(Evt::ChannelsStale(None, None)),
+            WsEvent::ChannelMember(u, t) => out.send(Evt::ChannelsStale(u, t)),
+            WsEvent::Categories(t) => out.send(Evt::CatsStale(t)),
+            WsEvent::Reconnected => out.send(Evt::Resync),
+            WsEvent::Draft(deleted, d) => out.send(Evt::DraftLive(deleted, d)),
+            WsEvent::AuthFailed => out.send(Evt::SessionEnded),
+            WsEvent::Viewed | WsEvent::Socket(_) | WsEvent::Tick => {} // for the servers not on screen (`servers_live`)
+            WsEvent::Connected => out.send(Evt::Retry(0)),
+            WsEvent::Retry(n) => out.send(Evt::Retry(n)),
+        }
+        if hint.is_some_and(|h| session_check_due(checked.elapsed(), h)) {
+            c.refused.store(false, Ordering::Relaxed); // before asking: a 401 meanwhile counts again
+            let over = session_over(|| c.me(), || pause(Duration::from_secs(5), || gate.load(Ordering::Relaxed)));
+            checked = Instant::now();
+            // (the user may have signed out while this was asked)
+            if over && !gate.swap(true, Ordering::Relaxed) {
+                out.send(Evt::SessionEnded);
+            }
+        }
+    })
 }
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
@@ -1222,10 +1253,27 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
 mod tests {
     use super::*;
     use std::sync::{atomic::AtomicUsize, mpsc::channel};
-    use std::time::Duration;
 
     fn task(f: impl FnOnce() + Send + 'static) -> Task {
         Box::new(f)
+    }
+
+    #[test]
+    fn only_a_second_401_ends_the_session() {
+        let due = |secs, hint| session_check_due(Duration::from_secs(secs), hint);
+        assert!(!due(29, true) && due(30, true) && !due(299, false) && due(300, false));
+        // the statuses answered in order (0: offline), and whether the session is over
+        for (answers, over) in [(&[200][..], false), (&[503], false), (&[0], false), (&[401, 200], false), (&[401, 503], false), (&[401, 0], false), (&[401, 401], true)] {
+            let left = std::cell::RefCell::new(answers.iter());
+            let ask = || match left.borrow_mut().next().expect("asked too often") {
+                0 => Err("offline".into()),
+                200 => Ok(serde_json::from_str(r#"{"id":"me","username":"ann"}"#).unwrap()),
+                n => Err(ureq::Error::StatusCode(*n).into()),
+            };
+            assert_eq!(session_over(ask, || true), over, "{answers:?}");
+            assert_eq!(left.borrow().len(), 0, "{answers:?}");
+        }
+        assert!(!session_over(|| Err(ureq::Error::StatusCode(401).into()), || false), "signed out meanwhile");
     }
 
     #[test]

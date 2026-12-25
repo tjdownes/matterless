@@ -4,7 +4,7 @@
 //! The app's own client against a real Mattermost server on this computer (tools/testserver, docs/testing.md). Ignored by default and
 //! run only with `MATTERLESS_TEST_SERVER` set; no other host is ever contacted. Nothing here touches the keychain or the app's files.
 
-use crate::admin::testserver::{new_user, off, password, set};
+use crate::admin::testserver::{new_user, off, password, revoke_sessions, set};
 use crate::api::{Channel, Client, THREAD_CAP, WsEvent, ws_loop};
 use crate::bookmarks::{Ans, Req, perform};
 use crate::draftsync::Remote;
@@ -568,9 +568,9 @@ fn scheduled_posts_keep_priority_and_burn_on_read() {
 }
 
 /// What a live connection told the app, up to and with the first event `last` accepts: the counts and the notifications, in order.
-/// (150 s: a refused sign-in is only believed the second time.)
+/// (200 s: a refused sign-in is only believed the second time.)
 fn told(rx: &mpsc::Receiver<Evt>, what: &str, last: impl Fn(&Evt) -> bool) -> (Vec<(bool, i64)>, Vec<Note>) {
-    let (end, mut counts, mut notes) = (Instant::now() + Duration::from_secs(150), Vec::new(), Vec::new());
+    let (end, mut counts, mut notes) = (Instant::now() + Duration::from_secs(200), Vec::new(), Vec::new());
     loop {
         let Ok(e) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) else { panic!("no {what}; counts so far: {counts:?}") };
         let done = last(&e);
@@ -637,7 +637,7 @@ fn live_connection_of_another_server() {
     assert!(!told(&rx, "chatter", noted(&p.id)).1[0].asked && waiting() == (true, 4));
 
     // a reply in a thread of mine: `followers`. The server goes by a remembered list of the channel's members and their settings, which has
-    // someone who just joined only after they saved one.
+    // someone who just joined only after they saved one (mtl-gztg).
     me.set_muted(&channel.id, false).unwrap();
     let root = send(me, &channel.id, "", "my question");
     let p = send(&alice, &channel.id, &root.id, "an answer");
@@ -658,17 +658,18 @@ fn live_connection_of_another_server() {
     // the server counts it too: as an unread thread of "no team"
     assert_eq!((notes[0].asked, counts.last(), waiting()), (true, Some(&(true, 1)), (true, 1)));
 
-    // muted: neither a count nor a notification; the direct message after it is the next one told
+    // muted: neither a count nor a notification, and a mention only counts; the direct message after them is the next one told
     me.set_muted(&channel.id, true).unwrap();
     send(&alice, &channel.id, "", "into the void");
+    send(&alice, &channel.id, "", &format!("@{} psst", carol.name));
     let p = send(&alice, &dm, "", "still there?");
     let (counts, notes) = told(&rx, "message after the muted one", noted(&p.id));
-    assert_eq!((notes.len(), counts.last(), waiting()), (1, Some(&(true, 2)), (true, 2)));
+    assert_eq!((notes.len(), counts.last(), waiting()), (1, Some(&(true, 3)), (true, 3)));
 
     // Do Not Disturb: counted, not announced
     me.set_dnd(&carol.id, None).unwrap();
     send(&alice, &dm, "", "quiet");
-    assert!(told(&rx, "count in Do Not Disturb", counted((true, 3))).1.is_empty());
+    assert!(told(&rx, "count in Do Not Disturb", counted((true, 4))).1.is_empty());
     me.set_status(&carol.id, "online").unwrap();
     let p = send(&alice, &dm, "", "loud");
     assert_eq!(told(&rx, "message after Do Not Disturb", noted(&p.id)).1.len(), 1);
@@ -676,6 +677,33 @@ fn live_connection_of_another_server() {
     // signed out elsewhere
     me.logout().unwrap();
     told(&rx, "end of the session", |e| matches!(e, Evt::ServerEnded(u, SIGNED_OUT) if *u == s.url));
+}
+
+/// The server on screen: an administrator revokes my session while I am connected, and while I am not. The server does not say so on the
+/// live connection: it leaves an open one silent, and closes a new one without a word.
+#[test]
+#[ignore = "needs the local test server"]
+fn a_revoked_session_ends_the_server_on_screen() {
+    let Some(s) = Server::get() else { return };
+    let (admin, carol) = (s.login("admin"), person(&s));
+    // (each ends by itself; should the test fail, with the process)
+    let start = |c: Client| {
+        let (tx, rx) = mpsc::sync_channel(4096);
+        std::thread::spawn(move || crate::worker::live_events(c, &crate::worker::Out(tx, eframe::egui::Context::default(), None), Default::default()));
+        rx
+    };
+    let open = start(carol.c.clone());
+    told(&open, "connection", |e| matches!(e, Evt::Retry(0)));
+    revoke_sessions(&admin, &carol.id);
+    let revoked = Instant::now();
+    let new = start(Client::from_token(&s.url, carol.c.token()).unwrap());
+    // what the app asks every minute, or any other request
+    assert!(carol.c.statuses(std::slice::from_ref(&carol.id)).is_empty());
+    let ended = |e: &Evt| matches!(e, Evt::SessionEnded);
+    told(&open, "end of the open connection", ended);
+    eprintln!("open connection: signed out {:?} after the revocation", revoked.elapsed());
+    told(&new, "end of the new connection", ended);
+    eprintln!("new connection: signed out {:?} after the revocation", revoked.elapsed());
 }
 
 /// What the live connection asks when the server leaves collapsed reply threads to people, or has statuses off.
@@ -694,10 +722,11 @@ fn thread_preference_and_statuses_off() {
     me.put_preferences(&carol.id, "display_settings", &[("collapsed_reply_threads", "off")]).unwrap();
     assert!(mine().is_ok() && !me.my_crt().unwrap());
 
-    assert!(!me.my_status(&carol.id).unwrap().0.is_empty());
     // (not on a page of the console)
     let statuses = |on: bool| admin.raw("PUT", "/config/patch", Some(json!({"ServiceSettings": {"EnableUserStatuses": on}}))).map(drop).map_err(|e| e.to_string());
     let _undo_status = Undo("the status setting", || statuses(true));
+    statuses(true).unwrap(); // a run that was killed here left them off
+    assert!(!me.my_status(&carol.id).unwrap().0.is_empty());
     statuses(false).unwrap();
     assert!(refused(me.get_value(&format!("/users/{}/status", carol.id)), "404"));
     assert_eq!(me.my_status(&carol.id).unwrap(), (String::new(), None));
@@ -713,7 +742,7 @@ fn thread_preference_and_statuses_off() {
     assert_eq!(unread_total(&me.server_unread(false).unwrap(), false), (true, 2));
 }
 
-/// The server closes the live connection without a word: it is the count that is refused (401), and asked again a minute later.
+/// The server closes the live connection without a word: it is the count that is refused (401), and asked again later (mtl-gztg).
 #[test]
 #[ignore = "needs the local test server"]
 fn live_connection_with_a_wrong_token() {

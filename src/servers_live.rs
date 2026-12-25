@@ -195,7 +195,9 @@ impl Live {
             WsEvent::Retry(_) => {
                 self.up = false;
                 hang_up(&self.socket);
-                if self.counted.is_none_or(|t| t.elapsed() >= OFFLINE_GAP) {
+                // after a 401 `counted` is when the second try may be made: no need to wait another minute
+                let gap = if self.denied.is_some() { RECOUNT_GAP } else { OFFLINE_GAP };
+                if self.counted.is_none_or(|t| t.elapsed() >= gap) {
                     self.dirty = true;
                     self.recount();
                 }
@@ -762,6 +764,17 @@ mod tests {
         l.counted = Instant::now().checked_sub(RECOUNT_EVERY);
         l.on(WsEvent::Tick);
         assert!(rx.try_recv().is_err(), "a tick before the connection answered asks nothing");
+    }
+
+    #[test]
+    fn without_a_live_connection_the_second_401_is_not_put_off() {
+        let (mut l, rx, count) = refused_at("/users/me/teams/unread", EXPIRED);
+        l.counted = Instant::now().checked_sub(RECOUNT_GAP);
+        l.on(WsEvent::Retry(1));
+        assert_eq!(count.try_iter().count(), 0, "nothing was refused yet");
+        l.denied = Instant::now().checked_sub(DENIED_WAIT + RECOUNT_GAP);
+        l.on(WsEvent::Retry(2));
+        assert!(count.try_iter().count() == 1 && rx.try_iter().any(|e| matches!(e, Evt::ServerEnded(..))));
     }
 
     #[test]
