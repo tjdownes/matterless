@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn my_own_and_a_late_answer_are_told_apart() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         (app.me, *app.channels) = (Some(crate::demo::me()), crate::demo::channels());
         let (me, id) = (app.my_id().to_string(), app.channels[0].id.clone());
         app.load_rights_for(&id);
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn saving_over_someone_elses_message_asks_first_and_a_delete_closes_the_windows() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         app.me = Some(crate::demo::me());
         let me = app.my_id().to_string();
         let post = |id: &str, user: &str| serde_json::from_value::<Post>(json!({"id": id, "user_id": user, "channel_id": "c", "message": "old"})).unwrap();

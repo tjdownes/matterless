@@ -2756,27 +2756,7 @@ pub(crate) mod tests {
 
     /// A one-shot local server: reads the request, writes `reply`, closes.
     pub(crate) fn serve(reply: Vec<u8>) -> String {
-        use std::io::{Read, Write};
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", l.local_addr().unwrap());
-        std::thread::spawn(move || {
-            if let Ok((mut c, _)) = l.accept() {
-                let mut buf = [0u8; 4096];
-                let mut got = Vec::new();
-                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match c.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => got.extend_from_slice(&buf[..n]),
-                    }
-                }
-                drop(l); // one shot: a second request must be refused, not wait in the backlog while this one drains
-                let _ = c.write_all(&reply);
-                // closing with the request body still unread resets the connection on Windows, losing the reply
-                let _ = c.shutdown(std::net::Shutdown::Write);
-                while matches!(c.read(&mut buf), Ok(1..)) {}
-            }
-        });
-        url
+        crate::testhttp::serve(1, move |_| reply.clone())
     }
 
     #[test]

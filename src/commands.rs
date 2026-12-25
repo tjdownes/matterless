@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn the_demo_window_shows_an_ephemeral_card_and_a_bot_card() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         app.me = Some(demo::me());
         *app.channels = demo::channels();
         (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());

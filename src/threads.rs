@@ -786,7 +786,7 @@ mod tests {
     #[test]
     fn tab_reaches_every_row_of_a_long_list() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let frame = |app: &mut App, events: Vec<egui::Event>| ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.main_ui(ui)).textures_delta.clear();
         for _ in 0..8 {
             frame(&mut app, vec![]);
@@ -817,7 +817,7 @@ mod tests {
     #[test]
     fn the_threads_window_takes_up_down_and_enter() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let frame = |app: &mut App, events: Vec<egui::Event>| ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.main_ui(ui)).textures_delta.clear();
         let press = |app: &mut App, key| {
             for pressed in [true, false] {
@@ -854,7 +854,7 @@ mod tests {
     #[test]
     fn with_collapsed_threads_a_live_reply_stays_out_of_the_channel_and_its_counts() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         for _ in 0..8 {
             ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
         }
@@ -874,7 +874,7 @@ mod tests {
     #[test]
     fn the_unreads_tab_starts_over_and_keeps_its_choice_until_the_team_changes() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         for _ in 0..8 {
             ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
         }
@@ -889,7 +889,7 @@ mod tests {
     #[test]
     fn collapsed_threads_count_in_the_badge_notify_and_are_read_at_a_measured_pace() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         for _ in 0..8 {
             ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
         }
@@ -951,7 +951,7 @@ mod tests {
 
     #[test]
     fn a_held_read_mark_goes_out_on_a_team_switch() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.me = Some(demo::me());
         app.teams = demo::teams();
         app.team = 0;
@@ -980,7 +980,7 @@ mod tests {
 
     #[test]
     fn a_changed_preference_rereads_the_team_only_where_the_server_allows_a_choice() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.teams = demo::teams();
         let (tx, rx) = std::sync::mpsc::channel();
         app.tx = tx;
@@ -1003,7 +1003,7 @@ mod tests {
 
     #[test]
     fn the_offline_snapshot_needs_a_good_list_and_one_try() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.teams = demo::teams();
         app.caps.crt = true;
         let team = app.team_id().unwrap().to_string();

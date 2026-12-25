@@ -459,16 +459,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn frames(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
-        let mut events = Some(events);
-        for _ in 0..4 {
-            icons::SEEN.with(|s| s.borrow_mut().clear());
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), events: events.take().unwrap_or_default(), ..Default::default() };
-            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
-        }
-        icons::SEEN.with(|s| s.borrow().clone())
-    }
+    use crate::demo::frames;
 
     #[test]
     fn a_long_header_is_cut_before_it_is_laid_out() {
@@ -481,18 +472,18 @@ mod tests {
     #[test]
     fn header_popup_and_intro_render_the_server_text_safely() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        frames(&mut app, &ctx, vec![]);
+        let mut app = demo::app(&ctx, "main");
+        frames(&mut app, vec![]);
         app.demo_tick(&ctx);
         let id = app.current.clone().unwrap();
         let c = app.channels.iter_mut().find(|c| c.id == id).unwrap();
         (c.header, c.purpose) = ("![x](https://evil.example/p.png) [bank.com](https://evil.example/)".into(), "**bold**".into());
         app.more_history = true; // no intro yet
-        let seen = frames(&mut app, &ctx, vec![]);
+        let seen = frames(&mut app, vec![]);
         assert!(!app.prepared.borrow().contains_key(&format!("Header:{id}")), "intro shown with older messages left");
         let at = seen.iter().find(|(l, _)| l == "purpose").map(|(_, r)| r.center()).expect("the header text is drawn");
         let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        frames(&mut app, &ctx, vec![egui::Event::PointerMoved(at), click(true), click(false)]);
+        frames(&mut app, vec![egui::Event::PointerMoved(at), click(true), click(false)]);
         let prepared = app.prepared.borrow().get(&format!("Header:{id}")).map(|p| p.out.clone()).expect("the popup drew the header");
         assert!(!prepared.contains("!["), "{prepared}");
         assert!(app.guard.borrow().contains_key("https://evil.example/"));
@@ -501,10 +492,10 @@ mod tests {
         app.more_history = false;
         app.history_known = true;
         app.current = None; // (closes the popup's channel)
-        frames(&mut app, &ctx, vec![]);
+        frames(&mut app, vec![]);
         app.current = Some(id.clone());
         app.prepared.borrow_mut().clear();
-        frames(&mut app, &ctx, vec![]);
+        frames(&mut app, vec![]);
         assert!(app.prepared.borrow().contains_key(&format!("Header:{id}")));
     }
 }

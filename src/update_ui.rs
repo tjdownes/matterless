@@ -269,7 +269,7 @@ mod tests {
     }
 
     fn app() -> App {
-        App::new(egui::Context::default(), extlink::Inbox::default(), Some(demo::Run::for_scene("main")))
+        demo::app(&egui::Context::default(), "main")
     }
 
     #[test]

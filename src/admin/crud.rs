@@ -304,46 +304,15 @@ impl<R: Item, W, D: Entry<R>> Page<R, W, D> {
 /// Tests: a local server that gives these answers (status, body) in turn, and what it was asked ("GET /path body").
 #[cfg(test)]
 pub(super) fn serve(replies: Vec<(u16, &'static str)>) -> (crate::api::Client, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-    use std::io::{BufRead, BufReader, Read, Write};
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let client = crate::api::Client::from_token(&format!("http://{}", l.local_addr().unwrap()), "t").unwrap();
     let asked = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
-    let log = asked.clone();
-    std::thread::spawn(move || {
-        for (status, body) in replies {
-            let mut c = BufReader::new(l.accept().unwrap().0);
-            let mut head = vec![];
-            loop {
-                let mut line = String::new();
-                if c.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-                head.push(line.trim_end().to_string());
-            }
-            let len = head.iter().filter_map(|h| h.split_once(": ")).find(|h| h.0.eq_ignore_ascii_case("content-length")).map_or(0, |h| h.1.parse().unwrap());
-            let mut sent = vec![0; len];
-            if len > 0 {
-                c.read_exact(&mut sent).unwrap();
-            } else if head.iter().any(|h| h.eq_ignore_ascii_case("transfer-encoding: chunked")) {
-                loop {
-                    let mut size = String::new();
-                    c.read_line(&mut size).unwrap();
-                    let n = usize::from_str_radix(size.trim(), 16).unwrap();
-                    let mut chunk = vec![0; n + 2];
-                    c.read_exact(&mut chunk).unwrap();
-                    sent.extend_from_slice(&chunk[..n]);
-                    if n == 0 {
-                        break;
-                    }
-                }
-            }
-            let line = head[0].trim_end_matches(" HTTP/1.1").replace("/api/v4", "");
-            let body_sent = serde_json::from_slice::<serde_json::Value>(&sent).map_or_else(|_| String::new(), |v| v.to_string());
-            log.lock().unwrap().push(format!("{line} {body_sent}").trim_end().to_string());
-            write!(c.get_mut(), "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-        }
+    let (log, count, mut replies) = (asked.clone(), replies.len(), replies.into_iter());
+    let url = crate::testhttp::serve(count, move |r| {
+        let sent = serde_json::from_slice::<serde_json::Value>(&r.body).map_or_else(|_| String::new(), |v| v.to_string());
+        log.lock().unwrap().push(format!("{} {sent}", r.line.replace("/api/v4", "")).trim_end().to_string());
+        let (status, body) = replies.next().unwrap();
+        crate::testhttp::answer(status, body)
     });
-    (client, asked)
+    (crate::api::Client::from_token(&url, "t").unwrap(), asked)
 }
 
 #[cfg(test)]

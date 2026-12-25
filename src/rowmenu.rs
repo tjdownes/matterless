@@ -708,7 +708,7 @@ mod tests {
 
     #[test]
     fn live_setting_changes_are_written_at_most_every_two_seconds() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         let limit = |v: &str| vec![serde_json::json!({"category": "sidebar_settings", "name": "limit_visible_dms_gms", "value": v})];
         app.now = 10.0;
         app.on_prefs_live(limit("40"), false);
@@ -744,7 +744,7 @@ mod tests {
     #[test]
     fn a_click_on_the_move_to_scroll_bar_keeps_the_list_open_and_a_line_still_picks() {
         let ctx = egui::Context::default();
-        let app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let app = crate::demo::app(&ctx, "main");
         let c = ch("c1", 0);
         let all: Vec<(&str, &str, crate::categories::Kind)> = (0..30).map(|_| ("to", "Somewhere", crate::categories::Kind::Custom)).collect();
         let mut acts = SideActs::default();

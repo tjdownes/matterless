@@ -329,7 +329,7 @@ mod tests {
     }
 
     fn app() -> App {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         (app.me, *app.channels) = (Some(demo::me()), demo::channels());
         app.logged_in = true;
         app.caps.public_link = true;
@@ -375,11 +375,10 @@ mod tests {
     fn the_viewers_close_button_closes_it() {
         for name in [("p", "a.png", "image/png"), ("t", "a.txt", "text/plain")] {
             let ctx = egui::Context::default();
-            let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+            let mut app = demo::app(&ctx, "main");
             let frame = |app: &mut App, events| {
-                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
                 crate::icons::SEEN.with(|s| s.borrow_mut().clear());
-                ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+                crate::demo::frame(app, events);
             };
             frame(&mut app, vec![]);
             app.viewer = Some(file(name.0, name.1, name.2, name.0 == "p"));
@@ -401,11 +400,8 @@ mod tests {
     #[test]
     fn the_viewer_moves_with_the_arrows_and_late_answers_are_dropped() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        let frame = |app: &mut App, events| {
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
-            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
-        };
+        let mut app = demo::app(&ctx, "main");
+        let frame = crate::demo::frame;
         frame(&mut app, vec![]);
         app.posts.truncate(1);
         app.posts[0].metadata.files = vec![file("p1", "a.png", "image/png", true), file("p2", "b.png", "image/png", true)];

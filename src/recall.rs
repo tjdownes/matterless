@@ -102,11 +102,8 @@ mod tests {
     fn the_keys_recall_in_the_channel_box_and_the_reply_box() {
         use crate::{App, demo};
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        let frame = |app: &mut App, events: Vec<egui::Event>| {
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
-            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
-        };
+        let mut app = demo::app(&ctx, "main");
+        let frame = crate::demo::frame;
         let key = |key, modifiers| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec();
         frame(&mut app, vec![]);
         let root = app.posts[0].id.clone();

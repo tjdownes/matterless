@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn a_picture_that_failed_for_a_passing_reason_is_forgotten_after_a_wait_a_few_times() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         let key = Key::Picture("f".into());
         for wait in PICTURE_RETRY {
             app.on_picture(key.clone(), Err("offline".into()));
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn a_failed_animation_is_downloaded_once_and_only_its_still_is_tried_again() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
         let draw = |app: &mut App| {

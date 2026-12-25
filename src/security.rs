@@ -814,7 +814,7 @@ mod tests {
 
     #[test]
     fn late_and_refused_answers_and_leaving_a_page_keep_no_secret() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         app.open_security();
         let old = app.security.seq;
         app.security.win = None;
@@ -857,7 +857,7 @@ mod tests {
 
     #[test]
     fn a_new_username_is_mine_everywhere_and_a_refusal_changes_nothing() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         app.drain();
         let mut me = app.me.clone().unwrap();
         let old = me.username.clone();
@@ -912,7 +912,7 @@ mod tests {
         assert!(err("501 Not Implemented: off".into()).is_err());
         assert!(matches!(outcome(&Act::TokenCreate { description: "d".into(), expires_at: 0 }, Ok(Value::Null)), Ok(Done::Lost(_))));
 
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         app.open_security();
         let w = app.security.win.as_mut().unwrap();
         (w.tab, w.tokens) = (Tab::Tokens, Some(Ok(Vec::new())));
@@ -925,7 +925,7 @@ mod tests {
 
     #[test]
     fn a_later_failed_account_read_keeps_the_good_one() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         app.open_security();
         app.on_security(app.security.seq, Reply::Account(Err("timeout".into())));
         assert!(app.security.win.as_ref().is_some_and(|w| matches!(w.account, Some(Ok(_)))));

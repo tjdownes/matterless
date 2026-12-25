@@ -165,7 +165,7 @@ mod tests {
     fn the_keys_in_the_demo_window() {
         use egui::{Key, Modifiers as M};
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let frame = |app: &mut App, events: Vec<egui::Event>| ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.main_ui(ui)).textures_delta.clear();
         let press = |app: &mut App, key: Key, modifiers: M| {
             for (pressed, m) in [(true, modifiers), (false, M::NONE)] {

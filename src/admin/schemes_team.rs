@@ -309,34 +309,15 @@ fn teams_list(ui: &mut egui::Ui, st: &mut State, all: &[Scheme], shown: &Scheme,
 #[cfg(test)]
 pub(super) mod fake {
     use super::{Client, Value};
-    use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::{Arc, Mutex};
 
     pub fn client(reply: impl Fn(&str) -> Value + Send + 'static) -> (Client, Arc<Mutex<Vec<String>>>) {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", l.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        std::thread::spawn(move || {
-            for c in l.incoming().map_while(Result::ok) {
-                let mut r = BufReader::new(c);
-                let (mut first, mut len) = (String::new(), 0);
-                r.read_line(&mut first).unwrap();
-                loop {
-                    let mut h = String::new();
-                    if r.read_line(&mut h).unwrap() <= 2 {
-                        break;
-                    }
-                    if let Some(n) = h.to_ascii_lowercase().strip_prefix("content-length:") {
-                        len = n.trim().parse().unwrap();
-                    }
-                }
-                r.read_exact(&mut vec![0; len]).unwrap(); // unread, it would reset the connection on Windows
-                let line = first.trim().trim_end_matches(" HTTP/1.1").to_string();
-                let body = reply(&line).to_string();
-                log.lock().unwrap().push(line);
-                write!(r.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-            }
+        let url = crate::testhttp::serve(usize::MAX, move |r| {
+            let body = reply(&r.line).to_string();
+            log.lock().unwrap().push(r.line);
+            crate::testhttp::answer(200, &body)
         });
         (Client::from_token(&url, "t").unwrap(), seen)
     }

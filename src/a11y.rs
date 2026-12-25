@@ -276,7 +276,7 @@ pub mod tests {
         for scene in crate::demo::SCENES.iter().filter(|s| !s.starts_with("admin")) {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
-            let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene(scene)));
+            let mut app = crate::demo::app(&ctx, scene);
             for i in 0..40 {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), time: Some(i as f64 * 0.1), ..Default::default() };
                 let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));

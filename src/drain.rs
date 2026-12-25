@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn an_unconfirmed_sign_out_keeps_what_sign_out_had_said() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.status = "Unsent drafts could not be removed.".into();
         app.on_logout_failed("offline");
         assert!(app.status.starts_with("Signed out here") && app.status.ends_with("(Unsent drafts could not be removed.)"), "{}", app.status);
@@ -172,7 +172,7 @@ mod tests {
     /// of a session goes silent when the session stops (`Out::gated`), and the gate here drops what is still queued while nobody is signed in.
     #[test]
     fn a_late_answer_of_an_ended_session_is_dropped_and_the_next_session_is_heard() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         let (tx, rx) = sync_channel(16);
         app.rx = rx;
         app.logged_in = false; // what `sign_out_keeping` leaves

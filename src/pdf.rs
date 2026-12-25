@@ -333,10 +333,9 @@ mod tests {
     #[test]
     fn closing_the_viewer_or_changing_the_session_drops_the_pages() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let frame = |app: &mut App| {
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
-            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+            crate::demo::frame(app, vec![]);
         };
         frame(&mut app);
         app.fl.pdf = Some(View { wanted: true, waiting: Some(0), ..View::new("a") });
@@ -354,12 +353,11 @@ mod tests {
 
     #[test]
     fn a_pdf_is_only_asked_for_after_the_click_and_the_worker_hears_that_the_viewer_closed() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
         let frame = |app: &mut App| {
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
-            app.ctx.clone().run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+            crate::demo::frame(app, vec![]);
             sent.try_iter().filter_map(|c| if let Cmd::Pdf(j) = c { Some(j) } else { None }).collect::<Vec<_>>()
         };
         let open = |app: &mut App| app.viewer = Some(file("a", "x.pdf", 9));
@@ -481,7 +479,7 @@ mod tests {
     #[test]
     #[ignore]
     fn the_window_keeps_drawing_while_an_endless_page_is_ended() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         let mut text = String::from("%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 500 500]/Contents 4 0 R/Resources<</XObject<</F 5 0 R>>>>>> endobj\n4 0 obj <</Length 5>>\nstream\n/F Do\nendstream endobj\n");
         for i in 5..15 {
             text += &format!("{i} 0 obj <</Type/XObject/Subtype/Form/BBox[0 0 500 500]/Resources<</XObject<</F {} 0 R>>>>/Length 60>>\nstream\n{}\nendstream endobj\n", i + 1, "/F Do ".repeat(10));
@@ -489,13 +487,12 @@ mod tests {
         text += "15 0 obj <</Type/XObject/Subtype/Form/BBox[0 0 500 500]/Length 12>>\nstream\n0 0 9 9 re f\nendstream endobj\ntrailer <</Root 1 0 R>>\n";
         app.viewer = Some(file("a", "x.pdf", 1));
         app.fl.pdf = Some(View { wanted: true, waiting: Some(0), ..View::new("a") });
-        let (ctx, start) = (app.ctx.clone(), std::time::Instant::now());
+        let start = std::time::Instant::now();
         let work = std::thread::spawn(move || draw(Arc::new(text.into_bytes()), 0, &|| false));
         let mut frames = vec![];
         while !work.is_finished() {
             let t = std::time::Instant::now();
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
-            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+            crate::demo::frame(&mut app, vec![]);
             frames.push(t.elapsed());
             std::thread::sleep(Duration::from_millis(16));
         }
@@ -509,7 +506,7 @@ mod tests {
     #[test]
     #[ignore]
     fn the_real_helper_draws_in_its_sandbox() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.demo_pdf();
         let v = app.fl.pdf.as_ref().unwrap();
         assert_eq!((v.pages, v.shown[0].1.resolution(), &v.failed), (2, [1447, 2048], &None));
