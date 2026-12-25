@@ -7,7 +7,8 @@
 use super::*;
 
 impl App {
-    pub(crate) fn on_session(&mut self, server: String, token: String) {
+    /// `set` is `store::token_set`.
+    pub(crate) fn on_session(&mut self, server: String, token: String, set: impl Fn(&str, &str, bool) -> Result<(), String>) {
         let mut problems = vec![];
         let listed: Vec<String> = self.servers.others.iter().map(|p| p.server.clone()).collect();
         problems.extend(self.settle_server(Config::load(), &server));
@@ -15,7 +16,8 @@ impl App {
             self.servers.watch(&self.events);
         }
         problems.extend(self.config(&server).save().err());
-        let r = if self.stay { store::token_set(&server, &token, self.token_login) } else { store::token_clear(&server) };
+        let r = if self.stay { set(&server, &token, self.token_login) } else { store::token_clear(&server) };
+        self.servers.saved |= self.stay && r.is_ok(); // a restored token that cannot be written again is still there
         problems.extend(r.err());
         if !problems.is_empty() {
             self.status = problems.join("; ");
@@ -72,6 +74,7 @@ impl App {
                 self.use_token = pat;
                 self.token_login = pat;
                 let attempt = self.next_gen();
+                self.servers.saved = true;
                 self.boot.resume_sent();
                 self.cmd(Cmd::Resume { url: self.url.clone(), token, pat, attempt });
             }
@@ -207,7 +210,7 @@ impl App {
 
     pub(crate) fn on_session_ended(&mut self) {
         let pat = self.token_login;
-        let kept = pat && self.stay && store::storage() != store::Storage::Off; // is there a saved token that we are keeping?
+        let kept = pat && self.keeps_session(); // is there a saved token that we are keeping?
         self.sign_out_keeping(pat);
         let note = if kept {
             "The server rejected your personal access token. It is still saved; enter a new one to replace it."

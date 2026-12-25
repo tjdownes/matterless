@@ -1001,7 +1001,7 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
 
 /// Returns true when the Security window is asked for.
 fn security_tab(ui: &mut egui::Ui) -> bool {
-    ui.label("Change your password or email address, set up multi-factor authentication, see where you are signed in, and manage personal access tokens.");
+    ui.label("Change your password, email address or username, set up multi-factor authentication, see where you are signed in, and manage personal access tokens.");
     ui.add_space(8.0);
     let open = crate::kit::primary(ui, "Open security settings…", true);
     ui.add_space(8.0);
