@@ -76,13 +76,13 @@ pub(crate) fn connect_with(server: &str, token: impl FnOnce() -> Result<String, 
         match token().and_then(|t| Client::from_token(&server, &t).map_err(|_| SIGNED_OUT)) {
             Ok(c) => {
                 let mut live = Live::new(server, c.clone(), out, socket, level);
-                loop {
-                    api::ws_loop(c.clone(), stop.clone(), |e| live.on(e));
-                    // it returns when stopped, or after a 401: then once more, later
-                    if !api::pause(live.denied_left(), || stop.load(Ordering::Relaxed)) {
-                        break;
+                api::ws_loop(c, stop.clone(), |e| {
+                    let refused = matches!(e, WsEvent::AuthFailed);
+                    live.on(e);
+                    if refused {
+                        api::pause(live.denied_left(), || stop.load(Ordering::Relaxed)); // then once more
                     }
-                }
+                });
             }
             Err(why) => out.send(Evt::ServerEnded(server, why)),
         }
@@ -205,7 +205,7 @@ impl Live {
             WsEvent::AuthFailed => {
                 self.up = false;
                 hang_up(&self.socket);
-                self.denied(); // `ws_loop` ends; `connect_with` runs it once more
+                self.denied(); // `connect_with` waits before the next try
             }
             WsEvent::Tick if self.up => {
                 self.recount();
@@ -370,7 +370,7 @@ impl Live {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use std::{io::{Read, Write}, net::TcpListener, sync::mpsc};
@@ -406,7 +406,7 @@ mod tests {
 
     /// A tiny Mattermost on 127.0.0.1: answers the REST calls of `Live` and hands each authenticated live connection to the test.
     /// Every token it is given goes to `tokens`. `special` may answer a path itself, with a whole response.
-    fn fake(tokens: mpsc::Sender<String>, special: impl Fn(&str) -> Option<&'static str> + Send + Sync + 'static) -> (String, mpsc::Receiver<tungstenite::WebSocket<TcpStream>>) {
+    pub(crate) fn fake(tokens: mpsc::Sender<String>, special: impl Fn(&str) -> Option<&'static str> + Send + Sync + 'static) -> (String, mpsc::Receiver<tungstenite::WebSocket<TcpStream>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         let (tx, rx) = mpsc::channel();
@@ -417,7 +417,7 @@ mod tests {
                 thread::spawn(move || {
                     let mut buf = [0u8; 4096];
                     let n = s.peek(&mut buf).unwrap_or(0);
-                    if String::from_utf8_lossy(&buf[..n]).starts_with("GET /api/v4/websocket") {
+                    if String::from_utf8_lossy(&buf[..n]).starts_with("GET /api/v4/websocket") && special("/websocket").is_none() {
                         let Ok(mut ws) = tungstenite::accept(s) else { return };
                         let hello: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
                         let _ = tokens.send(hello["data"]["token"].as_str().unwrap().into());

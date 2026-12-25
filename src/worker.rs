@@ -350,7 +350,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     out.send(Evt::Caps(caps));
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
-    thread::spawn(move || live_events(c2, &o2, s2));
+    thread::spawn(move || live_events(c2, &o2, s2, SESSION_CHECK));
     out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
     // Avatars are small and many; attached pictures are big and slow. Separate threads so a slow picture never holds up the avatars.
     let cache = VideoCache::default();
@@ -366,20 +366,13 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     Ok(())
 }
 
-/// Whether to ask the server now if my session is over, `since` the last time. Mattermost does not say so on the live connection: an open one
-/// stays open and silent, a new one is closed without a word. `hint`: the connection dropped, or a request was answered with 401.
-fn session_check_due(since: Duration, hint: bool) -> bool {
-    since >= Duration::from_secs(if hint { 30 } else { 300 })
-}
+/// When the server is asked if my session is over: at most this often after a hint, this often without one, and how long after a yes again.
+pub(crate) const SESSION_CHECK: [Duration; 3] = [Duration::from_secs(30), Duration::from_secs(300), Duration::from_secs(30)];
 
-/// Two 401s with a `wait` between them end the session: one may be a gateway's or a restarting server's. Any other error says nothing.
-fn session_over(ask: impl Fn() -> Result<Me, Box<dyn Error>>, wait: impl FnOnce() -> bool) -> bool {
-    let refused = || ask().is_err_and(|e| is_unauthorized(e.as_ref()));
-    refused() && wait() && refused()
-}
-
-/// The live connection of the server on screen, until `stop` is set or the server ends the session.
-pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>) {
+/// The live connection of the server on screen, until `stop` is set or the server ends the session. Mattermost does not say so here: it leaves
+/// an open connection silent and closes a new one without a word, so it is asked now and then, and soon after a hint (the connection
+/// dropped, or it answered a request with 401). It must say so twice: it also does when its database fails.
+pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, idle, again]: [Duration; 3]) {
     let gate = stop.clone();
     let mut checked = Instant::now(); // (signing in has just asked)
     ws_loop(c.clone(), stop, move |e| {
@@ -417,14 +410,16 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>) {
             WsEvent::Categories(t) => out.send(Evt::CatsStale(t)),
             WsEvent::Reconnected => out.send(Evt::Resync),
             WsEvent::Draft(deleted, d) => out.send(Evt::DraftLive(deleted, d)),
-            WsEvent::AuthFailed => out.send(Evt::SessionEnded),
+            WsEvent::AuthFailed => {} // perhaps a gateway's: the `Retry` after it asks
             WsEvent::Viewed | WsEvent::Socket(_) | WsEvent::Tick => {} // for the servers not on screen (`servers_live`)
             WsEvent::Connected => out.send(Evt::Retry(0)),
             WsEvent::Retry(n) => out.send(Evt::Retry(n)),
         }
-        if hint.is_some_and(|h| session_check_due(checked.elapsed(), h)) {
+        if hint.is_some_and(|h| checked.elapsed() >= if h { hinted } else { idle }) {
             c.refused.store(false, Ordering::Relaxed); // before asking: a 401 meanwhile counts again
-            let over = session_over(|| c.me(), || pause(Duration::from_secs(5), || gate.load(Ordering::Relaxed)));
+            // shortcut: asked on this thread, so live events wait: up to 5 s for a server that hangs, and 30 s more after a first yes. Move it to
+            // a thread of its own if that is ever noticed.
+            let over = c.session_refused() && pause(again, || gate.load(Ordering::Relaxed)) && c.session_refused();
             checked = Instant::now();
             // (the user may have signed out while this was asked)
             if over && !gate.swap(true, Ordering::Relaxed) {
@@ -1259,21 +1254,50 @@ mod tests {
     }
 
     #[test]
-    fn only_a_second_401_ends_the_session() {
-        let due = |secs, hint| session_check_due(Duration::from_secs(secs), hint);
-        assert!(!due(29, true) && due(30, true) && !due(299, false) && due(300, false));
-        // the statuses answered in order (0: offline), and whether the session is over
-        for (answers, over) in [(&[200][..], false), (&[503], false), (&[0], false), (&[401, 200], false), (&[401, 503], false), (&[401, 0], false), (&[401, 401], true)] {
-            let left = std::cell::RefCell::new(answers.iter());
-            let ask = || match left.borrow_mut().next().expect("asked too often") {
-                0 => Err("offline".into()),
-                200 => Ok(serde_json::from_str(r#"{"id":"me","username":"ann"}"#).unwrap()),
-                n => Err(ureq::Error::StatusCode(*n).into()),
-            };
-            assert_eq!(session_over(ask, || true), over, "{answers:?}");
-            assert_eq!(left.borrow().len(), 0, "{answers:?}");
-        }
-        assert!(!session_over(|| Err(ureq::Error::StatusCode(401).into()), || false), "signed out meanwhile");
+    fn a_session_ends_only_when_mattermost_says_so_twice() {
+        use crate::servers_live::tests::fake;
+        const OVER: &str = "HTTP/1.1 401 Unauthorized\r\nX-Version-Id: 12.2.1\r\nContent-Length: 46\r\nConnection: close\r\n\r\n{\"id\":\"api.context.session_expired.app_error\"}";
+        const GATEWAY: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno";
+        let [now, soon, never] = [Duration::ZERO, Duration::from_millis(50), Duration::from_secs(1000)];
+        type Answers = [Option<&'static str>; 3]; // to the live connection, then the first question and the later ones (None: as usual)
+        // `ask`: some request of the app is refused
+        thread::scope(|all| for (name, [socket, first, later], ask, times, over) in [
+            ("a request was refused", [None, Some(OVER), Some(OVER)], true, [now, never, soon], true),
+            ("nobody does anything", [None, Some(OVER), Some(OVER)], false, [never, soon, soon], true),
+            ("the connection is refused too", [Some(OVER), Some(OVER), Some(OVER)], false, [now, never, soon], true),
+            ("said once", [None, Some(OVER), None], true, [now, never, soon], false),
+            ("a gateway refuses everything", [Some(GATEWAY); 3], true, [now, soon, soon], false),
+            ("a gateway refuses the connection", [Some(GATEWAY), None, None], false, [now, soon, soon], false),
+        ] as [(&'static str, Answers, bool, [Duration; 3], bool); 6] {
+            all.spawn(move || {
+                let asked = AtomicUsize::new(0);
+                let (base, _conns) = fake(channel().0, move |p| match p {
+                    "/websocket" => socket,
+                    "/users/me/status" => if asked.fetch_add(1, Ordering::Relaxed) == 0 { first } else { later },
+                    "/users/status/ids" => Some(first.unwrap_or(OVER)),
+                    _ => None,
+                });
+                let (tx, rx) = sync_channel(4096);
+                let (c, stop) = (Client::from_token(&base, "t").unwrap(), Arc::new(AtomicBool::new(false)));
+                let live = thread::spawn({ let (c, stop) = (c.clone(), stop.clone()); move || live_events(c, &Out(tx, egui::Context::default(), None), stop, times) });
+                // connected, or refused
+                assert!(matches!(rx.recv_timeout(Duration::from_secs(20)), Ok(Evt::Retry(n)) if n == u32::from(socket.is_some())), "{name}");
+                if ask {
+                    assert!(c.statuses(&["me".into()]).is_empty());
+                }
+                // (looked at every 2 s; refused, it tries again after 3 to 4.5 s)
+                let mut ended = false;
+                while !ended && let Ok(e) = rx.recv_timeout(Duration::from_secs(if over { 20 } else { 6 })) {
+                    ended = matches!(e, Evt::SessionEnded);
+                }
+                assert_eq!(ended, over, "{name}");
+                if !over {
+                    assert!(!live.is_finished(), "{name}: it goes on");
+                    stop.store(true, Ordering::Relaxed);
+                }
+                live.join().unwrap();
+            });
+        });
     }
 
     #[test]

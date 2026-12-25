@@ -760,7 +760,7 @@ mod tests {
         let mut app = on_a();
         let (tx, rx) = mpsc::channel();
         app.servers.removing = Some(("https://b.test".into(), rx));
-        app.sign_out_keeping(true);
+        app.sign_out_keeping(true, Cmd::Abandon);
         assert!(app.server.is_empty());
         tx.send((Ok(None), Ok(()))).unwrap();
         let cfg = app.finish_remove(two).unwrap();
@@ -832,6 +832,16 @@ mod tests {
         assert_eq!(told(false, refuse), [true], "it could never be used again: signed out");
         assert_eq!(told(false, |_, _, _| Ok(())), [false], "kept");
         assert_eq!(told(true, refuse), [false], "the token it was restored from is still saved");
+    }
+
+    #[test]
+    fn a_session_the_server_ended_is_not_revoked() {
+        let mut app = on_a();
+        let (tx, rx) = mpsc::channel();
+        app.tx = tx;
+        app.on_session_ended();
+        let sent: Vec<Cmd> = rx.try_iter().collect();
+        assert!(!app.logged_in && sent.iter().any(|c| matches!(c, Cmd::Abandon)) && !sent.iter().any(|c| matches!(c, Cmd::Logout)));
     }
 
     #[test]

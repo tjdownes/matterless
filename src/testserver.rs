@@ -689,16 +689,18 @@ fn a_revoked_session_ends_the_server_on_screen() {
     // (each ends by itself; should the test fail, with the process)
     let start = |c: Client| {
         let (tx, rx) = mpsc::sync_channel(4096);
-        std::thread::spawn(move || crate::worker::live_events(c, &crate::worker::Out(tx, eframe::egui::Context::default(), None), Default::default()));
+        std::thread::spawn(move || crate::worker::live_events(c, &crate::worker::Out(tx, eframe::egui::Context::default(), None), Default::default(), crate::worker::SESSION_CHECK));
         rx
     };
     let open = start(carol.c.clone());
     told(&open, "connection", |e| matches!(e, Evt::Retry(0)));
+    assert!(!carol.c.session_refused());
     revoke_sessions(&admin, &carol.id);
     let revoked = Instant::now();
     let new = start(Client::from_token(&s.url, carol.c.token()).unwrap());
     // what the app asks every minute, or any other request
-    assert!(carol.c.statuses(std::slice::from_ref(&carol.id)).is_empty());
+    assert!(carol.c.statuses(std::slice::from_ref(&carol.id)).is_empty() && carol.c.refused.load(Ordering::Relaxed));
+    assert!(carol.c.session_refused(), "the version header or the error's id is not what the app looks for");
     let ended = |e: &Evt| matches!(e, Evt::SessionEnded);
     told(&open, "end of the open connection", ended);
     eprintln!("open connection: signed out {:?} after the revocation", revoked.elapsed());

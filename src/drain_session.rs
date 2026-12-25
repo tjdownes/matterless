@@ -210,7 +210,7 @@ impl App {
     pub(crate) fn on_session_ended(&mut self) {
         let pat = self.token_login;
         let kept = pat && self.keeps_session(); // is there a saved token that we are keeping?
-        self.sign_out_keeping(pat);
+        self.sign_out_keeping(pat, Cmd::Abandon);
         let note = if kept {
             "The server rejected your personal access token. It is still saved; enter a new one to replace it."
         } else if pat {
