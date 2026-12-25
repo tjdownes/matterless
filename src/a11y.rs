@@ -75,27 +75,24 @@ pub fn tree_on(ctx: &egui::Context) -> bool {
 /// A list this short is drawn in full while a screen reader is connected.
 pub const KEEP_ALL_ROWS: usize = 2000;
 
-#[cfg(test)]
 fn channel(c: u8) -> f32 {
     let c = c as f32 / 255.0;
     if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
 /// WCAG relative luminance of an opaque color.
-#[cfg(test)]
-pub fn luminance(c: Color32) -> f32 {
+fn luminance(c: Color32) -> f32 {
     0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
 }
 
 /// WCAG contrast ratio, 1.0 (none) to 21.0 (black on white).
-#[cfg(test)]
 pub fn contrast(a: Color32, b: Color32) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::settings::{Palette, Theme, DARK, LIGHT};
 
@@ -114,7 +111,7 @@ mod tests {
     }
 
     /// (name, foreground, background, minimum ratio). 4.5 is text; 3.0 is for large text and graphical objects (status dots).
-    fn pairs(p: &Palette) -> Vec<(String, Color32, Color32, f32)> {
+    pub fn pairs(p: &Palette) -> Vec<(String, Color32, Color32, f32)> {
         let grounds = [("ground", p.ground), ("panel", p.panel), ("raised", p.raised), ("rail", p.rail)];
         let mut v = vec![];
         for (gn, g) in grounds {
@@ -153,7 +150,7 @@ mod tests {
     #[test]
     fn palettes_meet_wcag_aa() {
         let mut failed = vec![];
-        for (name, p) in [("dark", &DARK), ("light", &LIGHT), ("preset light", Theme::Denim.scheme(true).main), ("indigo", Theme::Indigo.scheme(false).main)] {
+        for (name, p) in [("dark", &DARK), ("light", &LIGHT), ("preset light", &Theme::Denim.scheme(true).main), ("indigo", &Theme::Indigo.scheme(false).main), ("onyx", &Theme::Onyx.scheme(false).main)] {
             for (what, fg, bg, min) in pairs(p) {
                 let r = contrast(fg, bg);
                 if r < min {
@@ -168,7 +165,7 @@ mod tests {
     #[test]
     fn preset_sidebars_meet_wcag_aa() {
         let mut failed = vec![];
-        for theme in [Theme::Denim, Theme::Sapphire, Theme::Quartz, Theme::Indigo] {
+        for theme in [Theme::Denim, Theme::Sapphire, Theme::Quartz, Theme::Indigo, Theme::Onyx] {
             let p = theme.scheme(false).side;
             let mut v = vec![("on_accent", p.on_accent, p.accent, 4.5), ("on_badge", p.on_badge, p.badge_bg, 4.5)];
             for bg in [p.panel, p.rail, p.raised] {
