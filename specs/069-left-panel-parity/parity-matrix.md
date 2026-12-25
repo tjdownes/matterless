@@ -43,7 +43,7 @@ Score = (have + half of partial) / rows in scope; `built` and `done` count as `h
 | Find channel box / Jump to (Cmd+K): recent first; channels, DMs, Threads, people | sidebar top | have (people without a DM, max 5; plus a "Create a direct message..." row when nothing matches) | `POST /users/search`, `GET /teams/{t}/channels/search` | | | spec 023/018 |
 | Filter by unread (toggle, Cmd+Shift+U): hides all but unread and the open channel | icon left of Find | built in feat/unread-filter (was: missing; the *Unreads* section already existed) | client side | | P2 | built in feat/unread-filter |
 | Threads entry | top of list | have | `/users/{u}/teams/{t}/threads` | | | 035, mtl-2no |
-| Drafts entry (count) | top of list (appears when drafts exist) | have (Drafts (n) entry unfolds to the channel drafts: open, delete; local only; thread drafts not listed) | `GET /users/{u}/teams/{t}/drafts` | | P3 | `.15`, mtl-eie |
+| Drafts entry (count) | top of list (appears when drafts exist) | have (Drafts (n) entry unfolds to the channel drafts: open, delete; local only; thread drafts not listed, but marked at their message and in the Threads window) | `GET /users/{u}/teams/{t}/drafts` | | P3 | `.15`, mtl-eie |
 | Saved messages / Recent mentions (icons in the top bar) | top bar | have saved / have mentions (Recent mentions entry = search for `@me`) | `GET /users/{u}/posts/flagged`, `POST /teams/{t}/posts/search` | | P3 | `.15`, mtl-i46 |
 | Insights, Playbooks, Boards, Calls | n/a / plugin | out (none shown on this server) | | | | |
 

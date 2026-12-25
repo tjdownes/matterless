@@ -7,9 +7,10 @@
 //! Right before writing the configuration is read again: a changed or newly locked key stops the save. Afterwards it is read once more, because
 //! the server silently keeps what a role may not write.
 use super::actions::Secret;
+use super::config_fields::ERRORS;
 use super::env_actions::{self, Action, Run};
 pub use super::config_fields::{Field, Input, PAGES};
-use crate::api::Client;
+use crate::api::{Client, Refusal};
 use crate::post_view::clean_to;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -58,6 +59,8 @@ pub enum Req {
     Run(Run),
     /// How many tokens break the saved maximum lifetime: asked before the question about revoking them.
     CountTokens,
+    /// The brand image (`brand.rs`).
+    Brand(super::brand::Req),
     /// Revoke them; how many the question named.
     RevokeTokens(u64),
 }
@@ -66,6 +69,14 @@ pub enum Ans {
     Loaded(Box<Loaded>),
     /// The patch was accepted. `None`: reading it back failed. The labels are those of changes the server did not apply.
     Saved(Option<Box<Loaded>>, Vec<&'static str>),
+    /// The server refused the settings because of the one at this path; its words.
+    Refused(&'static str, String),
+    /// The brand image, or what to say instead of showing it.
+    Brand(Result<eframe::egui::ColorImage, &'static str>),
+    /// It was replaced or removed: what to say.
+    BrandChanged(&'static str),
+    /// It may have been changed: what went wrong.
+    BrandUnsure(String),
     /// An action was done; the settings read again, when it may have changed them.
     Ran(Action, Option<Box<Loaded>>),
     Tokens(u64),
@@ -379,6 +390,7 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
         Req::Run(r) => env_actions::run(c, r),
         Req::CountTokens => env_actions::count_tokens(c).map(Ans::Tokens),
         Req::RevokeTokens(shown) => env_actions::revoke_tokens(c, shown).map(Ans::Revoked),
+        Req::Brand(b) => super::brand::run(c, &b),
         Req::Load => read(c).map(|(cfg, env)| Ans::Loaded(Box::new(Loaded::new(cfg, env)))),
         Req::Save(changes) => {
             let (cfg, env) = read(c)?;
@@ -386,7 +398,13 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
             if let Some(why) = outdated(&now, &changes) {
                 return Err(why);
             }
-            c.raw("PUT", "/config/patch", Some(patch(&now.cfg, &changes))).map_err(|e| e.to_string())?;
+            if let Err(e) = c.raw("PUT", "/config/patch", Some(patch(&now.cfg, &changes))) {
+                let text = e.to_string();
+                return match e.downcast_ref::<Refusal>().and_then(|r| blamed(&r.id, &text, &changes)) {
+                    Some(path) => Ok(Ans::Refused(path, text)),
+                    None => Err(text),
+                };
+            }
             Ok(match read(c) {
                 Ok((cfg, env)) => {
                     let after = Loaded::new(cfg, env);
@@ -399,13 +417,25 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
     }
 }
 
+/// The setting a refused save is about: named in the server's words (`EmailSettings.FeedbackEmail must be a valid email address`), else known
+/// by the server's name for the error. Any other error shows above the page only.
+fn blamed(id: &str, message: &str, changes: &[Change]) -> Option<&'static str> {
+    let named = message.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_'))).map(|w| w.trim_end_matches('.'));
+    let known = |path: &str| PAGES.iter().flat_map(|p| p.1).find(|f| f.path == path).map(|f| f.path);
+    let id = id.trim_start_matches("model.config.is_valid.").trim_end_matches(".app_error");
+    named.filter(|w| w.contains('.')).find_map(known).or_else(|| {
+        let mut by_id = ERRORS.iter().filter(|e| e.0 == id).map(|e| e.1);
+        by_id.clone().find(|path| changes.iter().any(|c| c.field.path == *path)).or_else(|| by_id.next())
+    })
+}
+
 /// Demo mode sends nothing: this is its configuration.
 pub fn demo() -> Loaded {
     let cfg = json!({
-        "ServiceSettings": {"SiteURL": "https://chat.example.com", "MaximumLoginAttempts": 10, "EnableMultifactorAuthentication": true, "EnforceMultifactorAuthentication": false},
+        "ServiceSettings": {"SiteURL": "https://chat.example.com", "MaximumLoginAttempts": 10, "EnableMultifactorAuthentication": true, "EnforceMultifactorAuthentication": false, "EnableBotAccountCreation": true, "DisableBotsWhenOwnerIsDeactivated": true},
         "PasswordSettings": {"MinimumLength": 12, "Lowercase": true, "Uppercase": true, "Number": false, "Symbol": false, "EnableForgotLink": true},
         "EmailSettings": {"SMTPServer": "mail.example.com", "SMTPPort": "587", "EnableSMTPAuth": true, "SMTPUsername": "chat", "SMTPPassword": MASK, "ConnectionSecurity": "STARTTLS", "SkipServerCertificateVerification": false, "SMTPServerTimeout": 10},
-        "PluginSettings": {"Enable": true, "EnableUploads": false, "RequirePluginSignature": false, "AutomaticPrepackagedPlugins": true, "EnableMarketplace": true, "EnableRemoteMarketplace": true, "MarketplaceURL": "https://api.integrations.mattermost.com"},
+        "PluginSettings": {"Enable": true, "EnableUploads": false, "RequirePluginSignature": false, "AutomaticPrepackagedPlugins": true, "EnableMarketplace": true, "EnableRemoteMarketplace": true, "RestrictUnauthenticatedWebappPlugins": true, "MarketplaceURL": "https://api.integrations.mattermost.com"},
         "FeatureFlags": {"TestFeature": "off", "BurnOnRead": false},
     });
     Loaded::new(cfg, json!({"EmailSettings": {"SMTPServer": true}}))
@@ -592,12 +622,29 @@ mod tests {
             // the read-only ones are not sent, whatever is typed
             changes(&l, page("plugins"), &edits(&[("PluginSettings.Enable", "false"), ("PluginSettings.EnableUploads", "true"), ("PluginSettings.MarketplaceURL", "https://evil")])).unwrap()
         };
-        assert!(off()[0].field.risk.is_some() && field("PluginSettings.RequirePluginSignature").risk.is_some());
+        assert!(off()[0].field.risk.is_some() && field("PluginSettings.RequirePluginSignature").risk.is_some() && field("PluginSettings.RestrictUnauthenticatedWebappPlugins").risk.is_some() && field("ServiceSettings.DisableBotsWhenOwnerIsDeactivated").risk.is_some());
         let (c, asked) = super::super::crud::serve(vec![(200, BEFORE), (200, "null"), (200, AFTER), (200, AFTER), (200, "null")]);
         assert!(matches!(fetch(&c, Req::Save(off())), Ok(Ans::Saved(Some(_), not)) if not.is_empty()));
         assert_eq!(asked.lock().unwrap()[2], r#"PUT /config/patch {"PluginSettings":{"Enable":false}}"#);
         let (c, asked) = super::super::crud::serve(vec![(200, BEFORE), (200, r#"{"PluginSettings":{"Enable":true}}"#)]);
         assert!(fetch(&c, Req::Save(off())).is_err_and(|e| e.contains("environment")));
         assert_eq!(asked.lock().unwrap().len(), 2, "nothing was written");
+    }
+
+    #[test]
+    fn a_refused_save_names_the_setting() {
+        assert!(ERRORS.iter().all(|e| PAGES.iter().flat_map(|p| p.1).any(|f| f.path == e.1)), "every error leads to a setting on a page");
+        let change = |path| [Change { field: field(path), was: String::new(), to: Secret("x".into()) }];
+        let id = |s: &str| format!("model.config.is_valid.{s}.app_error");
+        assert_eq!(blamed(&id("site_url"), "400: must be a URL", &[]), Some("ServiceSettings.SiteURL"));
+        assert_eq!(blamed(&id("email_address"), "400 Bad Request: EmailSettings.ReplyToAddress must be a valid email address.", &[]), Some("EmailSettings.ReplyToAddress"));
+        assert_eq!(blamed(&id("listen_address"), "x", &change("MetricsSettings.ListenAddress")), Some("MetricsSettings.ListenAddress"));
+        assert_eq!(blamed(&id("listen_address"), "x", &[]), Some("ServiceSettings.ListenAddress"));
+        assert_eq!(blamed(&id("cluster_email_batching"), "Unknown.Setting", &[]), None);
+        const NOW: &str = r#"{"EmailSettings":{"FeedbackEmail":"a@example.com"}}"#;
+        let save = || Req::Save(vec![Change { field: field("EmailSettings.FeedbackEmail"), was: "a@example.com".into(), to: Secret("x".into()) }]);
+        let (c, _) = super::super::crud::serve(vec![(200, NOW), (200, "null"), (400, r#"{"id":"model.config.is_valid.email_address.app_error","message":"EmailSettings.FeedbackEmail must be a valid email address."}"#), (200, NOW), (200, "null"), (403, r#"{"id":"api.context.permissions.app_error","message":"No."}"#)]);
+        assert!(matches!(fetch(&c, save()), Ok(Ans::Refused("EmailSettings.FeedbackEmail", e)) if e.starts_with("400")));
+        assert!(fetch(&c, save()).is_err_and(|e| e.starts_with("403")));
     }
 }

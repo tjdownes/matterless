@@ -38,7 +38,7 @@ pub static CATEGORIES: [Category; 9] = [
             p("site_stats", "Site Statistics", "reporting_site_statistics", "Counts of users, teams, channels, posts and sessions.", "mtl-b37.2"),
             p("team_stats", "Team Statistics", "reporting_team_statistics", "The same counts for one team.", "mtl-b37.2"),
             p("workspace", "Workspace Optimization", "reporting_site_statistics", "Checks of the configuration, with suggestions.", "mtl-b37.23"),
-            p("logs", "Server Logs", "reporting_server_logs", "The server log, with a level filter and download.", "mtl-b37.22"),
+            p("logs", "Server Logs", "reporting_server_logs", "The server log, with search and download.", "mtl-b37.22"),
         ],
     },
     Category {
@@ -48,7 +48,7 @@ pub static CATEGORIES: [Category; 9] = [
             p("teams", "Teams", "user_management_teams", "Teams, including archived and private ones: settings, access and members.", "mtl-b37.6"),
             p("channels", "Channels", "user_management_channels", "Channels, including archived and private ones: privacy, archive and members.", "mtl-b37.7"),
             p("permissions", "Permissions", "user_management_permissions", "The permission schemes, role by role.", "mtl-b37.8"),
-            p("system_roles", "System Roles", "user_management_system_roles", "Who holds the system administrator roles.", "mtl-b37.5"),
+            p("system_roles", "System Roles", "user_management_system_roles", "Who holds the system administrator roles.", "mtl-b37.5, mtl-b37.25"),
         ],
     },
     Category {
