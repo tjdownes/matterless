@@ -233,11 +233,32 @@ pub fn code_block<'t>(
         ),
     );
 
+    if copy_button(ui, frame_rect, output.response.id) {
+        use egui::TextBuffer as _;
+        let copy_text = if let Some(cursor) = output.cursor_range {
+            let selected_chars = cursor.as_sorted_char_range();
+            let selected_text = text.char_range(selected_chars);
+            if selected_text.is_empty() {
+                text.to_owned()
+            } else {
+                selected_text.to_owned()
+            }
+        } else {
+            text.to_owned()
+        };
+        ui.copy_text(copy_text);
+    }
+
+    (output.galley_pos, output.galley)
+}
+
+/// matterless: the copy button in the corner of `frame_rect` (code blocks, and the app's drawn formulas); true when clicked.
+pub fn copy_button(ui: &mut Ui, frame_rect: egui::Rect, id: egui::Id) -> bool {
     // Copy icon area
     let button_area = frame_rect.shrink2(ui.style().spacing.button_padding);
 
     // Check if we should show ✔ instead of 🗐 if the text was copied and the mouse is hovered
-    let persistent_id = ui.make_persistent_id(output.response.id);
+    let persistent_id = ui.make_persistent_id(id);
     let copied_icon = ui.memory(|m| m.data.get_temp::<bool>(persistent_id)).unwrap_or(false);
 
     // matterless: the stock button draws U+1F5D0, which no bundled font has (a missing-glyph box): draw the icon instead.
@@ -266,24 +287,7 @@ pub fn code_block<'t>(
     if !copied_icon && copy_button.clicked() {
         ui.memory_mut(|m| *m.data.get_temp_mut_or_default(persistent_id) = true);
     }
-
-    if copy_button.clicked() {
-        use egui::TextBuffer as _;
-        let copy_text = if let Some(cursor) = output.cursor_range {
-            let selected_chars = cursor.as_sorted_char_range();
-            let selected_text = text.char_range(selected_chars);
-            if selected_text.is_empty() {
-                text.to_owned()
-            } else {
-                selected_text.to_owned()
-            }
-        } else {
-            text.to_owned()
-        };
-        ui.copy_text(copy_text);
-    }
-
-    (output.galley_pos, output.galley)
+    copy_button.clicked()
 }
 
 // Stripped down version of egui's Checkbox. The only difference is that this

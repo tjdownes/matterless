@@ -48,6 +48,16 @@ taskbar-badge = { path = "taskbar-badge" } # the badge picture, also drawn on th
 tray-icon = { version = "0.29", default-features = false }
 update-core = { path = "update-core" } # the signed update manifest rules, shared with update-tool (spec 072)
 rfd = "0.18"
+# LaTeX formulas in messages (src/latex.rs): parser and layout only (RaTeX, MIT; the KaTeX fonts are OFL-1.1). No default features: they add
+# chemistry (`\ce`) and two regex engines.
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-layout = { version = "0.1.16", default-features = false }
+ratex-types = "0.1.16"
+ratex-font = "0.1.16"
+ratex-katex-fonts = "0.1.16"
+# they draw what the layout asks for; the same versions and features as in epaint, which draws all text with them (MIT or Apache-2.0)
+skrifa = { version = "0.49", default-features = false, features = ["std"] }
+vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_pipeline"] }
 chrono-tz = { version = "0.10.4", default-features = false }
 
 [dev-dependencies]
@@ -79,12 +89,13 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSRange", "NSString"] }
 wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
 
-# egui_commonmark_backend 0.27.0, changed (look for "matterless" in it): its code-block copy button draws a drawn icon (the stock one uses a glyph no bundled font
+# egui_commonmark_backend 0.27.0, changed (look for "matterless" in it): the app can draw a code block itself (formulas), its code-block copy button draws a drawn icon (the stock one uses a glyph no bundled font
 # has), images carry their alt text (server emoji in messages are images), and code blocks show their language and take our colours.
 # MIT OR Apache-2.0, licenses kept in the folder. Drop this when upstream draws the button itself AND puts the alt text on images
 # (`Image::end` in src/misc.rs); dropping it earlier silently loses the screen-reader name of emoji in messages.
 [patch.crates-io]
 egui_commonmark_backend = { path = "vendor/egui_commonmark_backend" }
+ratex-parser = { path = "vendor/ratex-parser" } # tighter limits for hostile input, see its README.md
 
 [profile.release]
 strip = true # symbols and debug info out of the binary (about 5 MB smaller)

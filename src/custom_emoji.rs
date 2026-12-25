@@ -56,6 +56,11 @@ const INLINE: f32 = 20.0;
 pub fn uri(t: &egui::TextureHandle) -> String {
     let [w, h] = t.resolution();
     let (w, h) = crate::media::fit_size(w as i64, h as i64, INLINE * 1.5, INLINE);
+    sized_uri(t, w, h)
+}
+
+/// The same for any texture of the app at a size in points (also formulas, `latex`).
+pub fn sized_uri(t: &egui::TextureHandle, w: f32, h: f32) -> String {
     let egui::TextureId::Managed(id) = t.id() else { return String::new() };
     format!("{SCHEME}{id}/{w}/{h}")
 }

@@ -184,6 +184,9 @@ impl App {
             self.more_history = p.len() >= PAGE;
             self.deletes_known = p.iter().map(|x| x.create_at).max().unwrap_or(0);
         }
+        if !self.posts.is_empty() {
+            latex::scrub(&self.ctx); // a refetch: a held message may be gone or changed
+        }
         // After a long disconnect the newest page can start after everything we hold: the middle is missing and
         // "Load earlier" (which pages back from the oldest loaded post) could never fill it. Start over from the new page.
         if let Some(keep) = gap_survivors(&self.posts, &p) {
@@ -246,6 +249,9 @@ impl App {
         if let Some(th) = self.thread.as_mut().filter(|t| t.root == root && t.cap == cap) {
             th.error.clear();
             (th.cut, th.newest_missing) = (fetch.cut, fetch.newest_missing);
+            if !th.posts.is_empty() {
+                latex::scrub(&self.ctx); // as in `on_posts`
+            }
             let mut p = fetch.posts;
             p.retain(|x| !self.deleted.contains(&x.id));
             let held = reconcile(std::mem::take(&mut th.posts), &p);

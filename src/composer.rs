@@ -297,25 +297,22 @@ fn text_area(ui: &mut egui::Ui, c: &mut Core) -> Option<egui::text_edit::TextEdi
 fn preview(ui: &mut egui::Ui, c: &Core) {
     if c.draft.trim().is_empty() {
         ui.label(RichText::new("Nothing to preview").color(pal().faint));
-    } else if markdown::is_plain(c.draft) {
+    } else if latex::is_plain(ui.ctx(), c.draft) {
         ui.add(egui::Label::new(RichText::new(text::clean(c.draft).into_owned()).color(pal().body)).wrap());
     } else {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        c.draft.hash(&mut h);
+        (c.draft.as_str(), latex::inline_on(ui.ctx())).hash(&mut h);
         let (key, slot) = (h.finish(), c.id.with("prepared"));
-        let prepared = match ui.data(|d| d.get_temp::<(u64, String)>(slot)) {
-            Some((k, s)) if k == key => s,
-            _ => {
-                let s = markdown::prepare(c.draft, c.env.known);
-                ui.data_mut(|d| d.insert_temp(slot, (key, s.clone())));
-                s
-            }
-        };
+        let (_, (prepared, formulas)) = ui.data(|d| d.get_temp::<(u64, latex::Prepared)>(slot)).filter(|(k, _)| *k == key).unwrap_or_else(|| {
+            let new = (key, latex::prepare(ui.ctx(), c.draft, c.env.known));
+            ui.data_mut(|d| d.insert_temp(slot, new.clone()));
+            new
+        });
         // every frame, not only when the text was prepared: a link whose words name another site is checked like one in a posted
         // message before it opens, even if the guard was cleared meanwhile
         c.env.guard.borrow_mut().extend(markdown::disguised_links(&prepared));
-        egui_commonmark::CommonMarkViewer::new().show(ui, &mut c.env.md.borrow_mut(), &prepared);
+        egui_commonmark::CommonMarkViewer::new().show(ui, &mut c.env.md.borrow_mut(), &markdown::pictured(&prepared, &formulas, |n| latex::uri(ui, n)));
     }
 }
 

@@ -121,6 +121,9 @@ pub struct Caps {
     /// The server says it has no image proxy: link pictures load straight from their sites, like in its own web app. Anything else
     /// (also an unreadable answer) counts as "has one": nothing is loaded directly.
     pub no_image_proxy: bool,
+    /// LaTeX is drawn as formulas: in `latex` code blocks, and (only with the first) also between `$` signs in text.
+    pub latex: bool,
+    pub inline_latex: bool,
 }
 
 impl Caps {
@@ -147,6 +150,8 @@ impl Caps {
             crt_default: None,
             sync_drafts: on("AllowSyncedDrafts"),
             no_image_proxy: v["HasImageProxy"].as_str() == Some("false"),
+            latex: on("EnableLatex"),
+            inline_latex: on("EnableLatex") && on("EnableInlineLatex"),
         }
     }
 }
@@ -687,6 +692,8 @@ mod tests {
             "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600"});
         assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() });
         assert_eq!(Caps::parse(&json!({})), Caps { interval_min: 1, ..Default::default() }); // nothing offered
+        let latex = |a: &str, b: &str| { let c = Caps::parse(&json!({"EnableLatex": a, "EnableInlineLatex": b})); (c.latex, c.inline_latex) };
+        assert_eq!([latex("true", "true"), latex("true", "false"), latex("false", "true")], [(true, true), (true, false), (false, false)]); // inline needs both
         assert!(Caps::parse(&json!({"HasImageProxy": "false"})).no_image_proxy && !Caps::parse(&json!({"HasImageProxy": "true"})).no_image_proxy);
         let off = Caps::parse(&json!({"PostPriority": "false", "PostAcknowledgements": "true", "EnableBurnOnRead": "true"}));
         assert!(!off.priority && !off.ack && !off.burn, "acknowledgements need priority; burn-on-read needs its flag too");
