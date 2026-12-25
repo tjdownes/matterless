@@ -81,6 +81,8 @@ pub enum Dest {
     Avatar,
     /// The picture of a new custom emoji (one).
     Emoji,
+    /// The server's brand image, on the Admin console's Customization page (one).
+    Brand,
     /// A file for a bookmark of this channel (the picker takes one).
     Bookmark(String),
 }
@@ -356,7 +358,7 @@ pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         // an answer is always sent, even if the dialog panics: the window counts open pickers
-        let (picture, emoji, one) = (dest == Dest::Avatar, dest == Dest::Emoji, matches!(dest, Dest::Bookmark(_)));
+        let (picture, emoji, one) = (matches!(dest, Dest::Avatar | Dest::Brand), dest == Dest::Emoji, matches!(dest, Dest::Bookmark(_)));
         let files = std::panic::catch_unwind(move || {
             let d = rfd::FileDialog::new();
             if emoji {

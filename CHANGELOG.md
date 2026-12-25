@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Admin console: brand image, and refused settings explained where they are** (bead mtl-b37.29): Customization shows the brand image and can replace or remove it, and when the server refuses a setting its reason is beside that setting as well as above the page. The web server mode can be set to Uncompressed.
+- **Admin console: search the whole server log, choose what the support packet holds, and export the users you filtered** (bead mtl-b37.30): the level filter now covers the whole log instead of one page, words can be searched for (Mattermost 12.2 or newer), the support packet can leave out the logs or add plugin data, and the user report follows the Users page's search, role and status.
+- **Admin console: Workspace Optimization** (bead mtl-b37.23) checks the Site URL and HTTPS, mobile session length, file storage, whether the server runs as root, and whether search needs Elasticsearch, each with the reason. What the server does not tell shows as Not checked.
+- **Admin console: charts on Site and Team Statistics** (bead mtl-b37.24): **Load charts** draws posts, people who posted and posts by bots for each of the last days, with the numbers as a list too.
 - **Fixed (developers): a test run no longer runs the app's start-up cleanup on the real temp folder, Downloads and paste folder.** Tests that built the app outside demo mode could remove the running app's own hour-old open-file folders, day-old half-written downloads and day-old pasted pictures.
 - **A link picture whose site answers 401 no longer makes the app ask whether your session is over** (bead mtl-n7h8): the server's image proxy passes that answer on as its own.
 - **Large pictures are decoded one at a time** (bead mtl-y4e), so a channel full of huge ones takes far less memory: 57 instead of 200 MB with four 11-megapixel pictures at once. One takes about 12 ms.
