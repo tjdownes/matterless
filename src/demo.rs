@@ -65,11 +65,11 @@ impl Shot {
         };
         let theme = match get("MATTERLESS_THEME").as_deref() {
             None => Theme::Dark,
-            Some(t) => [("dark", Theme::Dark), ("light", Theme::Light), ("denim", Theme::Denim), ("sapphire", Theme::Sapphire), ("quartz", Theme::Quartz), ("indigo", Theme::Indigo)]
+            Some(t) => [("dark", Theme::Dark), ("light", Theme::Light), ("denim", Theme::Denim), ("sapphire", Theme::Sapphire), ("quartz", Theme::Quartz), ("indigo", Theme::Indigo), ("onyx", Theme::Onyx), ("custom", Theme::Custom)]
                 .iter()
                 .find(|(n, _)| *n == t)
                 .map(|(_, v)| *v)
-                .ok_or_else(|| format!("MATTERLESS_THEME is dark, light, denim, sapphire, quartz or indigo, not {t:?}"))?,
+                .ok_or_else(|| format!("MATTERLESS_THEME is dark, light, denim, sapphire, quartz, indigo, onyx or custom, not {t:?}"))?,
         };
         let hover = match get("MATTERLESS_SCREENSHOT_HOVER") {
             None => None,
@@ -193,6 +193,9 @@ fn write_png(path: &std::path::Path, img: &egui::ColorImage, points_wide: f32, s
 
 // ---- the app side ----
 
+/// The colours of `MATTERLESS_THEME=custom`: warm and light, with text a little too pale, so that Settings shows its warning.
+const CUSTOM: &str = r##"{"sidebarBg":"#073642","sidebarText":"#eee8d5","sidebarTextHoverBg":"#0b4a5a","sidebarTeamBarBg":"#002b36","onlineIndicator":"#859900","awayIndicator":"#b58900","dndIndicator":"#dc322f","mentionBg":"#cb4b16","mentionColor":"#ffffff","centerChannelBg":"#fdf6e3","centerChannelColor":"#657b83","linkColor":"#0b66a0","buttonBg":"#0b66a0","buttonColor":"#ffffff","errorTextColor":"#dc322f","mentionHighlightBg":"#eee8d5"}"##;
+
 impl crate::App {
     /// Called once from `App::new` in demo mode: the theme asked for, the open channel, and the signed-in fixtures (not for the login scenes).
     pub(crate) fn demo_start(&mut self, tx: std::sync::mpsc::SyncSender<Evt>) {
@@ -201,6 +204,7 @@ impl crate::App {
         self.settings.show_latex = scene == "latex";
         if let Some(s) = &run.shot {
             self.settings.theme = s.theme;
+            self.settings.custom_theme = (s.theme == Theme::Custom).then(|| serde_json::from_str(CUSTOM).expect("the fixture is a theme"));
         }
         match scene {
             "login" => {}

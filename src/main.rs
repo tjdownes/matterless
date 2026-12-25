@@ -25,6 +25,7 @@ mod spell;
 mod signin_window;
 mod sso;
 mod custom_emoji;
+mod custom_theme;
 mod demo;
 mod autostart;
 mod desktop;
@@ -198,15 +199,18 @@ fn theme(ctx: &egui::Context) {
     let _ = egui_commonmark_backend::misc::BLOCK.set(latex::block);
     let _ = egui_commonmark_backend::misc::LINK_STYLE.set(markdown::mention_style);
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
-    set_visuals(ctx, settings::Theme::default());
+    set_visuals(ctx, &Settings::default());
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
 }
 
 /// Installs both of egui's looks for a theme; which one is used follows `ctx.theme()` (see `main_ui`).
-fn set_visuals(ctx: &egui::Context, theme: settings::Theme) {
-    for (slot, light) in [(egui::Theme::Dark, false), (egui::Theme::Light, true)] {
-        ctx.set_visuals_of(slot, settings::visuals_of(theme.scheme(light).main, light));
-    }
+/// Returns the palettes for the dark and the light one.
+fn set_visuals(ctx: &egui::Context, s: &Settings) -> [settings::Scheme; 2] {
+    [(egui::Theme::Dark, false), (egui::Theme::Light, true)].map(|(slot, light)| {
+        let scheme = s.scheme(light);
+        ctx.set_visuals_of(slot, scheme.visuals(light));
+        scheme
+    })
 }
 
 /// How the drain loop's gate sees an event.
@@ -464,8 +468,8 @@ struct App {
     /// The Settings window, with the tab it shows; `None` when closed.
     settings_open: Option<settings::Tab>,
     admin: admin::AdminState,
-    /// Which palette egui was last set up for.
-    applied_theme: Option<settings::Theme>,
+    /// Which theme egui was last set up for, and its palettes (dark, light).
+    applied_theme: Option<(settings::Look, [settings::Scheme; 2])>,
     /// The locale as the environment gives it, read once.
     lang: String,
     /// Where I was when the app was last used (see `Config`), and whether the next channel list should reopen it.
@@ -934,7 +938,7 @@ impl App {
             thread::spawn(move || worker(cmd_rx, out));
             thread::spawn(files::sweep_stale);
         } // demo: no worker, so every command is dropped (its receiver goes away here)
-        ctx.set_theme(cfg.settings.theme.preference()); // the first frame's background is the saved theme's, not a white flash
+        ctx.set_theme(cfg.settings.theme_preference()); // the first frame's background is the saved theme's, not a white flash
         if cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off {
             // the keychain can take a moment (or ask for a password): never on the thread that paints the first frame
             let (out, server) = (out2.clone(), cfg.server.clone());
