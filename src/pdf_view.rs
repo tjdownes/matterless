@@ -28,6 +28,9 @@ const ZOOMS: [f32; 12] = [25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 300.0, 4
 /// The size taken for a page until the helper has told it: A4, in hundredths of a point.
 const A4: (u32, u32) = (59_500, 84_200);
 
+/// Nothing in the scroll area is lower or narrower, in points: egui panics when a scroll bar that is pressed gets shorter than its handle.
+const LEAST: f32 = 24.0;
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Zoom {
     #[default]
@@ -185,13 +188,15 @@ impl View {
                 }
             }
             (Ask::Draw { page, .. }, Err(e)) => self.failed = Some((page, clean_to(&e, 200))),
-            (Ask::Text(from), Ok(Answer::Text(texts))) if !texts.is_empty() => {
+            (Ask::Text(from), Ok(Answer::Text { pages: texts, cut })) if !texts.is_empty() => {
                 let f = &mut self.find;
                 f.texts.extend(texts.into_iter().map(Text::new).take(self.pages - from.min(self.pages)));
                 if f.texts.len() >= self.pages {
                     f.over = Some(String::new());
                 } else if f.texts.iter().map(Text::bytes).sum::<usize>() > TEXT_BYTES {
                     f.over = Some("it is too much text".into());
+                } else {
+                    f.over = cut;
                 }
                 f.look(from);
                 f.choose(self.page);
@@ -218,7 +223,7 @@ impl View {
         // what is shown, in pixels: never more than one part of the page can hold
         let ppp = ui.ctx().pixels_per_point();
         let most = MAX_SIDE as f32 / ppp - 10.0;
-        let room = vec2((ui.available_width() - ui.spacing().scroll.allocated_width()).clamp(1.0, most), height.clamp(1.0, most));
+        let room = vec2((ui.available_width() - ui.spacing().scroll.allocated_width()).clamp(LEAST, most), height.clamp(LEAST, most));
         let size = *self.sizes.get(&self.page).or(self.size.as_ref()).unwrap_or(&A4);
         let points = vec2(size.0 as f32, size.1 as f32) / 100.0;
         let fit = room.x / points.x;
@@ -231,7 +236,7 @@ impl View {
         self.wish = None;
         if self.pages > 0 {
             self.keys(ui, burn);
-            self.bar(ui, side as f32 / ppp / points.max_elem() * 100.0, points.max_elem() * ppp / 100.0);
+            self.bar(ui, side as f32 / ppp / points.max_elem() * 100.0, points.max_elem() * ppp / 100.0, burn);
         }
         if let Some((_, why)) = self.failed.as_ref().filter(|(n, _)| *n == self.page) {
             muted(ui, &format!("{} cannot be shown here: {why}.", if self.pages == 0 { "This PDF" } else { "This page" }));
@@ -296,7 +301,7 @@ impl View {
     }
 
     /// The buttons above the page. `percent` is the zoom now, `pixels` the longer side of the page at one percent.
-    fn bar(&mut self, ui: &mut egui::Ui, percent: f32, pixels: f32) {
+    fn bar(&mut self, ui: &mut egui::Ui, percent: f32, pixels: f32, burn: bool) {
         let text = |ui: &mut egui::Ui, t: &str| drop(ui.label(crate::kit::muted(t)));
         let free = !ui.ctx().text_edit_focused();
         let key = |ui: &egui::Ui, k| free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
@@ -360,7 +365,7 @@ impl View {
                 let r = ui.add(egui::Label::new(crate::kit::muted(&self.find.status(self.pages))).truncate());
                 crate::a11y::live(&r, ui.ctx(), egui::accesskit::Live::Polite);
             }
-            if self.selected.is_some() && ui.button("Copy selected text").clicked() {
+            if !burn && self.selected.is_some() && ui.button("Copy selected text").clicked() {
                 self.copy(ui.ctx());
             }
         });
@@ -386,7 +391,7 @@ impl View {
             area = area.scroll_offset((middle - room / 2.0).min(size - room).max(Vec2::ZERO));
         }
         let out = area.show(ui, |ui| {
-            let (all, r) = ui.allocate_exact_size(size.max(vec2(room.x, 0.0)), Sense::click_and_drag());
+            let (all, r) = ui.allocate_exact_size(size.max(vec2(room.x, LEAST)), Sense::click_and_drag());
             let page = Rect::from_min_size(pos2(all.center().x - size.x / 2.0, all.top()).round_to_pixels(ppp), size);
             let paint = ui.painter();
             paint.rect_filled(page, 0.0, Color32::WHITE);
@@ -486,6 +491,10 @@ mod tests {
         text.split_whitespace().enumerate().map(|(i, w)| Word { gap: Gap::Space, at: [i as u16 * 6000, 1000, i as u16 * 6000 + 5000, 2000], text: w.into() }).collect()
     }
 
+    fn read(pages: Vec<Vec<Word>>) -> Answer {
+        Answer::Text { pages, cut: None }
+    }
+
     /// What an honest helper sends for a page of `size`.
     fn page(ask: Ask, pages: usize, size: (u32, u32), text: &str) -> Result<Answer, String> {
         let Ask::Draw { side, at, .. } = ask else { panic!("no page: {ask:?}") };
@@ -503,7 +512,7 @@ mod tests {
             let text = |p: usize| format!("page {p} has Words");
             let a = match ask {
                 Ask::Draw { page: p, .. } => page(ask, pages, size, &text(p)),
-                Ask::Text(from) => Ok(Answer::Text((from..pages.min(from + 2)).map(|p| words(&text(p))).collect())),
+                Ask::Text(from) => Ok(read((from..pages.min(from + 2)).map(|p| words(&text(p))).collect())),
             };
             v.on_answer(ctx, ask, a);
         }
@@ -525,7 +534,7 @@ mod tests {
         let first = v.next_job().unwrap();
         frame(&ctx, &mut v, vec![]);
         assert_eq!(v.next_job(), None);
-        v.on_answer(&ctx, Ask::Text(0), Ok(Answer::Text(vec![]))); // never asked for
+        v.on_answer(&ctx, Ask::Text(0), Ok(read(vec![]))); // never asked for
         assert!(v.pages == 0 && v.find.over.is_none());
         v.on_answer(&ctx, first, page(first, 9, A4, ""));
         frame(&ctx, &mut v, vec![]);
@@ -608,7 +617,7 @@ mod tests {
         serve(&ctx, &mut v, 3, A4);
         v.find.query = "x".into();
         assert_eq!(v.next_job(), Some(Ask::Text(0)));
-        v.on_answer(&ctx, Ask::Text(0), Ok(Answer::Text(vec![])));
+        v.on_answer(&ctx, Ask::Text(0), Ok(read(vec![])));
         assert!(v.find.over.is_some() && v.next_job().is_none());
     }
 
@@ -671,7 +680,7 @@ mod tests {
         let ask = v.next_job().unwrap();
         let low = Word { gap: Gap::Space, at: [30_000, 40_000, 31_000, 41_000], text: "low".into() };
         v.shown[0].text = Text::new(vec![low.clone()]);
-        v.on_answer(&ctx, ask, Ok(Answer::Text(vec![vec![low]])));
+        v.on_answer(&ctx, ask, Ok(read(vec![vec![low]])));
         for _ in 0..200 {
             frame(&ctx, &mut v, vec![]);
         }
@@ -687,7 +696,7 @@ mod tests {
         look_for(&ctx, &mut v, "a");
         let ask = v.next_job().unwrap();
         let many = || vec![Word { gap: Gap::Space, at: [0; 4], text: "a".repeat(100) }; 20_000];
-        v.on_answer(&ctx, ask, Ok(Answer::Text(vec![many()])));
+        v.on_answer(&ctx, ask, Ok(read(vec![many()])));
         assert_eq!((v.find.hits.len(), v.find.status(3).as_str(), v.next_job()), (HITS_MAX, "1 of 1000+", None));
         let (ctx, mut v) = open();
         serve(&ctx, &mut v, 5000, A4);
@@ -697,7 +706,7 @@ mod tests {
                 assert!(asked < 12 && v.find.status(5000).contains("too much text"));
                 return;
             };
-            v.on_answer(&ctx, ask, Ok(Answer::Text(vec![many()])));
+            v.on_answer(&ctx, ask, Ok(read(vec![many()])));
         }
         panic!("it reads on and on");
     }
@@ -732,6 +741,51 @@ mod tests {
         assert_eq!(copied(frame(&ctx, &mut v, vec![Event::Copy])).as_deref(), Some("0 has"));
         frame(&ctx, &mut v, key(Key::PageDown));
         assert_eq!((v.page, v.selected), (1, None));
+    }
+
+    #[test]
+    fn a_selection_that_is_there_is_not_copied_from_a_burning_file() {
+        let (ctx, mut v) = open();
+        ctx.enable_accesskit();
+        serve(&ctx, &mut v, 1, A4);
+        v.selected = Some((0, (0, 1)));
+        for burn in [true, false] {
+            let out = frame_of(&ctx, &mut v, vec![Event::Copy], burn);
+            let button = out.platform_output.accesskit_update.unwrap().nodes.iter().any(|(_, n)| n.label() == Some("Copy selected text"));
+            assert_eq!((out.platform_output.commands.is_empty(), button), (burn, !burn));
+        }
+    }
+
+    /// The size of a page is a guess until it is drawn, so the scroll bar under the pointer can lose its page.
+    #[test]
+    fn a_page_that_turns_out_tiny_under_a_pressed_scroll_bar_does_no_harm() {
+        for x in (840..900).step_by(2) {
+            for y in [100.0, 300.0, 540.0] {
+                let (ctx, mut v) = open();
+                v.zoom = Zoom::Percent(300.0);
+                serve(&ctx, &mut v, 2, A4);
+                v.turn(1);
+                let at = pos2(x as f32, y);
+                for _ in 0..3 {
+                    frame(&ctx, &mut v, vec![Event::PointerMoved(at)]);
+                }
+                let ask = v.next_job().unwrap();
+                v.on_answer(&ctx, ask, page(ask, 2, (100, 100), ""));
+                let press = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                frame(&ctx, &mut v, vec![press(true)]);
+                frame(&ctx, &mut v, vec![press(false)]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_that_broke_off_keeps_the_pages_it_read() {
+        let (ctx, mut v) = open();
+        serve(&ctx, &mut v, 5, A4);
+        look_for(&ctx, &mut v, "words");
+        let ask = v.next_job().unwrap();
+        v.on_answer(&ctx, ask, Ok(Answer::Text { pages: vec![words("some words"), vec![]], cut: Some("why".into()) }));
+        assert_eq!((v.find.status(5).as_str(), v.next_job()), ("1 of 1 (only 2 of 5 pages could be searched: why)", None));
     }
 
     #[test]

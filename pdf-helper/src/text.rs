@@ -108,7 +108,7 @@ impl Device<'_> for Collector {
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, '_>, props: DrawProps<'_>, _: &DrawMode) {
         self.look_at_the_clock();
         let begin = run.glyphs().first().map(|g| props.transform * g.transform() * Point::ZERO);
-        if begin == self.run || self.words.len() >= WORDS_MAX {
+        if begin == self.run {
             return;
         }
         self.run = begin;

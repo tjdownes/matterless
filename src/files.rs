@@ -542,8 +542,8 @@ struct Dlg {
 #[derive(Default)]
 pub struct State {
     dlg: Option<Dlg>,
-    /// Files being saved, oldest first (one request per file at a time, at most a few at once). They go on after a sign-out, as the user asked
-    /// for them; only their Cancel button ends them.
+    /// Files being saved, oldest first (one request per file at a time, at most a few at once). Their Cancel button
+    /// ends them, and a sign-out (`reset`): nothing of a session goes on without a line that tells of it.
     busy: Vec<Arc<Saving>>,
     pub note: Option<Note>,
     open_dir: Option<PathBuf>,
@@ -564,8 +564,13 @@ impl State {
         self.seq += 1;
     }
 
+    pub fn saving(&self) -> bool {
+        !self.busy.is_empty()
+    }
+
     /// Forget everything (sign-out, a new session); the counters keep going up.
     pub fn reset(&mut self) {
+        self.busy.iter().for_each(|s| s.cancel.cancel());
         *self = State { life: self.life + 1, seq: self.seq + 1, ..Default::default() };
     }
 }
@@ -1158,6 +1163,12 @@ mod tests {
         frame(&app, vec![click(true)]);
         frame(&app, vec![click(false)]);
         assert!(saving.cancel.is_on());
+        let other = Arc::new(Saving::default());
+        let mut fl = State { busy: vec![other.clone()], ..Default::default() };
+        fl.reset();
+        assert!(other.cancel.is_on() && fl.busy.is_empty(), "a sign-out ends it");
+        app.switch_server(crate::servers::Act::Add);
+        assert!(app.status.contains("being saved"), "{}", app.status);
         app.on_saved(&Arc::default(), life, Err("not mine".into()));
         app.on_saved(&saving, life + 1, Err("another session".into()));
         assert_eq!(app.fl.busy.len(), 1);

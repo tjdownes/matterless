@@ -269,7 +269,7 @@ pub fn block(ui: &mut egui::Ui, lang: &str, code: &str, width: f32) -> bool {
         let shown = frame.show(ui, |ui| {
             let inner = (width - 2.0 * MARGIN - 2.0).max(BUTTON * 2.0);
             ui.set_width(inner);
-            egui::ScrollArea::horizontal().id_salt(id).max_width(inner - BUTTON).show(ui, |ui| ui.add(egui::Image::new((texture.id(), size)).fit_to_exact_size(size).alt_text(source)));
+            egui::ScrollArea::horizontal().id_salt(id).max_width(inner - BUTTON).auto_shrink([false, true]).show(ui, |ui| ui.add(egui::Image::new((texture.id(), size)).fit_to_exact_size(size).alt_text(source)));
         });
         if egui_commonmark_backend::elements::copy_button(ui, shown.response.rect, id) {
             ui.copy_text(source.to_string());
@@ -448,6 +448,29 @@ mod tests {
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
         let bottom = |name: &str| nodes.iter().find(|(_, n)| n.label().or(n.value()).is_some_and(|l| l.trim() == name)).and_then(|(_, n)| n.bounds()).unwrap_or_else(|| panic!("{name}")).y1;
         assert!((bottom("before") - bottom("after")).abs() < 0.1, "{} {}", bottom("before"), bottom("after"));
+    }
+
+    /// An edited message: the scroll bar that is pressed must not become shorter than its handle (egui panics).
+    #[test]
+    fn a_wide_block_that_becomes_tiny_under_a_pressed_scroll_bar_does_no_harm() {
+        let ctx = ctx_with(true, true);
+        let wide = "a+".repeat(30) + "a";
+        for tex in [&wide, "."] {
+            settle(&ctx, |ui| {
+                block(ui, "latex", tex, 300.0);
+            });
+        }
+        let frame = |tex: &str, events| {
+            let input = egui::RawInput { events, ..Default::default() };
+            ctx.run_ui(input, |ui| assert!(block(ui, "latex", tex, 300.0), "{tex}")).textures_delta.clear();
+        };
+        for y in 10..60 {
+            let pos = egui::pos2(150.0, y as f32);
+            let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            (0..3).for_each(|_| frame(&wide, vec![egui::Event::PointerMoved(pos)]));
+            frame(".", vec![press(true)]);
+            frame(".", vec![press(false)]);
+        }
     }
 
     #[test]

@@ -64,8 +64,8 @@ pub struct Job {
 pub enum Answer {
     /// `pages`: how many the file says it has; `size`: of this one, in hundredths of a point.
     Page { pages: usize, size: (u32, u32), image: ColorImage, words: Vec<Word> },
-    /// The words of page after page.
-    Text(Vec<Vec<Word>>),
+    /// The words of page after page; `cut`: why the helper stopped before it was done.
+    Text { pages: Vec<Vec<Word>>, cut: Option<String> },
 }
 
 /// The helper for one answer, in the sandbox.
@@ -83,12 +83,21 @@ fn command(helper: &Path, ask: Ask) -> Process {
     cmd
 }
 
-/// The helper's answer, checked. The words of `R_TEXT` are cleaned later (`pdf_text`).
+const BROKE: &str = "it is damaged or takes too long to draw";
+
+/// The helper's answer, checked. If it ends too early, the picture or the pages of text that are here already count. The words of `R_TEXT` are cleaned later (`pdf_text`).
 fn read_answer(r: &mut impl Read, ask: Ask) -> Result<Answer, String> {
     let drawing = matches!(ask, Ask::Draw { .. });
-    let (mut meta, mut image, mut texts, mut bytes) = (String::new(), None, vec![], 0);
+    let (mut meta, mut image, mut texts, mut bytes, mut cut) = (String::new(), None, vec![], 0, None);
     loop {
-        let (ty, p) = read_msg(r).map_err(|e| format!("the helper stopped: {e}"))?;
+        let (ty, p) = match read_msg(r) {
+            Ok(m) => m,
+            Err(_) if image.is_some() || !texts.is_empty() => {
+                cut = Some(BROKE.into());
+                break;
+            }
+            Err(e) => return Err(format!("the helper stopped: {e}")),
+        };
         validate_reply(ty, &p, MAX_SIDE, MAX_SIDE)?;
         match ty {
             R_META if meta.is_empty() => meta = String::from_utf8_lossy(&p).into_owned(),
@@ -108,7 +117,7 @@ fn read_answer(r: &mut impl Read, ask: Ask) -> Result<Answer, String> {
     }
     let number = |key| video::meta_value(&meta, key).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
     match (ask, image) {
-        (Ask::Text(_), _) => Ok(Answer::Text(texts)),
+        (Ask::Text(_), _) => Ok(Answer::Text { pages: texts, cut }),
         (_, Some(image)) => Ok(Answer::Page { pages: number("pages") as usize, size: (number("width"), number("height")), image, words: texts.pop().unwrap_or_default() }),
         _ => Err("the helper sent no picture".into()),
     }
@@ -117,7 +126,7 @@ fn read_answer(r: &mut impl Read, ask: Ask) -> Result<Answer, String> {
 /// Have `helper` (see `command`) answer. Blocking: call from a worker thread.
 fn answer(helper: &mut Process, file: Arc<Vec<u8>>, ask: Ask, cancelled: &dyn Fn() -> bool) -> Result<Answer, String> {
     video::run_once(helper, file, &LIMITS, move |r| read_answer(r, ask), cancelled)
-        .map_err(|e| if e.starts_with("the helper stopped") { "it is damaged or takes too long to draw".into() } else { e })
+        .map_err(|e| if e.starts_with("the helper stopped") { BROKE.into() } else { e })
 }
 
 /// The last file, for its next page.
@@ -354,11 +363,15 @@ mod tests {
         let text: (u8, &[u8]) = (R_TEXT, &words);
         let Ok(Answer::Page { pages: 7, size: (100, 0), image, words }) = read(FIRST, &[meta, pic, text, done]) else { panic!("refused") };
         assert_eq!((image.resolution(), words.len()), ([2, 1], 1));
-        assert!(matches!(read(Ask::Text(3), &[meta, text, (R_TEXT, b""), done]), Ok(Answer::Text(t)) if t.len() == 2));
-        for bad in [&[meta, text, done][..], &[meta, pic, pic, done], &[meta, pic, text, text, done], &[meta, meta, pic, done], &[meta, pic, (R_TEXT, b"x"), done], &[meta, pic], &[(R_ERROR, b"no")], &[(9, b"")]] {
+        assert!(matches!(read(Ask::Text(3), &[meta, text, (R_TEXT, b""), done]), Ok(Answer::Text { pages, cut: None }) if pages.len() == 2));
+        for bad in [&[meta, text, done][..], &[meta, pic, pic, done], &[meta, pic, text, text, done], &[meta, meta, pic, done], &[meta, pic, (R_TEXT, b"x"), done], &[meta], &[(R_ERROR, b"no")], &[(9, b"")]] {
             assert!(read(FIRST, bad).is_err());
         }
         assert!(read(Ask::Text(0), &[meta, pic, done]).is_err());
+        // it died before it was done: at the text of the page, or at a later page
+        assert!(matches!(read(FIRST, &[meta, pic]), Ok(Answer::Page { words, .. }) if words.is_empty()));
+        assert!(matches!(read(Ask::Text(0), &[meta, text]), Ok(Answer::Text { pages, cut: Some(_) }) if pages.len() == 1));
+        assert!(read(Ask::Text(0), &[meta]).is_err());
         // page after page without an end: 1024 bytes are counted for an empty one
         let endless = vec![(R_TEXT, &b""[..]); (RUN_BYTES + MAX_TEXT) / 1024 + 2];
         assert!(read(Ask::Text(0), &endless).is_err_and(|e| e == "unexpected reply"));
@@ -457,7 +470,7 @@ mod tests {
         let file = app.fl.pdf.as_ref().unwrap().demo.clone().unwrap();
         let Ok(Answer::Page { pages: 2, size: (59_500, 84_200), image, words }) = draw(&file, Ask::Draw { page: 0, side: 8420, at: (9999, 0) }) else { panic!("not drawn") };
         assert_eq!((image.resolution(), words[0].text.as_str(), words.len()), ([2048, 2048], "Fourth", 21));
-        let Ok(Answer::Text(pages)) = draw(&file, Ask::Text(0)) else { panic!("not read") };
+        let Ok(Answer::Text { pages, .. }) = draw(&file, Ask::Text(0)) else { panic!("not read") };
         assert_eq!((pages.len(), &pages[0], pages[1].len()), (2, &words, 0));
         // PDF_TEST_FILE: also time every page of a real file, whole and a part of it, and reading all its text
         if let Ok(f) = std::env::var("PDF_TEST_FILE") {
@@ -472,7 +485,7 @@ mod tests {
             }
             let (t, mut read) = (std::time::Instant::now(), 0);
             while read < pages {
-                let Ok(Answer::Text(p)) = draw(&file, Ask::Text(read)) else { panic!("not read") };
+                let Ok(Answer::Text { pages: p, .. }) = draw(&file, Ask::Text(read)) else { panic!("not read") };
                 read += p.len();
             }
             println!("text: {:?}", t.elapsed());

@@ -160,7 +160,7 @@ pub fn poster(media: Arc<Vec<u8>>) -> Result<Poster, String> {
 }
 
 /// Start `cmd` (a single-use helper), give it `file` and wait within `limits` for what `read` makes of its answer (such as `read_replies`),
-/// or until `cancelled` says that nobody wants it any more. The helper is gone when this returns. Blocking.
+/// or until `cancelled` says that nobody wants it any more. If it had to be stopped, `read` still decides whether what came is worth something. The helper is gone when this returns. Blocking.
 pub(crate) fn run_once<T: Send + 'static>(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, read: impl FnOnce(&mut ChildStdout) -> Result<T, String> + Send + 'static, cancelled: &dyn Fn() -> bool) -> Result<T, String> {
     let mut child = spawn(cmd, Stdio::null())?;
     let (mut stdin, mut stdout) = (child.stdin.take().ok_or("no pipe")?, child.stdout.take().ok_or("no pipe")?);
@@ -173,7 +173,7 @@ pub(crate) fn run_once<T: Send + 'static>(cmd: &mut Process, file: Arc<Vec<u8>>,
     });
     // wait in short steps so memory can be watched: av_max_alloc limits one allocation, not the total
     let start = Instant::now();
-    let result = loop {
+    let mut result = loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(r) => break r,
             Err(RecvTimeoutError::Disconnected) => break Err("the helper stopped".into()),
@@ -192,6 +192,11 @@ pub(crate) fn run_once<T: Send + 'static>(cmd: &mut Process, file: Arc<Vec<u8>>,
     };
     let _ = child.kill(); // also the normal end: the helper is single-use
     let end = child.wait();
+    if result.is_err() && !cancelled()
+        && let Ok(Ok(some)) = rx.recv_timeout(Duration::from_secs(1))
+    {
+        result = Ok(some);
+    }
     match end {
         Ok(e) if result.is_err() && e.code() == Some(EXIT_TOO_LARGE) => Err("it needs too much memory".into()),
         Ok(e) if result.is_err() && crate::helper::forbidden(e) => Err("the helper was stopped by its sandbox: please report this".into()),
@@ -631,6 +636,15 @@ mod tests {
         assert!(ask(Process::new("/bin/sh").args(["-c", &format!("exit {EXIT_TOO_LARGE}")]), 10_000).contains("too much memory"));
         // not the fault of the file, and `pdf::draw` does not say so
         assert!(ask(Process::new("/bin/sh").args(["-c", "kill -SYS $$"]), 10_000).starts_with("the helper was stopped by its sandbox"));
+        // stopped in the middle: `read` had enough
+        let hello = format!("printf '\\007\\{:03o}\\000\\000\\000{VERSION}x'; exec sleep 60", VERSION.len());
+        let read = |r: &mut ChildStdout| {
+            let mut v = vec![];
+            r.read_to_end(&mut v).map_err(|e| e.to_string())?;
+            Ok(v)
+        };
+        let short = Limits { time: Duration::from_millis(600), rss_kib: u64::MAX };
+        assert_eq!(run_once(Process::new("/bin/sh").args(["-c", &hello]), Arc::new(vec![0]), &short, read, &|| false), Ok(b"x".to_vec()));
         // nobody waits for it any more
         let (t, limits) = (Instant::now(), Limits { time: Duration::from_secs(20), rss_kib: u64::MAX });
         assert_eq!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &limits, |r| read_replies(r, 640, "pages"), &|| t.elapsed() > Duration::from_millis(300)).err().unwrap(), "cancelled");
