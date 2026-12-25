@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 80] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "latex", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "addpeople", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "pdf", "audio",
+pub const SCENES: [&str; 81] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "latex", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "cardadd", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "addpeople", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "pdf", "audio",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -364,10 +364,13 @@ impl crate::App {
             }
             ("details", false) => self.open_details(),
             ("details", true) => self.demo_details(vec![ann, person("bob", "Bob", "Baker"), person("cy", "Cy", "Cole"), person("dee", "Dee", "Dalton")]),
-            ("card", false) => self.open_profile(uid("ann")),
-            ("card", true) => {
+            ("card" | "cardadd", false) => self.open_profile(uid("ann")),
+            ("card" | "cardadd", true) => {
                 self.on_profile(uid("ann"), Ok(ann));
                 self.on_may_add_to(&team, Ok(self.channels.iter().map(|c| (c.id.clone(), (true, true))).collect()));
+                if scene == "cardadd" {
+                    self.demo_card_add();
+                }
             }
             ("myprofile", false) => self.open_my_profile(),
             ("security", false) => self.open_security(),

@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Profile card: Add to channel asks first and tells channels with the same name apart** (bead mtl-uaka): the list shows each channel's `~handle` and whether it is private, and a question names the person, the channel and the team before anyone is added. The card is a little wider, so its four buttons no longer touch the edge.
 - **Profile card: Add to channel is offered only where you may add members** (bead mtl-bgni), read from your roles in the team and its channels; the button is not there without such a channel. **Last online** is not shown when the server's setting or the person's own setting hides it, as in the web app.
 - **Direct Messages: a conversation with yourself, and deactivated people are labelled** (bead mtl-yab0.19). **Your profile** has **Message yourself**, and the Direct Messages window lists you as *(you)*. People whose account is deactivated are listed only while you have a conversation with them, and a click opens it; they cannot be picked for a new message.
 - **Team settings: upload, change or remove the team's icon** (bead mtl-yab0.12): a PNG or JPEG of at most 10 MB. It changes at once for everyone in the team; removing asks first. Pictures with more than about 33 million pixels are refused before the upload, also for your own profile picture, because the server refuses them.

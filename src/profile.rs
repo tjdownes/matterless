@@ -122,14 +122,43 @@ fn can_add(c: &Channel, may: &HashMap<String, MayAdd>) -> bool {
     c.delete_at == 0 && safe_id(&c.id).is_ok() && may.get(&c.id).is_some_and(|m| (c.kind == "O" && m.0) || (c.kind == "P" && m.1))
 }
 
-/// The channels a person can be added to (`can_add`), as (id, label), by name, at most `max`, and how many
+/// A channel in the list of "Add to channel". The handle is the part no other channel of the team has: two may share a name.
+#[derive(Clone, Debug, PartialEq)]
+struct Target {
+    id: String,
+    name: String,
+    handle: String,
+    private: bool,
+}
+
+/// The channels a person can be added to (`can_add`), by name, at most `max`, and how many
 /// more there are. shortcut: no filter box, so channels past `max` cannot be picked here (use the channel's Details window).
-fn addable(channels: &[Channel], may: &HashMap<String, MayAdd>, max: usize) -> (Vec<(String, String)>, usize) {
-    let mut v: Vec<_> = channels.iter().filter(|c| can_add(c, may)).map(|c| (c.id.clone(), clean_name(if c.display_name.is_empty() { &c.name } else { &c.display_name }).to_string())).collect();
-    v.sort_by_cached_key(|(_, l)| l.to_lowercase());
+fn addable(channels: &[Channel], may: &HashMap<String, MayAdd>, max: usize) -> (Vec<Target>, usize) {
+    let mut v: Vec<_> = channels.iter().filter(|c| can_add(c, may)).map(|c| Target { id: c.id.clone(), name: clean_to(if c.display_name.is_empty() { &c.name } else { &c.display_name }, 64), handle: clean_to(&c.name, 64), private: c.kind == "P" }).collect();
+    v.sort_by_cached_key(|t| (t.name.to_lowercase(), t.handle.clone()));
     let more = v.len().saturating_sub(max);
     v.truncate(max);
     (v, more)
+}
+
+/// The question before someone is added: names them, the channel and the team. Returns the channel once it is answered with yes.
+fn confirm_add(ui: &egui::Ui, ask: &mut Option<Target>, user: &str, title: &str, team: &str) -> Option<Target> {
+    let t = ask.as_ref()?;
+    let (mut yes, mut no) = (false, false);
+    let who = if title.is_empty() || title == user { format!("@{user}") } else { format!("@{user} ({title})") };
+    let o = crate::dialog::Dialog::new("confirm_channel_add", &format!("Add @{user} to {}?", t.name)).no_default().actions().show(ui, |ui, dlg| {
+        dlg.body(ui, |ui, _| drop(ui.label(crate::kit::muted(&format!("{who} joins the {} channel {} (~{}) of the team {team} at once, without being asked, and can read what was written there before.", if t.private { "private" } else { "public" }, t.name, t.handle)))));
+        dlg.footer(ui, |ui| {
+            yes = crate::kit::primary(ui, "Add to channel", true);
+            no = crate::kit::secondary(ui, "Cancel", true);
+        });
+    });
+    if yes { ask.take() } else {
+        if no || o.close {
+            *ask = None;
+        }
+        None
+    }
 }
 
 /// The status line after "Add to channel": names the person and the channel (`who` is never empty: the card falls back to the id).
@@ -193,6 +222,8 @@ struct Card {
     seen: i64,
     /// The channel list for "Add to channel" is open.
     picking: bool,
+    /// Asked before adding them to it.
+    confirm: Option<Target>,
 }
 
 /// My own profile window: the text boxes, and whether a save is on its way.
@@ -237,7 +268,7 @@ impl App {
         if id == self.my_id() {
             return self.open_my_profile();
         }
-        self.profile.card = Some(Card { id: id.clone(), shown: None, opening: false, error: String::new(), seen: 0, picking: false });
+        self.profile.card = Some(Card { id: id.clone(), shown: None, opening: false, error: String::new(), seen: 0, picking: false, confirm: None });
         self.want_avatars.borrow_mut().push(id.clone());
         self.cmd(Cmd::Profile(id.clone()));
         if !self.caps.hide_last_active {
@@ -283,6 +314,13 @@ impl App {
             self.profile.may_add = Some((self.now, last));
             self.cmd(Cmd::MayAddTo(team));
         }
+    }
+
+    /// The screenshot scene `cardadd`: the channel list and the question.
+    pub(crate) fn demo_card_add(&mut self) {
+        let (Some(c), Some((_, may))) = (self.profile.card.as_mut(), &self.profile.may_add) else { return };
+        c.picking = true;
+        c.confirm = addable(&self.channels, may, 1).0.pop();
     }
 
     pub fn on_may_add_to(&mut self, team: &str, result: Result<HashMap<String, MayAdd>, String>) {
@@ -389,7 +427,7 @@ impl App {
         let known = self.names.get(&card.id).map(|n| clean_name(n));
         let presence = self.presence.get(&card.id).copied();
         let custom = self.custom_of(&card.id).map(custom_status::line).filter(|l| !l.is_empty());
-        let (mut message, mut mention, mut copy, mut pick_toggle, mut add_to) = (false, false, false, false, None);
+        let (mut message, mut mention, mut copy, mut pick_toggle, mut pick) = (false, false, false, false, None);
         let none = HashMap::new();
         let may = self.profile.may_add.as_ref().map_or(&none, |(_, m)| m);
         let offer_add = self.channels.iter().any(|c| can_add(c, may));
@@ -399,7 +437,7 @@ impl App {
         let name = d.map(|d| d.username.clone()).or(known).unwrap_or_default();
         let title = d.map_or_else(|| format!("@{name}"), |d| d.title.clone());
         let can_mention = !card.opening && d.is_some_and(|d| mentionable(&d.username));
-        let resp = crate::dialog::Dialog::new("profile-card", &title).actions().show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("profile-card", &title).width(420.0).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 ui.horizontal_top(|ui| {
                     avatar(ui, &card.id, &name, 72.0, avatar_texture(&self.avatars, &card.id));
@@ -433,9 +471,18 @@ impl App {
                 Self::row(ui, "Last online", &last_online(presence, card.seen, chrono::Utc::now().timestamp()).unwrap_or_default());
                 if card.picking {
                     egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
-                        for (cid, label) in &channels {
-                            if ui.button(label).clicked() {
-                                add_to = Some(cid.clone());
+                        for t in &channels {
+                            let text = format!("{}  ~{}{}", t.name, t.handle, if t.private { " · private" } else { "" });
+                            let r = crate::kit::list_row(ui, &text, 32.0, false, |ui, row| {
+                                row.text(ui, |ui| {
+                                    let mut job = egui::text::LayoutJob::default();
+                                    job.append(&t.name, 0.0, egui::TextFormat::simple(FontId::proportional(14.0), pal().text));
+                                    job.append(&text[t.name.len()..], 0.0, egui::TextFormat::simple(FontId::proportional(12.5), pal().muted));
+                                    ui.add(egui::Label::new(job).truncate());
+                                });
+                            });
+                            if r.on_hover_text(&text).clicked() {
+                                pick = Some(t.clone());
                             }
                         }
                         if more > 0 {
@@ -473,9 +520,11 @@ impl App {
         if pick_toggle {
             card.picking = !card.picking;
         }
-        if let Some(ch) = add_to {
+        card.confirm = pick.or(card.confirm.take());
+        let team = self.teams.get(self.team).map_or("", |t| t.display_name.as_str());
+        if let Some(ch) = confirm_add(ui, &mut card.confirm, &name, d.map_or("", |d| d.title.as_str()), &clean_to(team, 64)) {
             let user = Me { id: id.clone(), username: if name.is_empty() { id.clone() } else { name.clone() }, ..Default::default() };
-            self.cmd(Cmd::AddMember { channel: ch, win: u64::MAX, user }); // no details window has that number: the answer goes to the status line
+            self.cmd(Cmd::AddMember { channel: ch.id, win: u64::MAX, user }); // no details window has that number: the answer goes to the status line
             keep = false;
         }
         if message && !card.opening {
@@ -653,9 +702,40 @@ mod tests {
         let all = |ids: &str, may| ids.chars().map(|c| (c.to_string().repeat(26), may)).collect::<HashMap<_, _>>();
         let (v, more) = addable(&[ch("a", "O", "Zed", 0), ch("b", "P", "alpha", 0), ch("c", "D", "dm", 0), ch("d", "O", "old", 5), ch("e", "G", "grp", 0), ch("f", "O", "not mine", 0)], &all("abcde", (true, true)), 10);
         assert_eq!(more, 0);
-        assert_eq!(v.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), ["alpha", "Zed"]);
+        assert_eq!(v.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["alpha", "Zed"]);
         assert_eq!(addable(&[ch("a", "O", "x", 0), ch("b", "O", "y", 0), ch("c", "O", "z", 0)], &all("abc", (true, false)), 1).1, 2);
+        let twin = |id, handle: &str| Channel { name: handle.into(), ..ch(id, "O", "General", 0) };
+        let (v, _) = addable(&[twin("b", "general-2"), twin("a", "general")], &all("ab", (true, false)), 9);
+        assert_eq!(v.iter().map(|t| (t.name.as_str(), t.handle.as_str())).collect::<Vec<_>>(), [("General", "general"), ("General", "general-2")]);
         assert!(addable(&[ch("a", "O", "x", 0), ch("b", "P", "y", 0)], &[("a".repeat(26), (false, true)), ("b".repeat(26), (true, false))].into(), 9).0.is_empty(), "the permission for the other kind");
+    }
+
+    #[test]
+    fn someone_is_added_only_after_a_yes_that_enter_does_not_give() {
+        let target = Target { id: "c1".into(), name: "General".into(), handle: "general-2".into(), private: true };
+        let mut ask = Some(target.clone());
+        let ctx = egui::Context::default();
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let frame = |ask: &mut Option<Target>, events: Vec<egui::Event>| {
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            let mut got = None;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| got = confirm_add(ui, ask, "ann", "Ann Archer", "One")).textures_delta.clear();
+            got
+        };
+        for events in [vec![], vec![], vec![key(egui::Key::Enter)], vec![]] {
+            assert_eq!(frame(&mut ask, events), None);
+        }
+        assert!(ask.is_some(), "Enter answers nothing");
+        let at = crate::icons::SEEN.with(|s| s.borrow().iter().find(|(n, _)| n == "button Add to channel").map(|(_, r)| r.center())).expect("drawn");
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut ask, vec![egui::Event::PointerMoved(at), press(true)]);
+        assert_eq!((frame(&mut ask, vec![press(false)]), &ask), (Some(target.clone()), &None));
+        ask = Some(target);
+        for events in [vec![], vec![key(egui::Key::Escape)]] {
+            assert_eq!(frame(&mut ask, events), None);
+        }
+        assert!(ask.is_none(), "Esc says no");
     }
 
     #[test]
