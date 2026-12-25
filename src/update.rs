@@ -60,6 +60,8 @@ pub enum Install {
     Busy(Arc<AtomicBool>),
     /// Checked and waiting for "Restart to update".
     Ready(Box<Staged>),
+    /// This version's `.deb` is in the Downloads folder and the system's installer was asked to open it.
+    Opened(String),
     Failed(String),
 }
 
@@ -182,7 +184,7 @@ pub fn check(seen: &str) -> Result<Option<Offer>, String> {
     let manifest = fetch(MANIFEST_URL, MANIFEST_MAX)?;
     let sig = fetch(SIG_URL, SIG_MAX)?;
     let (os, arch) = system();
-    update_core::evaluate(crate::update_key::UPDATE_PUBLIC_KEY, &manifest, &sig, &Client { version: env!("CARGO_PKG_VERSION"), os, arch, seen, latest: &latest(chrono::Utc::now()) })
+    update_core::evaluate(crate::update_key::UPDATE_PUBLIC_KEY, &manifest, &sig, &Client { version: env!("CARGO_PKG_VERSION"), os, arch, kind: crate::update_install::kind(), seen, latest: &latest(chrono::Utc::now()) })
 }
 
 /// The one line a manual check shows when it fails.

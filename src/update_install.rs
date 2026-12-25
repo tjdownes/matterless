@@ -2,19 +2,27 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Install a downloaded update and restart into it (spec 072, phase 2b, bead mtl-ff4v.8). Two kinds of install replace themselves: a
-//! Developer ID signed macOS app and a Linux AppImage. Everything else (Windows MSI, .deb, unsigned or unwritable copies) is not
-//! touched: the banner offers the download instead.
+//! Developer ID signed macOS app and a Linux AppImage. For a copy the Windows MSI installed, "Restart to update" hands the new MSI to
+//! Windows Installer. A copy the .deb installed belongs to root, and this app never asks to be root: the new .deb goes to the Downloads
+//! folder and the system's own installer is asked to open it. Everything else (portable, unsigned or unwritable copies) is not touched:
+//! the banner offers the download instead. Whatever the kind, the file must have the signed size and sha256 right before it is used, and
+//! the helper programs come with the app, in the same bundle, file or package.
 //!
 //! `prepare` (on the pool) downloads, checks the signed size and sha256, puts the new program in a private folder next to the old one
 //! and checks it there (macOS: Developer ID signature of the same team and bundle id; both: it starts and reports the offered version). Nothing
 //! of the running install changes until "Restart to update": `finish`, after the window has closed, checks again, swaps the two by
 //! rename and starts the new one; if the swap or the start fails (or the installed copy is no longer the one seen at staging), the old
 //! one is left or put back and started, and says so. The old version is kept as `.<name>.previous` until the next update.
+//!
+//! With the MSI nothing can be tried out first. `finish` checks the file again, starts msiexec and ends, because Windows does not
+//! replace a program that runs. The MSI is per user (never an administrator prompt) and a major upgrade in one transaction: a failure
+//! brings the old files back and is shown by Windows Installer. The new version is started by the MSI (`MATTERLESS_START`), and only then.
 // shortcut: a new version that starts and then crashes is not rolled back by itself (the .previous copy is there to restore by hand);
-// add a started-up marker if that happens. Windows and .deb could run their installer later; untested there, so they only download.
+// add a started-up marker if that happens. After a failed MSI nothing starts the old version again: the user does.
 
-use crate::update_download::{self, Verified, private_dir};
-use std::ffi::OsStr;
+use crate::update::Install;
+use crate::update_download::{self, TEMP, Verified, private_dir};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -41,13 +49,17 @@ pub enum Target {
     /// The running `.app`, and who signed it: the new one must be signed by the same.
     Mac { app: PathBuf, team: String, id: String },
     AppImage { file: PathBuf },
+    /// The MSI's install for this user (`packaging/windows/matterless.wxs`).
+    Msi { exe: PathBuf },
+    /// The .deb's.
+    Deb { exe: PathBuf },
 }
 
 impl Target {
     fn path(&self) -> &Path {
         match self {
             Target::Mac { app, .. } => app,
-            Target::AppImage { file } => file,
+            Target::AppImage { file: exe } | Target::Msi { exe } | Target::Deb { exe } => exe,
         }
     }
 
@@ -55,6 +67,8 @@ impl Target {
         match self {
             Target::Mac { .. } => "dmg",
             Target::AppImage { .. } => "appimage",
+            Target::Msi { .. } => "msi",
+            Target::Deb { .. } => "deb",
         }
     }
 
@@ -62,7 +76,7 @@ impl Target {
     fn program(&self, root: &Path) -> PathBuf {
         match self {
             Target::Mac { .. } => root.join(MAC_PROGRAM),
-            Target::AppImage { .. } => root.to_path_buf(),
+            _ => root.to_path_buf(),
         }
     }
 }
@@ -79,10 +93,28 @@ fn installed_at(exe: &Path) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         bundle_of(exe)
     } else if cfg!(target_os = "linux") {
-        appimage_of(exe, std::env::var_os("APPIMAGE").as_deref(), std::env::var_os("APPDIR").as_deref())
+        appimage().or_else(|| deb_of(exe, Path::new("/var/lib/dpkg/info/matterless.list")))
     } else {
-        None
+        msi_of(exe, &dirs::data_local_dir()?)
     }
+}
+
+/// Where the MSI puts the program (`INSTALLFOLDER`); the portable .zip can be anywhere else.
+fn msi_of(exe: &Path, local: &Path) -> Option<PathBuf> {
+    let installed = local.join("Programs").join("matterless").join("matterless.exe").canonicalize().ok()?;
+    (exe == installed).then_some(installed)
+}
+
+/// The program of the .deb, when dpkg has the package (`list`); another package manager may use the same path.
+fn deb_of(exe: &Path, list: &Path) -> Option<PathBuf> {
+    (exe == Path::new("/usr/bin/matterless") && list.is_file()).then(|| exe.to_path_buf())
+}
+
+/// `Client::kind` of this copy: only Linux has more than one. Looked up once: after an install the running program has no path any more.
+pub fn kind() -> &'static str {
+    static DEB: OnceLock<bool> = OnceLock::new();
+    let deb = || cfg!(target_os = "linux") && !is_appimage() && exe().and_then(|e| installed_at(&e)).is_some();
+    if *DEB.get_or_init(deb) { "deb" } else { "" }
 }
 
 fn exe() -> Option<PathBuf> {
@@ -91,12 +123,12 @@ fn exe() -> Option<PathBuf> {
 
 /// The AppImage file this process runs from, on Linux.
 pub fn appimage() -> Option<PathBuf> {
-    cfg!(target_os = "linux").then(|| exe().and_then(|e| installed_at(&e)))?
+    cfg!(target_os = "linux").then(|| appimage_of(&exe()?, std::env::var_os("APPIMAGE").as_deref(), std::env::var_os("APPDIR").as_deref()))?
 }
 
 /// This process runs from an AppImage (and did not merely inherit another one's `APPIMAGE`).
 pub fn is_appimage() -> bool {
-    cfg!(target_os = "linux") && exe().and_then(|e| installed_at(&e)).is_some()
+    appimage().is_some()
 }
 
 /// The installed program as it was when this process started: anything else there later was put by someone else.
@@ -111,7 +143,7 @@ pub fn startup() {
         let _ = AT_START.set(i);
     }
     std::thread::spawn(move || {
-        sweep(&std::env::temp_dir(), "matterless-update-");
+        sweep(&std::env::temp_dir(), TEMP);
         if let Some(dir) = at.as_deref().and_then(Path::parent) {
             sweep(dir, WORK);
         }
@@ -129,8 +161,12 @@ fn detect() -> Option<Target> {
         let (id, team) = signer(&at)?;
         check_signature(&at, &team, &id).ok()?; // a development-signed copy would refuse every release
         Target::Mac { app: at, team, id }
-    } else {
+    } else if cfg!(windows) {
+        return Some(Target::Msi { exe: at });
+    } else if is_appimage() {
         Target::AppImage { file: at }
+    } else {
+        return Some(Target::Deb { exe: at });
     };
     // the folder it is in must take a new file: not a disk image, not another user's /Applications
     let probe = private_dir(t.path().parent()?, WORK).ok()?;
@@ -257,8 +293,8 @@ impl Drop for Staged {
     }
 }
 
-/// Download, check and stage `offer`, which must come from `update::check`. For the pool: it can take minutes.
-pub fn prepare(offer: &Offer, cancel: &AtomicBool) -> Result<Staged, String> {
+/// Download, check and stage `offer`, which must come from `update::check` (a .deb: open it). For the pool: it can take minutes.
+pub fn prepare(offer: &Offer, cancel: &AtomicBool) -> Result<Install, String> {
     let target = target(&offer.asset.kind).ok_or("this copy of matterless cannot update itself")?.clone();
     if !update_core::is_newer(env!("CARGO_PKG_VERSION"), &offer.version)? {
         return Err("that version is not newer than this one".into());
@@ -266,14 +302,37 @@ pub fn prepare(offer: &Offer, cancel: &AtomicBool) -> Result<Staged, String> {
     let seen = *AT_START.get().ok_or("this copy of matterless cannot update itself")?;
     unchanged(&target, seen)?; // before the download, not after it
     let file = update_download::download(offer, cancel)?;
+    if matches!(target, Target::Deb { .. }) {
+        let saved = crate::files::downloads_dir().ok_or("there is no Downloads folder".into()).and_then(|dir| save_package(&file, offer, &dir));
+        file.remove();
+        let mut open = Command::new("/usr/bin/xdg-open");
+        open.arg(saved?);
+        crate::files::run_detached(open).map_err(|_| "it is in your Downloads folder, but nothing here opens it")?;
+        return Ok(Install::Opened(offer.version.clone()));
+    }
     let staged = stage(target, seen, offer, &file, check_signature);
     file.remove();
     let staged = staged?;
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED.into());
     }
-    self_check(&staged.target.program(&staged.new), &staged.version, SELF_CHECK_WAIT)?;
-    Ok(staged)
+    if !matches!(staged.target, Target::Msi { .. }) {
+        self_check(&staged.target.program(&staged.new), &staged.version, SELF_CHECK_WAIT)?;
+    }
+    Ok(Install::Ready(Box::new(staged)))
+}
+
+/// The .deb under a name of ours in `dir`, where the system's installer (often confined) can read it and the user finds it again. Only
+/// the signed bytes stay there.
+// shortcut: another program of the same user can change the file before the installer, which asks for the administrator's password, reads
+// it; only a signed apt repository would close that.
+fn save_package(file: &Verified, offer: &Offer, dir: &Path) -> Result<PathBuf, String> {
+    let copy = |to: &mut fs::File| std::io::copy(&mut fs::File::open(file.path())?, to).map(drop);
+    let (saved, _) = crate::files::save_with(dir, true, &format!("matterless-{}.deb", offer.version), false, copy).map_err(|e| format!("cannot save the update: {e}"))?;
+    update_download::recheck(&saved, &offer.asset).inspect_err(|_| {
+        let _ = fs::remove_file(&saved);
+    })?;
+    Ok(saved)
 }
 
 fn stage(target: Target, seen: Identity, offer: &Offer, file: &Verified, signature: impl Fn(&Path, &str, &str) -> Result<(), String>) -> Result<Staged, String> {
@@ -281,16 +340,22 @@ fn stage(target: Target, seen: Identity, offer: &Offer, file: &Verified, signatu
     update_download::recheck(file.path(), &offer.asset)?;
     unchanged(&target, seen)?;
     let disk = |e: std::io::Error| format!("cannot prepare the update: {e}");
-    let parent = target.path().parent().ok_or("this copy of matterless cannot update itself")?;
-    let work = private_dir(parent, WORK).map_err(disk)?;
-    let new = work.join(target.path().file_name().ok_or("this copy of matterless cannot update itself")?);
+    let work = match &target {
+        Target::Msi { .. } => private_dir(&std::env::temp_dir(), TEMP), // Windows Installer copies from there
+        _ => private_dir(target.path().parent().ok_or("this copy of matterless cannot update itself")?, WORK),
+    };
+    let work = work.map_err(disk)?;
+    let new = work.join(match &target {
+        Target::Msi { .. } => OsStr::new("matterless.msi"),
+        _ => target.path().file_name().ok_or("this copy of matterless cannot update itself")?,
+    });
     let staged = Staged { target, version: offer.version.clone(), asset: offer.asset.clone(), work, new, seen }; // dropped on any error
     match &staged.target {
         Target::Mac { team, id, .. } => {
             copy_from_dmg(file.path(), &staged.work.join("mnt"), &staged.new)?;
             signature(&staged.new, team, id)?;
         }
-        Target::AppImage { .. } => {
+        _ => {
             fs::copy(file.path(), &staged.new).map_err(disk)?;
             update_download::recheck(&staged.new, &staged.asset)?;
             #[cfg(unix)]
@@ -361,16 +426,18 @@ fn roll_back(target: &Path, staged_at: &Path) -> std::io::Result<()> {
 }
 
 /// Check again, swap, start; on any failure the old version is what is left, and what is started (told that it failed).
-fn apply(s: &Staged, check: impl FnOnce(&Staged) -> Result<(), String>, start: impl Fn(&Target, bool) -> Result<(), String>) -> Result<(), String> {
-    let done = check(s).and_then(|()| unchanged(&s.target, s.seen)).and_then(|()| swap(s.target.path(), &s.new).map_err(|e| format!("cannot replace the app: {e}"))).and_then(|()| {
-        start(&s.target, false).inspect_err(|_| {
-            if let Err(e) = roll_back(s.target.path(), &s.new) {
+fn apply(s: &Staged, check: impl FnOnce(&Staged) -> Result<(), String>, start: impl Fn(&Staged, bool) -> Result<(), String>) -> Result<(), String> {
+    let ours = !matches!(s.target, Target::Msi { .. }); // Windows Installer swaps its files itself, all or none
+    let put = || if ours { swap(s.target.path(), &s.new).map_err(|e| format!("cannot replace the app: {e}")) } else { Ok(()) };
+    let done = check(s).and_then(|()| unchanged(&s.target, s.seen)).and_then(|()| put()).and_then(|()| {
+        start(s, false).inspect_err(|_| {
+            if ours && let Err(e) = roll_back(s.target.path(), &s.new) {
                 eprintln!("matterless: could not put the old version back ({e}); it is at {}", previous(s.target.path()).display());
             }
         })
     });
     if done.is_err() {
-        let _ = start(&s.target, true);
+        let _ = start(s, true);
     }
     done
 }
@@ -378,14 +445,26 @@ fn apply(s: &Staged, check: impl FnOnce(&Staged) -> Result<(), String>, start: i
 fn check_again(s: &Staged) -> Result<(), String> {
     match &s.target {
         Target::Mac { team, id, .. } => check_signature(&s.new, team, id)?,
-        Target::AppImage { .. } => update_download::recheck(&s.new, &s.asset)?,
+        Target::Msi { .. } => return update_download::recheck(&s.new, &s.asset), // nothing to try out before it is installed
+        _ => update_download::recheck(&s.new, &s.asset)?,
     }
     self_check(&s.target.program(&s.new), &s.version, SELF_CHECK_WAIT)
 }
 
-fn start(t: &Target, failed: bool) -> Result<(), String> {
+/// `/qb`: progress, and a window that says so when it fails. The property has the MSI start the new version (matterless.wxs).
+fn msi_args(msi: &Path) -> [OsString; 5] {
+    ["/i".into(), msi.into(), "/qb".into(), "/norestart".into(), "MATTERLESS_START=1".into()]
+}
+
+/// Start what is installed now; for an MSI that is not installed yet, its installer.
+fn start(s: &Staged, failed: bool) -> Result<(), String> {
     let flag: &[&str] = if failed { &[FAILED_FLAG] } else { &[] };
-    match t {
+    let spawn = |c: &mut Command| c.spawn().map(drop).map_err(|e| format!("cannot start: {e}"));
+    match &s.target {
+        Target::Msi { .. } if !failed => {
+            let root = std::env::var_os("SystemRoot").ok_or("there is no SystemRoot")?;
+            spawn(Command::new(Path::new(&root).join(r"System32\msiexec.exe")).args(msi_args(&s.new)))
+        }
         Target::Mac { app, .. } => {
             let mut args: Vec<&OsStr> = vec!["-n".as_ref(), app.as_os_str()];
             if failed {
@@ -393,7 +472,7 @@ fn start(t: &Target, failed: bool) -> Result<(), String> {
             }
             run("/usr/bin/open", &args)
         }
-        Target::AppImage { file } => Command::new(file).args(flag).spawn().map(drop).map_err(|e| format!("cannot start: {e}")),
+        _ => spawn(Command::new(s.target.path()).args(flag)),
     }
 }
 
@@ -408,9 +487,18 @@ pub fn schedule(s: Staged) {
 pub fn finish() {
     let pending = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     if let Some(s) = pending {
-        if let Err(e) = apply(&s, check_again, start) {
+        let done = apply(&s, check_again, start);
+        if let Err(e) = &done {
             eprintln!("matterless: the update was not installed: {e}");
         }
+        tidy(s, done.is_ok());
+    }
+}
+
+fn tidy(s: Staged, installed: bool) {
+    if installed && matches!(s.target, Target::Msi { .. }) {
+        std::mem::forget(s); // msiexec still reads the file: a later start sweeps it
+    } else {
         let _ = fs::remove_dir_all(&s.work); // the window is gone: remove it before the process ends
     }
 }
@@ -483,6 +571,84 @@ mod tests {
         assert!(apply(&s, |_| Err("changed".into()), |_, _| Ok(())).is_err() && text(&target) == "old");
         apply(&s, check_again, |_, _| Ok(())).unwrap();
         assert_eq!((text(&target), text(&d.0.join(".m.AppImage.previous"))), (NEW.into(), "old".into()));
+    }
+
+    #[test]
+    fn an_msi_is_handed_over_only_unchanged_and_nothing_is_swapped() {
+        let d = Scratch::new("msi");
+        let exe = d.0.join("matterless.exe");
+        fs::write(&exe, "old").unwrap();
+        let staged = |dl: &str| {
+            let v = Verified::for_test(&d.0.join(dl), b"msi");
+            stage(Target::Msi { exe: exe.clone() }, identity(&exe).unwrap(), &offer("msi", b"msi"), &v, |_, _, _| panic!("signed by the manifest only")).unwrap()
+        };
+        let ran = std::cell::RefCell::new(Vec::new());
+        let s = staged("dl1");
+        assert!(s.new.starts_with(std::env::temp_dir()) && s.new.extension().unwrap() == "msi" && text(&s.new) == "msi");
+        // msiexec cannot be started: the old version is reopened and told so
+        let r = apply(&s, check_again, |_, failed| {
+            ran.borrow_mut().push(failed);
+            if failed { Ok(()) } else { Err("no".into()) }
+        });
+        assert!(r.is_err() && *ran.borrow() == [false, true] && text(&exe) == "old" && !d.0.join(".matterless.exe.previous").exists());
+        let work = s.work.clone();
+        tidy(s, false);
+        assert!(!work.exists());
+        // tampered with, cut short, or an older MSI put in its place: msiexec never runs
+        for bytes in ["msx", "ms", "", "an older msi"] {
+            let s = staged(&format!("dl-{bytes}"));
+            fs::write(&s.new, bytes).unwrap();
+            assert!(apply(&s, check_again, |_, failed| if failed { Ok(()) } else { panic!("ran {bytes:?}") }).is_err());
+            tidy(s, false);
+        }
+        // handed over: the file stays for msiexec, the program is msiexec's to replace
+        let s = staged("dl2");
+        apply(&s, check_again, |_, _| Ok(())).unwrap();
+        let (work, msi) = (s.work.clone(), s.new.clone());
+        tidy(s, true);
+        std::thread::sleep(Duration::from_millis(50)); // (a drop removes it on a thread)
+        assert!(msi.exists() && text(&exe) == "old");
+        fs::remove_dir_all(work).unwrap();
+        assert_eq!(msi_args(&msi), [OsStr::new("/i"), msi.as_os_str(), OsStr::new("/qb"), OsStr::new("/norestart"), OsStr::new("MATTERLESS_START=1")]);
+    }
+
+    /// The names the MSI's side of the hand-over uses.
+    #[test]
+    fn the_installer_knows_the_property_and_the_folder() {
+        let wxs = include_str!("../packaging/windows/matterless.wxs");
+        for part in ["<Property Id=\"MATTERLESS_START\" Secure=\"yes\" />", "Condition=\"MATTERLESS_START = 1 AND NOT REMOVE\"", "Scope=\"perUser\"", "Id=\"LocalAppDataFolder\"", "Name=\"Programs\"", "Id=\"INSTALLFOLDER\" Name=\"matterless\""] {
+            assert!(wxs.contains(part), "{part}");
+        }
+    }
+
+    #[test]
+    fn a_deb_is_saved_for_the_system_installer_only_with_the_signed_bytes() {
+        let d = Scratch::new("deb");
+        let dir = d.0.join("Downloads");
+        for (i, bytes) in [&b"dex"[..], b"de", b"", b"an older deb"].iter().enumerate() {
+            let v = Verified::for_test(&d.0.join(format!("dl{i}")), bytes);
+            assert!(save_package(&v, &offer("deb", b"deb"), &dir).is_err());
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "{bytes:?}");
+        }
+        let v = Verified::for_test(&d.0.join("dl"), b"deb");
+        let saved = save_package(&v, &offer("deb", b"deb"), &dir).unwrap();
+        assert_eq!((text(&saved).as_str(), saved.file_name().unwrap()), ("deb", OsStr::new("matterless-99.0.0.deb")));
+    }
+
+    #[test]
+    fn only_the_installed_program_counts_as_the_msi_or_the_deb() {
+        let d = Scratch::new("where");
+        let dir = d.0.join("Programs").join("matterless");
+        fs::create_dir_all(&dir).unwrap();
+        let (exe, portable) = (dir.join("matterless.exe"), d.0.join("matterless.exe"));
+        fs::write(&portable, "x").unwrap();
+        assert_eq!(msi_of(&portable, &d.0), None, "nothing installed");
+        fs::write(&exe, "x").unwrap();
+        assert_eq!((msi_of(&portable, &d.0), msi_of(&exe, &d.0)), (None, Some(exe.canonicalize().unwrap())));
+        let deb = Path::new("/usr/bin/matterless");
+        assert_eq!(deb_of(deb, &portable), Some(deb.to_path_buf()));
+        assert!(deb_of(deb, &d.0.join("none")).is_none() && deb_of(Path::new("/usr/local/bin/matterless"), &portable).is_none());
+        assert_eq!(kind(), "", "a build in target/ is no package");
     }
 
     #[test]

@@ -112,3 +112,8 @@ Homebrew's FFmpeg and the libraries it needs are bundled in the app. They are GP
 ## What the in-app installer relies on
 
 Every release must keep these, or installed copies refuse it (they stay as they were): the `--self-check` argument (prints the version and exits), the app at the root of the dmg named `matterless.app`, the same bundle identifier and Developer ID team, and `matterless` as the program inside it.
+
+- **Windows MSI:** the per-user scope, the folder `%LOCALAPPDATA%\Programs\matterless` and the property `MATTERLESS_START` (it starts the new version after an update; without it the update installs but nothing opens). A unit test compares these with `matterless.wxs`, and `test-install.ps1` upgrades with the property and looks in the msi log for the start.
+- **`.deb`:** the package name `matterless` and the program `/usr/bin/matterless`; that is how a copy knows it came from the package.
+
+What CI cannot show, so try it once by hand from one published release to the next: on Windows, that matterless closes before msiexec needs its files, that no "files in use" window appears, and that the new version opens; on Ubuntu and Debian, that the package opens in the software centre and installs over the running copy.

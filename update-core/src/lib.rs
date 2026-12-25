@@ -72,6 +72,8 @@ pub struct Client<'a> {
     pub version: &'a str,
     pub os: &'a str,
     pub arch: &'a str,
+    /// The kind of file this copy was installed from, offered before the others of its system; "" when it does not matter.
+    pub kind: &'a str,
     /// `published_at` of the newest manifest that made an offer here; anything not in that form counts as none.
     pub seen: &'a str,
     /// The latest `published_at` that is believed: now plus the forgiven difference between two clocks, in the same form.
@@ -210,15 +212,15 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
     Ok(m)
 }
 
-/// The download for this system, the first kind in the order a user of that system expects.
-pub fn select<'a>(m: &'a Manifest, os: &str, arch: &str) -> Option<&'a Asset> {
+/// The download for this system: of kind `prefer`, else the first kind in the order a user of that system expects.
+pub fn select<'a>(m: &'a Manifest, os: &str, arch: &str, prefer: &str) -> Option<&'a Asset> {
     let kinds: &[&str] = match os {
         "macos" => &["dmg"],
         "windows" => &["msi"],
         "linux" => &["appimage", "deb"],
         _ => &[],
     };
-    kinds.iter().find_map(|k| m.assets.iter().find(|a| a.os == os && a.arch == arch && a.kind == *k))
+    std::iter::once(&prefer).chain(kinds).find_map(|k| m.assets.iter().find(|a| a.os == os && a.arch == arch && a.kind == *k))
 }
 
 /// The whole decision: signature, parse, fresh, newer than this copy, an asset for this system. `Ok(None)`: nothing newer.
@@ -230,7 +232,7 @@ pub fn evaluate(public_key: &str, manifest: &[u8], sig: &[u8], me: &Client) -> R
         return Ok(None);
     }
     // a newer version with no download for this system is not offered (and is not an error: a failure would be retried every hour)
-    let Some(asset) = select(&m, me.os, me.arch).cloned() else { return Ok(None) };
+    let Some(asset) = select(&m, me.os, me.arch, me.kind).cloned() else { return Ok(None) };
     Ok(Some(Offer { version: m.version, published_at: m.published_at, notes: m.release_notes, asset }))
 }
 
@@ -260,7 +262,7 @@ mod tests {
         (b, s)
     }
 
-    const ME: Client = Client { version: "0.4.0", os: "macos", arch: "aarch64", seen: "", latest: "2026-12-22T10:00:00Z" };
+    const ME: Client = Client { version: "0.4.0", os: "macos", arch: "aarch64", kind: "", seen: "", latest: "2026-12-22T10:00:00Z" };
 
     fn offer(m: &[u8], sig: &str, current: &str) -> Result<Option<Offer>> {
         evaluate(&keys().1, m, sig.as_bytes(), &Client { version: current, ..ME })
@@ -520,10 +522,14 @@ mod tests {
         let mut m = manifest("0.5.0");
         m.assets.push(asset("0.5.0", "linux", "x86_64", "deb"));
         m.assets.push(asset("0.5.0", "windows", "x86_64", "msi"));
-        assert_eq!(select(&m, "linux", "x86_64").unwrap().kind, "appimage"); // AppImage before .deb
-        assert_eq!(select(&m, "windows", "x86_64").unwrap().kind, "msi");
-        assert_eq!(select(&m, "macos", "aarch64").unwrap().kind, "dmg");
-        assert!(select(&m, "macos", "x86_64").is_none() && select(&m, "linux", "aarch64").is_none() && select(&m, "freebsd", "x86_64").is_none());
+        let kind = |os, arch, prefer| select(&m, os, arch, prefer).map(|a| a.kind.as_str());
+        assert_eq!(kind("linux", "x86_64", ""), Some("appimage")); // AppImage before .deb
+        assert_eq!(kind("linux", "x86_64", "deb"), Some("deb")); // a copy the .deb installed
+        assert_eq!(kind("windows", "x86_64", ""), Some("msi"));
+        assert_eq!(kind("macos", "aarch64", "deb"), Some("dmg")); // never another system's file
+        for (os, arch) in [("macos", "x86_64"), ("linux", "aarch64"), ("freebsd", "x86_64")] {
+            assert_eq!(kind(os, arch, "deb"), None);
+        }
     }
 
     #[test]

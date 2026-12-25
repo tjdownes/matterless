@@ -9,8 +9,8 @@ $dir = Join-Path $env:LOCALAPPDATA 'Programs\matterless'
 $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\matterless.lnk'
 $logs = New-Item -ItemType Directory -Force (Join-Path (Split-Path $Msi) 'logs')
 
-function Invoke-Msi($flag, $file, $log) {
-    $p = Start-Process msiexec.exe -ArgumentList $flag, "`"$((Resolve-Path $file).Path)`"", '/qn', '/l*v', "`"$(Join-Path $logs $log)`"" -Wait -PassThru
+function Invoke-Msi($flag, $file, $log, $extra = @()) {
+    $p = Start-Process msiexec.exe -ArgumentList (@($flag, "`"$((Resolve-Path $file).Path)`"", '/qn', '/l*v', "`"$(Join-Path $logs $log)`"") + $extra) -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "msiexec $flag $file exited with $($p.ExitCode) (see logs/$log)" }
 }
 # Every Add/Remove Programs entry of ours: per-user (HKCU) and, in case the package went per machine by mistake, HKLM (both views)
@@ -28,18 +28,24 @@ Assert (-not (Test-Path "$dir\video-helper.exe")) 'no video helper'
 Assert (Test-Path $link) 'Start-menu shortcut'
 Assert ((Get-ItemProperty 'HKCU:\Software\Classes\mattermost\shell\open\command').'(default)' -eq "`"$dir\matterless.exe`" `"%1`"") 'mattermost:// is registered for this user'
 Assert ($null -ne (Get-ItemProperty 'HKCU:\Software\Classes\mattermost').'URL Protocol') 'mattermost:// has the URL Protocol value'
+$started = 'Action ended .*: StartApp\. Return value 1\.'
+Assert (-not (Select-String -Path (Join-Path $logs 'install.log') -Pattern $started -Quiet)) 'an install by hand does not start the app'
 $old = @(Uninstall-Entries)
 Show-Entries $old
 Assert ($old.Count -eq 1) 'one uninstall entry'
 # On an elevated CI runner Windows Installer registers the Add/Remove Programs entry under HKLM even for a per-user package; for a normal (non-admin) user it is HKCU. Either is fine here: what matters is one entry, and none after uninstall.
 "  (the entry is under $($old[0].Root))"
 
-Invoke-Msi '/i' $NewerMsi 'upgrade.log'
+# As the app's updater does it (msi_args in src/update_install.rs, with /qb): the new version is started
+Invoke-Msi '/i' $NewerMsi 'upgrade.log' 'MATTERLESS_START=1'
+$log = Join-Path $logs 'upgrade.log'
+Assert ((Select-String -Path $log -Pattern $started -Quiet) -and -not (Select-String -Path $log -Pattern '(Error|Info) 172[0-9]' -Quiet)) 'an update starts the app'
+Get-Process matterless -ErrorAction SilentlyContinue | ForEach-Object { $_.Kill(); [void]$_.WaitForExit(30000) } # it may have ended by itself: a runner has no real screen
 $new = @(Uninstall-Entries)
 Show-Entries $new
 Assert ($new.Count -eq 1) 'the newer msi replaced the older one (one uninstall entry)'
 Assert ([version]$new[0].DisplayVersion -gt [version]$old[0].DisplayVersion) "version went from $($old[0].DisplayVersion) to $($new[0].DisplayVersion)"
-Assert (Test-Path "$dir\matterless.exe") 'exe still installed after the upgrade'
+Assert ((Test-Path "$dir\matterless.exe") -and (Test-Path "$dir\matterless-latex.exe")) 'both programs still installed after the upgrade'
 Assert (Test-Path 'HKCU:\Software\Classes\mattermost\shell\open\command') 'mattermost:// still registered after the upgrade'
 
 Invoke-Msi '/x' $NewerMsi 'uninstall.log'

@@ -55,7 +55,7 @@ Planned installers (epic `mtl-ff4v`, in the issue tracker; none of these is publ
 | macOS (Apple silicon) | Signed and notarized `.dmg` | build scripts and release workflow written, never run on GitHub yet; nothing published |
 | Windows | `.msi` (per user, no admin) and a portable `.zip`, both unsigned: SmartScreen will warn | built and test-installed (install, upgrade, uninstall) in CI; a version tag build attaches both to a DRAFT release that the maintainer publishes |
 | Linux (x86_64) | AppImage and `.deb` | built and test-installed in CI; a version tag build attaches both to a DRAFT release that the maintainer publishes |
-| All | In-app update check with a signed manifest | the check and the notice are built (`update-core`, `update-tool`, `src/update.rs`); it is on in releases built after the maintainer set the signing key (0.5.0 does not check). A signed macOS app and the Linux AppImage can **install the update and restart** from the bar (not yet run against a real release); Windows, `.deb` and unsigned copies download the file in your browser |
+| All | In-app update check with a signed manifest | the check and the notice are built (`update-core`, `update-tool`, `src/update.rs`); it is on in releases built after the maintainer set the signing key (0.5.0 does not check). A signed macOS app and the Linux AppImage can **install the update and restart** from the bar (not yet run against a real release); a copy from the Windows MSI hands the checked MSI to Windows Installer, and one from the `.deb` opens the checked package in the system's installer (neither run on a real desktop yet); portable and unsigned copies download the file in your browser |
 
 ### Build from source (the way that works today)
 
@@ -267,7 +267,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `tools/bundle-macos.sh` | Builds the macOS app bundle (icon, bundle id, helper inside; the build user's home path is removed from the binary) |
 | `src/about.rs` | The logo inside the app (window icon, login screen) and the About window with the legal notices |
 | `update-core/` | The signed update manifest, shared by the app and `update-tool`: parse, ed25519 verification, version rules, URL allow-lists (spec 072) |
-| `src/update_download.rs`, `src/update_install.rs` | Download an offered update, check its signed size and sha256, and (signed macOS app, AppImage) replace the running copy and restart, with rollback |
+| `src/update_download.rs`, `src/update_install.rs` | Download an offered update, check its signed size and sha256, and (signed macOS app, AppImage) replace the running copy and restart, with rollback, or hand it to Windows Installer (MSI) or the system's installer (`.deb`) |
 | `update-tool/` | Maintainer tool (not in the app): `keygen`, `manifest`, `sign`, `verify` for `latest.json`; `tools/make-manifest.sh` wraps it for a release |
 | `src/update.rs`, `src/update_ui.rs`, `src/update_key.rs` | The update check (network, schedule, key guard), its banner and About lines, and the compiled-in public key (the maintainer's public key; the all-zero placeholder switches the check off) |
 | `src/custom_status.rs` | Custom status (emoji, text, clear-after) and timed Do Not Disturb: parsing `props.customStatus`, expiry, end times, request bodies, the status dialog |

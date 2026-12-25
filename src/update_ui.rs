@@ -78,6 +78,7 @@ impl App {
                 // what was downloading or staged for a release that is gone or has been replaced is dropped; so is an older failure
                 let stale = match &u.install {
                     Install::Ready(s) => found.as_ref().is_none_or(|o| o.version != s.version),
+                    Install::Opened(v) => manual || found.as_ref().is_none_or(|o| o.version != *v),
                     Install::Busy(job) if found.as_ref().is_none_or(|o| Some(&o.version) != u.found.as_ref().map(|f| &f.version)) => {
                         job.store(true, Ordering::Relaxed);
                         true
@@ -102,13 +103,13 @@ impl App {
     }
 
     /// "Install update" ended. The answer of a cancelled or replaced request is dropped (and with it what it staged).
-    pub(crate) fn on_update_staged(&mut self, job: Arc<AtomicBool>, result: Result<Box<update_install::Staged>, String>) {
+    pub(crate) fn on_update_staged(&mut self, job: Arc<AtomicBool>, result: Result<Install, String>) {
         if !matches!(&self.update.install, Install::Busy(current) if Arc::ptr_eq(current, &job)) {
             return;
         }
         self.update.dismissed = false;
         self.update.install = match result {
-            Ok(s) => Install::Ready(s),
+            Ok(done) => done,
             Err(e) => Install::Failed(clean_to(&e, 160)),
         };
     }
@@ -156,7 +157,7 @@ impl App {
         match act {
             Act::Whats => ctx.open_url(egui::OpenUrl::new_tab(update::release_page(&o.version))),
             Act::Download => {
-                // a Linux copy that is not the AppImage (.deb, built from source) picks its own file from the release page
+                // a Linux copy that is neither the AppImage nor the .deb (built from source) picks its own file from the release page
                 let other = cfg!(target_os = "linux") && o.asset.kind == "appimage" && !update_install::is_appimage();
                 ctx.open_url(egui::OpenUrl::new_tab(if other { update::release_page(&o.version) } else { update::download_page(&o) }));
             }
@@ -188,6 +189,7 @@ impl App {
         let (title, button) = match &u.install {
             Install::Busy(_) => ("Downloading and checking the update…".to_string(), None),
             Install::Ready(s) => (format!("matterless {} is ready to install", s.version), Some(("Restart to update", Act::Restart))),
+            Install::Opened(v) => (format!("matterless {v} is in your Downloads folder: install it in the window that opens, then restart matterless"), None),
             Install::Failed(why) => (format!("Could not install the update: {why}"), found.map(|_| ("Download", Act::Download))),
             Install::Idle => {
                 let Some(o) = found else { return };
@@ -356,6 +358,14 @@ mod tests {
         assert!(matches!(a.update.install, Install::Failed(_)), "an automatic check keeps the line");
         a.on_update(true, Ok(Some(offer("0.9.1"))));
         assert!(matches!(a.update.install, Install::Idle), "a check by hand allows another try");
+        // the opened .deb: its line stays until a newer version, or a check by hand
+        let job: Arc<AtomicBool> = Arc::default();
+        for (manual, version, stays) in [(false, "0.9.1", true), (false, "0.9.2", false), (true, "0.9.2", false)] {
+            a.update.install = Install::Busy(job.clone());
+            a.on_update_staged(job.clone(), Ok(Install::Opened(a.update.found.as_ref().unwrap().version.clone())));
+            a.on_update(manual, Ok(Some(offer(version))));
+            assert_eq!(matches!(a.update.install, Install::Opened(_)), stays, "{manual} {version}");
+        }
     }
 
     #[test]
@@ -363,7 +373,7 @@ mod tests {
         let mut a = app();
         a.on_update(false, Ok(Some(offer("0.9.0"))));
         let ctx = egui::Context::default();
-        for install in [Install::Idle, Install::Busy(Arc::default()), Install::Failed("x".repeat(160))] {
+        for install in [Install::Idle, Install::Busy(Arc::default()), Install::Opened("0.9.0".into()), Install::Failed("x".repeat(160))] {
             a.update.install = install;
             ctx.run_ui(Default::default(), |ui| a.update_banner(ui)).textures_delta.clear();
         }

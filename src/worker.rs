@@ -185,7 +185,7 @@ static UPDATE_CHECK: AtomicBool = AtomicBool::new(false);
 pub(crate) fn install_update(out: &Out, offer: update_core::Offer, job: Arc<AtomicBool>) {
     let (o, flag) = (out.clone(), job.clone());
     let run = move || {
-        let result = crate::update_install::prepare(&offer, &flag).map(Box::new);
+        let result = crate::update_install::prepare(&offer, &flag);
         o.send(Evt::UpdateStaged(flag, result));
     };
     submit(pool(), out, fail!(job; |e| Evt::UpdateStaged(job, Err(e))), Box::new(run));

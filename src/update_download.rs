@@ -17,6 +17,8 @@ use update_core::{ASSET_MAX_BYTES, Asset, Offer};
 /// For each request (every redirect starts its own).
 // shortcut: a cancel is seen between reads, so a server that stalls holds a pool thread this long, and a link too slow for it fails.
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Folders of ours in the temp folder (`update_install::startup` sweeps old ones).
+pub(crate) const TEMP: &str = "matterless-update-";
 const NOT_VERIFIED: &str = "the downloaded update does not match its signed size and checksum";
 
 /// A downloaded file whose size and sha256 matched the offer. It is alone in a new owner-only folder; whoever installs it removes both.
@@ -109,7 +111,7 @@ fn save(from: impl Read, asset: &Asset, parent: &Path, cancel: &AtomicBool) -> R
     if asset.size == 0 || asset.size > ASSET_MAX_BYTES {
         return Err(NOT_VERIFIED.into());
     }
-    let dir = private_dir(parent, "matterless-update-").map_err(|e| format!("cannot make a folder for the update: {e}"))?;
+    let dir = private_dir(parent, TEMP).map_err(|e| format!("cannot make a folder for the update: {e}"))?;
     let path = dir.join(name);
     match write_checked(from, asset, &path, cancel) {
         Ok(()) => Ok(Verified { path }),

@@ -14,6 +14,14 @@
     <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/tjdownes/matterless" />
 
+    <!-- The app's updater (src/update_install.rs) has ended itself so that its files can be replaced, and passes this property to be started
+         again. As the installing user, not waited for, and after the transaction: a failed or cancelled install starts nothing. -->
+    <Property Id="MATTERLESS_START" Secure="yes" />
+    <CustomAction Id="StartApp" FileRef="Exe" ExeCommand="" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="StartApp" After="InstallFinalize" Condition="MATTERLESS_START = 1 AND NOT REMOVE" />
+    </InstallExecuteSequence>
+
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="matterless" />
