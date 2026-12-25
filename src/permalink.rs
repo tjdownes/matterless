@@ -299,6 +299,7 @@ impl Jump {
 /// The most posts of a thread the server is asked for.
 const THREAD_ALL: usize = THREAD_MAX_PAGES * THREAD_PAGE;
 const LOADING: &str = "Opening the message…";
+const HIDDEN: &str = "it is a join or leave notice, and those are hidden (Settings > Display > Show join and leave messages)";
 const NOT_LISTED: &str = "it is in a channel that is not in your list";
 const NOT_MEMBER: &str = "That link is for a team you are not a member of.";
 /// One link moves me to another team once at most, whatever the server says next.
@@ -471,10 +472,15 @@ impl App {
     }
 
     fn reveal(&mut self, post: String) {
-        // a reply whose root is in the list is shown under the root: scroll there and open the thread
-        let root = self.posts.iter().find(|p| p.id == post).map(|p| p.root_id.clone()).filter(|r| !r.is_empty() && self.posts.iter().any(|p| p.id == *r));
+        // a reply whose root is in the list is shown under the root: scroll there and open the thread (a notice made in a thread is listed here)
+        let root = self.posts.iter().find(|p| p.id == post && !p.is_system()).map(|p| p.root_id.clone()).filter(|r| !r.is_empty() && self.posts.iter().any(|p| p.id == *r));
         if let Some(root) = root {
             return self.reveal_reply(root, post);
+        }
+        let me = self.me.as_ref().map_or("", |m| m.username.as_str());
+        if !channel_posts(&self.posts, self.settings.hide_join_leave.then_some(me)).iter().any(|p| p.id == post) {
+            let hidden = self.posts.iter().any(|p| p.id == post && p.is_join_leave());
+            return self.fail(if hidden { HIDDEN } else { "it is a notice without text" });
         }
         if self.status == LOADING {
             self.status.clear();
@@ -567,7 +573,12 @@ impl App {
         }
         // collapsed reply threads: a reply is never in the channel's pages, so open its thread
         if self.caps.crt && !p.root_id.is_empty() {
-            return self.reveal_reply(p.root_id, id);
+            let notice = p.is_system(); // the thread panel lists none
+            self.reveal_reply(p.root_id, id);
+            if notice {
+                self.fail("it is a notice in this thread, which is not listed");
+            }
+            return;
         }
         self.jump = Some(Jump::Seeking { channel: p.channel_id, seeker: Seeker::new(id, p.create_at, self.now) });
     }
@@ -904,6 +915,29 @@ mod tests {
         app.on_resolved("gone".into(), Ok(Post { id: "gone".into(), ..reply.clone() }));
         app.on_thread_posts("root1".into(), THREAD_ALL, fetch(&[&reply, &newest], false));
         assert!(app.jump.is_none() && app.status.contains("not in its thread"), "{}", app.status);
+    }
+
+    #[test]
+    fn a_link_to_a_notice_that_is_not_listed_says_why() {
+        let mut app = app();
+        let channel = app.current.clone().unwrap();
+        let notice = |id: &str, kind: &str, message: &str, root: &str| Post { kind: kind.into(), message: message.into(), root_id: root.into(), channel_id: channel.clone(), ..post(id, 1) };
+        app.posts = vec![notice("join", "system_join_channel", "ann joined", ""), notice("blank", "system_generic", " ", ""), notice("inside", "system_generic", "x", "join")];
+        app.jump_to("join".into());
+        assert!(matches!(app.jump, Some(Jump::Reveal { .. })) && app.status.is_empty(), "{}", app.status);
+        app.jump_to("inside".into());
+        assert_eq!(app.jump.as_ref().and_then(|j| j.scroll(app.now)), Some("inside"));
+        app.settings.hide_join_leave = true;
+        app.jump_to("join".into());
+        assert!(app.jump.is_none() && app.status.contains("Show join and leave messages"), "{}", app.status);
+        app.jump_to("blank".into());
+        assert!(app.jump.is_none() && app.status.contains("without text"), "{}", app.status);
+
+        app.caps.crt = true;
+        let far = Post { id: "far".into(), root_id: "r".into(), ..app.posts[2].clone() };
+        app.open_link(Link::Post("far".into()));
+        app.on_resolved("far".into(), Ok(far));
+        assert!(app.jump.is_none() && app.thread.is_some() && app.status.contains("notice in this thread"), "{}", app.status);
     }
 
     #[test]

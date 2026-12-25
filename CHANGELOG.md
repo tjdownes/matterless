@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: a link to a system notice that is not listed did nothing** (bead mtl-7yy1). The status line now says why, for example that join and leave messages are switched off and where to switch them on.
 - **Links to a reply go to the reply** (bead mtl-fk1q): the thread panel scrolls to it and marks it, also in a thread longer than the 1000 replies loaded at first (the whole thread is then loaded, up to 10,000 posts). Before, the panel stayed at the newest reply.
 - **`~channel` names of public channels you have not joined are links** (bead mtl-bnf): a click asks before joining, naming the channel and its team. The server says which names those are.
 - **Always load pictures from hosts you choose** (bead mtl-2mi3): Settings > Advanced has a list of exact host names whose pictures in messages load without a click. Empty by default, so nothing changes until you add one.
