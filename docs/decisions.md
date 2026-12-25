@@ -64,3 +64,4 @@
 - **New direct message not listed (mtl-06t):** asked for twice more, only for direct and group messages (they are in every team's list; another team's channel never will be). Undo: set `UNKNOWN_RETRIES` to 0.
 - **Failed pictures (mtl-g4e):** retried 3 times (30 s, 2 min, 10 min); not link pictures (a hostile link gets one try) and not video posters (up to 30 MB a try). Undo: empty `PICTURE_RETRY`.
 - **DNS lookup (mtl-ciz):** 10 s limit, at most 4 abandoned lookup threads; only the WebSocket (REST calls have ureq's own timeouts). Undo: call `to_socket_addrs` directly in `wsproxy::tcp`.
+- **Audit 7 rates the screen-reader frame cost P1 (mtl-uzss)**, although it is older than the audit and needs a connected accessibility client: the rule in `docs/audits/README.md` makes any measured jank over 16 ms a P1, and an open P1 `audit` bead blocks a release. Undo: `bd update mtl-uzss -p 2`.
