@@ -11,12 +11,13 @@ use crate::proto::{Cmd, Evt, Key};
 use crate::{admin, attach, bookmarks, priority, categories, channels::ChanAct, commands, complete, details, embeds, files, serverprefs, teams::{self, TeamAct}, threads};
 use eframe::egui;
 use std::{
+    collections::VecDeque,
     error::Error,
     ops::Deref,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Mutex, OnceLock, PoisonError,
+        Condvar, Mutex, OnceLock, PoisonError,
         mpsc::{Receiver, RecvTimeoutError, SendError, Sender, SyncSender, sync_channel},
     },
     thread,
@@ -59,39 +60,82 @@ impl Out {
     }
 }
 
-/// How many slow calls run at once, and how many may wait for a thread. A full queue answers with an error instead of growing.
+/// How many slow calls run at once, how many of these threads are kept for what someone waits for, and how many calls may wait for a thread in
+/// each lane. A full lane answers with an error instead of growing.
 const POOL_THREADS: usize = 6;
+const POOL_KEPT: usize = 2;
 const POOL_QUEUE: usize = 256;
+
+/// Whether someone waits for a job, or it only fills in or refreshes something: the first kind goes before all of the second.
+#[derive(Clone, Copy)]
+enum Lane {
+    Asked,
+    Rest,
+}
 
 /// One boxed job (the pool takes two per submission: the job and what to do if it panics).
 type Task = Box<dyn FnOnce() + Send>;
 
-/// A fixed set of threads fed by one bounded queue: the OS thread count is capped, a panic in a job costs that job only, and with one
-/// thread the jobs run in the order they were submitted. The threads end when the pool is dropped (the app's own never is).
-struct Pool(SyncSender<(Task, Task)>);
+/// A fixed set of threads fed by two bounded queues: the OS thread count is capped, a panic in a job costs that job only, and with one
+/// thread the jobs of a lane run in the order they were submitted. The threads end when the pool is dropped (the app's own never is), after
+/// the jobs that wait.
+struct Pool {
+    shared: Arc<(Mutex<Waiting>, Condvar)>,
+    queue: usize,
+}
+
+struct Waiting {
+    /// By `Lane`.
+    jobs: [VecDeque<(Task, Task)>; 2],
+    open: bool,
+}
 
 impl Pool {
-    fn new(threads: usize, queue: usize) -> Pool {
-        let (tx, rx) = sync_channel::<(Task, Task)>(queue);
-        let rx = Arc::new(Mutex::new(rx));
-        for _ in 0..threads {
-            let rx = rx.clone();
+    /// `kept` of the threads take only `Lane::Asked`.
+    fn new(threads: usize, kept: usize, queue: usize) -> Pool {
+        let shared = Arc::new((Mutex::new(Waiting { jobs: Default::default(), open: true }), Condvar::new()));
+        for n in 0..threads {
+            let (shared, lanes) = (shared.clone(), if n < kept { 1 } else { 2 });
             thread::spawn(move || {
-                loop {
-                    let next = rx.lock().unwrap_or_else(PoisonError::into_inner).recv(); // (the lock is held only while waiting for the next job)
-                    let Ok((run, on_panic)) = next else { break };
+                while let Some((run, on_panic)) = Self::next(&shared, lanes) {
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(on_panic)); // (a failing report must not kill the thread either)
                     }
                 }
             });
         }
-        Pool(tx)
+        Pool { shared, queue }
     }
 
-    /// `false`: the queue is full (the job was not taken).
-    fn submit(&self, run: Task, on_panic: Task) -> bool {
-        self.0.try_send((run, on_panic)).is_ok()
+    /// Wait for a job of the first `lanes` lanes; None: the pool is gone.
+    fn next((waiting, more): &(Mutex<Waiting>, Condvar), lanes: usize) -> Option<(Task, Task)> {
+        let mut w = lock(waiting);
+        loop {
+            let job = w.jobs[..lanes].iter_mut().find_map(VecDeque::pop_front);
+            if job.is_some() || !w.open {
+                return job;
+            }
+            w = more.wait(w).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// `false`: the lane is full (the job was not taken).
+    fn submit(&self, lane: Lane, run: Task, on_panic: Task) -> bool {
+        let mut w = lock(&self.shared.0);
+        let jobs = &mut w.jobs[lane as usize];
+        let room = jobs.len() < self.queue;
+        if room {
+            jobs.push_back((run, on_panic));
+            self.shared.1.notify_all(); // (one woken thread might be one that may not take it)
+        }
+        room
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        lock(&self.shared.0).open = false;
+        self.shared.1.notify_all();
     }
 }
 
@@ -119,7 +163,7 @@ const PANICKED: &str = "the request stopped unexpectedly";
 const QUEUE_FULL: &str = "too many requests are waiting: try again in a moment";
 
 /// Hand `run` to `pool`; a panic in it, or a full queue, is reported through `fail`.
-fn submit(pool: &Pool, out: &Out, fail: Fail, run: Task) {
+fn submit(pool: &Pool, lane: Lane, out: &Out, fail: Fail, run: Task) {
     let out = out.clone();
     let report = Arc::new(move |why: &str| {
         if let Fail::Evt(f) = &fail {
@@ -127,7 +171,7 @@ fn submit(pool: &Pool, out: &Out, fail: Fail, run: Task) {
         }
     });
     let on_panic = report.clone();
-    if !pool.submit(run, Box::new(move || on_panic(PANICKED))) {
+    if !pool.submit(lane, run, Box::new(move || on_panic(PANICKED))) {
         report(QUEUE_FULL);
     }
 }
@@ -136,19 +180,28 @@ fn submit(pool: &Pool, out: &Out, fail: Fail, run: Task) {
 /// ones. `f` answers through `out` itself; `fail` says what is answered if it panics or the queue is full. A job still waiting when the
 /// session is signed out is dropped unrun.
 fn bg(s: &Session, out: &Out, fail: Fail, f: impl FnOnce(&Client, &Out) + Send + 'static) {
+    bg_in(Lane::Asked, s, out, fail, f);
+}
+
+/// `bg` for what nobody waits for (names, presence, counts, lists read ahead): it never delays the others.
+fn bg_rest(s: &Session, out: &Out, fail: Fail, f: impl FnOnce(&Client, &Out) + Send + 'static) {
+    bg_in(Lane::Rest, s, out, fail, f);
+}
+
+fn bg_in(lane: Lane, s: &Session, out: &Out, fail: Fail, f: impl FnOnce(&Client, &Out) + Send + 'static) {
     let (c, out2) = (s.client.clone(), out.clone());
     let run = move || {
         if !out2.closed() {
             f(&c, &out2);
         }
     };
-    submit(&s.pool, out, fail, Box::new(run));
+    submit(&s.pool, lane, out, fail, Box::new(run));
 }
 
 /// The app's own pool, for the few jobs that belong to no session (updates, spelling); each session has its own (`Session::pool`).
 fn pool() -> &'static Pool {
     static POOL: OnceLock<Pool> = OnceLock::new();
-    POOL.get_or_init(|| Pool::new(2, POOL_QUEUE))
+    POOL.get_or_init(|| Pool::new(2, 0, POOL_QUEUE))
 }
 
 /// Work that needs no server, on the app's pool; the window is woken when it ends. With a full queue `f` is dropped unrun, at once.
@@ -159,7 +212,7 @@ pub(crate) fn compute(ctx: egui::Context, f: impl FnOnce() + Send + 'static) {
         f();
         ctx.request_repaint();
     };
-    pool().submit(Box::new(run), Box::new(move || failed.request_repaint()));
+    pool().submit(Lane::Asked, Box::new(run), Box::new(move || failed.request_repaint()));
 }
 
 /// The update check (spec 072) on the app's pool. It needs no `Client`, so it has no session token and is not dropped at sign-out; `out`
@@ -174,7 +227,7 @@ pub(crate) fn check_for_updates(out: &Out, manual: bool) {
         o.send(Evt::Update { manual, result })
     }));
     if let Some(run) = run {
-        submit(pool(), out, fail!(; |e| Evt::Update { manual, result: Err(e) }), run);
+        submit(pool(), Lane::Asked, out, fail!(; |e| Evt::Update { manual, result: Err(e) }), run);
     } else {
         out.send(Evt::Update { manual, result: Err("a check is already running".into()) });
     }
@@ -188,7 +241,7 @@ pub(crate) fn install_update(out: &Out, offer: update_core::Offer, job: Arc<Atom
         let result = crate::update_install::prepare(&offer, &flag).map(Box::new);
         o.send(Evt::UpdateStaged(flag, result));
     };
-    submit(pool(), out, fail!(job; |e| Evt::UpdateStaged(job, Err(e))), Box::new(run));
+    submit(pool(), Lane::Asked, out, fail!(job; |e| Evt::UpdateStaged(job, Err(e))), Box::new(run));
 }
 
 /// `task`, unless one of the same kind (`kind`) is still queued or running; the kind is free again when the task ends, panics, is
@@ -215,7 +268,7 @@ fn once<K: Deref<Target = AtomicBool> + Send + 'static>(kind: K, task: Task) -> 
 fn bg_once(kind: &Arc<AtomicBool>, s: &Session, out: &Out, f: impl FnOnce(&Client, &Out) + Send + 'static) {
     let (c, out2) = (s.client.clone(), out.clone());
     if let Some(run) = once(kind.clone(), Box::new(move || f(&c, &out2))) {
-        bg(s, out, Fail::Silent, move |_, _| run());
+        bg_rest(s, out, Fail::Silent, move |_, _| run());
     }
 }
 
@@ -235,7 +288,7 @@ struct Recent {
     queued: bool,
 }
 
-fn lock(m: &Mutex<Recent>) -> std::sync::MutexGuard<'_, Recent> {
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -507,7 +560,7 @@ fn install(SignedIn { client: c, pat, me, teams, order, caps, .. }: SignedIn, se
     let media_emoji = media_loop(&c, out, &stop, load_emoji);
     let play_video = spawn_play_thread(c.clone(), out.clone(), stop.clone(), cache);
     let pdf = crate::pdf::spawn_thread(c.clone(), out.clone(), stop.clone());
-    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video, pdf, pool: Pool::new(POOL_THREADS, POOL_QUEUE), busy: Busy::default() });
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video, pdf, pool: Pool::new(POOL_THREADS, POOL_KEPT, POOL_QUEUE), busy: Busy::default() });
 }
 
 /// When the server is asked if my session is over: at most this often after a hint, this often without one, and how long after a yes again.
@@ -580,7 +633,7 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
 /// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Deleted`, `Posts`, `Thread`, `Read`,
 /// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Resolve`, `Locate`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
-/// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
+/// those and goes through `bg` or `bg_rest` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`). The
 /// sign-ins never get here: `worker` hands them to `begin`.
 fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn Error>> {
@@ -665,7 +718,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::MemberCount(channel) => {
             let ch = channel.clone();
-            bg(c, out, fail!(channel; |_e| Evt::BurnInfo { channel, members: 0, server_now: None }), move |c, out| {
+            bg_rest(c, out, fail!(channel; |_e| Evt::BurnInfo { channel, members: 0, server_now: None }), move |c, out| {
                 let (members, server_now) = c.member_count(&ch).unwrap_or((0, None));
                 out.send(Evt::BurnInfo { channel: ch, members, server_now });
             });
@@ -810,7 +863,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             bg(c, out, fail!(; |e| Evt::CustomDone { result: Err(e), set: None }), move |c, out| out.send(Evt::CustomDone { result: c.set_custom(None).map(|_| c.me().ok()).map_err(|e| e.to_string()), set: None }));
         }
         Cmd::MemberStatuses(ids) => {
-            bg(c, out, Fail::Silent, move |c, out| out.send(Evt::Statuses(c.statuses(&ids))));
+            bg_rest(c, out, Fail::Silent, move |c, out| out.send(Evt::Statuses(c.statuses(&ids))));
         }
         Cmd::Statuses(ids) => {
             // best effort, in the pool: a failure must neither show an error nor cancel a real action, nor wait behind an upload
@@ -825,7 +878,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             if many {
                 bg_once(&c.busy.statuses, c, out, poll);
             } else {
-                bg(c, out, Fail::Silent, poll);
+                bg_rest(c, out, Fail::Silent, poll);
             }
         }
         Cmd::Typing(ch, root) => {
@@ -936,7 +989,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::CustomEmoji => {
-            bg(c, out, fail!(; |e| Evt::CustomEmoji(Err(e))), move |c, out| out.send(Evt::CustomEmoji(c.custom_emojis().map_err(|e| e.to_string()))));
+            bg_rest(c, out, fail!(; |e| Evt::CustomEmoji(Err(e))), move |c, out| out.send(Evt::CustomEmoji(c.custom_emojis().map_err(|e| e.to_string()))));
         }
         // collapsed reply threads: like pins, in the pool with their own result events
         Cmd::ThreadsList { team, seq, before, unread } => {
@@ -946,7 +999,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::ThreadInfo { team, id } => {
-            bg(c, out, fail!(team, id; |_e| Evt::ThreadInfo { team, id, following: Some(false) }) /* a failed marker: not probed again in a loop */, move |c, out| {
+            bg_rest(c, out, fail!(team, id; |_e| Evt::ThreadInfo { team, id, following: Some(false) }) /* a failed marker: not probed again in a loop */, move |c, out| {
                 let following = match c.thread_info(&team, &id) {
                     // the server answers only for a thread I follow (its answer has no flag saying so), else 404
                     Ok(_) => Some(true),
@@ -969,7 +1022,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::Recent => {
-            bg(c, out, Fail::Silent, move |c, out| {
+            bg_rest(c, out, Fail::Silent, move |c, out| {
                 if let Ok(l) = c.recent_emojis() {
                     out.send(Evt::Recent(l));
                 }
@@ -985,7 +1038,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             };
             if first {
                 let mut done = RecentDone(recent.clone(), true);
-                bg(c, out, Fail::Silent, move |c, _| loop {
+                bg_rest(c, out, Fail::Silent, move |c, _| loop {
                     let mut r = lock(&recent);
                     let Some((me, json)) = r.pending.take() else {
                         r.queued = false; // decided under the lock, so a save stored now starts a new job
@@ -1125,7 +1178,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             });
         }
         Cmd::TeamUnread => {
-            bg(c, out, Fail::Silent, move |c, out| {
+            bg_rest(c, out, Fail::Silent, move |c, out| {
                 if let Ok(v) = c.team_unread() {
                     out.send(Evt::TeamUnread(teams::parse_unread(&v, c.crt())));
                 }
@@ -1199,7 +1252,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::ChanCounts { win, ids } => {
             // best effort: without an answer (an older server, no permission) the rows just show no count
-            bg(c, out, fail!(; |_e| Evt::ChanCounts { win, counts: Vec::new() }), move |c, out| {
+            bg_rest(c, out, fail!(; |_e| Evt::ChanCounts { win, counts: Vec::new() }), move |c, out| {
                 out.send(Evt::ChanCounts { win, counts: c.channel_counts(&ids).unwrap_or_default() });
             });
         }
@@ -1276,7 +1329,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::CommandList(team) => {
             // best effort, in the pool: without the list the built-in commands still work
-            bg(c, out, Fail::Silent, move |c, out| {
+            bg_rest(c, out, Fail::Silent, move |c, out| {
                 if let Ok(v) = c.commands(&team) {
                     out.send(Evt::CommandList(team, commands::parse_list(&v)));
                 }
@@ -1343,7 +1396,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         },
         Cmd::Users(ids) => {
             // one request for many ids; ids the server does not return (deleted users) become "(unknown)" so they are not asked again
-            bg(c, out, fail!(ids; |_e| Evt::NamesFailed(ids)), move |c, out| match c.users_by_ids(&ids) {
+            bg_rest(c, out, fail!(ids; |_e| Evt::NamesFailed(ids)), move |c, out| match c.users_by_ids(&ids) {
                 Ok(found) => {
                     let names = ids.into_iter().map(|id| {
                         let n = found.iter().find(|u| u.id == id).map_or_else(|| "(unknown)".to_string(), |u| u.username.clone());
@@ -1532,7 +1585,7 @@ mod tests {
         let ((hung, stuck), (fine, asked)) = (server(Some(wait)), server(None));
         let (cmds, rx) = on(&hung);
         calls().into_iter().for_each(|c| cmds.send(c).unwrap());
-        (0..POOL_THREADS).for_each(|_| drop(stuck.recv_timeout(Duration::from_secs(10)).expect("all threads are taken")));
+        (1..POOL_THREADS).for_each(|_| drop(stuck.recv_timeout(Duration::from_secs(10)).expect("a request on every thread"))); // (a kept one may be free)
         cmds.send(Cmd::Abandon).unwrap();
         cmds.send(Cmd::Resume { url: fine, token: "t".into(), pat: false, attempt: ATTEMPT }).unwrap();
         until(&rx, "session", |e| matches!(e, Evt::Session { .. }));
@@ -1615,23 +1668,64 @@ mod tests {
 
     #[test]
     fn one_thread_runs_jobs_in_order() {
-        let pool = Pool::new(1, 16);
+        let pool = Pool::new(1, 0, 16);
         let (tx, rx) = channel();
         for n in 0..10 {
             let tx = tx.clone();
-            assert!(pool.submit(task(move || tx.send(n).unwrap()), task(|| {})));
+            assert!(pool.submit(Lane::Asked, task(move || tx.send(n).unwrap()), task(|| {})));
         }
         let got: Vec<i32> = (0..10).map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
         assert_eq!(got, (0..10).collect::<Vec<_>>());
     }
 
     #[test]
+    fn what_someone_waits_for_goes_first_and_never_finds_every_thread_taken() {
+        let ((go, hold), (tx, rx)) = (channel::<()>(), channel());
+        let hold = Arc::new(Mutex::new(hold));
+        let pool = Pool::new(3, 1, 8);
+        let hung = |lane| {
+            let (tx, hold) = (tx.clone(), hold.clone());
+            assert!(pool.submit(lane, task(move || { tx.send(0).unwrap(); let _ = lock(&hold).recv(); }), task(|| {})));
+        };
+        let say = |lane, n| { let tx = tx.clone(); assert!(pool.submit(lane, task(move || tx.send(n).unwrap()), task(|| {}))); };
+        let next = || rx.recv_timeout(Duration::from_secs(5)).expect("a free thread");
+        (0..4).for_each(|_| hung(Lane::Rest)); // two run, two wait
+        assert_eq!([next(), next()], [0, 0]);
+        say(Lane::Asked, 1);
+        assert_eq!(next(), 1, "one thread is kept");
+        hung(Lane::Asked);
+        assert_eq!(next(), 0);
+        say(Lane::Rest, 3);
+        say(Lane::Asked, 2);
+        go.send(()).unwrap(); // whichever thread is free first
+        assert_eq!(next(), 2, "before what waited longer");
+    }
+
+    /// Run by hand (bead mtl-kom4): how long a click waits behind 250 look-ups of 50 ms, in one queue as before and in its own lane.
+    #[test]
+    #[ignore = "a measurement"]
+    fn perf_pool_wait() {
+        for (name, kept, lane) in [("one queue", 0, Lane::Rest), ("own lane", POOL_KEPT, Lane::Asked)] {
+            let mut waits: Vec<Duration> = (0..5).map(|_| {
+                let pool = Pool::new(POOL_THREADS, kept, POOL_QUEUE);
+                (0..250).for_each(|_| assert!(pool.submit(Lane::Rest, task(|| thread::sleep(Duration::from_millis(50))), task(|| {}))));
+                let ((tx, rx), asked) = (channel(), Instant::now());
+                assert!(pool.submit(lane, task(move || tx.send(asked.elapsed()).unwrap()), task(|| {})));
+                rx.recv().unwrap()
+            }).collect();
+            waits.sort();
+            eprintln!("{name}: median {:?}, worst {:?}", waits[2], waits[4]);
+        }
+    }
+
+    #[test]
     fn never_more_jobs_at_once_than_threads() {
-        let pool = Pool::new(3, 64);
+        let pool = Pool::new(3, 0, 64);
         let (now, peak, done) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         for _ in 0..20 {
             let (now, peak, done) = (now.clone(), peak.clone(), done.clone());
             assert!(pool.submit(
+                Lane::Asked,
                 task(move || {
                     peak.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
                     thread::sleep(Duration::from_millis(5));
@@ -1649,11 +1743,11 @@ mod tests {
 
     #[test]
     fn a_panic_is_reported_and_the_pool_lives_on() {
-        let pool = Pool::new(1, 4);
+        let pool = Pool::new(1, 0, 4);
         let (tx, rx) = channel();
         let t2 = tx.clone();
-        assert!(pool.submit(task(|| panic!("boom")), task(move || t2.send("panicked").unwrap())));
-        assert!(pool.submit(task(move || tx.send("next job ran").unwrap()), task(|| {})));
+        assert!(pool.submit(Lane::Asked, task(|| panic!("boom")), task(move || t2.send("panicked").unwrap())));
+        assert!(pool.submit(Lane::Asked, task(move || tx.send("next job ran").unwrap()), task(|| {})));
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "panicked");
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "next job ran");
     }
@@ -1702,12 +1796,12 @@ mod tests {
 
     #[test]
     fn a_panicking_job_gives_its_failure_event_and_a_silent_one_nothing() {
-        let pool = Pool::new(1, 4);
+        let pool = Pool::new(1, 0, 4);
         let (out, rx) = out();
-        submit(&pool, &out, pin_fail("p1"), Box::new(|| panic!("boom")));
-        submit(&pool, &out, Fail::Silent, Box::new(|| panic!("boom")));
+        submit(&pool, Lane::Asked, &out, pin_fail("p1"), Box::new(|| panic!("boom")));
+        submit(&pool, Lane::Asked, &out, Fail::Silent, Box::new(|| panic!("boom")));
         let (done_tx, done_rx) = channel();
-        assert!(pool.submit(Box::new(move || done_tx.send(()).unwrap()), task(|| {}))); // runs after both
+        assert!(pool.submit(Lane::Asked, Box::new(move || done_tx.send(()).unwrap()), task(|| {}))); // runs after both
         done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(matches!(rx.try_recv(), Ok(Evt::PinResult { id, error: Some(e), .. }) if id == "p1" && e == PANICKED));
         assert!(rx.try_recv().is_err());
@@ -1715,15 +1809,15 @@ mod tests {
 
     #[test]
     fn a_full_queue_gives_the_same_failure_event() {
-        let pool = Pool::new(1, 1);
+        let pool = Pool::new(1, 0, 1);
         let (out, rx) = out();
         let (hold_tx, hold_rx) = channel::<()>();
         let (started_tx, started_rx) = channel();
-        submit(&pool, &out, Fail::Silent, Box::new(move || { started_tx.send(()).unwrap(); let _ = hold_rx.recv(); }));
+        submit(&pool, Lane::Asked, &out, Fail::Silent, Box::new(move || { started_tx.send(()).unwrap(); let _ = hold_rx.recv(); }));
         started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        submit(&pool, &out, Fail::Silent, Box::new(|| {})); // takes the one place in the queue
-        submit(&pool, &out, pin_fail("p2"), Box::new(|| {}));
-        submit(&pool, &out, Fail::Silent, Box::new(|| {})); // refused, but silent
+        submit(&pool, Lane::Asked, &out, Fail::Silent, Box::new(|| {})); // takes the one place in the queue
+        submit(&pool, Lane::Asked, &out, pin_fail("p2"), Box::new(|| {}));
+        submit(&pool, Lane::Asked, &out, Fail::Silent, Box::new(|| {})); // refused, but silent
         assert!(matches!(rx.try_recv(), Ok(Evt::PinResult { id, error: Some(e), .. }) if id == "p2" && e == QUEUE_FULL));
         assert!(rx.try_recv().is_err());
         drop(hold_tx);
@@ -1732,37 +1826,37 @@ mod tests {
     #[test]
     fn a_kind_is_free_again_after_a_panic_a_refusal_and_a_normal_end() {
         static K: AtomicBool = AtomicBool::new(false);
-        let pool = Pool::new(1, 2);
+        let pool = Pool::new(1, 0, 2);
         let (out, _rx) = out();
         let (go_tx, go_rx) = channel::<()>();
         let (done_tx, done_rx) = channel();
         let t = once(&K, task(|| panic!("boom"))).unwrap();
         assert!(once(&K, task(|| {})).is_none()); // one is waiting: the second is dropped
-        submit(&pool, &out, Fail::Silent, t);
-        assert!(pool.submit(task(move || done_tx.send(()).unwrap()), task(|| {})));
+        submit(&pool, Lane::Asked, &out, Fail::Silent, t);
+        assert!(pool.submit(Lane::Asked, task(move || done_tx.send(()).unwrap()), task(|| {})));
         done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(!K.load(Ordering::SeqCst)); // freed by the panic
         // refused: the one thread is held, the queue (2) is full
         let (started_tx, started_rx) = channel();
-        submit(&pool, &out, Fail::Silent, task(move || { started_tx.send(()).unwrap(); let _ = go_rx.recv(); }));
+        submit(&pool, Lane::Asked, &out, Fail::Silent, task(move || { started_tx.send(()).unwrap(); let _ = go_rx.recv(); }));
         started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        submit(&pool, &out, Fail::Silent, task(|| {}));
-        submit(&pool, &out, Fail::Silent, task(|| {}));
-        submit(&pool, &out, Fail::Silent, once(&K, task(|| {})).unwrap());
+        submit(&pool, Lane::Asked, &out, Fail::Silent, task(|| {}));
+        submit(&pool, Lane::Asked, &out, Fail::Silent, task(|| {}));
+        submit(&pool, Lane::Asked, &out, Fail::Silent, once(&K, task(|| {})).unwrap());
         assert!(!K.load(Ordering::SeqCst)); // freed by the refusal
         drop(go_tx);
     }
 
     #[test]
     fn a_full_queue_refuses_instead_of_growing() {
-        let pool = Pool::new(1, 2);
+        let pool = Pool::new(1, 0, 2);
         let (hold_tx, hold_rx) = channel::<()>();
         let (started_tx, started_rx) = channel();
-        assert!(pool.submit(task(move || { started_tx.send(()).unwrap(); let _ = hold_rx.recv(); }), task(|| {})));
+        assert!(pool.submit(Lane::Asked, task(move || { started_tx.send(()).unwrap(); let _ = hold_rx.recv(); }), task(|| {})));
         started_rx.recv_timeout(Duration::from_secs(5)).unwrap(); // the one thread is busy; nothing leaves the queue now
-        assert!(pool.submit(task(|| {}), task(|| {})));
-        assert!(pool.submit(task(|| {}), task(|| {})));
-        assert!(!pool.submit(task(|| {}), task(|| {})));
+        assert!(pool.submit(Lane::Asked, task(|| {}), task(|| {})));
+        assert!(pool.submit(Lane::Asked, task(|| {}), task(|| {})));
+        assert!(!pool.submit(Lane::Asked, task(|| {}), task(|| {})));
         drop(hold_tx);
     }
 }
