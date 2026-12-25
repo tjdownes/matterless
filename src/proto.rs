@@ -468,7 +468,7 @@ pub(crate) enum Evt {
     /// A live event says some followed thread changed.
     ThreadsStale,
     /// A command ran: (team, channel, its trigger, what the server answered).
-    CommandDone(String, String, String, commands::Outcome),
+    CommandDone(String, (String, String), String, commands::Outcome),
     /// An integration asks for a form.
     Dialog(Box<crate::interact::Request>),
     ActionDone(Box<crate::interact::Click>, Result<serde_json::Value, String>),

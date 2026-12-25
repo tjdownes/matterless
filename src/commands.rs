@@ -140,6 +140,8 @@ const MAX_NOTES: usize = 5;
 #[derive(Debug, Default)]
 pub struct Note {
     channel: String,
+    /// The thread it belongs to ("": the channel itself).
+    root: String,
     /// The server's post id ("" while only the command's HTTP answer has arrived).
     pub id: String,
     text: String,
@@ -150,6 +152,16 @@ pub struct Note {
     fresh: bool,
 }
 
+impl Note {
+    /// Shown at the reply box of the open thread, not at the channel's (where it is while its thread is closed).
+    pub fn in_thread(&self, open: Option<&str>) -> bool {
+        !self.root.is_empty() && open == Some(self.root.as_str())
+    }
+}
+
+/// A click on a card in a note, and the note to dismiss.
+pub type NoteDid = (Option<crate::interact::Click>, Option<usize>);
+
 /// How long a command's page waits for the reloaded channel list.
 const GOTO_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -159,7 +171,7 @@ pub struct State {
     /// The team the list is for (an answer for another team is dropped).
     team: String,
     list: Vec<Command>,
-    /// What only I can see, shown above the message box of its channel: command answers and the server's ephemeral posts, oldest first.
+    /// What only I can see, shown above the message box of its channel, or of its thread while that is open: command answers and the server's ephemeral posts, oldest first.
     pub notes: Vec<Note>,
     /// A page to open once the channel list has been reloaded (a `/join` answer points at a channel I only just joined).
     goto_after: Option<(permalink::Link, std::time::Instant)>,
@@ -176,16 +188,16 @@ impl State {
     }
 
     /// A command's HTTP answer.
-    fn answered(&mut self, channel: String, text: String) {
-        match self.notes.iter_mut().find(|n| n.fresh && !n.answer && n.channel == channel && n.text == text) {
+    fn answered(&mut self, (channel, root): (String, String), text: String) {
+        match self.notes.iter_mut().find(|n| n.fresh && !n.answer && (&n.channel, &n.root) == (&channel, &root) && n.text == text) {
             Some(n) => n.answer = true,
-            None => self.push(Note { channel, text, answer: true, ..Default::default() }),
+            None => self.push(Note { channel, root, text, answer: true, ..Default::default() }),
         }
     }
 
-    /// A command is being sent: the last answer here goes, and no older note can stand in for the new one.
-    fn asked(&mut self, channel: &str) {
-        self.notes.retain(|n| !n.answer || n.channel != channel);
+    /// A command is being sent: the last answer at this message box goes, and no older note can stand in for the new one.
+    fn asked(&mut self, channel: &str, root: &str) {
+        self.notes.retain(|n| !n.answer || (n.channel.as_str(), n.root.as_str()) != (channel, root));
         self.notes.iter_mut().for_each(|n| n.fresh = false);
     }
 
@@ -197,10 +209,10 @@ impl State {
             self.notes.retain(|n| n.id != p.id); // edited to nothing
             return;
         }
-        let twin = |n: &Note| n.id == p.id || (n.id.is_empty() && n.answer && n.channel == p.channel_id && n.text == text);
+        let twin = |n: &Note| n.id == p.id || (n.id.is_empty() && n.answer && (&n.channel, &n.root) == (&p.channel_id, &p.root_id) && n.text == text);
         match self.notes.iter_mut().find(|n| twin(n)) {
             Some(n) => (n.id, n.text, n.cards) = (p.id.clone(), text, cards),
-            None => self.push(Note { channel: p.channel_id.clone(), id: p.id.clone(), text, cards, ..Default::default() }),
+            None => self.push(Note { channel: p.channel_id.clone(), root: p.root_id.clone(), id: p.id.clone(), text, cards, ..Default::default() }),
         }
     }
 
@@ -209,6 +221,40 @@ impl State {
         if !p.id.is_empty() && self.notes.iter().any(|n| n.id == p.id) {
             self.ephemeral(p);
         }
+    }
+
+    /// The notes that belong `here`, newest first, in a box above a message box.
+    pub fn draw(&self, ui: &mut egui::Ui, view: &crate::post_view::PostView, here: impl Fn(&Note) -> bool) -> NoteDid {
+        let (mut click, mut close) = (None, None);
+        if !self.notes.iter().any(&here) {
+            return (click, close);
+        }
+        let fade = crate::motion::appear(ui.ctx(), ui.scope_id().with("cmd_notice"), crate::motion::BASE);
+        let prev = ui.opacity();
+        ui.set_opacity(prev * fade);
+        egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("notes").max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (i, n) in self.notes.iter().enumerate().rev().filter(|(_, n)| here(n)) {
+                    ui.push_id(("note", i), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Only visible to you").size(11.0).color(pal().faint));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                if ui.small_button("✕").on_hover_text("Dismiss").clicked() {
+                                    close = Some(i);
+                                }
+                            });
+                        });
+                        if !n.text.is_empty() {
+                            markdown_body(ui, &format!("note:{i}"), &n.text, view);
+                        }
+                        click = click.take().or(cards::draw(ui, &n.cards, view, &n.id, &n.channel));
+                    });
+                }
+            });
+        });
+        ui.set_opacity(prev);
+        ui.add_space(6.0);
+        (click, close)
     }
 
     /// Is this message a command to run? Any first word shaped like a trigger is: the server's list leaves out commands without
@@ -259,14 +305,14 @@ impl App {
         let Some(trigger) = trigger_of(msg).filter(|_| self.cmdst.is_command(msg)) else { return false };
         let Some(team) = self.team_id().map(String::from) else { return false };
         self.status = format!("Running /{trigger}…");
-        self.cmdst.asked(channel);
+        self.cmdst.asked(channel, root);
         self.cmdst.goto_after = None;
         self.cmd(Cmd::Command { team, channel: channel.to_string(), root: root.to_string(), command: msg.trim_end().to_string() });
         true
     }
 
     /// A command ran. Show what it says, go where it says, and refresh what it may have changed.
-    pub fn on_command_done(&mut self, team: String, channel: String, trigger: String, out: Outcome) {
+    pub fn on_command_done(&mut self, team: String, place: (String, String), trigger: String, out: Outcome) {
         if !self.logged_in {
             return; // an answer from a session that has ended
         }
@@ -274,9 +320,9 @@ impl App {
             self.status.clear();
         }
         let here = self.team_id() == Some(team.as_str());
-        self.interact.asked(out.trigger, channel.clone(), team.clone());
+        self.interact.asked(out.trigger, place.0.clone(), team.clone());
         if let Some(n) = out.notice {
-            self.cmdst.answered(channel.clone(), n);
+            self.cmdst.answered(place, n);
         }
         if !here {
             return;
@@ -331,44 +377,20 @@ impl App {
 
     /// The notes of this channel, above the message box, until dismissed or the team changes.
     pub fn notice_ui(&mut self, ui: &mut egui::Ui) {
-        let here = |n: &Note| self.current.as_ref() == Some(&n.channel);
-        if !self.cmdst.notes.iter().any(here) {
-            return;
-        }
-        let mut close = None;
-        let fade = crate::motion::appear(ui.ctx(), egui::Id::NULL.with("cmd_notice"), crate::motion::BASE);
-        let prev = ui.opacity();
-        ui.set_opacity(prev * fade);
+        let open = self.thread.as_ref().map(|t| t.root.as_str());
         let view = crate::view_of!(self, false, false, None);
-        let mut click = None;
-        egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("notes").max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
-                for (i, n) in self.cmdst.notes.iter().enumerate().rev().filter(|(_, n)| here(n)) { // newest first
-                    ui.push_id(("note", i), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Only visible to you").size(11.0).color(pal().faint));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                                if ui.small_button("✕").on_hover_text("Dismiss").clicked() {
-                                    close = Some(i);
-                                }
-                            });
-                        });
-                        if !n.text.is_empty() {
-                            markdown_body(ui, &format!("note:{i}"), &n.text, &view);
-                        }
-                        click = click.take().or(cards::draw(ui, &n.cards, &view, &n.id, &n.channel));
-                    });
-                }
-            });
-        });
-        ui.set_opacity(prev);
+        let did = self.cmdst.draw(ui, &view, |n| self.current.as_ref() == Some(&n.channel) && !n.in_thread(open));
+        self.note_did(did);
+    }
+
+    /// What was clicked in the notes: a card's button, "Dismiss".
+    pub fn note_did(&mut self, (click, close): NoteDid) {
         if let Some(c) = click {
             self.card_click(c);
         }
         if let Some(i) = close {
             self.cmdst.notes.remove(i);
         }
-        ui.add_space(6.0);
     }
 }
 
@@ -425,6 +447,30 @@ mod tests {
     }
 
     #[test]
+    fn a_note_of_a_thread_shows_at_its_reply_box_while_it_is_open() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("thread")));
+        let frame = |app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), egui::vec2(1280.0, 900.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            app.demo_tick(&ctx);
+            out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { t.galley.text().contains("only for me").then_some(t.pos.x) } else { None }).collect::<Vec<_>>()
+        };
+        for _ in 0..8 {
+            frame(&mut app);
+        }
+        let (channel, root) = app.thread.as_ref().map(|t| (t.channel.clone(), t.root.clone())).expect("the scene opens a thread");
+        app.on_command_done("t".into(), (channel.clone(), root.clone()), "echo".into(), Outcome { notice: Some("only for me".into()), ..Default::default() });
+        app.on_ephemeral(api::Post { root_id: root, ..eph("e1", &channel, "only for me") });
+        assert_eq!(app.cmdst.notes.len(), 1, "both copies are one note");
+        let side = |xs: Vec<f32>| xs.into_iter().map(|x| x > 900.0).collect::<Vec<_>>();
+        assert_eq!(side((0..3).map(|_| frame(&mut app)).last().unwrap()), [true]);
+        app.thread = None;
+        assert_eq!(side((0..3).map(|_| frame(&mut app)).last().unwrap()), [false], "nothing is lost with the panel");
+    }
+
+    #[test]
     fn a_command_answer_that_arrives_twice_is_one_note() {
         let raw = format!("{} <mailto:a@b.c|mail> <ftp://x|f> <https://a.com/{}|here>", "w".repeat(500), "p".repeat(900));
         let raw = raw.as_str();
@@ -432,7 +478,7 @@ mod tests {
             let mut s = State::default();
             for step in if http_first { [0, 1] } else { [1, 0] } {
                 match step {
-                    0 => s.answered("c".into(), outcome(&json!({"text": raw})).notice.unwrap()),
+                    0 => s.answered(("c".into(), String::new()), outcome(&json!({"text": raw})).notice.unwrap()),
                     _ => s.ephemeral(&eph("p1", "c", &raw.replace("<mailto:a@b.c|mail>", "[mail](mailto:a@b.c)"))),
                 }
             }
@@ -445,8 +491,8 @@ mod tests {
     fn an_old_private_note_does_not_swallow_a_new_answer_and_an_empty_edit_removes_it() {
         let mut s = State::default();
         s.ephemeral(&eph("old", "c", "done"));
-        s.asked("c");
-        s.answered("c".into(), "done".into());
+        s.asked("c", "");
+        s.answered(("c".into(), String::new()), "done".into());
         assert_eq!(s.notes.len(), 2);
         s.ephemeral(&eph("new", "c", "done"));
         assert_eq!((s.notes.len(), s.notes[1].id.as_str()), (2, "new"));

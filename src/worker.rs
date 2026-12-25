@@ -1177,7 +1177,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         // user-triggered and as slow as the integration behind it: in the pool, and a refusal gives the text back like a failed send
         Cmd::Command { team, channel, root, command } => {
             bg(c, out, fail!(channel, root, command; |e| Evt::SendFailed { channel, root, msg: command, error: e, send_id: 0 }), move |c, out| match c.execute_command(&team, &channel, &root, &command) {
-                Ok(v) => out.send(Evt::CommandDone(team, channel, commands::trigger_of(&command).unwrap_or_default(), commands::outcome(&v))),
+                Ok(v) => out.send(Evt::CommandDone(team, (channel, root), commands::trigger_of(&command).unwrap_or_default(), commands::outcome(&v))),
                 Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, error: e.to_string(), send_id: 0 }),
             });
         }

@@ -108,7 +108,7 @@ impl App {
                 Evt::Teams(t) => self.on_teams(t),
                 Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => self.on_channels(c),
                 Evt::CommandList(team, list) => self.on_command_list(team, list),
-                Evt::CommandDone(team, channel, trigger, out) => self.on_command_done(team, channel, trigger, out),
+                Evt::CommandDone(team, place, trigger, out) => self.on_command_done(team, place, trigger, out),
                 Evt::Dialog(r) if self.logged_in => self.interact.arrived(*r),
                 Evt::ActionDone(click, result) if self.logged_in => self.on_action_done(*click, result),
                 Evt::DialogAnswer(seq, result) => self.on_dialog_answer(seq, result),

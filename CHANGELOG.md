@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- What only you can see (a command's answer, a bot's hint) shows above the **reply box** when it belongs to the open thread, not above the channel's message box (bead mtl-jd4z). While its thread is closed it shows at the channel, so it is not missed.
 - A channel with a very long header no longer pushes its first message far down (the text scrolls in its own box), and a member count that could not be loaded is asked for again after a minute (bead mtl-hf84).
 - Attached files, and the **Pinned** and **Saved** marks under a message, have a small icon in front (bead mtl-zkur).
 - **The Settings window uses the same switches, choices and boxes as the other dialogs** (bead mtl-i6wm.3): what a switch does now stands under it instead of in a tooltip.
