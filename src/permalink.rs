@@ -264,9 +264,9 @@ pub enum Jump {
     Resolving { post: String, switched: bool, from: Option<String>, started: f64 },
     /// The channel is open; loading earlier pages until the message is held.
     Seeking { channel: String, seeker: Seeker },
-    /// Collapsed reply threads: the thread panel is open, waiting for the linked reply to arrive.
+    /// The message is a reply: its thread panel is open and the reply not in it yet. The channel shows the root meanwhile.
     InThread { root: String, post: String, started: f64 },
-    /// The message is held: scroll to `scroll` (the thread's root when the message is a reply shown under it) and mark both.
+    /// The message is held: the channel scrolls to `scroll` (the thread's root for a reply), the thread panel to `post`. Both are marked.
     Reveal { post: String, scroll: String, started: f64 },
 }
 
@@ -274,20 +274,30 @@ impl Jump {
     /// The ids to mark while a jump has just arrived.
     pub fn mark(&self, now: f64) -> Option<(&str, &str)> {
         match self {
-            Jump::Reveal { post, scroll, started } if now - started < MARK_SECS => Some((post, scroll)),
+            Jump::Reveal { post, scroll: root, started } | Jump::InThread { post, root, started } if now - started < MARK_SECS => Some((post, root)),
             _ => None,
         }
     }
 
-    /// The row the list should keep scrolling to.
+    /// The row the channel's list should keep scrolling to.
     pub fn scroll(&self, now: f64) -> Option<&str> {
         match self {
-            Jump::Reveal { scroll, started, .. } if now - started < SCROLL_SECS => Some(scroll),
+            Jump::Reveal { scroll: row, started, .. } | Jump::InThread { root: row, started, .. } if now - started < SCROLL_SECS => Some(row),
+            _ => None,
+        }
+    }
+
+    /// The same for the thread panel.
+    pub fn thread_scroll(&self, now: f64) -> Option<&str> {
+        match self {
+            Jump::Reveal { post, started, .. } if now - started < SCROLL_SECS => Some(post),
             _ => None,
         }
     }
 }
 
+/// The most posts of a thread the server is asked for.
+const THREAD_ALL: usize = THREAD_MAX_PAGES * THREAD_PAGE;
 const LOADING: &str = "Opening the message…";
 const NOT_LISTED: &str = "it is in a channel that is not in your list";
 const NOT_MEMBER: &str = "That link is for a team you are not a member of.";
@@ -463,17 +473,58 @@ impl App {
     fn reveal(&mut self, post: String) {
         // a reply whose root is in the list is shown under the root: scroll there and open the thread
         let root = self.posts.iter().find(|p| p.id == post).map(|p| p.root_id.clone()).filter(|r| !r.is_empty() && self.posts.iter().any(|p| p.id == *r));
-        if let Some(r) = &root
-            && self.thread.as_ref().is_none_or(|t| t.root != *r)
-        {
-            self.open_thread(r.clone());
+        if let Some(root) = root {
+            return self.reveal_reply(root, post);
         }
         if self.status == LOADING {
             self.status.clear();
         }
         self.row_heights.remove(&post);
-        let scroll = root.unwrap_or_else(|| post.clone());
-        self.jump = Some(Jump::Reveal { post, scroll, started: self.now });
+        self.jump = Some(Jump::Reveal { scroll: post.clone(), post, started: self.now });
+    }
+
+    /// Show a reply in its thread's panel. The panel opens with the newest replies: `thread_step` asks for more if it is not among them.
+    fn reveal_reply(&mut self, root: String, post: String) {
+        match self.thread.as_mut().filter(|t| t.root == root) {
+            None => {
+                self.open_thread(root.clone());
+                self.thread_jump = true;
+            }
+            Some(t) if !t.posts.iter().any(|p| p.id == post) => {
+                (t.cap, t.error) = (THREAD_ALL, String::new());
+                self.cmd(Cmd::Thread(root.clone(), THREAD_ALL));
+            }
+            Some(_) => {}
+        }
+        self.jump = Some(Jump::InThread { root, post, started: self.now });
+        self.thread_step();
+    }
+
+    /// The reply a jump waits for is in the open thread: go to it.
+    fn thread_step(&mut self) {
+        let Some(Jump::InThread { root, post, .. }) = &self.jump else { return };
+        if self.thread.as_ref().is_some_and(|t| t.root == *root && t.posts.iter().any(|p| p.id == *post)) {
+            let (scroll, post) = (root.clone(), post.clone());
+            self.clear_progress();
+            self.thread_heights.remove(&post);
+            self.jump = Some(Jump::Reveal { scroll, post, started: self.now });
+        }
+    }
+
+    /// The server's answer for the open thread `root` is in it (`cut`: without its older replies). A jump to a reply that is not there asks
+    /// once more, for the whole thread.
+    pub fn thread_arrived(&mut self, root: &str, cut: bool) {
+        self.thread_step();
+        if !matches!(&self.jump, Some(Jump::InThread { root: r, .. }) if r == root) {
+            return;
+        }
+        match self.thread.as_mut().filter(|t| t.root == root && cut && t.cap < THREAD_ALL) {
+            Some(t) => {
+                t.cap = THREAD_ALL;
+                self.cmd(Cmd::Thread(root.to_string(), THREAD_ALL));
+            }
+            None => self.fail("it is not in its thread (it may have been deleted)"),
+        }
     }
 
     /// Drop a "…ing" status line of mine; anything else there stays.
@@ -515,12 +566,8 @@ impl App {
             self.open_channel(p.channel_id.clone());
         }
         // collapsed reply threads: a reply is never in the channel's pages, so open its thread
-        // shortcut: a reply older than the loaded part of a long thread is not paged to; the panel then stays at the newest
         if self.caps.crt && !p.root_id.is_empty() {
-            self.open_thread(p.root_id.clone());
-            self.thread_jump = true;
-            self.jump = Some(Jump::InThread { root: p.root_id, post: id, started: self.now });
-            return;
+            return self.reveal_reply(p.root_id, id);
         }
         self.jump = Some(Jump::Seeking { channel: p.channel_id, seeker: Seeker::new(id, p.create_at, self.now) });
     }
@@ -540,15 +587,8 @@ impl App {
                     self.status.clear();
                 }
             }
-            Jump::InThread { root, post, started } => match self.thread.as_ref().filter(|t| t.root == root && self.now - started <= TIMEOUT) {
-                None => self.clear_progress(),
-                Some(t) if t.posts.iter().any(|p| p.id == post) => {
-                    self.clear_progress();
-                    self.thread_heights.remove(&post);
-                    self.jump = Some(Jump::Reveal { scroll: post.clone(), post, started: self.now });
-                }
-                Some(_) => self.jump = Some(Jump::InThread { root, post, started }),
-            },
+            // (the panel was closed, or shows why the thread could not be loaded)
+            Jump::InThread { root, started, .. } if self.now - started > TIMEOUT || self.thread.as_ref().is_none_or(|t| t.root != root || !t.error.is_empty()) => self.clear_progress(),
             Jump::Reveal { started, .. } if self.now - started >= MARK_SECS => {}
             Jump::Seeking { channel, .. } if self.current.as_deref() != Some(channel.as_str()) => {
                 if self.status == LOADING {
@@ -850,9 +890,34 @@ mod tests {
         assert!(app.thread.as_ref().is_some_and(|t| t.root == "root1") && app.thread_jump);
         app.jump_tick();
         assert!(matches!(app.jump, Some(Jump::InThread { .. })), "waits for the replies");
-        app.thread.as_mut().unwrap().posts.push(reply);
-        app.jump_tick();
-        assert_eq!(app.jump.as_ref().and_then(|j| j.scroll(app.now)), Some("reply1"));
+        // the newest replies of a long thread, without it: the whole thread is asked for, once
+        let newest = Post { id: "reply9".into(), create_at: 9, ..reply.clone() };
+        let fetch = |posts: &[&Post], cut| crate::api::ThreadFetch { posts: posts.iter().map(|p| (*p).clone()).collect(), cut, newest_missing: false };
+        app.on_thread_posts("root1".into(), THREAD_CAP, fetch(&[&newest], true));
+        assert!(matches!(app.jump, Some(Jump::InThread { .. })) && app.thread.as_ref().unwrap().cap == THREAD_ALL);
+        app.on_thread_posts("root1".into(), THREAD_ALL, fetch(&[&reply, &newest], false));
+        assert_eq!(app.jump.as_ref().and_then(|j| j.thread_scroll(app.now)), Some("reply1"));
+        assert_eq!(app.jump.as_ref().and_then(|j| j.mark(app.now)), Some(("reply1", "root1")));
+        assert!(app.status.is_empty(), "{}", app.status);
+
+        app.open_link(Link::Post("gone".into()));
+        app.on_resolved("gone".into(), Ok(Post { id: "gone".into(), ..reply.clone() }));
+        app.on_thread_posts("root1".into(), THREAD_ALL, fetch(&[&reply, &newest], false));
+        assert!(app.jump.is_none() && app.status.contains("not in its thread"), "{}", app.status);
+    }
+
+    #[test]
+    fn without_collapsed_threads_the_panel_scrolls_to_the_reply_once_it_is_loaded() {
+        let mut app = app();
+        let channel = app.current.clone().unwrap();
+        let at = |id: &str, root: &str, at: i64| Post { root_id: root.into(), channel_id: channel.clone(), ..post(id, at) };
+        app.posts = vec![at("r", "", 1), at("a", "r", 2)];
+        app.jump_to("a".into());
+        let j = app.jump.as_ref().unwrap();
+        assert_eq!((j.scroll(app.now), j.thread_scroll(app.now)), (Some("r"), None), "the thread is on its way");
+        app.on_thread_posts("r".into(), THREAD_CAP, crate::api::ThreadFetch { posts: app.posts.clone(), ..Default::default() });
+        let j = app.jump.as_ref().unwrap();
+        assert_eq!((j.scroll(app.now), j.thread_scroll(app.now)), (Some("r"), Some("a")));
     }
 
     #[test]

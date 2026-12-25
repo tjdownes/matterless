@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Links to a reply go to the reply** (bead mtl-fk1q): the thread panel scrolls to it and marks it, also in a thread longer than the 1000 replies loaded at first (the whole thread is then loaded, up to 10,000 posts). Before, the panel stayed at the newest reply.
 - **`~channel` names of public channels you have not joined are links** (bead mtl-bnf): a click asks before joining, naming the channel and its team. The server says which names those are.
 - **Always load pictures from hosts you choose** (bead mtl-2mi3): Settings > Advanced has a list of exact host names whose pictures in messages load without a click. Empty by default, so nothing changes until you add one.
 - **Link previews** (bead mtl-01s): a quoted message names its author instead of "Someone", a linked picture in a format the app cannot read (such as SVG) says so instead of offering a button that fails, and the Load button works after 256 pictures too.
