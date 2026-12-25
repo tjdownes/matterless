@@ -51,6 +51,8 @@ struct State {
     busy: bool,
     /// When the helper could not be used: nothing is asked for a while.
     paused: Option<Instant>,
+    /// The sandbox ended the helper at least once: said until the sign-out, so that somebody reports it.
+    forbidden: bool,
     /// The frame of the last `scrub`, until it is done.
     scrub: Option<u64>,
 }
@@ -188,7 +190,12 @@ fn command() -> Option<Command> {
 
 /// Why no formula is drawn at the moment, for the settings.
 pub fn trouble(ctx: &egui::Context) -> Option<&'static str> {
-    let paused = lock(&shared(ctx)).paused.is_some_and(|t| t.elapsed() < helper::WINDOW);
+    let s = shared(ctx);
+    let s = lock(&s);
+    if s.forbidden {
+        return Some("Some formulas stay as typed: the program that draws them (matterless-latex) was stopped by its sandbox. Please report this, with the name and version of your system.");
+    }
+    let paused = s.paused.is_some_and(|t| t.elapsed() < helper::WINDOW);
     paused.then_some("Formulas stay as typed for now: the program that draws them (matterless-latex) is missing, could not start in its sandbox, or ended too often. It is tried again after a minute.")
 }
 
@@ -207,6 +214,7 @@ fn draw_waiting(ctx: &egui::Context, all: &Shared, helper: &Arc<Helper>) {
         }
         let drawn = if let Answer::Reply(r) = &answer { image(r).map(|i| ctx.load_texture("latex", i, egui::TextureOptions::LINEAR)) } else { None };
         let Some(mut s) = mine() else { return };
+        s.forbidden |= answer == Answer::Forbidden; // (only this formula stays as typed: others may well work)
         if answer == Answer::Unavailable {
             s.paused = Some(Instant::now());
             s.give_up_waiting();
@@ -504,6 +512,21 @@ mod tests {
         let mut drawn = (false, false);
         settle(&ctx, |ui| drawn = both(ui));
         assert_eq!(drawn, (true, true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_ended_by_its_sandbox_is_reported_and_the_formula_not_blamed() {
+        let ctx = ctx_with(true, true);
+        let command = || {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", r"printf '\000\000\000\000'; kill -SYS $$"]);
+            Some(c)
+        };
+        lock(&shared(&ctx)).helper = Some(Arc::new(Helper::new(command, MAX_TIME, MAX_REPLY)));
+        settle(&ctx, |ui| assert!(picture(ui, "y^6", true).is_none()));
+        assert!(!is_bad("y^6") && trouble(&ctx).unwrap().contains("report"));
+        assert!(lock(&shared(&ctx)).paused.is_none(), "others are still drawn");
     }
 
     #[cfg(unix)]

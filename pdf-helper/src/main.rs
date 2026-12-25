@@ -43,15 +43,24 @@ fn take(n: usize) {
     }
 }
 
-// SAFETY: every call goes to the system allocator unchanged.
+/// An answer of the system: none means that `RLIMIT_AS` came first (Linux), which is too much memory as well.
+fn got(p: *mut u8) -> *mut u8 {
+    if p.is_null() {
+        // SAFETY: ends the process without running anything else
+        unsafe { libc::_exit(EXIT_TOO_LARGE) }
+    }
+    p
+}
+
+// SAFETY: every call goes to the system allocator unchanged, or does not return.
 unsafe impl GlobalAlloc for Capped {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         take(l.size());
-        unsafe { System.alloc(l) }
+        got(unsafe { System.alloc(l) })
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
         take(l.size());
-        unsafe { System.alloc_zeroed(l) }
+        got(unsafe { System.alloc_zeroed(l) })
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         unsafe { System.dealloc(p, l) };
@@ -59,31 +68,14 @@ unsafe impl GlobalAlloc for Capped {
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
         take(new);
-        let q = unsafe { System.realloc(p, l, new) };
-        USED.fetch_sub(if q.is_null() { new } else { l.size() }, Ordering::Relaxed);
+        let q = got(unsafe { System.realloc(p, l, new) });
+        USED.fetch_sub(l.size(), Ordering::Relaxed);
         q
     }
 }
 
 #[global_allocator]
 static ALLOCATOR: Capped = Capped;
-
-/// A crash ends the process quietly: a system crash report could carry pieces of the document.
-fn no_crash_reports() {
-    extern "C" fn end(_: libc::c_int) {
-        // SAFETY: async-signal-safe, ends the process
-        unsafe { libc::_exit(4) }
-    }
-    for s in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGTRAP, libc::SIGFPE, libc::SIGABRT, libc::SIGSYS] {
-        // SAFETY: a zeroed `sigaction` is valid; the handler runs on the spare stack Rust gives every thread, so a full stack is covered
-        unsafe {
-            let mut a: libc::sigaction = std::mem::zeroed();
-            a.sa_sigaction = end as *const () as usize;
-            a.sa_flags = libc::SA_ONSTACK;
-            libc::sigaction(s, &a, std::ptr::null_mut());
-        }
-    }
-}
 
 /// From here on: no new file, socket or process, no file growth, no core dump, and ten seconds of processor time. Stdin and stdout stay
 /// open. The limits are hard, so nothing in this process can raise them again. Tried out before it is trusted: if one does not hold, no
@@ -160,11 +152,17 @@ fn draw(page: usize, side: u32) -> Result<(), String> {
     send(R_DONE, &[])
 }
 
+/// Says why there is no page, so that the app does not blame the file for it.
+fn refuse(why: &str) {
+    let _ = write_msg(&mut io::stdout().lock(), R_ERROR, &[why.as_bytes()]);
+}
+
 fn main() {
     if inherited::close().is_none() {
-        std::process::exit(1);
+        return refuse("the lock-down does not hold: files of the app stay open");
     }
-    no_crash_reports();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    sandbox::no_crash_reports();
     std::panic::set_hook(Box::new(|_| {})); // a panic message can quote the document
     let mut args = std::env::args().skip(1).map(|a| a.parse::<u32>());
     let (Some(Ok(page)), Some(Ok(side))) = (args.next(), args.next()) else { std::process::exit(2) };
@@ -173,7 +171,7 @@ fn main() {
     unsafe { libc::alarm(30) };
     #[cfg(target_os = "linux")]
     if sandbox::landlock().is_none() {
-        std::process::exit(1);
+        return refuse("the lock-down does not hold: Landlock");
     }
     let work = std::thread::Builder::new().stack_size(STACK).spawn(move || draw(page as usize, side.clamp(1, MAX_SIDE)));
     let e = match work.map(|w| w.join()) {
@@ -181,5 +179,5 @@ fn main() {
         Ok(Ok(Err(e))) => e,
         _ => "it could not be read".into(), // the renderer panicked, or there was no thread
     };
-    let _ = write_msg(&mut io::stdout().lock(), R_ERROR, &[e.as_bytes()]);
+    refuse(&e);
 }

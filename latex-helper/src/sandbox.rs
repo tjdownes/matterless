@@ -10,6 +10,24 @@
 //!   out; the second ends the process instead. None of it can be undone.
 #![allow(unsafe_code)]
 
+/// A crash ends the process quietly, with exit code 4: a system crash report could carry pieces of the document. (On Linux after `seal` an
+/// abort needs a forbidden call, so there the filter ends it. A stack overflow does not.)
+pub fn no_crash_reports() {
+    extern "C" fn end(_: libc::c_int) {
+        // SAFETY: async-signal-safe, ends the process
+        unsafe { libc::_exit(4) }
+    }
+    for s in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGTRAP, libc::SIGFPE, libc::SIGABRT, libc::SIGSYS] {
+        // SAFETY: a zeroed `sigaction` is valid; the handler runs on the spare stack Rust gives every thread, so a full stack is covered
+        unsafe {
+            let mut a: libc::sigaction = std::mem::zeroed();
+            a.sa_sigaction = end as *const () as usize;
+            a.sa_flags = libc::SA_ONSTACK;
+            libc::sigaction(s, &a, std::ptr::null_mut());
+        }
+    }
+}
+
 /// None: the sandbox or a limit on files or processes is missing, and nothing must be read. After those limits are set.
 #[cfg(target_os = "macos")]
 pub fn seal() -> Option<()> {
@@ -96,7 +114,7 @@ mod linux {
     type Try = (&'static str, fn() -> io::Result<()>);
 
     /// Harmless if they work after all: the paths do not exist, signal 0 only asks, and a child ends at once.
-    const TRIES: [Try; 11] = [
+    const TRIES: [Try; 14] = [
         ("open", || std::fs::File::open("/dev/null").map(drop)),
         ("unlink", || std::fs::remove_file("/no/such/file")),
         ("rename", || std::fs::rename("/no/such/file", "/no/such/other")),
@@ -107,6 +125,10 @@ mod linux {
         ("truncate", || done(unsafe { libc::truncate(c"/no/such/file".as_ptr(), 0) })),
         ("socket", || std::net::UdpSocket::bind("127.0.0.1:0").map(drop)),
         ("kill", || done(unsafe { libc::kill(1, 0) })),
+        // (process 0, no arguments)
+        ("ptrace", || done(unsafe { libc::syscall(libc::SYS_ptrace, libc::PTRACE_ATTACH, 0, 0, 0) } as libc::c_int)),
+        ("mount", || done(unsafe { libc::syscall(libc::SYS_mount, 0, 0, 0, 0, 0) } as libc::c_int)),
+        ("io_uring", || done(unsafe { libc::syscall(libc::SYS_io_uring_setup, 0, 0) } as libc::c_int)),
         ("exec", || done(unsafe { libc::execv(c"/no/such/file".as_ptr(), [std::ptr::null()].as_ptr()) })),
         ("fork", || {
             let child = unsafe { libc::fork() };

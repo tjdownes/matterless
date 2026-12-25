@@ -12,22 +12,25 @@
 //!   it; there no other process can be started.
 //! - Time: `RLIMIT_CPU` (macOS, Linux) ends a formula that needs too much processor time. The app's clock ends what is left (Windows, a
 //!   process that hangs).
-//! - Traces: on macOS and Linux an abort, also that of a stack overflow, is a plain exit, so macOS writes no crash report; there is no core
-//!   file.
+//! - Traces: on macOS and Linux a crash, also a stack overflow, is a plain exit, so macOS writes no crash report; there is no core file.
+//!   (On Linux, once the program is sealed, the sandbox ends one that aborts: SIGSYS.)
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-/// The exit code when there is no more memory, and (macOS, Linux) instead of an abort.
+/// The exit code when there is no more memory.
 const OUT_OF_MEMORY: i32 = 3;
-#[cfg(unix)]
-const ABORTED: i32 = 4;
 
 /// Most memory on the heap, in bytes. (Formulas within the limits of the parser and of `draw` stay below 40 MB.)
 const MEMORY: usize = 256 << 20;
 /// The same for the whole process, where the system can limit it: with the program itself, its stacks and what the allocator sets aside.
 #[cfg(not(target_os = "macos"))]
 const PROCESS_MEMORY: usize = 2 * MEMORY;
+
+/// Most processor time of a whole life, in seconds, and nothing in the process can raise it. Never reached by honest work: the app starts a
+/// new process after 200 formulas of at most two seconds each (`MAX_ANSWERS` in `src/helper.rs`).
+#[cfg(unix)]
+const LIFE: u64 = 600;
 
 struct Capped;
 
@@ -86,7 +89,8 @@ pub fn set() -> Option<()> {
     crate::inherited::close()?;
     #[cfg(target_os = "linux")]
     crate::sandbox::landlock()?;
-    quiet_abort()?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    crate::sandbox::no_crash_reports();
     let limit = |what, n: usize| setrlimit(what, Rlimit { current: Some(n as u64), maximum: Some(n as u64) }).ok();
     limit(Resource::Nofile, 0)?;
     limit(Resource::Fsize, 0)?;
@@ -99,17 +103,6 @@ pub fn set() -> Option<()> {
     (std::fs::File::open("/dev/null").is_err() && std::net::UdpSocket::bind("127.0.0.1:0").is_err()).then_some(())
 }
 
-/// Has an abort end the process without a crash report.
-#[cfg(unix)]
-#[allow(unsafe_code)]
-fn quiet_abort() -> Option<()> {
-    extern "C" fn aborted(_: libc::c_int) {
-        quit(ABORTED)
-    }
-    // SAFETY: the handler only calls `_exit`
-    (unsafe { libc::signal(libc::SIGABRT, aborted as *const () as libc::sighandler_t) } != libc::SIG_ERR).then_some(())
-}
-
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use crate::sandbox::seal;
 
@@ -119,12 +112,12 @@ pub fn seal() -> Option<()> {
     Some(())
 }
 
-/// From now on, this process may use one to two more seconds of processor time.
+/// From now on, this process may use one to two more seconds of processor time, but no more than `LIFE` in all.
 #[cfg(unix)]
 pub fn renew_time() -> Option<()> {
     use rustix::process::{Resource, Rlimit, setrlimit};
     let used = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime).tv_sec as u64;
-    setrlimit(Resource::Cpu, Rlimit { current: Some(used + 2), maximum: None }).ok()
+    setrlimit(Resource::Cpu, Rlimit { current: Some((used + 2).min(LIFE)), maximum: Some(LIFE) }).ok()
 }
 
 #[cfg(windows)]
@@ -175,7 +168,7 @@ mod tests {
     #[test]
     fn the_limits_hold() {
         #[cfg(unix)]
-        let each = [("nothing_opens", 0), ("tiny_pieces", OUT_OF_MEMORY), ("aborts", ABORTED)];
+        let each = [("nothing_opens", 0), ("tiny_pieces", OUT_OF_MEMORY), ("aborts", 4)];
         #[cfg(windows)]
         let each = [("the_job_holds", 0), ("tiny_pieces", OUT_OF_MEMORY)];
         for (name, code) in each {

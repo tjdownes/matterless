@@ -11,6 +11,7 @@ on:
       - 'signin-helper/**'
       - 'latex-helper/**'
       - 'pdf-helper/**'
+      - 'tools/check-helpers.sh'
       - '.github/workflows/package-linux.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -84,10 +85,7 @@ jobs:
           test -x /usr/bin/matterless
           # the app has no --version (it opens a window): every linked library must resolve
           if ldd /usr/bin/matterless /usr/bin/matterless-signin /usr/bin/matterless-latex /usr/bin/matterless-pdf | grep "not found"; then echo "unresolved libraries"; exit 1; fi
-          # without input the formula helper shuts itself in, says it is ready (4 zero bytes) and ends
-          [ "$(/usr/bin/matterless-latex < /dev/null | wc -c)" = 4 ] || { echo "matterless-latex does not start"; exit 1; }
-          # the PDF helper gets as far as reading its file only when its sandbox holds
-          /usr/bin/matterless-pdf 0 9 < /dev/null | grep -aq "failed to fill whole buffer" || { echo "matterless-pdf does not start in its sandbox"; exit 1; }
+          tools/check-helpers.sh /usr/bin
           desktop-file-validate /usr/share/applications/matterless.desktop
           sudo apt-get remove -y matterless
           test ! -e /usr/bin/matterless
@@ -102,6 +100,7 @@ jobs:
           test -x squashfs-root/AppRun
           desktop-file-validate squashfs-root/matterless.desktop
           if ldd squashfs-root/usr/bin/matterless squashfs-root/usr/bin/matterless-signin squashfs-root/usr/bin/matterless-latex squashfs-root/usr/bin/matterless-pdf | grep "not found"; then echo "unresolved libraries"; exit 1; fi
+          ../tools/check-helpers.sh squashfs-root/usr/bin
       - name: The sign-in window takes the server's answer, from a redirect and from a page's own navigation (virtual display)
         run: |
           mkdir signin-test

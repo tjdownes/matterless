@@ -110,6 +110,17 @@ fn too_much_time_ends_the_process() {
     }
 }
 
+/// So a formula that overflows the stack is told apart from one that needs a system call the sandbox does not know.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_crash_is_a_quiet_exit() {
+    for signal in ["-SEGV", "-BUS", "-ABRT"] {
+        let h = Helper::start(&[]);
+        assert!(Command::new("/bin/kill").args([signal, &h.0.id().to_string()]).status().unwrap().success());
+        assert_eq!(ended(h).code(), Some(4), "{signal}");
+    }
+}
+
 /// The time limit is for each formula: many quick ones do not add up to it.
 #[cfg(unix)]
 #[test]
@@ -162,7 +173,7 @@ fn it_does_not_work_without_the_sandbox() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_forbidden_system_call_ends_the_process() {
-    for call in ["unlink", "rename", "mkdir", "symlink", "chmod", "truncate", "socket", "kill", "exec", "fork"] {
+    for call in ["unlink", "rename", "mkdir", "symlink", "chmod", "truncate", "socket", "kill", "ptrace", "mount", "io_uring", "exec", "fork"] {
         let h = Helper::start(&[&format!("--break-out={call}")]);
         assert_eq!(std::os::unix::process::ExitStatusExt::signal(&ended(h)), Some(31), "{call}"); // SIGSYS
     }

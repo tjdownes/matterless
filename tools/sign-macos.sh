@@ -59,12 +59,8 @@ if security find-identity -v -p codesigning | grep -qF "\"$IDENTITY\""; then
 else
   skip "no code signing identity \"$IDENTITY\" in the keychain: the app stays ad hoc signed (set SIGN_IDENTITY)"
 fi
-# These two, as the app starts them: in the sandbox, which they check before they read anything (also when only signed ad hoc).
-MACOS=$(cd -P "$APP/Contents/MacOS" && pwd)
-sandboxed() { p=$MACOS/$1; shift; /usr/bin/sandbox-exec -D "HELPER=$p" -f src/helper.sb "$p" "$@" </dev/null; }
-# Without input the first says it is ready (4 zero bytes) and ends; the second gets as far as reading its file.
-[ "$(sandboxed matterless-latex | wc -c | tr -d ' ')" = 4 ] || { echo "matterless-latex does not start in its sandbox" >&2; exit 1; }
-sandboxed matterless-pdf 0 9 | grep -aq "failed to fill whole buffer" || { echo "matterless-pdf does not start in its sandbox" >&2; exit 1; }
+# As the app starts them, in the sandbox (also when only signed ad hoc).
+tools/check-helpers.sh "$APP/Contents/MacOS"
 
 mkdir "$TMP/dmg" "$TMP/dmg/Licenses"
 # The licences and the written source offer sit next to the app in the dmg (GPL-3.0 section 6); the release page gets SOURCE-OFFER.md too.

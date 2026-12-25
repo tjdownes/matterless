@@ -34,21 +34,25 @@ pub struct Poster {
 /// (mtl-ff4v.1). PDF pages: also Linux, where that program shuts itself in and proves it before it reads anything. Formulas: everywhere,
 /// though Windows has no sandbox for them (docs/decisions.md).
 pub(crate) fn beside(name: &str) -> Option<PathBuf> {
-    let allowed = match name {
+    may_run(name, std::env::consts::OS).then(|| crate::helper::beside_app(name))??.canonicalize().ok()
+}
+
+fn may_run(name: &str, os: &str) -> bool {
+    match name {
         "matterless-latex" => true,
-        "matterless-pdf" => cfg!(any(target_os = "macos", target_os = "linux")),
-        _ => cfg!(target_os = "macos"),
-    };
-    if !allowed {
-        return None;
+        "matterless-pdf" => matches!(os, "macos" | "linux"),
+        _ => os == "macos",
     }
-    let p = crate::helper::beside_app(name)?.canonicalize().ok()?;
-    // the path goes into the sandbox profile text: refuse anything that could end the quoted string
-    (!p.to_string_lossy().contains(['"', '\\', '\n'])).then_some(p)
 }
 
 pub fn helper_path() -> Option<PathBuf> {
-    beside("video-helper")
+    beside("video-helper").filter(|p| quotable(&p.to_string_lossy()))
+}
+
+/// Whether `ffmpeg_dirs` may put this path into the text of the profile: nothing in it ends the quoted string. (The helper's own path is a
+/// parameter of the profile, not text, and every path on Windows has a backslash.)
+fn quotable(path: &str) -> bool {
+    !path.contains(['"', '\\', '\n'])
 }
 
 /// The folders FFmpeg's libraries are read from: Homebrew's (a development build) or the app bundle's `Contents/Frameworks` (a release:
@@ -176,10 +180,11 @@ pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, s
     };
     let _ = child.kill(); // also the normal end: the helper is single-use
     let end = child.wait();
-    if result.is_err() && end.is_ok_and(|e| e.code() == Some(EXIT_TOO_LARGE)) {
-        return Err("it needs too much memory".into());
+    match end {
+        Ok(e) if result.is_err() && e.code() == Some(EXIT_TOO_LARGE) => Err("it needs too much memory".into()),
+        Ok(e) if result.is_err() && crate::helper::forbidden(e) => Err("the helper was stopped by its sandbox: please report this".into()),
+        _ => result,
     }
-    result
 }
 
 // ---- playback ----
@@ -506,8 +511,19 @@ mod tests {
     #[test]
     fn helpers_are_found_only_where_they_may_run() {
         assert!(beside("matterless-latex").is_some(), "built with the app on every system");
-        assert!(cfg!(any(target_os = "macos", target_os = "linux")) || beside("matterless-pdf").is_none());
-        assert!(cfg!(target_os = "macos") || helper_path().is_none());
+        let on = |os| ["matterless-latex", "matterless-pdf", "video-helper"].map(|name| may_run(name, os));
+        assert_eq!([on("macos"), on("linux"), on("windows")], [[true; 3], [true, true, false], [true, false, false]]);
+    }
+
+    #[test]
+    fn a_path_is_checked_only_where_it_becomes_profile_text() {
+        // as `canonicalize` gives it on Windows: started as it is
+        let path = r"\\?\C:\Program Files\matterless\matterless-latex.exe";
+        let cmd = sandboxed(Path::new(path), "");
+        let own = if cfg!(target_os = "macos") { cmd.get_args().last().unwrap() } else { cmd.get_program() };
+        assert_eq!(own, path);
+        assert!(quotable("/A b.app/Contents/MacOS/video-helper"));
+        assert!([path, "/a\"b/c", "/a\nb/c"].iter().all(|p| !quotable(p)));
     }
 
     #[test]
@@ -551,6 +567,8 @@ mod tests {
         let tight = Limits { time: Duration::from_secs(20), rss_kib: 1 };
         assert!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &tight, 640, "pages", &|| false).err().unwrap().contains("memory"));
         assert!(ask(Process::new("/bin/sh").args(["-c", &format!("exit {EXIT_TOO_LARGE}")]), 10_000).contains("too much memory"));
+        // not the fault of the file, and `pdf::draw` does not say so
+        assert!(ask(Process::new("/bin/sh").args(["-c", "kill -SYS $$"]), 10_000).starts_with("the helper was stopped by its sandbox"));
         // nobody waits for it any more
         let (t, limits) = (Instant::now(), Limits { time: Duration::from_secs(20), rss_kib: u64::MAX });
         assert_eq!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &limits, 640, "pages", &|| t.elapsed() > Duration::from_millis(300)).err().unwrap(), "cancelled");
