@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Admin console: find a member of a team or channel** (bead mtl-rvsk): the member list under a team or channel has a search box. A team or channel whose members come from linked groups now says so and no longer offers **Remove…** for people the server would refuse to remove. Not run against a server with group sync.
 - **Channel bookmarks: choose an emoji, replace a file** (bead mtl-2rn7; licensed servers): the bookmark window has **Choose an emoji…** and, for a file bookmark, **Replace file…**, which is uploaded when you press **Save**. Not run against a licensed server yet.
 - **The unread dots and numbers of your other teams change at once** (bead mtl-u1d): a new message is counted from the live event, no longer by asking the server up to every 5 seconds while messages arrive. The counts are still read at sign-in, after a reconnect and every 60 seconds, and within 5 seconds where the event is not enough (replies with collapsed threads, the first message in a team after signing in).
 - **Profile card: Add to channel asks first and tells channels with the same name apart** (bead mtl-uaka): the list shows each channel's `~handle` and whether it is private, and a question names the person, the channel and the team before anyone is added. The card is a little wider, so its four buttons no longer touch the edge.
