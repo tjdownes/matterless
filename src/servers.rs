@@ -277,6 +277,8 @@ impl App {
         // text box undo history, cached previews. shortcut: also forgets panel widths and folds egui keeps; keep those if it annoys
         self.ctx.data_mut(|d| d.clear());
         self.ctx.forget_all_images();
+        spell::forget();
+        embeds::forget_failures();
         let mut next = App::with_config(self.ctx.clone(), self.ext_inbox.clone(), cfg, self.demo.is_none());
         next.demo = self.demo.take();
         // device-wide things carry over, nothing of a server does
@@ -505,6 +507,8 @@ mod tests {
         let old_events = app.events.clone();
         let old_drafts_channel = app.current.clone().unwrap();
         app.on_server_unread("https://b.test".into(), (true, 3));
+        app.on_picture(proto::Key::Emoji("e1".into()), Err("from a".into()));
+        assert_eq!(embeds::why("emoji:e1").as_deref(), Some("from a"));
         app.switch_server(Act::Switch("https://b.test".into()));
 
         assert_eq!(app.url, "https://b.test");
@@ -519,6 +523,16 @@ mod tests {
         old_events.send(Evt::Err("from a".into()));
         old_events.send(Evt::OpenChannel { user: "me".into(), channel: old_drafts_channel.clone(), root: String::new() });
         assert!(app.rx.try_recv().is_err());
+        // also once B is signed in: A says late that it has no image proxy, and that a picture failed (mtl-krqj)
+        let attempt = app.gate.next();
+        for e in [Evt::Attempt(attempt), Evt::Teams(vec![]), Evt::Caps(Default::default())] {
+            app.events.send(e);
+        }
+        old_events.send(Evt::Caps(priority::Caps { no_image_proxy: true, ..Default::default() }));
+        old_events.send(Evt::Picture(proto::Key::Emoji("late".into()), Err("from a".into())));
+        app.drain();
+        assert!(app.logged_in && !app.caps.no_image_proxy, "B has an image proxy: no direct loads");
+        assert_eq!((embeds::why("emoji:e1"), embeds::why("emoji:late")), (None, None));
         // and A's unsent text is kept with A
         let a = &app.servers.others[0];
         assert_eq!(a.server, "https://a.test");

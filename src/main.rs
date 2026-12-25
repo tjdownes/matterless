@@ -1293,6 +1293,8 @@ impl App {
             self.ctx.data_mut(|d| d.remove::<(u64, String)>(id.with("prepared"))); // the cached preview of a draft
             self.ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id)); // undo history must not outlive the sign-in
         }
+        spell::forget();
+        embeds::forget_failures();
         self.preview = [false; 2];
         self.box_ids = [None; 2];
         self.reactions_in_flight = ReactionTracker::default();
