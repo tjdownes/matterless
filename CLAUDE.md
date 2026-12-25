@@ -86,7 +86,7 @@ tools/audit.sh  # cargo audit + cargo deny (deny.toml)
 
 ## Architecture Overview
 
-egui UI on the main thread; one worker thread does the ordered REST calls (send, edit, page loads) and a bounded pool of 6 threads the slow or independent ones (`bg` in `src/worker.rs`); one thread holds the WebSocket; they talk over channels. See `README.md` (the UI is `main_ui` in `src/main.rs` calling one method per panel in `src/ui_*.rs`; worker events are applied by `drain` in `src/drain.rs` with the handlers in `src/drain_*.rs`).
+egui UI on the main thread; one worker thread does the ordered REST calls (send, edit, page loads) and a bounded pool of 6 threads the slow or independent ones (`bg` in `src/worker.rs`); one thread holds the WebSocket, plus one per other signed-in server (`src/servers_live.rs`); they talk over channels. See `README.md` (the UI is `main_ui` in `src/main.rs` calling one method per panel in `src/ui_*.rs`; worker events are applied by `drain` in `src/drain.rs` with the handlers in `src/drain_*.rs`).
 
 ## Conventions & Patterns
 
