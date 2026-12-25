@@ -214,6 +214,7 @@ impl crate::App {
             }
             _ => {
                 self.last_channels.insert(team_id().into(), MAIN.into());
+                self.burn.members.insert(MAIN.into(), 4); // as many as the details window lists
                 for e in events(scene) {
                     tx.try_send(e).expect("the queue holds the fixtures");
                 }
@@ -471,7 +472,8 @@ pub fn channels() -> Vec<Channel> {
         .into_iter()
         .enumerate()
         .map(|(i, (id, kind, name, display, total))| {
-            serde_json::from_value(json!({"id": id, "type": kind, "name": name, "display_name": display, "total_msg_count": total, "last_post_at": BASE - i as i64 * 7 * MIN, "header": "", "purpose": ""})).unwrap()
+            let (header, purpose) = if id == MAIN { ("Release 0.6 on Friday | [Build status](https://ci.example.com/) | on call: ann", "Everything about building the app: designs, reviews and releases. Questions from other teams are welcome.") } else { ("", "") };
+            serde_json::from_value(json!({"id": id, "type": kind, "name": name, "display_name": display, "total_msg_count": total, "last_post_at": BASE - i as i64 * 7 * MIN, "header": header, "purpose": purpose})).unwrap()
         })
         .collect()
 }

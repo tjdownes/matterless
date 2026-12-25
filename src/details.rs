@@ -311,7 +311,7 @@ impl App {
         let ids: Vec<String> = users.iter().map(|u| u.id.clone()).collect();
         self.history.rights.insert(d.id.clone(), (self.now, crate::history::Rights { known: true, rename_public: true, to_private: true, member_roles: true, ..Default::default() }));
         d.roster = Some(Ok(Roster::new(&ids, users, 0, MEMBERS_PAGE)));
-        (d.header, d.purpose, d.edit_ready) = ("Sprint 42 board: https://example.com/board".into(), "Where engineering talks".into(), true);
+        d.edit_ready = true;
     }
 
     fn load_details(&mut self) {

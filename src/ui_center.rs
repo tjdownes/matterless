@@ -470,6 +470,26 @@ mod tests {
         icons::SEEN.with(|s| s.borrow().clone())
     }
 
+    fn press(at: egui::Pos2) -> Vec<egui::Event> {
+        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        vec![egui::Event::PointerMoved(at), click(true), click(false)]
+    }
+
+    #[test]
+    fn the_member_count_says_how_many_and_opens_the_details() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let seen = frames(&mut app, &ctx, vec![]);
+        let at = |name: &str| seen.iter().find(|(l, _)| l == name).map(|(_, r)| *r).unwrap_or_else(|| panic!("no {name}"));
+        assert!(at("title").right() < at("Members").left() && at("Members").right() < at("purpose").left(), "title, count, header text");
+        let nodes = ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, n)| n.role() == egui::Role::Button && n.label() == Some("4 members")));
+        assert!(app.details.is_none());
+        frames(&mut app, &ctx, press(at("Members").center()));
+        assert!(app.details.is_some());
+    }
+
     #[test]
     fn a_long_header_is_cut_before_it_is_laid_out() {
         assert_eq!(capped("short"), "short");
@@ -487,12 +507,12 @@ mod tests {
         let id = app.current.clone().unwrap();
         let c = app.channels.iter_mut().find(|c| c.id == id).unwrap();
         (c.header, c.purpose) = ("![x](https://evil.example/p.png) [bank.com](https://evil.example/)".into(), "**bold**".into());
-        app.more_history = true; // no intro yet
+        app.more_history = true; // no intro any more
+        app.prepared.borrow_mut().clear();
         let seen = frames(&mut app, &ctx, vec![]);
         assert!(!app.prepared.borrow().contains_key(&format!("Header:{id}")), "intro shown with older messages left");
         let at = seen.iter().find(|(l, _)| l == "purpose").map(|(_, r)| r.center()).expect("the header text is drawn");
-        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        frames(&mut app, &ctx, vec![egui::Event::PointerMoved(at), click(true), click(false)]);
+        frames(&mut app, &ctx, press(at));
         let prepared = app.prepared.borrow().get(&format!("Header:{id}")).map(|p| p.out.clone()).expect("the popup drew the header");
         assert!(!prepared.contains("!["), "{prepared}");
         assert!(app.guard.borrow().contains_key("https://evil.example/"));
