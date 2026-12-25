@@ -90,7 +90,7 @@ fn secret_key(key: &str) -> bool {
 
 /// Hides `user:password@` in every address of a text (a setting may be a sentence or a list of them). `None`: there was none.
 /// An address's host part ends at white space or where its path starts, so an e-mail address later in the text stays as it is.
-fn hide_login(s: &str) -> Option<String> {
+pub(super) fn hide_login(s: &str) -> Option<String> {
     let (mut out, mut rest, mut hit) = (String::new(), s, false);
     while let Some((scheme, after)) = rest.split_once("://") {
         out.push_str(scheme);

@@ -567,8 +567,8 @@ Nothing is offered on your own account (use your profile), only team memberships
 - **Web Server**: **Test live URL** (the server calls the Site URL on the page), **Reload configuration from disk**, **Purge all caches**.
 - **Database**: **Recycle database connections**.
 - **File Storage**: **Test connection**. **SMTP**: **Send test email** (to your own address).
-- **Signup**: **Invalidate pending email invites** (type INVALIDATE; unused invitation links, member and guest, stop working).
-- **Public Links**: **Regenerate public link salt** (type REGENERATE; every public file link made before stops working).
+- **Signup**: **Invalidate pending email invites** (type INVALIDATE; unused invitation links, member and guest, stop working). Like the web console the button needs write access to Signup, but the server decides by write access to Authentication > Email, so a delegated role with only the first is refused.
+- **Public Links**: **Regenerate public link salt** (type REGENERATE; every public file link made before stops working; refused where the server restricts what administrators may change).
 
 The two connection tests use what is on the page, saved or not, and save nothing. A secret box left empty means the saved secret: for email the server allows that only while server, port, user name and certificate check are unchanged, and otherwise asks you to type the password; for file storage it uses the saved key even with a new endpoint. Unless you are a system administrator the server tests its saved email settings instead of the typed ones. These actions were checked against the server's source code, **not** run against a real server.
 

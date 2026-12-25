@@ -74,7 +74,7 @@ impl Action {
             Action::TestFiles => "Test successful: the server reached the file storage.",
             Action::TestEmail => "The server sent a test email to your address. Check that it arrives.",
             Action::InvalidateInvites => "All pending email invites were invalidated.",
-            Action::NewSalt => "The server accepted a new public link salt. Public links made before should no longer work.",
+            Action::NewSalt => "The server accepted the request for a new public link salt. It never shows the salt, so check that an old public link no longer opens.",
         }
     }
 }
@@ -94,7 +94,8 @@ pub fn ask(server: &str, action: Action, loaded: &Loaded, changes: Vec<Change>) 
             if url.is_empty() || url.contains(config::HIDDEN) {
                 return Err("Type the site URL to test (with its user name and password, if it has one).".into());
             }
-            details.push(format!("Address: {}", clean_to(&url, 300)));
+            // a typed user name and password are sent, but not put on screen
+            details.push(format!("Address: {}", clean_to(&config::hide_login(&url).unwrap_or_else(|| url.clone()), 300)));
             c("Test", "the site URL", "The server sends a request to this address. Nothing is saved.").button("Run test")
         }
         Action::TestFiles => {
@@ -142,6 +143,14 @@ fn test_body(cfg: &Value, section: &str, changes: &[Change]) -> Option<Value> {
     Some(json!({ section: s }))
 }
 
+/// Why the salt cannot be replaced. A restricted server answers 200 to the patch and drops the salt from it.
+fn salt_refusal(now: &Loaded) -> Option<&'static str> {
+    if now.cfg()["ExperimentalSettings"]["RestrictSystemAdmin"].as_bool() == Some(true) {
+        return Some("This server restricts what administrators may change, so it would keep the old salt. Nothing was changed.");
+    }
+    now.locked("FileSettings.PublicLinkSalt").then_some("The public link salt is set by an environment variable. Nothing was changed.")
+}
+
 /// 32 characters (the server's least) of 32 symbols, from the system's random numbers: 160 bits.
 fn salt() -> Result<String, String> {
     let mut b = [0u8; 32];
@@ -164,8 +173,8 @@ pub fn run(c: &Client, r: Run) -> Result<Ans, String> {
     } else if r.action == Action::NewSalt {
         let (cfg, env) = config::read(c)?;
         let now = Loaded::new(cfg, env);
-        if now.locked("FileSettings.PublicLinkSalt") {
-            return Err("The public link salt is set by an environment variable. Nothing was changed.".into());
+        if let Some(why) = salt_refusal(&now) {
+            return Err(why.into());
         }
         // `now` is scrubbed, but a patch takes nothing from it except the plain strings it must send back
         send("PUT", "/config/patch", Some(salt_patch(now.cfg(), &salt()?))).map_err(uncertain)?;
@@ -212,6 +221,14 @@ mod tests {
     }
 
     #[test]
+    fn the_salt_is_not_patched_where_the_server_would_drop_it() {
+        let cfg = |on: bool| json!({"ExperimentalSettings": {"RestrictSystemAdmin": on}});
+        assert!(salt_refusal(&Loaded::new(cfg(true), Value::Null)).is_some());
+        assert!(salt_refusal(&Loaded::new(cfg(false), Value::Null)).is_none());
+        assert!(salt_refusal(&Loaded::new(cfg(false), json!({"FileSettings": {"PublicLinkSalt": true}}))).is_some());
+    }
+
+    #[test]
     fn each_action_has_its_request_and_its_question() {
         assert_eq!(call(Action::TestSiteUrl, "https://a"), Some(("POST", "/site_url/test", Some(json!({"site_url": "https://a"})))));
         assert_eq!(call(Action::InvalidateInvites, ""), Some(("DELETE", "/teams/invites/email", None)));
@@ -233,6 +250,10 @@ mod tests {
         let (q, req) = ask("chat", Action::TestSiteUrl, &demo(), c).unwrap();
         assert!(q.details.iter().any(|d| d == "Address: https://new.example"), "{:?}", q.details);
         assert!(matches!(req, Req::Run(r) if r.url == "https://new.example"));
+        let c = typed("web_server", &[("ServiceSettings.SiteURL", "https://u:hunter2@new.example")]);
+        let (q, req) = ask("chat", Action::TestSiteUrl, &demo(), c).unwrap();
+        assert!(q.details.iter().any(|d| d == "Address: https://***@new.example") && q.details.iter().all(|d| !d.contains("hunter2")), "{:?}", q.details);
+        assert!(matches!(req, Req::Run(r) if r.url == "https://u:hunter2@new.example"));
         let hidden = Loaded::new(json!({"ServiceSettings": {"SiteURL": "https://u:p@h"}}), Value::Null);
         assert!(ask("chat", Action::TestSiteUrl, &hidden, Vec::new()).is_err());
     }
