@@ -2,11 +2,12 @@
 ; Copyright (C) 2026 TJ Downes
 ; The macOS sandbox of the helper programs: nothing is allowed but to run HELPER and what the system's loader needs, read-only.
 ; /dev/fd (the program's own open files) is for closing what the app left open; without "/" no program starts; hw.* (the processor, the
-; size of a memory page) is asked by the system's libraries and FFmpeg. src/video.rs adds FFmpeg's libraries for the video helper.
+; size of a memory page) is asked by the system's libraries and FFmpeg; /System/Cryptexes/OS is the loader's link to the system's libraries. src/video.rs adds FFmpeg's libraries for the video helper.
 (version 1)
 (deny default)
 (allow process-exec (literal (param "HELPER")))
 (allow file-read*
   (subpath "/usr/lib") (subpath "/System/Library") (subpath "/System/Volumes/Preboot/Cryptexes") (subpath "/private/var/db/dyld")
   (subpath "/dev/fd") (literal "/"))
+(allow file-read-metadata (literal "/System/Cryptexes/OS"))
 (allow sysctl-read (sysctl-name-prefix "hw."))

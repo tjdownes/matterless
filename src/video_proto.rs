@@ -136,13 +136,16 @@ pub fn read_msg<R: Read>(r: &mut R) -> io::Result<(u8, Vec<u8>)> {
     Ok((h[0], v))
 }
 
+/// Not the fault of the file: the helper ended before it said anything, so it never got one.
+pub const NOT_STARTED: &str = "the helper could not start in its sandbox: please report this, with your macOS version (or your Linux system)";
+
 /// The first message of a helper. An error means that it is not the one that belongs to this app: nothing else it says can be trusted to mean
 /// what this app takes it for.
 pub fn read_hello<R: Read>(r: &mut R) -> Result<(), String> {
     match read_msg(r) {
         Ok((R_HELLO, v)) if v == VERSION.as_bytes() => Ok(()),
-        Ok(_) => Err("a helper program next to matterless is from another version; install matterless again".into()),
-        Err(e) => Err(format!("the helper stopped: {e}")),
+        Ok(_) => Err("the helper is from another version: restart matterless (an update replaced it); if that does not help, install it again".into()),
+        Err(_) => Err(NOT_STARTED.into()),
     }
 }
 
@@ -277,7 +280,7 @@ mod tests {
         for (ty, text) in [(R_HELLO, &b"0.4.9"[..]), (R_HELLO, b""), (R_META, b"pages=1\n"), (R_ERROR, b"nope")] {
             assert!(hello(ty, text).unwrap_err().contains("another version"));
         }
-        assert!(read_hello(&mut [].as_slice()).unwrap_err().contains("stopped"));
+        assert_eq!(read_hello(&mut [].as_slice()).unwrap_err(), NOT_STARTED);
     }
 
     #[test]

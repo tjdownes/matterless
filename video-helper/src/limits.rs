@@ -3,12 +3,23 @@
 
 //! What this process may use, whatever a file does to FFmpeg. The sandbox (`src/helper.sb`) is around it; these hold inside.
 
+use std::time::Duration;
+
 /// Most processor time for one step (opening the file, the next picture, a jump), in seconds, all threads together. `Session::next` comes
 /// back every half second, so only a decoder that does not come back gets there.
 const STEP: u64 = 10;
 /// Most memory, in bytes: what the app allows too (`MAX_RSS_KIB`), but it looks only every now and then.
 /// shortcut: seen between two steps only; FFmpeg takes its memory from the system itself, and macOS has no limit that works (`RLIMIT_AS`).
 const MEMORY: u64 = 1536 << 20;
+
+/// Most processor time without a picture or a sound to show for it, all threads together: a jump into a file with one keyframe decodes all
+/// that comes before, and a hostile file could be made to keep a processor busy for hours.
+const FRUITLESS: Duration = Duration::from_secs(120);
+
+pub fn fruitless() -> Duration {
+    // for tests (a release build has no such switch)
+    if cfg!(debug_assertions) && std::env::args().any(|a| a == "--no-patience") { Duration::ZERO } else { FRUITLESS }
+}
 
 /// Before anything is read, and before any thread starts. The limits but the processor time are for good.
 #[cfg(target_os = "macos")]
@@ -32,14 +43,24 @@ fn limit(what: libc::c_int, soft: u64, hard: u64) -> Result<(), String> {
     if set == 0 { Ok(()) } else { Err(format!("cannot lock down: {}", std::io::Error::last_os_error())) }
 }
 
-/// Before each step.
-pub fn renew() -> Result<(), String> {
+fn used() -> libc::rusage {
     // SAFETY: fills one struct of plain numbers
-    let used = unsafe {
+    unsafe {
         let mut u: libc::rusage = std::mem::zeroed();
         libc::getrusage(libc::RUSAGE_SELF, &mut u);
         u
-    };
+    }
+}
+
+/// The processor time of this process so far.
+pub fn time_used() -> Duration {
+    let u = used();
+    [u.ru_utime, u.ru_stime].map(|t| Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1000)).iter().sum()
+}
+
+/// Before each step.
+pub fn renew() -> Result<(), String> {
+    let used = used();
     if used.ru_maxrss as u64 > MEMORY {
         return Err("it needs too much memory".into());
     }

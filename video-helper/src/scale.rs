@@ -84,6 +84,9 @@ impl ToneMap {
         if unsafe { ffi::av_frame_copy_props(rgb.as_mut_ptr(), f.as_ptr()) } < 0 {
             return Err("out of memory".into());
         }
+        // swscale refuses an interlaced frame for one that is not, and in this small picture there are no lines of the file left
+        // SAFETY: a plain field of a valid frame
+        unsafe { (*rgb.as_mut_ptr()).flags &= !ffi::AV_FRAME_FLAG_INTERLACED };
         // HDR10+ describes every scene anew, and a new description costs a quarter of a second
         rgb.remove_side_data(ff::frame::side_data::Type::DYNAMIC_HDR_PLUS);
         rgb.set_color_primaries(color::Primaries::BT2020);
@@ -204,6 +207,16 @@ mod tests {
         assert!(at(1000.0, (1000, 1)) >= 250 && at(1000.0, (10_000, 1)) < 220 && at(100.0, (1000, 1)) > at(100.0, (10_000, 1)));
         for peak in [(0, 1), (1, 0), (0, 0), (-5, 1), (i32::MAX, 1), (1, i32::MAX), (i32::MIN, -1)] {
             at(1000.0, peak);
+        }
+    }
+
+    #[test]
+    fn interlaced_hdr_looks_like_any_other() {
+        for transfer in [Transfer::SMPTE2084, Transfer::ARIB_STD_B67] {
+            let mut f = plain(500, 512, 512, transfer);
+            // SAFETY: a plain field of a valid frame
+            unsafe { (*f.as_mut_ptr()).flags |= ffi::AV_FRAME_FLAG_INTERLACED };
+            assert_eq!(Scaler::default().rgba(&f, 8, 8).unwrap()[..4], shown(500, 512, 512, transfer));
         }
     }
 

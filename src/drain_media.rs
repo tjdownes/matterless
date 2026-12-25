@@ -94,6 +94,7 @@ impl App {
         match (&picture, &key) {
             (Ok(_), _) => _ = self.picture_retry.remove(&key),
             (Err(why), Key::Picture(id)) if embeds::is_link_key(id) => embeds::note_failure(id, why), // shown on the link's card
+            (Err(why), Key::Video(id)) if why == crate::video_proto::NOT_STARTED => embeds::note_failure(id, why), // shown on the file's line
             (Err(why), Key::Emoji(id)) => embeds::note_failure(&format!("emoji:{id}"), why),
             _ => {}
         }

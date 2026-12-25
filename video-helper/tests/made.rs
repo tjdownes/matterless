@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The real helper on videos that the `ffmpeg` program makes for the test (nothing is checked in or downloaded). Without that program these
-//! tests pass without testing anything, and say so.
+//! tests pass without testing anything, and say so; in CI they fail.
 
 #[allow(dead_code)]
 #[path = "../../src/video_proto.rs"]
@@ -18,6 +18,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command as Process, Stdio};
 fn made(args: &str) -> Option<Vec<u8>> {
     let o = Process::new("ffmpeg").args(["-v", "error"]).args(args.split(' ')).args(["-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "-"]).output();
     let Ok(o) = o else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs the ffmpeg program");
         eprintln!("no ffmpeg program: not tested");
         return None;
     };
@@ -33,7 +34,11 @@ impl Helper {
     }
 
     fn start(len: u64, bytes: &[u8], stderr: impl Into<Stdio>) -> Helper {
-        let mut child = app::helper("play").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr).spawn().unwrap();
+        Helper::run(&mut app::helper("play"), len, bytes, stderr)
+    }
+
+    fn run(helper: &mut Process, len: u64, bytes: &[u8], stderr: impl Into<Stdio>) -> Helper {
+        let mut child = helper.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr).spawn().unwrap();
         let (to, from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
         let mut h = Helper(child, to, from);
         h.1.write_all(&len.to_le_bytes()).and_then(|()| h.1.write_all(bytes)).unwrap();
@@ -120,4 +125,29 @@ fn an_empty_or_too_large_file_is_refused_unread() {
         let (ty, why) = read_msg(&mut h.2).unwrap();
         assert!(ty == R_ERROR && String::from_utf8_lossy(&why).contains("size"), "{len}");
     }
+}
+
+#[test]
+fn a_jump_does_not_work_for_ever() {
+    let Some(file) = made("-f lavfi -i testsrc=s=1920x1080:r=30 -t 60 -an -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 100000 -keyint_min 100000 -sc_threshold 0 -crf 45") else { return };
+    let mut h = Helper::run(app::helper("play").arg("--no-patience"), file.len() as u64, &file, Stdio::inherit()).shown();
+    h.tell(Command::Seek { ms: 59_000, exact: true, seq: 1 });
+    let why = loop {
+        let (ty, p) = read_msg(&mut h.2).unwrap();
+        assert_ne!(ty, R_EOF);
+        if ty == R_ERROR {
+            break p;
+        }
+    };
+    assert_eq!(why, b"it takes too much work to get to this spot");
+}
+
+/// Television is often 1080i.
+#[test]
+fn interlaced_hdr_plays_and_has_a_poster() {
+    let Some(file) = made("-f lavfi -i testsrc=s=1920x1080:r=25 -t 1 -an -vf format=yuv420p10le,setfield=tff -c:v libx264 -preset ultrafast -flags +ildct+ilme -x264-params tff=1 -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc") else { return };
+    let got = Helper::play(&file).until(|ty, _| ty == R_EOF);
+    assert_eq!(got.iter().filter(|(ty, _)| *ty == R_FRAME).count(), 25);
+    let mut h = Helper::run(app::helper("poster").arg("640"), file.len() as u64, &file, Stdio::inherit());
+    h.until(|ty, _| ty == R_FRAME);
 }

@@ -3714,6 +3714,20 @@ mod tests {
         assert_eq!(files::OPEN_COPY_MAX_AGE, std::time::Duration::from_secs(3600));
     }
 
+    /// Whatever asks for it, the thread that downloads hears that this one must stay off the disk.
+    #[test]
+    fn a_file_of_a_burn_post_is_played_as_one() {
+        let mut app = burn_app();
+        let (tx, sent) = channel();
+        app.tx = tx;
+        app.posts.push(burn_post("b", "u-ann", "x"));
+        let ctx = app.ctx.clone();
+        for (id, is) in [("f-1", true), ("other", false)] {
+            app.play_media(&ctx, &api::FileInfo { id: id.into(), name: "a.mp4".into(), size: 1 << 25, ..Default::default() });
+            assert!(sent.try_iter().any(|c| matches!(c, Cmd::PlayVideo { id: i, burn, .. } if i == id && burn == is)), "{id}");
+        }
+    }
+
     /// A file of a burn post that is not on screen (a Files-window row, a search hit) stays view only, because its id was recorded when the
     /// post passed through the seal.
     #[test]

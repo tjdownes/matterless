@@ -70,7 +70,7 @@ pub fn helper_path() -> Option<PathBuf> {
     beside("video-helper").filter(|p| quotable(&p.to_string_lossy()))
 }
 
-/// Whether `ffmpeg_dirs` may put this path into the text of the profile: nothing in it ends the quoted string. (The helper's own path is a
+/// Whether `ffmpeg_rule` may put this path into the text of the profile: nothing in it ends the quoted string. (The helper's own path is a
 /// parameter of the profile, not text, and every path on Windows has a backslash.)
 fn quotable(path: &str) -> bool {
     !path.contains(['"', '\\', '\n'])
@@ -377,6 +377,20 @@ impl Drop for Session {
     }
 }
 
+#[cfg(test)]
+impl Session {
+    /// Only the bookkeeping, and the commands it sends.
+    pub fn without_helper() -> (Session, Receiver<Command>) {
+        let (cmd, sent) = channel();
+        (Session { shared: Arc::default(), t0: Instant::now(), cmd, kill: channel().0, frames: sync_channel(1).1, events: channel().1, seq: 0 }, sent)
+    }
+
+    /// As when the reader waits for room.
+    pub fn block(&self) {
+        self.shared.blocked.store(true, Ordering::Relaxed);
+    }
+}
+
 /// The thread that reads, validates and sorts the helper's replies.
 struct Reader {
     sh: Arc<Shared>,
@@ -440,7 +454,7 @@ impl Reader {
         match read_hello(&mut r) {
             Ok(()) => self.run(r),
             Err(e) => {
-                self.fail(format!("This cannot be played: {e}."));
+                self.fail(format!("The player does not work: {e}."));
                 let _ = self.kill.send(());
             }
         }
@@ -609,7 +623,7 @@ mod tests {
         let t = Instant::now();
         assert!(ask(Process::new("/bin/sleep").arg("60"), 300).contains("too long"));
         assert!(t.elapsed() < Duration::from_secs(5));
-        assert!(ask(Process::new("/bin/sh").args(["-c", "exit 5"]), 10_000).contains("stopped"));
+        assert_eq!(ask(Process::new("/bin/sh").args(["-c", "exit 5"]), 10_000), NOT_STARTED);
         assert!(ask(&mut Process::new("/no/such/helper"), 300).contains("cannot start"));
         // more memory than allowed: any process has more than 1 KiB
         let tight = Limits { time: Duration::from_secs(20), rss_kib: 1 };
@@ -648,7 +662,7 @@ mod tests {
         assert!(base.contains("\n(version 1)\n(deny default)\n"));
         // reading is all that is allowed, but for starting the helper itself and asking about the hardware
         let allowed: Vec<_> = [base, &homebrew, &bundle].iter().flat_map(|p| p.split("(allow ").skip(1)).map(|r| r.split([' ', '\n']).next().unwrap()).collect();
-        assert_eq!(allowed, ["process-exec", "file-read*", "sysctl-read", "file-read*", "file-read*"]);
+        assert_eq!(allowed, ["process-exec", "file-read*", "file-read-metadata", "sysctl-read", "file-read*", "file-read*"]);
     }
 
     /// Needs `cargo build -p video-helper` (and FFmpeg) first; run with --ignored.
@@ -842,12 +856,7 @@ mod tests {
 
     #[test]
     fn the_seek_number_the_session_reports_counts_up() {
-        // no helper needed: only the bookkeeping
-        let (cmd, cmd_rx) = channel();
-        let (kill, _kill_rx) = channel();
-        let (_ftx, frames) = sync_channel(1);
-        let (_etx, events) = channel();
-        let mut s = Session { shared: Arc::new(Shared::default()), t0: Instant::now(), cmd, kill, frames, events, seq: 0 };
+        let (mut s, cmd_rx) = Session::without_helper();
         let mut flushed = vec![];
         assert_eq!((s.seek(1000, false, |q| flushed.push(q)), s.seek(2000, true, |q| flushed.push(q))), (1, 2));
         assert_eq!(flushed, [1, 2]);
@@ -855,7 +864,7 @@ mod tests {
         assert_eq!(cmd_rx.try_recv(), Ok(Command::Seek { ms: 1000, exact: false, seq: 1 }));
         assert_eq!(cmd_rx.try_recv(), Ok(Command::Seek { ms: 2000, exact: true, seq: 2 }));
         assert!(s.working());
-        s.shared.blocked.store(true, Ordering::Relaxed); // sound or pictures wait for the player: its own clock has to move
+        s.block(); // sound or pictures wait for the player: its own clock has to move
         assert!(!s.working());
         s.set_paused(true);
         assert!(s.shared.idle.load(Ordering::Relaxed));

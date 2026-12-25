@@ -95,7 +95,9 @@ spctl --assess --type execute -vv /Volumes/matterless*/matterless.app   # source
 
 ## Known limits
 
-The app inside the dmg is not stapled itself (only the dmg is), so its first launch after copying needs an online Gatekeeper check. The start test in the script runs `video-helper` unsandboxed; its sandboxed path was only checked by hand with ad hoc signing. `matterless-latex` and `matterless-pdf` draw something in the sandbox, as the app has them do it. The runner image (`macos-latest`) and Homebrew's FFmpeg are not pinned, so the minimum macOS for video can drift.
+Before a release, run `tools/check-helpers.sh matterless.app/Contents/MacOS` with the app from the dmg on the oldest macOS that `LSMinimumSystemVersion` in `tools/bundle-macos.sh` names (11.0): the sandbox of the helper programs was only tried on macOS 27.2 with Apple silicon (bead mtl-0mpb). If no such Mac is at hand, say so in the release notes.
+
+The app inside the dmg is not stapled itself (only the dmg is), so its first launch after copying needs an online Gatekeeper check. The start test in the script runs `video-helper` unsandboxed; `tools/check-helpers.sh` then has it open a sound file, and `matterless-latex` and `matterless-pdf` draw something, in the sandbox as the app has them do it. The runner image (`macos-latest`) and Homebrew's FFmpeg are not pinned, so the minimum macOS for video can drift.
 
 Apple silicon only. The FFmpeg libraries are Homebrew's (whatever the runner installs).
 

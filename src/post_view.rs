@@ -446,6 +446,9 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
             if v.video_ok && crate::preview::can_play(f, burn) && ui.small_button("Play").on_hover_text("Play it here").clicked() {
                 action.video = Some(f.clone());
             }
+            if let Some(why) = embeds::why(&f.id) {
+                ui.label(RichText::new(format!("No preview: {why}")).size(11.0).color(pal().away));
+            }
             if burn {
                 ui.label(RichText::new("view only").size(11.0).color(pal().faint));
             } else {

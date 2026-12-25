@@ -474,8 +474,18 @@ pub struct Client {
     pub refused: Arc<AtomicBool>,
 }
 
+/// Most time to make a connection that `Cancel` cannot end yet.
+const CONNECT: Duration = Duration::from_secs(15);
+/// A download of any length goes on while something comes at least this often.
+const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+
+/// Most time for a download of up to `max` bytes, so that one that trickles ends too: ten minutes, and what 256 KB a second need.
+fn download_secs(max: u64) -> u64 {
+    600 + (max >> 18)
+}
+
 /// Ends the downloads made for it (`Client::until`) at once, whatever they wait for: also when the server sends nothing.
-/// shortcut: a connection that is still being made ends by its own time limit; ureq has no handle for it.
+/// shortcut: a connection that is still being made ends by `CONNECT`; ureq has no handle for it.
 #[derive(Default)]
 pub struct Cancel {
     on: AtomicBool,
@@ -527,7 +537,7 @@ pub fn normalize(input: &str) -> R<String> {
 
 /// 30 s per request, and never follow redirects: the API does not redirect, and a redirect could move credentials to another URL.
 /// `refused` is set by every 401 of Mattermost's own.
-fn agent(base: &str, refused: Arc<AtomicBool>) -> ureq::Agent {
+fn agent(base: &str, refused: Arc<AtomicBool>, connect: Option<Duration>) -> ureq::Agent {
     let note = move |req: ureq::http::Request<ureq::SendBody>, next: ureq::middleware::MiddlewareNext| {
         let r = next.handle(req)?;
         refused.fetch_or(own_401(&r), Ordering::Relaxed);
@@ -535,7 +545,7 @@ fn agent(base: &str, refused: Arc<AtomicBool>) -> ureq::Agent {
     };
     // Trust what the operating system trusts (including a company CA installed on this computer), not a built-in list.
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).middleware(note).build())
+    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).timeout_connect(connect).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).middleware(note).build())
 }
 
 /// A 401 from Mattermost, not from a gateway in front of it: it puts its version on every answer, also on a refusal (seen on 12.2.1).
@@ -689,7 +699,7 @@ impl Client {
     pub fn from_token(url: &str, token: &str) -> R<Self> {
         let base = normalize(url)?;
         let refused = Arc::<AtomicBool>::default();
-        Ok(Self { agent: agent(&base, refused.clone()), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default(), refused })
+        Ok(Self { agent: agent(&base, refused.clone(), None), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default(), refused })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -705,7 +715,7 @@ impl Client {
     fn sign_in(url: &str, path: &str, body: Value) -> R<Self> {
         let base = normalize(url)?;
         let refused = Arc::<AtomicBool>::default();
-        let agent = agent(&base, refused.clone());
+        let agent = agent(&base, refused.clone(), None);
         let mut resp = agent
             .post(format!("{base}/api/v4{path}"))
             .config()
@@ -725,7 +735,7 @@ impl Client {
     /// What a signed-out client may read of the server's settings (the sign-in services it offers).
     pub fn public_config(url: &str) -> R<(String, Value)> {
         let base = normalize(url)?;
-        let v = agent(&base, Default::default()).get(format!("{base}/api/v4/config/client?format=old")).config().timeout_global(Some(Duration::from_secs(SIGN_IN_SECS))).build().call()?.body_mut().read_json()?;
+        let v = agent(&base, Default::default(), None).get(format!("{base}/api/v4/config/client?format=old")).config().timeout_global(Some(Duration::from_secs(SIGN_IN_SECS))).build().call()?.body_mut().read_json()?;
         Ok((base, v))
     }
 
@@ -736,7 +746,7 @@ impl Client {
 
     /// An authorised GET with its own time limit; 429 and other refusals are errors (see `checked`).
     fn fetch(&self, url: String, secs: u64) -> R<ureq::http::Response<ureq::Body>> {
-        checked(self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(Duration::from_secs(secs))).build().header("Authorization", format!("Bearer {}", self.token)).call()?)
+        checked(self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(Duration::from_secs(secs))).timeout_per_read(Some(SILENCE)).build().header("Authorization", format!("Bearer {}", self.token)).call()?)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> R<T> {
@@ -1481,7 +1491,7 @@ impl Client {
 
     /// The same sign-in on connections of its own, which `cancel` ends. What was read then may be cut short without an error: ask `is_on`.
     pub fn until(&self, cancel: &Cancel) -> Client {
-        let c = Client { agent: agent(&self.base, self.refused.clone()), ..self.clone() };
+        let c = Client { agent: agent(&self.base, self.refused.clone(), Some(CONNECT)), ..self.clone() };
         *cancel.agent.lock().unwrap_or_else(PoisonError::into_inner) = Some(c.agent.clone());
         if cancel.is_on() {
             cancel.cancel(); // it came before there was anything to end
@@ -1504,7 +1514,7 @@ impl Client {
 
     /// Stream a whole file into `w`, at most `max` bytes (a longer one is an error, never a truncated success); returns the bytes written.
     pub fn download_to(&self, file: &str, max: u64, w: &mut impl std::io::Write) -> R<u64> {
-        let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), 600)?;
+        let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), download_secs(max))?;
         Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), w)?)
     }
 
@@ -2402,7 +2412,7 @@ pub(crate) mod tests {
 
     #[test]
     fn both_connections_can_build_their_certificate_verifier() {
-        let _ = super::agent("https://chat.example.com", Default::default());
+        let _ = super::agent("https://chat.example.com", Default::default(), None);
         assert!(super::ws_tls().is_ok());
     }
 
@@ -2429,10 +2439,10 @@ pub(crate) mod tests {
         for bad in ["self-signed.badssl.com", "expired.badssl.com", "wrong.host.badssl.com", "untrusted-root.badssl.com"] {
             let e = handshake(bad).expect_err(bad);
             assert!(e.contains("invalid peer certificate"), "{bad}: expected a certificate error, got: {e}");
-            let e = super::agent("https://github.com", Default::default()).get(format!("https://{bad}")).call().expect_err(bad).to_string();
+            let e = super::agent("https://github.com", Default::default(), None).get(format!("https://{bad}")).call().expect_err(bad).to_string();
             assert!(e.contains("invalid peer certificate"), "{bad} over ureq: expected a certificate error, got: {e}");
         }
-        assert!(super::agent("https://github.com", Default::default()).get("https://github.com").call().is_ok());
+        assert!(super::agent("https://github.com", Default::default(), None).get("https://github.com").call().is_ok());
     }
 
     #[test]
@@ -2819,6 +2829,16 @@ pub(crate) mod tests {
             }
         });
         (url, rx)
+    }
+
+    /// The limit for all of it grows with the size, and does not wait for a server that went silent.
+    #[test]
+    fn a_large_download_may_take_long_but_not_be_silent() {
+        assert_eq!((super::download_secs(0), super::download_secs(1 << 30)), (600, 4696));
+        let (url, there) = stuck(b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\nsome");
+        let t = std::time::Instant::now();
+        assert!(super::Client::from_token(&url, "t").unwrap().download_to("abc", 1 << 30, &mut vec![]).is_err());
+        assert!((super::SILENCE..super::SILENCE * 10).contains(&t.elapsed()) && there.try_recv().is_ok());
     }
 
     #[test]

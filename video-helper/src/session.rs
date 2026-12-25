@@ -61,6 +61,8 @@ pub struct Session {
     pending: VecDeque<Item>,
     skip_until_ms: i64,
     pkts_since_output: u32,
+    /// The processor time used up to the last picture, sound or jump.
+    fruitful_at: Duration,
     eof_sent: bool,
     last_vpts: i64,
 }
@@ -150,7 +152,7 @@ impl Session {
         };
         Ok(Session {
             ic, start_ms, vidx, aidx, vdec, adec, vtb, atb, look, max_w: 960, max_h: 540, audio_rate: 0, scaler: Scaler::default(), resampler: None,
-            pending: VecDeque::new(), skip_until_ms: i64::MIN, pkts_since_output: 0, eof_sent: false, last_vpts: 0,
+            pending: VecDeque::new(), skip_until_ms: i64::MIN, pkts_since_output: 0, fruitful_at: crate::limits::time_used(), eof_sent: false, last_vpts: 0,
         })
     }
 
@@ -181,6 +183,7 @@ impl Session {
         self.skip_until_ms = if exact { ms } else { i64::MIN };
         self.eof_sent = false;
         self.pkts_since_output = 0;
+        self.fruitful_at = crate::limits::time_used();
         Ok(())
     }
 
@@ -261,12 +264,16 @@ impl Session {
         loop {
             if let Some(i) = self.pending.pop_front() {
                 self.pkts_since_output = 0;
+                self.fruitful_at = crate::limits::time_used();
                 return Ok(Some(i));
             }
             if self.eof_sent {
                 return Ok(None);
             }
             if start.elapsed() >= WORKING_EVERY {
+                if crate::limits::time_used().saturating_sub(self.fruitful_at) > crate::limits::fruitless() {
+                    return Err("it takes too much work to get to this spot".into());
+                }
                 return Ok(Some(Item::Working));
             }
             let mut pkt = Packet::empty();

@@ -34,11 +34,20 @@ fn cache_video(cache: &VideoCache, id: &str, b: Arc<Vec<u8>>) -> Arc<Vec<u8>> {
     b
 }
 
+pub(crate) struct Play {
+    pub id: String,
+    /// What the message says.
+    pub size: u64,
+    /// Of a burn-on-read message: never written to the disk.
+    pub burn: bool,
+    pub closed: Arc<Cancel>,
+}
+
 /// A thread that fetches the whole video for the player, one at a time: a player that closes, also because another file is played, ends its own.
-pub(crate) fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCache) -> Sender<(String, u64, Arc<Cancel>)> {
-    let (tx, rx) = channel::<(String, u64, Arc<Cancel>)>();
+pub(crate) fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cache: VideoCache) -> Sender<Play> {
+    let (tx, rx) = channel::<Play>();
     thread::spawn(move || {
-        while let Ok((id, size, closed)) = rx.recv() {
+        while let Ok(Play { id, size, burn, closed }) = rx.recv() {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
@@ -46,6 +55,7 @@ pub(crate) fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cach
             let media = match hit {
                 Some(b) => Ok(Media::Memory(b)),
                 None if closed.is_on() => continue,
+                None if burn && size > video::MAX_PREVIEW_BYTES => Err("a file of a burn-on-read message is never written to the disk, and this one is too large for memory".into()),
                 // (never more than the message said: that was checked against the setting)
                 None if size > video::MAX_PREVIEW_BYTES => video::spool(|w| c.until(&closed).download_to(&id, size, w).map(drop).map_err(|e| e.to_string())),
                 None => c.until(&closed).file_bytes(&id, video::MAX_PREVIEW_BYTES).map(|b| Media::Memory(Arc::new(b))).map_err(|e| e.to_string()),
@@ -236,9 +246,9 @@ mod tests {
         cache_video(&cache, "b", Arc::new(vec![1]));
         let play = spawn_play_thread(Client::from_token(&url, "t").unwrap(), Out(tx, eframe::egui::Context::default(), None), Arc::default(), cache);
         let a = Arc::new(Cancel::default());
-        play.send(("a".into(), 999, a.clone())).unwrap();
+        play.send(Play { id: "a".into(), size: 999, burn: false, closed: a.clone() }).unwrap();
         let _open = there.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
-        play.send(("b".into(), 1, Arc::default())).unwrap();
+        play.send(Play { id: "b".into(), size: 1, burn: true, closed: Arc::default() }).unwrap();
         assert!(rx.recv_timeout(std::time::Duration::from_millis(200)).is_err(), "the first still loads");
         a.cancel();
         let Ok(Evt::VideoMedia(id, Ok(Media::Memory(bytes)))) = rx.recv_timeout(std::time::Duration::from_secs(20)) else { panic!("nothing came") };
@@ -249,16 +259,18 @@ mod tests {
     #[cfg(unix)] // (the player runs nowhere else)
     fn a_large_file_is_played_from_the_disk_and_never_grows_past_its_size() {
         let n = video::MAX_PREVIEW_BYTES as usize + 1;
-        let get = |claimed: usize| {
+        let get = |claimed: usize, burn| {
             let reply = [format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n").into_bytes(), vec![b'x'; n]].concat();
             let (tx, rx) = std::sync::mpsc::sync_channel(9);
             let play = spawn_play_thread(Client::from_token(&crate::api::tests::serve(reply), "t").unwrap(), Out(tx, eframe::egui::Context::default(), None), Arc::default(), Default::default());
-            play.send(("abc".into(), claimed as u64, Arc::default())).unwrap();
+            play.send(Play { id: "abc".into(), size: claimed as u64, burn, closed: Arc::default() }).unwrap();
             let Ok(Evt::VideoMedia(_, media)) = rx.recv_timeout(std::time::Duration::from_secs(60)) else { panic!("nothing came") };
             media
         };
-        assert!(matches!(get(n), Ok(Media::File(f)) if f.metadata().unwrap().len() == n as u64));
-        assert!(get(n - 1).is_err() && get(1).is_err()); // more than it said, on either way
+        assert!(matches!(get(n, false), Ok(Media::File(f)) if f.metadata().unwrap().len() == n as u64));
+        assert!(get(n - 1, false).is_err() && get(1, false).is_err()); // more than it said, on either way
+        // burn-on-read: refused as too large for memory, and one that fits stays there
+        assert!(get(n, true).is_err_and(|e| e.contains("never written")) && get(1, true).is_err_and(|e| !e.contains("never written")));
     }
 
     #[test]
