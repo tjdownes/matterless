@@ -236,6 +236,9 @@ pub(crate) enum Cmd {
     PublicLink { id: String, life: u64, seq: u64 },
 }
 
+/// Completion rows from the server: what is inserted, and the label.
+pub(crate) type CompRows = Vec<(String, String)>;
+
 pub(crate) enum Evt {
     /// The update check ended (spec 072): `manual` when the user asked from About. `Ok(None)`: this version is the newest. Needs no sign-in.
     Update { manual: bool, result: Result<Option<update_core::Offer>, String> },
@@ -425,8 +428,8 @@ pub(crate) enum Evt {
     CatsStale(String),
     /// Message search answer for these terms.
     SuggestedPeople(String, Vec<Me>),
-    /// The server's answer to `Cmd::Complete`: rows (insert, label) for people in the channel / channels, and for people outside it. Empty when it failed.
-    Completed { seq: u64, first: Vec<(String, String)>, second: Vec<(String, String)> },
+    /// The server's answer to `Cmd::Complete`: rows (insert, label) for people in the channel / channels, and for people outside it. None when it failed.
+    Completed { seq: u64, found: Option<(CompRows, CompRows)> },
     SearchResults { team: String, terms: String, all: bool, page: u32, result: Result<(Vec<Post>, bool), String> },
     /// Public channels of `team` matching `term` ("" = the list), for the browse window.
     Browse { team: String, term: String, page: u32, seq: u64, result: Result<Vec<Channel>, String> },
