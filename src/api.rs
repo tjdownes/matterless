@@ -1008,6 +1008,11 @@ impl Client {
         Ok(v)
     }
 
+    /// Like `get_value`, but a body that is not JSON is an error instead of `null`: for answers where `null` means something.
+    pub fn get_json(&self, path: &str) -> R<Value> {
+        self.get(path)
+    }
+
     pub fn post_value(&self, path: &str, body: Value) -> R<Value> {
         self.call("POST", path, Some(body))
     }
