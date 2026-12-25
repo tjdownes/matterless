@@ -76,6 +76,12 @@ pub fn holds_all(theirs: &str, mine: &str) -> bool {
     count(mine).iter().all(|(w, n)| theirs.get(w).is_some_and(|x| x >= n))
 }
 
+/// The words and signs of `s` that `text` still has (as often as it has them).
+pub fn still_in(s: &str, text: &str) -> String {
+    let mut there = count(text);
+    words(s).into_iter().filter(|w| there.get_mut(w.trim_start()).is_some_and(|n| n.checked_sub(1).map(|x| *n = x).is_some())).collect()
+}
+
 /// Lines that both sides changed: merged by words if they changed different ones, else both versions.
 fn same_lines(b: &[&str], m: &[&str], t: &[&str], left: &Cell<usize>) -> String {
     let (b, m, t) = (b.concat(), m.concat(), t.concat());

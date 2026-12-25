@@ -63,6 +63,7 @@ impl App {
                         ui.colored_label(pal().error, &th.error);
                     }
                     crate::ui_compose::typing_row(ui, &typing);
+                    draftsync::note_ui(ui, &self.dsync, &format!("t:{}", th.root), &mut fa.draft_note);
                     let boxed = egui::Frame::new().fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
                         let id = ui.make_persistent_id("thread_composer");
                         fa.th_id = Some(id);

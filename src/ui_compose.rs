@@ -76,8 +76,8 @@ impl App {
             typing_row(ui, &self.typing_text(self.current.as_deref()));
             self.notice_ui(ui);
             self.file_note_ui(ui);
-            if self.current.as_deref().is_some_and(|c| self.burn_draft_elsewhere(c)) {
-                ui.label(RichText::new("A burn-on-read draft for this channel waits on another of your devices. What you type here is not shared with that device.").color(pal().muted).size(12.0));
+            if let Some(c) = &self.current {
+                draftsync::note_ui(ui, &self.dsync, &format!("c:{c}"), &mut fa.draft_note);
             }
             let mut accept: Option<usize> = self.comp_click.take_if(|c| !c.0).map(|c| c.1);
             let composer = egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
@@ -246,6 +246,7 @@ impl App {
                     return; // asked first: the text stays in the box
                 }
                 let msg = std::mem::take(&mut self.draft);
+                self.draft_over(&ch, "");
                 self.forget_undo(0);
                 let files = std::mem::take(&mut self.attachments);
                 self.status.clear();

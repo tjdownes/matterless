@@ -170,6 +170,7 @@ impl App {
                     self.draft.clear();
                 }
                 self.drafts.remove(&id);
+                self.draft_over(&id, "");
                 self.send.kept.remove(&id);
             }
             self.send.unsent.retain(|u| u.error.is_none() || u.opts.burn || !u.root.is_empty() || u.channel != id); // only what the list shows
@@ -294,6 +295,11 @@ impl App {
                 self.remember_dirty = true;
             }
         }
+        let (kept_changed, went) = self.draft_store.set_kept(self.dsync.kept.values().map(|(d, _)| d).filter(|d| !self.burns(&d.key) && !self.dsync.burns_elsewhere(&d.key)).collect());
+        let mut unshared: Vec<String> = self.dsync.unshared.iter().cloned().collect();
+        unshared.sort();
+        self.remember_dirty |= kept_changed || self.draft_store.unshared != unshared;
+        self.draft_store.unshared = unshared;
         let copies = self.server_copies(false);
         if self.draft_store.server != copies {
             self.draft_store.server = copies;
@@ -305,6 +311,9 @@ impl App {
                 self.flush_remembered(true); // it must leave the disk now, not after the throttle
             }
         }
+        if went {
+            self.flush_remembered(true); // the same for a text that was restored or dismissed, or whose box burns now
+        }
     }
 
     /// After sign-in: put back what this user left unsent on this server. Run before the first channel opens (which takes its draft from here).
@@ -314,6 +323,9 @@ impl App {
         let saved: Vec<store::Draft> = self.draft_store.for_owner(&owner).into_iter().filter(|_| keep).cloned().collect();
         if self.draft_store.owner == owner {
             self.restore_server_copies(&saved);
+            if keep {
+                self.dsync.restore(&self.draft_store);
+            }
         }
         for d in saved {
             let id = d.key.get(2..).unwrap_or_default();
