@@ -185,9 +185,18 @@ fn picture(ui: &egui::Ui, source: &str, display: bool) -> Option<(TextureHandle,
 
 static THREADS: AtomicUsize = AtomicUsize::new(0);
 
+/// Count one more drawing thread, unless there are `MAX_THREADS` already.
+fn claim_thread() -> bool {
+    let free = THREADS.fetch_add(1, Relaxed) < MAX_THREADS;
+    if !free {
+        THREADS.fetch_sub(1, Relaxed);
+    }
+    free
+}
+
 /// A thread for what waits, if there is none.
 fn start(s: &mut State, ctx: &egui::Context, all: &Shared) {
-    if s.drawing.is_some() || s.waiting.is_empty() || THREADS.fetch_update(Relaxed, Relaxed, |n| (n < MAX_THREADS).then_some(n + 1)).is_err() {
+    if s.drawing.is_some() || s.waiting.is_empty() || !claim_thread() {
         return; // (`tick` asks again)
     }
     let Some(key) = s.waiting.pop_front() else { return };
