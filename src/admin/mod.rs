@@ -298,7 +298,7 @@ impl App {
         if self.demo.is_some() {
             let answer = match req {
                 ConfigReq::Load => Ok(ConfigAns::Loaded(Box::new(config::demo()))),
-                ConfigReq::Brand(brand::Req::Load) => Ok(ConfigAns::Brand(Some(brand::demo()))),
+                ConfigReq::Brand(brand::Req::Load) => Ok(ConfigAns::Brand(Ok(brand::demo()))),
                 ConfigReq::Save(_) | ConfigReq::Brand(_) | ConfigReq::Run(_) | ConfigReq::CountTokens | ConfigReq::RevokeTokens(_) => Err("Demo mode: nothing was sent.".into()),
             };
             self.admin.config.apply(seq, answer);

@@ -71,10 +71,12 @@ pub enum Ans {
     Saved(Option<Box<Loaded>>, Vec<&'static str>),
     /// The server refused the settings because of the one at this path; its words.
     Refused(&'static str, String),
-    /// The brand image, if there is one.
-    Brand(Option<eframe::egui::ColorImage>),
+    /// The brand image, or what to say instead of showing it.
+    Brand(Result<eframe::egui::ColorImage, &'static str>),
     /// It was replaced or removed: what to say.
     BrandChanged(&'static str),
+    /// It may have been changed: what went wrong.
+    BrandUnsure(String),
     /// An action was done; the settings read again, when it may have changed them.
     Ran(Action, Option<Box<Loaded>>),
     Tokens(u64),

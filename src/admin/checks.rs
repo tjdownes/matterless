@@ -10,6 +10,7 @@ use super::list::{friendly, reason};
 use super::stats::{FORBIDDEN, number};
 use crate::api::Client;
 use crate::kit::{self, Tone};
+use crate::post_view::clean_to;
 use eframe::egui;
 use serde_json::Value;
 
@@ -59,19 +60,20 @@ fn run(config: Got, ping: Got, counts: Got) -> Vec<Check> {
             "OK" => (Pass, "The server can read and write its file storage.".into()),
             _ => (Warn, "The server cannot use its file storage: files cannot be sent or opened. Check File Storage and the server's log.".into()),
         })),
-        check("Server account", ping.and_then(|p| p["root_status"].as_bool().ok_or_else(|| "the server tells this to system administrators only".into())).map(|root| match root {
+        check("Server account", ping.clone().and_then(|p| p["root_status"].as_bool().ok_or_else(|| "the server tells this to system administrators only".into())).map(|root| match root {
             true => (Warn, "The server runs as root. Run it under an account of its own with fewer rights.".into()),
             false => (Pass, "The server does not run as root.".into()),
         })),
-        check("Search", counts.and_then(|c| number(c, "post_count").zip(number(c, "unique_user_count")).ok_or_else(unsent)).map(|(posts, users)| {
+        check("Search", counts.and_then(|c| number(c, "post_count").zip(number(c, "unique_user_count")).ok_or_else(unsent)).and_then(|(posts, users)| {
             let size = format!("{posts} posts and {users} activated users");
             if posts < POSTS && users < USERS {
-                (Pass, format!("{size}: the database's own search is enough."))
-            } else if config.as_ref().is_ok_and(|c| c["ElasticsearchSettings"]["EnableSearching"] == true) {
-                (Pass, format!("{size}, searched with Elasticsearch or OpenSearch."))
-            } else {
-                (Warn, format!("{size}: searches can be slow. From {POSTS} posts or {USERS} users on, Mattermost recommends Elasticsearch (needs a licence)."))
+                return Ok((Pass, format!("{size}: the database's own search is enough.")));
             }
+            // what is in use now, not what the settings ask for: a lapsed licence or an engine that is down leaves the database
+            Ok(match ping?["ActiveSearchBackend"].as_str().ok_or_else(unsent)? {
+                "" | "database" | "none" => (Warn, format!("{size}, and no search engine is in use: searches can be slow. From {POSTS} posts or {USERS} users on, Mattermost recommends Elasticsearch (needs a licence).")),
+                engine => (Pass, format!("{size}, searched with {}.", clean_to(engine, 30))),
+            })
         })),
     ]
 }
@@ -126,14 +128,19 @@ mod tests {
     #[test]
     fn each_check_passes_or_warns_for_its_own_reason() {
         use State::{Pass, Unknown, Warn};
-        let config = |url: &str, hours: i64, elastic: bool| json!({"ServiceSettings": {"SiteURL": url, "SessionLengthMobileInHours": hours}, "ElasticsearchSettings": {"EnableSearching": elastic}});
-        let ping = |files: &str, root: bool| json!({"filestore_status": files, "root_status": root});
+        let config = |url: &str, hours: i64| json!({"ServiceSettings": {"SiteURL": url, "SessionLengthMobileInHours": hours}, "ElasticsearchSettings": {"EnableSearching": true}});
+        let ping = |files: &str, root: bool, search: &str| json!({"filestore_status": files, "root_status": root, "ActiveSearchBackend": search});
         let counts = |posts: u64, users: u64| json!([{"name": "post_count", "value": posts}, {"name": "unique_user_count", "value": users}]);
         let all = |c: Value, p: Value, n: Value| states(&run(Ok(&c), Ok(&p), Ok(&n)));
-        assert_eq!(all(config("https://a.example", 100, false), ping("OK", false), counts(POSTS - 1, USERS - 1)), [Pass; 5]);
-        assert_eq!(all(config("", 720, false), ping("UNHEALTHY", true), counts(POSTS, 1)), [Warn; 5]);
-        assert_eq!(all(config("http://a.example", 1, false), ping("OK", false), counts(1, USERS)), [Warn, Pass, Pass, Pass, Warn]);
-        assert_eq!(all(config("HTTPS://a.example", 1, true), ping("OK", false), counts(POSTS, USERS)), [Pass; 5]);
+        assert_eq!(all(config("https://a.example", 100), ping("OK", false, "database"), counts(POSTS - 1, USERS - 1)), [Pass; 5]);
+        assert_eq!(all(config("", 720), ping("UNHEALTHY", true, "none"), counts(POSTS, 1)), [Warn; 5]);
+        // Elasticsearch switched on in the settings but not in use is a warning
+        assert_eq!(all(config("http://a.example", 1), ping("OK", false, "database"), counts(1, USERS)), [Warn, Pass, Pass, Pass, Warn]);
+        assert_eq!(all(config("HTTPS://a.example", 1), ping("OK", false, "elasticsearch"), counts(POSTS, USERS)), [Pass; 5]);
+        // the search check needs no settings, and does not guess the engine
+        let big = counts(POSTS, USERS);
+        assert_eq!(run(Err("x".into()), Ok(&ping("OK", false, "opensearch")), Ok(&big))[4].state, Pass);
+        assert_eq!((run(Err("x".into()), Ok(&json!({})), Ok(&big))[4].state, run(Err("x".into()), Err("y".into()), Ok(&big))[4].state), (Unknown, Unknown));
         // nothing sent, or not what was expected, is never a pass
         assert_eq!(all(json!({}), json!({}), json!([])), [Unknown; 5]);
         assert_eq!(all(Value::Null, Value::Null, Value::Null), [Unknown; 5]);

@@ -146,6 +146,10 @@ impl State {
                 self.notice = Some(done.into());
                 self.brand.forget();
             }
+            Ok(Ans::BrandUnsure(e)) => {
+                self.error = Some(e);
+                self.brand.forget();
+            }
             Ok(Ans::Refused(path, e)) => {
                 self.error = Some(format!("{e} Nothing was saved."));
                 self.refused = Some((path, e));
@@ -490,6 +494,29 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_sent_while_another_request_is_on_its_way_or_without_permission() {
+        for (busy, may) in [(false, true), (true, true), (false, false)] {
+            let mut st = State::default();
+            st.brand.may = may;
+            if busy {
+                st.request(Req::Load);
+            }
+            st.brand_picked("s", "/tmp/a.png".into());
+            let ctx = egui::Context::default();
+            let key = |key, pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Default::default() };
+            let mut sent = None;
+            // Tab to Cancel, Tab to the button, Enter; the page itself may be written in every case
+            for k in [None, Some(egui::Key::Tab), Some(egui::Key::Tab), Some(egui::Key::Enter)] {
+                let events = k.map(|k| vec![key(k, true), key(k, false)]).unwrap_or_default();
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| sent = st.show_confirm(ui, true));
+                out.textures_delta.clear();
+            }
+            assert!(!st.confirm_open(), "the button was pressed");
+            assert_eq!((sent.is_some(), st.error.is_some()), (!busy && may, busy || !may), "busy {busy}, may {may}");
+        }
+    }
+
+    #[test]
     fn the_brand_image_is_read_after_the_settings_and_again_after_a_change() {
         let ctx = egui::Context::default();
         let mut st = State::default();
@@ -504,7 +531,7 @@ mod tests {
         st.type_draft("TeamSettings.SiteName", "New");
         let (seq, req) = due(&mut st).unwrap();
         assert!(matches!(req, Req::Brand(brand::Req::Load)) && due(&mut st).is_none());
-        st.apply(seq, Ok(Ans::Brand(Some(brand::demo()))));
+        st.apply(seq, Ok(Ans::Brand(Ok(brand::demo()))));
         assert!(due(&mut st).is_none());
         st.brand_picked("s", "/tmp/a.png".into());
         let (c, w) = st.confirm.take().unwrap();
@@ -512,6 +539,12 @@ mod tests {
         let (seq, _) = st.request(w);
         st.apply(seq, Ok(Ans::BrandChanged("done")));
         assert!(matches!(due(&mut st), Some((_, Req::Brand(brand::Req::Load)))) && st.unsaved(), "typed settings stay");
+        // a change nobody confirmed: the old picture is not left on screen, and Reload reads it
+        let (seq, _) = st.request(Req::Brand(brand::Req::Load));
+        st.apply(seq, Ok(Ans::Brand(Ok(brand::demo()))));
+        let (seq, _) = st.request(Req::Brand(brand::Req::Remove));
+        st.apply(seq, Ok(Ans::BrandUnsure("may have".into())));
+        assert!(st.brand.due() && st.error.is_some() && due(&mut st).is_none());
         // a failed read is told once, not asked again in every frame
         st.apply(st.seq, Err("500: x".into()));
         assert!(due(&mut st).is_none() && st.error.is_some());
@@ -583,7 +616,7 @@ mod tests {
             let mut st = State::default();
             let (seq, _) = st.request(Req::Load);
             st.apply(seq, Ok(Ans::Loaded(Box::new(demo()))));
-            st.brand.loaded(None);
+            st.brand.loaded(Err("None."));
             let mut due = false;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| due = view(ui, &mut st, page, "T", "chat", true).is_some());
             out.textures_delta.clear();

@@ -8,7 +8,8 @@
 //! Professional or higher licence; the server's refusal is shown as it comes.
 //! A level or search words send `POST /logs/query`, which looks through the whole log file (JSON lines only). It has no usable paging (a
 //! page skips lines, not matches), so the newest `MATCHES_MAX` are asked for. Servers before 12.2 ignore the search words without a word:
-//! every line is checked again here and the page says so.
+//! there the lines are checked here and the page says so. Servers before 12 do the same with the export's search words: such an export is
+//! refused here, for it would send people nobody asked for.
 use super::confirm::{Answer, Confirm};
 use super::list::{self, Line, cl, combo, friendly, table, col};
 use super::stats::Slot;
@@ -19,6 +20,7 @@ use eframe::egui::{self, RichText};
 use serde_json::{Map, Value, json};
 
 const FORBIDDEN: &str = "The server does not let you see this. Ask a system administrator for permission.";
+const IGNORED: &str = "Nothing was exported. Servers before Mattermost 12 ignore the search words and would send you everyone who fits the role and status. You can export without the search: then all of those users are in the file.";
 const PER_PAGE: usize = 200;
 /// The most matches asked for from each node.
 const MATCHES_MAX: usize = 1000;
@@ -55,8 +57,10 @@ pub struct Logs {
     lines: Vec<LogLine>,
     /// There are older ones.
     more: bool,
-    /// The server ignored the search words.
+    /// The server is too old to search for words: only the lines it sent were looked at.
     unsearched: bool,
+    /// The server stopped looking at its time or size limit.
+    cut: bool,
 }
 
 /// A plugin that adds data to the support packet when asked: id, name, ticked.
@@ -117,8 +121,8 @@ pub enum Req {
     /// The plugins that can add to the support packet.
     Plugins,
     Download(File),
-    /// The query of the export, as confirmed.
-    Export(String),
+    /// The dates and filters, as confirmed.
+    Export(Range, users::Query),
 }
 
 pub enum Ans {
@@ -127,6 +131,8 @@ pub enum Ans {
     /// Where the file was saved.
     Saved(String),
     Exporting,
+    /// Nothing was sent: this server would ignore the search words. What could be exported without them.
+    SearchIgnored(Range, users::Query),
 }
 
 fn text(v: &Value) -> String {
@@ -165,21 +171,20 @@ fn add(lines: &mut Vec<LogLine>, node: &str, mut l: LogLine) -> bool {
 }
 
 /// The answer of `POST /logs/query`: `{node: [line, ..]}`, oldest first. `term`: the search words (the server ignores case, and does not
-/// look at the time and level).
-fn matches(v: &Value, term: &str) -> Result<Ans, String> {
+/// look at the time and level); `old`: this server cannot search for them, so it is done here.
+fn matches(v: &Value, term: &str, old: bool) -> Result<Ans, String> {
     let nodes = v.as_object().ok_or("unexpected answer")?;
     let term = term.to_lowercase();
-    let holds = |o: &Map<String, Value>| term.is_empty() || o.iter().any(|(k, v)| !["timestamp", "level"].contains(&k.as_str()) && text(v).to_lowercase().contains(&term));
-    let mut a = Logs::default();
+    let holds = |o: &Map<String, Value>| !old || o.iter().any(|(k, v)| !["timestamp", "level"].contains(&k.as_str()) && text(v).to_lowercase().contains(&term));
+    let mut a = Logs { unsearched: old, ..Default::default() };
     'all: for (node, list) in nodes {
         let node = if nodes.len() > 1 { cl(&Value::from(node.as_str()), 64) } else { String::new() };
         let list = list.as_array().map_or(&[][..], Vec::as_slice);
         a.more |= list.len() >= MATCHES_MAX;
         for o in list.iter().rev().filter_map(Value::as_object) {
-            // (a search that took too long ends with a line that says so)
-            if o.get("scan_limited") != Some(&Value::Bool(true)) && !holds(o) {
-                a.unsearched = true;
-            } else if !add(&mut a.lines, &node, entry(o)) {
+            if o.get("scan_limited") == Some(&Value::Bool(true)) {
+                a.cut = true; // not a line of the log: how the server says that it stopped
+            } else if holds(o) && !add(&mut a.lines, &node, entry(o)) {
                 break 'all;
             }
         }
@@ -214,7 +219,7 @@ fn export(range: Range, q: &users::Query) -> (String, Vec<String>) {
     }
     if !q.term.is_empty() {
         s.append_pair("search_term", &q.term);
-        words.push(format!("Search: {} (servers older than Mattermost 12 ignore this and send everyone else too)", q.term));
+        words.push(format!("Search: {}", q.term));
     }
     (s.finish(), words)
 }
@@ -298,6 +303,13 @@ fn save(c: &Client, file: File, stopped: &dyn Fn() -> bool) -> Result<Ans, Strin
     Ok(Ans::Saved(saved.display().to_string()))
 }
 
+/// The server's version (major, minor). Asked for where an older server would silently do something else.
+fn version(c: &Client) -> Result<(u32, u32), String> {
+    let v = c.get_value("/config/client?format=old").map_err(|e| format!("The server's version could not be read: {e}"))?;
+    let mut n = v["Version"].as_str().unwrap_or("").split('.').map(|n| n.parse().ok());
+    n.next().flatten().zip(n.next().flatten()).ok_or_else(|| "The server did not say which version it is, so it is unknown whether it can search. Nothing was sent.".into())
+}
+
 /// Runs on a worker thread.
 /// `stopped` says the session ended: a download then keeps nothing.
 pub fn fetch(c: &Client, req: Req, stopped: &dyn Fn() -> bool) -> Result<Ans, String> {
@@ -306,12 +318,14 @@ pub fn fetch(c: &Client, req: Req, stopped: &dyn Fn() -> bool) -> Result<Ans, St
         Req::Logs(page) => lines(&c.large(&format!("/logs?page={page}&logs_per_page={PER_PAGE}"), None, PAGE_MAX).map_err(err)?),
         Req::Search(level, term) => {
             let filter = json!({"log_levels": level.names(), "search": term});
-            matches(&c.large(&format!("/logs/query?page=0&logs_per_page={MATCHES_MAX}"), Some(filter), PAGE_MAX).map_err(err)?, &term)
+            let old = !term.is_empty() && version(c)? < (12, 2);
+            matches(&c.large(&format!("/logs/query?page=0&logs_per_page={MATCHES_MAX}"), Some(filter), PAGE_MAX).map_err(err)?, &term, old)
         }
         Req::Plugins => extras(&c.get_value("/plugins").map_err(err)?),
         Req::Download(file) => save(c, file, stopped),
         // a refusal here (no licence, not an administrator) is shown in the server's words
-        Req::Export(query) => c.post_value(&format!("/reports/users/export?{query}"), json!({})).map(|_| Ans::Exporting).map_err(|e| e.to_string()),
+        Req::Export(range, q) if !q.term.is_empty() && version(c)?.0 < 12 => Ok(Ans::SearchIgnored(range, users::Query { term: String::new(), ..q })),
+        Req::Export(range, q) => c.post_value(&format!("/reports/users/export?{}", export(range, &q).0), json!({})).map(|_| Ans::Exporting).map_err(|e| e.to_string()),
     }
 }
 
@@ -328,9 +342,10 @@ pub struct State {
     picked: Option<LogLine>,
     file: Slot<String>,
     range: Range,
-    export: Slot<()>,
-    /// The question, and the query it is about.
-    confirm: Option<(Confirm, String)>,
+    /// Started, or what could be exported instead (`Ans::SearchIgnored`).
+    export: Slot<Option<(Range, users::Query)>>,
+    /// The question, and what it would export.
+    confirm: Option<(Confirm, Range, users::Query)>,
     /// The choices for the support packet are open: with the server's logs or not.
     packet: Option<bool>,
     extras: Slot<Vec<Extra>>,
@@ -354,7 +369,11 @@ impl State {
         self.logs.take(seq, &mut r, |a| if let Ans::Logs(l) = a { Some(l) } else { None });
         self.extras.take(seq, &mut r, |a| if let Ans::Plugins(p) = a { Some(p) } else { None });
         self.file.take(seq, &mut r, |a| if let Ans::Saved(p) = a { Some(p) } else { None });
-        self.export.take(seq, &mut r, |a| matches!(a, Ans::Exporting).then_some(()));
+        self.export.take(seq, &mut r, |a| match a {
+            Ans::Exporting => Some(None),
+            Ans::SearchIgnored(range, q) => Some(Some((range, q))),
+            _ => None,
+        });
     }
 
     fn searching(&self) -> bool {
@@ -384,19 +403,34 @@ impl State {
         self.confirm.is_some()
     }
 
+    /// Asks before the export; `dropped`: the search words were taken out of it.
+    fn ask_export(&mut self, server: &str, range: Range, q: users::Query, dropped: bool) {
+        let mut words = export(range, &q).1;
+        if dropped {
+            words.push("Search: left out. ALL users who fit the lines above are exported.".into());
+        }
+        let effect = "The server makes a CSV of the users that match and sends it to you as a direct message from the system bot.";
+        self.confirm = Some((Confirm::new(server, "Export", "the user report", effect).button("Export").details(words), range, q));
+    }
+
     /// The export button and its outcome, above the Users list.
     pub fn export_bar(&mut self, ui: &mut egui::Ui, server: &str, filter: &users::Query) {
         let busy = self.export.seq != 0 && self.export.data.is_none();
         ui.horizontal_wrapped(|ui| {
             combo(ui, "admin_export_range", &mut self.range, &Range::ITEMS);
             if ui.add_enabled(!busy, egui::Button::new("Export user report…")).clicked() {
-                let (query, words) = export(self.range, filter);
-                let effect = "The server makes a CSV of the users that match and sends it to you as a direct message from the system bot.";
-                self.confirm = Some((Confirm::new(server, "Export", "the user report", effect).button("Export").details(words), query));
+                self.ask_export(server, self.range, filter.clone(), false);
             }
         });
         match &self.export.data {
-            Some(Ok(())) => {
+            Some(Ok(Some((range, q)))) => {
+                let (range, q) = (*range, q.clone());
+                ui.add(egui::Label::new(RichText::new(IGNORED).color(pal().warn_text)).wrap());
+                if ui.button("Export without the search…").clicked() {
+                    self.ask_export(server, range, q, true);
+                }
+            }
+            Some(Ok(None)) => {
                 ui.label("The export was started. The server sends you the file as a direct message when it is ready.");
             }
             Some(Err(e)) => {
@@ -412,33 +446,38 @@ impl State {
 
     /// The export's confirmation; `may` is whether I am still a system administrator with the console open.
     pub fn show_confirm(&mut self, ui: &mut egui::Ui, may: bool) -> Option<(u64, Req)> {
-        let (mut c, query) = self.confirm.take()?;
+        let (mut c, range, q) = self.confirm.take()?;
         if !may {
             return None;
         }
         match c.show(ui) {
             Answer::Pending => {
-                self.confirm = Some((c, query));
+                self.confirm = Some((c, range, q));
                 None
             }
-            Answer::Confirmed => Some(self.export.ask(&mut self.count, Req::Export(query))),
+            Answer::Confirmed => Some(self.export.ask(&mut self.count, Req::Export(range, q))),
             Answer::Cancelled => None,
         }
     }
 }
 
 /// The line above the log lines.
-fn status(shown: usize, searching: bool, more: bool, unsearched: bool) -> String {
-    let mut s = match (shown, searching) {
-        (0, true) => "No lines match. Only lines the server writes as JSON can be searched.".to_string(),
-        (0, false) => "No lines on this page.".into(),
-        (n, true) => format!("{n} found in the whole log. Click a line to read it whole."),
-        (_, false) => "Click a line to read it whole.".into(),
+fn status(l: &Logs, searching: bool) -> String {
+    let shown = l.lines.len();
+    if !searching {
+        return if shown == 0 { "No lines on this page." } else { "Click a line to read it whole." }.into();
+    }
+    let mut s = match shown {
+        0 => "No lines match. Only lines the server writes as JSON can be searched.".to_string(),
+        n => format!("{n} found. Click a line to read it whole."),
     };
-    if unsearched {
-        s = format!("{shown} found. This server cannot search its log for words (Mattermost 12.2 can): only its newest {MATCHES_MAX} lines of the chosen level were looked at.");
-    } else if searching && more {
+    if l.unsearched {
+        s += &format!(" This server cannot search its log for words (Mattermost 12.2 can): only its newest {MATCHES_MAX} lines of the chosen level were looked at.");
+    } else if l.more {
         s += &format!(" These are the newest {MATCHES_MAX} matches: narrow the search, or download the log file for older ones.");
+    }
+    if l.cut {
+        s += " The search was cut short: the server stopped at its limit, so older lines were not looked at.";
     }
     s
 }
@@ -516,9 +555,9 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, is_admin: bool) -> Option<(u64, R
         }
     });
     // no `?` here: a request already due (`out`) must still be sent while the lines load
-    let Some(Logs { lines: rows, more, unsearched }) = list::loaded(ui, &st.logs.data) else { return out };
+    let Some(logs @ Logs { lines: rows, more, .. }) = list::loaded(ui, &st.logs.data) else { return out };
     let (searching, more) = (st.searching(), *more);
-    ui.add(egui::Label::new(RichText::new(status(rows.len(), searching, more, *unsearched)).color(pal().muted)).wrap());
+    ui.add(egui::Label::new(RichText::new(status(logs, searching)).color(pal().muted)).wrap());
     let row = |l: &LogLine| Line { cells: vec![l.time.get(5..19).unwrap_or(&l.time).to_string(), l.level.clone(), l.message.clone(), l.caller.clone()], dim: false, hover: l.message.clone(), label: format!("{} {} {}", l.time, l.level, l.message) };
     // the picked line is shown whole right under its row; picking it again closes it
     let at = st.picked.as_ref().and_then(|p| rows.iter().position(|l| l == p));
@@ -569,11 +608,11 @@ pub fn demo_answer(req: &Req) -> Result<Ans, String> {
             let line = |level: &str, msg: &str| json!({"timestamp": "2026-12-24 09:05:42.000 Z", "level": level, "msg": msg, "caller": "app/email.go:77"});
             let all = [line("info", "Server is listening"), line("warn", "SiteURL is not reachable"), line("error", "Failed to send email")];
             let found: Vec<&Value> = all.iter().filter(|l| (*level == Level::All || level.names().iter().any(|n| l["level"] == *n)) && text(&l["msg"]).to_lowercase().contains(&term.to_lowercase())).collect();
-            matches(&json!({"default": found}), term)
+            matches(&json!({"default": found}), term, false)
         }
         Req::Plugins => extras(&json!({"active": [{"id": "com.example.board", "name": "Board", "props": {"support_packet": "Board data"}}]})),
         Req::Download(_) => Err("Demo mode: nothing was downloaded.".into()),
-        Req::Export(_) => Err("Demo mode: nothing was sent.".into()),
+        Req::Export(..) => Err("Demo mode: nothing was sent.".into()),
     }
 }
 
@@ -638,21 +677,57 @@ mod tests {
     }
 
     #[test]
-    fn a_search_asks_the_server_and_checks_that_it_searched() {
+    fn a_search_is_the_servers_and_an_old_server_is_known_by_its_version() {
+        const LINES: &str = r#"{"default":[{"level":"error","msg":"old"},{"level":"error","msg":"x","error":"SMTP refused"}, 7, {"level":"warn","msg":"Log scan stopped at its limit","scan_limited":true}]}"#;
         let (c, asked) = super::super::crud::serve(vec![
-            (200, r#"{"default":[{"level":"error","msg":"old"},{"level":"error","msg":"x","error":"SMTP refused"}, 7, {"level":"warn","msg":"Log scan stopped at its limit","scan_limited":true}]}"#),
-            (200, r#"{"b":[{"msg":"smtp b"}],"a":[{"msg":"smtp a1"},{"msg":"smtp a2"}]}"#),
+            (200, r#"{"Version":"12.1.9"}"#),
+            (200, LINES),
+            (200, r#"{"Version":"12.2.0"}"#),
+            (200, LINES),
+            (200, r#"{"b":[{"msg":"b"}],"a":[{"msg":"a1"},{"msg":"a2"}]}"#),
+            (200, "{}"),
         ]);
-        let go = |level| match fetch(&c, Req::Search(level, "smtp".into()), &|| false) {
-            Ok(Ans::Logs(l)) => (l.lines.iter().map(|l| l.message.clone()).collect::<Vec<_>>(), l.more, l.unsearched),
+        let go = |level, term: &str| match fetch(&c, Req::Search(level, term.into()), &|| false) {
+            Ok(Ans::Logs(l)) => (l.lines.iter().map(|l| l.message.clone()).collect::<Vec<_>>().join("|"), l.unsearched, l.cut, status(&l, true)),
             _ => panic!(),
         };
-        // an old server ignored the words: the line without them is not shown, and that is said
-        assert_eq!(go(Level::Error), (vec!["Log scan stopped at its limit scan_limited=true".to_string(), "x error=SMTP refused".into()], false, true));
-        assert_eq!(go(Level::All), (["[a] smtp a2", "[a] smtp a1", "[b] smtp b"].map(String::from).to_vec(), false, false));
-        assert_eq!(asked.lock().unwrap()[0], format!(r#"POST /logs/query?page=0&logs_per_page={MATCHES_MAX} {{"log_levels":["error","fatal","panic","critical"],"search":"smtp"}}"#));
-        assert!(matches(&Value::Null, "").is_err());
-        assert!(status(3, true, false, true).contains("cannot search") && status(MATCHES_MAX, true, true, false).contains("newest 1000"));
+        let (lines, unsearched, cut, said) = go(Level::Error, "smtp");
+        assert_eq!((lines.as_str(), unsearched, cut), ("x error=SMTP refused", true, true));
+        assert!(said.starts_with("1 found.") && said.contains("cannot search") && said.contains("cut short"), "{said}");
+        // a server that searches is believed, also about a line that does not seem to match here
+        let (lines, unsearched, _, said) = go(Level::Error, "smtp");
+        assert_eq!((lines.as_str(), unsearched), ("x error=SMTP refused|old", false));
+        assert!(said.starts_with("2 found.") && !said.contains("cannot"), "{said}");
+        // a level alone works everywhere: no version is asked for
+        assert_eq!(go(Level::All, "").0, "[a] a2|[a] a1|[b] b");
+        assert!(fetch(&c, Req::Search(Level::All, "x".into()), &|| false).is_err(), "an unknown version is not guessed");
+        assert_eq!(asked.lock().unwrap()[1], format!(r#"POST /logs/query?page=0&logs_per_page={MATCHES_MAX} {{"log_levels":["error","fatal","panic","critical"],"search":"smtp"}}"#));
+        assert!(matches(&Value::Null, "", false).is_err());
+        assert!(status(&Logs { more: true, ..Default::default() }, true).contains("newest 1000"));
+    }
+
+    #[test]
+    fn a_searched_export_is_refused_where_the_server_ignores_the_words() {
+        let q = users::Query { term: "ann".into(), role: "system_admin", ..Default::default() };
+        let (c, asked) = super::super::crud::serve(vec![(200, r#"{"Version":"11.7.18"}"#), (200, "{}"), (200, r#"{"Version":"12.0.0"}"#), (200, "{}"), (200, "{}")]);
+        let go = |q: &users::Query| fetch(&c, Req::Export(Range::All, q.clone()), &|| false);
+        let refused = go(&q);
+        assert!(matches!(&refused, Ok(Ans::SearchIgnored(Range::All, rest)) if rest.term.is_empty() && rest.role == q.role));
+        assert!(go(&q).is_err(), "an unknown version is not guessed");
+        assert!(matches!(go(&q), Ok(Ans::Exporting)) && matches!(go(&users::Query { term: String::new(), ..q.clone() }), Ok(Ans::Exporting)));
+        let sent: Vec<String> = asked.lock().unwrap().iter().filter(|a| a.starts_with("POST")).cloned().collect();
+        assert_eq!(sent, ["POST /reports/users/export?date_range=all_time&role_filter=system_admin&search_term=ann {}", "POST /reports/users/export?date_range=all_time&role_filter=system_admin {}"]);
+        // the page says why, and the question about the rest says that it is everyone
+        let mut st = State::default();
+        let (seq, _) = st.export.ask(&mut st.count, Req::Export(Range::All, q));
+        st.apply(seq, refused);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| st.export_bar(ui, "s", &Default::default()));
+        out.textures_delta.clear();
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == IGNORED)));
+        let Some(Ok(Some((range, rest)))) = st.export.data.take() else { panic!() };
+        st.ask_export("s", range, rest, true);
+        assert!(st.confirm.is_some_and(|c| c.0.details.iter().any(|d| d.contains("ALL users"))));
     }
 
     #[test]
