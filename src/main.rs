@@ -3316,7 +3316,7 @@ fn main() -> eframe::Result {
     }
     let demo = demo::Run::from_env();
     let size = demo.as_ref().and_then(|d| d.shot.as_ref()).map_or([1280.0, 800.0], |s| [s.size.0, s.size.1]);
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0f32.min(size[0]), 500.0f32.min(size[1])]);
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size(osprefs::MIN_WINDOW.min(size.into()));
     if let Some(icon) = about::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }

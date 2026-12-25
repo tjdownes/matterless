@@ -264,7 +264,7 @@ pub fn block(ui: &mut egui::Ui, lang: &str, code: &str, width: f32) -> bool {
     // (a scope: the button must not count as the next thing in the line)
     ui.scope(|ui| {
         let shown = frame.show(ui, |ui| {
-            let inner = (width - 2.0 * MARGIN - 2.0).max(BUTTON * 2.0);
+            let inner = (width - 2.0 * MARGIN - 2.0).min(ui.available_width()).max(BUTTON * 2.0); // (an indented block has less room than `width` says)
             ui.set_width(inner);
             egui::ScrollArea::horizontal().id_salt(id).max_width(inner - BUTTON).show(ui, |ui| ui.add(egui::Image::new((texture.id(), size)).fit_to_exact_size(size).alt_text(source)));
         });

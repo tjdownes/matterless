@@ -131,8 +131,9 @@ impl App {
         embeds::set_direct_auto(!self.settings.ask_before_direct_pictures);
         // "ask before loading from other sites" switches the lookups off too
         social::set_on(!self.settings.no_social_previews && !self.settings.ask_before_direct_pictures);
-        // The setting (times the system's text size) is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
-        let zoom = self.settings.text_size.zoom() * osprefs::text_scale();
+        // The setting (with the system's text size) is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
+        let system = if self.settings.ignore_system_text { 1.0 } else { osprefs::text_scale() };
+        let zoom = osprefs::zoom(self.settings.text_size.zoom(), system, ui.ctx().content_rect().size() * ui.ctx().zoom_factor());
         if (ui.ctx().zoom_factor() - zoom).abs() > 1e-3 {
             ui.ctx().set_zoom_factor(zoom);
         }

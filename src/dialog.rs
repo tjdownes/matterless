@@ -55,6 +55,7 @@ pub struct Dialog<'a> {
     width: Option<f32>,
     dirty: bool,
     no_default: bool,
+    floating: bool,
 }
 
 /// What a dialog frame reports: it was closed (close button, Esc or, unless kept, a click outside), and where its content is.
@@ -66,7 +67,7 @@ pub struct Outcome {
 
 impl<'a> Dialog<'a> {
     pub fn new(id: &'static str, title: &'a str) -> Self {
-        Self { id, title, subtitle: "", size: Size::Small, height: None, keep_on_backdrop: false, actions: false, width: None, dirty: false, no_default: false }
+        Self { id, title, subtitle: "", size: Size::Small, height: None, keep_on_backdrop: false, actions: false, width: None, dirty: false, no_default: false, floating: false }
     }
     pub fn size(mut self, s: Size) -> Self {
         self.size = s;
@@ -104,6 +105,11 @@ impl<'a> Dialog<'a> {
         self.no_default = true;
         self
     }
+    /// Drawn above the window without blocking it: the box that has the keyboard keeps it (egui takes it from everything under a modal).
+    pub fn floating(mut self, on: bool) -> Self {
+        self.floating = on;
+        self
+    }
     /// The dialog has a footer with actions (`Parts::footer`).
     pub fn actions(mut self) -> Self {
         self.actions = true;
@@ -131,7 +137,7 @@ impl<'a> Dialog<'a> {
         let mut close = false;
         let mut got = egui::Rect::NOTHING;
         let first_frame = opening(ctx, self.id);
-        if first_frame {
+        if first_frame && !self.floating {
             // the focus must not stay behind the dialog: egui's Tab cannot leave a widget under a modal, and typing would land in it
             ctx.memory_mut(|m| {
                 if let Some(old) = m.focused() {
@@ -139,36 +145,48 @@ impl<'a> Dialog<'a> {
                 }
             });
         }
-        let resp = crate::motion::modal(ctx, host.make_persistent_id(self.id))
-            .frame(egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border)).corner_radius(12).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(90) }))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, 0.0); // the chrome sits flush; the body and footer set their own gaps
-                ui.set_width(size.x);
-                let head_w = size.x - sp::S4 - sp::S3;
-                let head = egui::Frame::new().inner_margin(Margin { left: sp::S4 as i8, right: sp::S3 as i8, top: sp::S3 as i8, bottom: sp::S3 as i8 }).show(ui, |ui| {
-                    ui.set_width(head_w);
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_max_width(head_w - 28.0 - sp::S2);
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            if self.subtitle.is_empty() {
-                                ui.add_space(3.0); // a title alone is level with the close button
-                            }
-                            ui.add(egui::Label::new(RichText::new(self.title).size(crate::kit::TITLE).strong().color(p.text)).wrap());
-                            if !self.subtitle.is_empty() {
-                                ui.add(egui::Label::new(crate::kit::caption(self.subtitle)).wrap());
-                            }
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close |= icons::action(ui, Icon::Close, "Close", "Close (Esc)").clicked());
+        let frame = egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border)).corner_radius(12).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(90) });
+        let modal = crate::motion::modal(ctx, host.make_persistent_id(self.id));
+        let draw = |ui: &mut egui::Ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0); // the chrome sits flush; the body and footer set their own gaps
+            ui.set_width(size.x);
+            let head_w = size.x - sp::S4 - sp::S3;
+            let head = egui::Frame::new().inner_margin(Margin { left: sp::S4 as i8, right: sp::S3 as i8, top: sp::S3 as i8, bottom: sp::S3 as i8 }).show(ui, |ui| {
+                ui.set_width(head_w);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_max_width(head_w - 28.0 - sp::S2);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if self.subtitle.is_empty() {
+                            ui.add_space(3.0); // a title alone is level with the close button
+                        }
+                        ui.add(egui::Label::new(RichText::new(self.title).size(crate::kit::TITLE).strong().color(p.text)).wrap());
+                        if !self.subtitle.is_empty() {
+                            ui.add(egui::Label::new(crate::kit::caption(self.subtitle)).wrap());
+                        }
                     });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close |= icons::action(ui, Icon::Close, "Close", "Close (Esc)").clicked());
                 });
-                crate::kit::rule(ui, size.x);
-                let foot_h = if self.actions { FOOT_H + 1.0 } else { 0.0 };
-                let fixed = size.y > 0.0;
-                let body_h = if fixed { size.y - head.response.rect.height() - foot_h - 1.0 } else { max_h - head.response.rect.height() - foot_h - 1.0 };
-                content(ui, &Parts { id: self.id, first_frame, no_default: self.no_default, width: size.x, body_h, fixed });
-                got = ui.min_rect();
             });
+            crate::kit::rule(ui, size.x);
+            let foot_h = if self.actions { FOOT_H + 1.0 } else { 0.0 };
+            let fixed = size.y > 0.0;
+            let body_h = if fixed { size.y - head.response.rect.height() - foot_h - 1.0 } else { max_h - head.response.rect.height() - foot_h - 1.0 };
+            content(ui, &Parts { id: self.id, first_frame, no_default: self.no_default, width: size.x, body_h, fixed });
+            got = ui.min_rect();
+        };
+        if self.floating {
+            // the same nesting as egui's `Modal`: a press that ends the floating must find the same ids under the pointer when it is released
+            let sense = egui::Sense::CLICK | egui::Sense::DRAG;
+            let area = modal.area.show(ctx, |ui| {
+                ui.new_child(egui::UiBuilder::new().sense(egui::Sense::hover()));
+                ui.scope_builder(egui::UiBuilder::new().sense(sense), |ui| drop(frame.show(ui, draw)));
+            });
+            let r = area.response;
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, self.title));
+            return Outcome { close, rect: got };
+        }
+        let resp = modal.frame(frame).show(ctx, draw);
         resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, self.title));
         let esc = resp.is_top_modal && !resp.any_popup_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         close |= esc || (resp.backdrop_response.clicked() && !self.keep_on_backdrop);
@@ -677,6 +695,41 @@ mod tests {
         assert_eq!(walk(false), ["Cancel", "Other", "Save", "Close", "Name", "Cancel"]);
         assert_eq!(walk(true), ["Name", "Close", "Save", "Other", "Cancel", "Name"]);
         assert_eq!(children, ["Cancel", "Other", "Off", "Save"]);
+    }
+
+    /// `kit::confirm`: Enter answers only a question that destroys nothing, nothing answers while it is busy, and Esc is Cancel.
+    #[test]
+    fn a_confirm_dialog_is_answered_only_on_purpose() {
+        use egui::Key::{Enter, Escape, Space, Tab};
+        let yes = Some(true);
+        for (destroys, ready, keys, want) in [
+            (false, true, vec![Enter], yes),
+            (true, true, vec![Enter], None),
+            (true, true, vec![Space], None),
+            (true, true, vec![Tab, Tab, Tab, Enter], yes), // Close, Cancel, then the action
+            (true, true, vec![Tab, Tab, Enter], Some(false)),
+            (true, false, vec![Tab, Tab, Tab, Enter], Some(false)), // busy: the action is no Tab stop, so this is Close again
+            (false, false, vec![Enter], None),
+            (false, false, vec![Escape], Some(false)),
+            (true, true, vec![Escape], Some(false)),
+        ] {
+            let (ctx, mut answers) = (egui::Context::default(), vec![]);
+            let mut frame = |events| {
+                run(&ctx, events, |ui| {
+                    let answer = crate::kit::confirm(ui, Dialog::new("t", "Sure?"), "Go", destroys, |ui| {
+                        ui.label("x");
+                        ready
+                    });
+                    answers.extend(answer);
+                })
+            };
+            (0..3).for_each(|_| frame(vec![]));
+            for k in &keys {
+                frame(key(*k));
+                frame(vec![]);
+            }
+            assert_eq!(answers, want.into_iter().collect::<Vec<_>>(), "destroys {destroys}, ready {ready}, {keys:?}");
+        }
     }
 
     #[test]

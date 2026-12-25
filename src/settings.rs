@@ -104,6 +104,9 @@ pub struct Settings {
     pub forget_drafts: bool,
     #[serde(deserialize_with = "lenient")]
     pub text_size: TextSize,
+    /// Inverted, so that the default is on: the system's text size (see `osprefs`) comes on top of the one above.
+    #[serde(deserialize_with = "lenient")]
+    pub ignore_system_text: bool,
     /// Show animated emoji and GIFs as their first frame only (off by default: they play).
     #[serde(deserialize_with = "lenient")]
     pub still_images: bool,
@@ -849,6 +852,9 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     }
     *c |= choice(ui, "Message display (account)", &mut s.density, &[(Density::Standard, "Standard"), (Density::Compact, "Compact")]);
     *c |= choice(ui, "Text size", &mut s.text_size, &[(TextSize::Small, "Small"), (TextSize::Default, "Default"), (TextSize::Large, "Large"), (TextSize::ExtraLarge, "Extra large")]);
+    if cfg!(any(test, not(target_os = "macos"))) {
+        *c |= switch_not(ui, "Follow the system text size", "Adds the text size set in Windows, or in GNOME on Wayland, as far as the window has room. Off: only the size above.", &mut s.ignore_system_text);
+    }
     *c |= switch_not(ui, "Website link previews (account)", "Cards for the links in messages. Off: no preview cards.", &mut s.hide_link_previews);
     *c |= switch_not(ui, "Show pictures that messages link to (account)", "Other Mattermost apps call this expanded image previews. Off: they are not shown here at all.", &mut s.hide_inline_images);
     *c |= kit::switch_row(ui, "Show LaTeX formulas (experimental)", "Where your server allows them. Off: formulas stay as typed. A separate small program with limits on memory and time draws them.", &mut s.show_latex).changed();
@@ -1071,6 +1077,85 @@ mod tests {
     }
 
     use super::*;
+
+    /// Every switch of the Settings pages, pressed as a screen reader does: only the field it names changes (or, for the account's
+    /// notification settings, only that key is sent), and it changes back.
+    #[test]
+    fn each_settings_switch_changes_its_own_field_only() {
+        use egui::accesskit::{Action, ActionRequest, NodeId, Role, Toggled, TreeId};
+        let me: crate::api::Me = serde_json::from_value(serde_json::json!({"id": "u", "username": "me"})).unwrap();
+        let start = Settings { tray: true, ..Default::default() }; // (the row under it is greyed out without)
+        let frame = |ctx: &egui::Context, s: &mut Settings, tab: Tab, press: Option<NodeId>| {
+            ctx.enable_accesskit();
+            let events = press.map(|target_node| egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None })).into_iter().collect();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))), events, ..Default::default() };
+            let (mut o, mut tab) = (Outcome::default(), tab);
+            let mut out = ctx.run_ui(input, |ui| o = show(ui, s, &mut tab, &Account { me: Some(&me), saving: false }));
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            let switches: Vec<(NodeId, String, bool)> = nodes.iter().filter(|(_, n)| n.role() == Role::Switch && !n.is_disabled()).map(|(id, n)| (*id, n.label().unwrap_or_default().to_string(), n.toggled() == Some(Toggled::True))).collect();
+            (o, switches)
+        };
+        let json = |s: &Settings| serde_json::to_value(s).unwrap().as_object().unwrap().clone();
+        let mut found = vec![];
+        for (tab, _) in TABS {
+            let ctx = egui::Context::default();
+            let mut s = start;
+            let switches = (0..3).map(|_| frame(&ctx, &mut s, tab, None).1).last().unwrap();
+            for (id, label, on) in switches {
+                let (o, _) = frame(&ctx, &mut s, tab, Some(id));
+                let (old, new) = (json(&start), json(&s));
+                let mut changed: Vec<String> = new.iter().filter(|(k, v)| old[*k] != **v).map(|(k, _)| k.clone()).collect();
+                assert_eq!(o.changed, !changed.is_empty(), "{label}");
+                changed.extend(o.notify.map(|(k, v)| {
+                    assert_eq!(v, (!on).to_string(), "{label}");
+                    format!("account {k}")
+                }));
+                assert_eq!(changed.len(), 1, "{label}: {changed:?}");
+                if o.changed {
+                    let (_, now) = frame(&ctx, &mut s, tab, None);
+                    assert!(now.iter().any(|(i, _, now)| *i == id && *now != on), "{label} shows its new state");
+                    frame(&ctx, &mut s, tab, Some(id));
+                    assert_eq!(json(&s), old, "{label} turns back");
+                }
+                found.push((label, changed.remove(0)));
+            }
+        }
+        let want = [
+            ("Follow the system text size", "ignore_system_text"),
+            ("Website link previews (account)", "hide_link_previews"),
+            ("Show pictures that messages link to (account)", "hide_inline_images"),
+            ("Show LaTeX formulas (experimental)", "show_latex"),
+            ("Show join and leave messages (account)", "hide_join_leave"),
+            ("Play animations", "still_images"),
+            ("Reduce motion", "reduce_motion"),
+            ("Show the time on every message", "always_timestamps"),
+            ("Group unread channels separately (account)", "ungroup_unreads"),
+            ("Show profile pictures and icons in the sidebar", "plain_sidebar"),
+            ("Show text labels on the top buttons", "top_labels"),
+            ("Use my server's sidebar categories (experimental)", "server_categories"),
+            ("Play a sound", "sound"),
+            ("My first name triggers a mention", "account first_name"),
+            ("@channel, @all and @here trigger a mention", "account channel"),
+            ("Email notifications", "account email"),
+            ("Load link pictures straight from their sites when my server has no image proxy", "ask_before_direct_pictures"),
+            ("Ask X for previews of its links", "no_social_previews"),
+            ("Show the admin console preview", "show_admin_preview"),
+            ("Keep drafts between runs", "forget_drafts"),
+            ("Sync drafts with the server (account)", "local_drafts_only"),
+            ("Check for updates", "no_update_check"),
+            (if cfg!(target_os = "macos") { "Show an icon in the menu bar" } else { "Show an icon in the tray" }, "tray"),
+            ("Closing the window keeps the app running there", "close_to_tray"),
+            ("Start at login", "start_at_login"),
+            ("Check spelling in message boxes", "no_spell_check"),
+        ];
+        // two rows depend on the computer: a hidden window (not on Wayland) and a spell checker
+        let here = |field: &str| (field != "close_to_tray" || crate::tray::can_hide_windows()) && (field != "no_spell_check" || crate::spell::unavailable().is_none());
+        let mut want: Vec<_> = want.iter().filter(|w| here(w.1)).map(|(l, f)| (l.to_string(), f.to_string())).collect();
+        found.sort();
+        want.sort();
+        assert_eq!(found, want);
+    }
 
     #[test]
     fn a_switch_for_a_do_not_setting_turns_it_the_right_way() {
