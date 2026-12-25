@@ -210,6 +210,7 @@ for p in list(missing):
         missing.remove(p)
 
 # ---- bundled assets ----------------------------------------------------------------------------------------------------
+katex = next(p for p in binary if p["name"] == "ratex-katex-fonts")  # its MIT covers the code, not the fonts (its FONT_NOTICE.txt)
 ASSETS = [  # name, what, licence, text file
     ("Inter (InterVariable.ttf)", "text font, assets/", "OFL-1.1", "assets/Inter-LICENSE.txt"),
     ("emoji-data (emoji-names.tsv, from iamcal/emoji-data)", "emoji names, assets/", "MIT", "assets/emoji-data-LICENSE.txt"),
@@ -217,6 +218,7 @@ ASSETS = [  # name, what, licence, text file
     ("Ubuntu-Light (egui default proportional font)", "via epaint_default_fonts", "Ubuntu-font-1.0", fd + "/UFL.txt"),
     ("NotoEmoji-Regular (egui monochrome emoji fallback)", "via epaint_default_fonts", "OFL-1.1", fd + "/OFL.txt"),
     ("emoji-icon-font and the egui-icons subset", "via epaint_default_fonts", "MIT", fd + "/emoji-icon-font-mit-license.txt"),
+    ("KaTeX fonts (KaTeX_*.ttf, formulas)", "via ratex-katex-fonts, from KaTeX", "OFL-1.1", os.path.dirname(katex["manifest_path"]) + "/fonts/OFL.txt"),
 ]
 hayro = {os.path.basename(d).rsplit("-", 1)[0]: d for d in (os.path.dirname(p["manifest_path"]) for p in binary) if "/hayro-" in d}
 ASSETS += [  # what the PDF helper falls back on when a file does not carry its own
@@ -339,6 +341,7 @@ w("- **Decision (2026-12-21):** the owner keeps Inter, Noto Emoji and Ubuntu-Lig
 w("- **Unclear (decided, see above):** the OFL-1.1 and Ubuntu-font-1.0 fonts above (Inter, Noto Emoji, Ubuntu-Light, and the `epaint_default_fonts` crate that carries them). "
   "The FSF lists both licences as GPL-incompatible as licences for *programs*; fonts embedded as data bytes and drawn through a font engine are generally treated as separate works "
   "(mere aggregation), and both licences allow bundling with software. The risk is a stricter reading by a recipient. Mitigation if wanted: replace the egui default fonts with system fonts or MIT/public-domain fonts and keep Inter only.\n")
+w("- **KaTeX fonts (added 2026-12-24, OFL-1.1):** the same position as Inter and Noto Emoji: font files embedded as data. The owner's decision above predates them; confirm it covers them before a release.\n")
 w("- **`self_cell`** is `Apache-2.0 OR GPL-2.0-only`: we rely on Apache-2.0, so the GPL-2.0-only option does not apply.\n")
 w("- **`ffmpeg-next` / `ffmpeg-sys-next`** are WTFPL wrappers (fine). FFmpeg itself is linked dynamically by `video-helper`. **Decision (2026-12-20, owner TJ Downes): ship the GPL build with notices and a source offer.** "
   "`tools/bundle-macos.sh` copies the Homebrew FFmpeg libraries and the libraries they link (12 formulae, 19 libraries) into `matterless.app/Contents/Frameworks`. Homebrew's ffmpeg 9.1 is `GPL-3.0-or-later` (`ffmpeg -L` agrees: configured `--enable-gpl --enable-version3`, with x264 and x265, `GPL-2.0-or-later`); "

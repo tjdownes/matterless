@@ -43,6 +43,7 @@ mod categories;
 mod rowmenu;
 mod favorites;
 mod highlight;
+mod latex;
 mod history;
 mod files;
 mod forward;
@@ -197,6 +198,7 @@ fn theme(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
     ctx.add_texture_loader(std::sync::Arc::new(custom_emoji::Loader)); // server emoji in message text
     let _ = egui_commonmark_backend::misc::HIGHLIGHT.set(highlight::job); // (only the first call counts)
+    let _ = egui_commonmark_backend::misc::BLOCK.set(latex::block);
     let _ = egui_commonmark_backend::misc::LINK_STYLE.set(markdown::mention_style);
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
     set_visuals(ctx, &Settings::default());
@@ -1305,10 +1307,11 @@ impl App {
         self.custom = Default::default(); // drops the textures
         (self.emoji_mgr, self.emoji_busy) = (None, false);
         for id in self.box_ids.into_iter().flatten() {
-            self.ctx.data_mut(|d| d.remove::<(u64, String)>(id.with("prepared"))); // the cached preview of a draft
+            self.ctx.data_mut(|d| d.remove::<(u64, latex::Prepared)>(id.with("prepared"))); // the cached preview of a draft
             self.ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id)); // undo history must not outlive the sign-in
         }
         spell::forget();
+        latex::forget(&self.ctx);
         embeds::forget_failures();
         self.preview = [false; 2];
         self.box_ids = [None; 2];
@@ -2489,6 +2492,7 @@ impl App {
         }
         self.pins.live_edit(&p);
         self.cmdst.edited(&p);
+        latex::scrub(&self.ctx);
     }
 
     /// A post is gone (deleted, burned, or its time ran out): out of every list and cache. A burn-on-read message I had opened is announced.
@@ -2533,6 +2537,7 @@ impl App {
         self.row_heights.remove(&id);
         self.pins.live_delete(&id);
         self.prepared.borrow_mut().remove(&id);
+        latex::scrub(&self.ctx);
         if self.editing.borrow().as_ref().is_some_and(|(e, ..)| *e == id) {
             *self.editing.borrow_mut() = None;
             self.status = "The message you were editing was deleted.".into();
@@ -2549,6 +2554,15 @@ impl App {
         if self.unburned.as_ref().is_some_and(|(_, u)| *u == id) {
             self.unburned = None;
         }
+    }
+
+    /// What goes on while the window is hidden, where no frame is drawn.
+    fn hidden_tick(&mut self, ctx: &egui::Context) {
+        self.window_focused = false; // nobody is looking: notify even for the open channel
+        self.drain();
+        latex::tick(ctx, true);
+        self.update_badge(ctx);
+        self.sweep_burns(ctx);
     }
 
     /// Messages whose time ran out are dropped, and a repaint is asked for the next one.
@@ -3142,10 +3156,7 @@ impl eframe::App for App {
         let hidden = self.tray.hidden || ctx.input(|i| i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true));
         if hidden {
             self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
-            self.window_focused = false; // nobody is looking: notify even for the open channel
-            self.drain();
-            self.update_badge(ctx);
-            self.sweep_burns(ctx);
+            self.hidden_tick(ctx);
         }
         self.tray_tick(ctx);
         self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed); // (`ui` does not run while hidden)
@@ -3629,11 +3640,20 @@ mod tests {
         app.player = Some(player::Player::new(&file));
         app.files.insert("f-1".into(), PicState::Missing);
         app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
-        app.drop_post("a".into(), String::new());
+        let ctx = app.ctx.clone();
+        assert!(latex::scrubbed_by(&ctx, || app.drop_post("a".into(), String::new())));
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
         assert!(!app.files.contains_key("f-1") && app.prepared.borrow().is_empty());
         assert!(app.burn.burned.contains("a") && !app.burn.burns.contains_key("a"));
         assert!(app.announce.1.starts_with("Message burned"));
+        // the formulas also go for any other message that is deleted or changed, and with the switch
+        assert!(latex::scrubbed_by(&ctx, || app.drop_post("another".into(), String::new())));
+        assert!(latex::scrubbed_by(&ctx, || app.on_edited(burn_post("b", "u-ann", "x"))));
+        assert!(!latex::scrubbed_by(&ctx, || { let same = app.settings; app.latex_switched(&same) }));
+        app.prepared.borrow_mut().insert("c".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
+        let before = app.settings;
+        app.settings.show_latex = !before.show_latex;
+        assert!(latex::scrubbed_by(&ctx, || app.latex_switched(&before)) && app.prepared.borrow().is_empty());
         // a second drop (the live echo) announces nothing new
         app.announce = Default::default();
         app.drop_post("a".into(), String::new());

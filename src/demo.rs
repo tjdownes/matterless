@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 78] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "pdf", "audio",
+pub const SCENES: [&str; 79] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "latex", "settings", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "pdf", "audio",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -201,6 +201,7 @@ impl crate::App {
     pub(crate) fn demo_start(&mut self, tx: std::sync::mpsc::SyncSender<Evt>) {
         let Some(run) = self.demo.as_mut() else { return };
         let scene = run.scene();
+        self.settings.show_latex = scene == "latex";
         if let Some(s) = &run.shot {
             self.settings.theme = s.theme;
             self.settings.custom_theme = (s.theme == Theme::Custom).then(|| serde_json::from_str(CUSTOM).expect("the fixture is a theme"));
@@ -587,6 +588,18 @@ fn priority_posts() -> Vec<Post> {
     v.into_iter().map(|p| serde_json::from_value(p).unwrap()).collect()
 }
 
+/// The "latex" scene: formulas in blocks and in text, one with a mistake, and prices that are none.
+fn latex_posts() -> Vec<Post> {
+    let c = MAIN;
+    let v = [
+        post("l-1", c, "ann", -40, "The roots of $ax^2 + bx + c = 0$ for $a \\neq 0$:\n\n```latex\nx = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\n```\nand the area is $\\frac{1}{2}ab$, not $\\sqrt[3]{x_i}$ or $\\sum_{i=1}^n i$, for every side.", json!({})),
+        post("l-2", c, "bob", -30, "> quoted\n> ```tex\n> \\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix} \\xrightarrow{\\;f\\;} \\left\\{\\begin{aligned} u &= \\color{red}{1} \\\\ v &= \\overbrace{x+y}^{n} \\end{aligned}\\right.\n> ```", json!({})),
+        post("l-3", c, "cy", -20, "```latex\nf(x) = \\int_{-\\infty}^{\\infty} \\hat f(\\xi)\\,e^{2 \\pi i \\xi x} \\,d\\xi + \\sum_{n=0}^{\\infty} \\frac{f^{(n)}(a)}{n!}(x-a)^n + \\prod_{k=1}^{N} \\left(1 + \\frac{x_k}{y_k}\\right) + \\oint_C \\mathbf{F} \\cdot d\\mathbf{r} + \\iint_D \\left( \\frac{\\partial Q}{\\partial x} - \\frac{\\partial P}{\\partial y} \\right) dA\n```", json!({})),
+        post("l-4", c, "dee", -10, "A mistake stays as typed:\n```latex\n\\frac{1}{\n```\nIt costs $5 today and $10 tomorrow. Here $x$ is **bold $y^2$**.", json!({})),
+    ];
+    v.into_iter().map(|p| serde_json::from_value(p).unwrap()).collect()
+}
+
 /// A few messages of other channels for the Saved window.
 pub fn saved_posts() -> Vec<Post> {
     let v = [
@@ -633,7 +646,7 @@ pub fn events(scene: &str) -> Vec<Evt> {
         Evt::Me(me()),
         Evt::Teams(teams()),
         Evt::TeamsOrderRead(Some(String::new())),
-        Evt::Caps(crate::priority::Caps::parse(&json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "true", "PersistentNotificationIntervalMinutes": "5", "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600", "EnableConfirmNotificationsToChannel": "true"}))),
+        Evt::Caps(crate::priority::Caps::parse(&json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "true", "PersistentNotificationIntervalMinutes": "5", "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600", "EnableConfirmNotificationsToChannel": "true", "EnableLatex": "true", "EnableInlineLatex": "true"}))),
         Evt::Names(names()),
         Evt::Channels(team_id().into(), channels()),
         Evt::Members(team_id().into(), members()),
@@ -643,7 +656,7 @@ pub fn events(scene: &str) -> Vec<Evt> {
         Evt::Picture(Key::Picture(CHART.into()), Ok(chart())),
         Evt::Picture(Key::TeamIcon("t-america".into(), 1), Ok(team_icon())),
         // the "rich" scenes end the channel at the first posts, so the code, table, card and picture are in view instead of scrolled away
-        Evt::Posts(MAIN.into(), if matches!(scene, "priority2" | "confirmburn") { priority_posts() } else { posts().into_iter().take(match scene { "rich" => 8, "rich2" => 10, "rich3" => 14, _ => usize::MAX }).collect() }),
+        Evt::Posts(MAIN.into(), if matches!(scene, "priority2" | "confirmburn") { priority_posts() } else if scene == "latex" { latex_posts() } else { posts().into_iter().take(match scene { "rich" => 8, "rich2" => 10, "rich3" => 14, _ => usize::MAX }).collect() }),
     ]
 }
 

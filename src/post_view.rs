@@ -10,7 +10,7 @@ use crate::cards;
 use crate::priority;
 use crate::posts::{group_reactions, reply_chip, thread_root};
 use crate::settings::pal;
-use crate::{PicState, Want, avatar_at, avatar_texture, custom_emoji, embeds, emoji, files, jumbo, markdown, media, permalink, settings, text, video, when, youtube};
+use crate::{PicState, Want, avatar_at, avatar_texture, custom_emoji, embeds, emoji, files, jumbo, latex, markdown, media, permalink, settings, text, video, when, youtube};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, RichText, Sense, Stroke, StrokeKind, vec2};
 use std::collections::{HashMap, HashSet};
 
@@ -106,7 +106,7 @@ pub(crate) struct Prepared {
     pub(crate) text: String,
     pub(crate) known_gen: u64,
     pub(crate) out: String,
-    /// Where the server's own emoji go (`markdown::emoji_spots`).
+    /// Where the server's own emoji (`markdown::emoji_spots`) and the formulas (`latex::prepare`) go.
     pub(crate) spots: Vec<(std::ops::Range<usize>, String)>,
     /// Images written in the message, offered as click-to-load pictures under it (`markdown::image_urls`).
     pub(crate) images: Vec<String>,
@@ -137,7 +137,7 @@ fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut e
 /// A message's text as Markdown (also the channel header and purpose): hostile characters and images removed, links that show another
 /// address than they go to watched. `key` names the cached result of `markdown::prepare`.
 pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostView) {
-    let plain = markdown::is_plain(text);
+    let plain = latex::is_plain(ui.ctx(), text);
     if plain && !text::dirty(text) {
         ui.add(egui::Label::new(RichText::new(text).color(pal().body)).wrap());
         return;
@@ -152,9 +152,11 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostVi
     // valid while the text and the known names are unchanged (an edit with the same length must still re-render)
     if cache.get(key).is_none_or(|p| p.text != text || p.known_gen != v.known_gen) {
         // a plain text that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
-        let prepared = if plain { text::clean(text).into_owned() } else { markdown::prepare(text, v.known) };
+        let (prepared, formulas) = if plain { (text::clean(text).into_owned(), Vec::new()) } else { latex::prepare(ui.ctx(), text, v.known) };
         guard.extend(markdown::disguised_links(&prepared));
-        let spots = if plain { Vec::new() } else { markdown::emoji_spots(&prepared, |n| v.custom.id(n).is_some()) };
+        let mut spots = if plain { Vec::new() } else { markdown::emoji_spots(&prepared, |n| v.custom.id(n).is_some()) };
+        spots.extend(formulas);
+        spots.sort_by_key(|(r, _)| r.start);
         let images = if plain { Vec::new() } else { markdown::image_urls(text) };
         cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images });
     }
@@ -165,9 +167,9 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostVi
     } else if p.spots.is_empty() {
         egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &p.out);
     } else {
-        // a server emoji is its picture once loaded (asked for here), until then `:name:`
+        // a server emoji is its picture once loaded (asked for here), until then `:name:`; a formula likewise, until then its source
         let (top, width) = (ui.cursor().min, ui.available_width());
-        let shown = markdown::pictured(&p.out, &p.spots, |n| v.custom.texture_at(n, v.now, false).map(custom_emoji::uri));
+        let shown = markdown::pictured(&p.out, &p.spots, |n| latex::uri(ui, n).or_else(|| v.custom.texture_at(n, v.now, false).map(custom_emoji::uri)));
         egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &shown);
         // only now is the height known: a message with any part in view animates
         if ui.is_rect_visible(egui::Rect::from_min_max(top, egui::pos2(top.x + width, ui.min_rect().bottom()))) {
