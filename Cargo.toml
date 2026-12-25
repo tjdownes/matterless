@@ -33,6 +33,7 @@ getrandom = "0.4" # the single-instance token (src/instance.rs); already in the 
 epaint = { version = "0.38", features = ["color_fonts"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 keyring = "4.2.0"
+miniz_oxide = "0.9" # unpacks the licence notices (src/about.rs, build.rs); already in the tree through flate2 (MIT, Zlib or Apache-2.0)
 notify-rust = "4.19.0"
 png = "0.18" # writes a pasted picture row by row (MIT or Apache-2.0); already in the tree through image
 pulldown-cmark = { version = "0.13.6", default-features = false }
@@ -53,6 +54,9 @@ tray-icon = { version = "0.29", default-features = false }
 update-core = { path = "update-core" } # the signed update manifest rules, shared with update-tool (spec 072)
 rfd = "0.18"
 chrono-tz = { version = "0.10.4", default-features = false }
+
+[build-dependencies]
+miniz_oxide = "0.9"
 
 [dev-dependencies]
 # only the color-emoji test uses it directly (eframe brings it in for the app itself)
@@ -93,4 +97,6 @@ ratex-parser = { path = "vendor/ratex-parser" } # for latex-helper: tighter limi
 
 [profile.release]
 strip = true # symbols and debug info out of the binary (about 5 MB smaller)
+lto = "fat" # with codegen-units: 5.5 MB smaller, frames not slower (docs/decisions.md, mtl-torq); the release build takes longer
+codegen-units = 1
 panic = "unwind" # explicit: the video helper and the worker threads rely on a panic not ending the whole process

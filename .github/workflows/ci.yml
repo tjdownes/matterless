@@ -54,6 +54,9 @@ jobs:
         run: cargo clippy --all-targets ${{ matrix.ws }} -- -D warnings
       - name: Release build
         run: cargo build --release ${{ matrix.ws }}
+        env: # this one is only checked, not shipped: skip the slow whole-program optimisation (the package workflows do it)
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
       - name: The demo and screenshot variables are not in a release build
         run: |
           exe=target/release/matterless; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe

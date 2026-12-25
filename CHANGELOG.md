@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **The app is a fifth smaller and draws a little faster** (bead mtl-torq): 25.9 MB instead of 32.6 on a Mac. Release builds are optimised as a whole (about 10% less time per frame in the benchmarks), and the licence notices are packed until you open them.
 - **No built-in list of root certificates any more** (bead mtl-zks): the app already trusted only what the operating system trusts; the unused list (`webpki-roots`, twice) is no longer part of it.
 - **Licence notices: two Wayland protocol files under the LGPL are named (Linux)** (bead mtl-zn3a): their crates declare MIT only. They may be used in a GPL app; [docs/licence-audit.md](docs/licence-audit.md) says why and what is due.
 - **Licence notices: the Rust standard library is included** (bead mtl-92ua): it is part of every program but is not in `Cargo.lock`, so THIRD-PARTY-NOTICES.md and the About window left it out.
