@@ -649,7 +649,7 @@ struct App {
     recent_loaded: bool,
     recent_dirty: bool,
     /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
-    drafts_fp: Option<u64>,
+    drafts_fp: Option<(u64, u64)>,
     /// The sidebar's Drafts entry is unfolded (this session only).
     drafts_open: bool,
     recent_saved_at: f64,
@@ -1791,11 +1791,12 @@ impl App {
             let edit_at = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map_or(0, |p| p.edit_at);
             // unsaved text from before a channel switch comes back
             let old = self.edit_stash.remove(&id);
+            // (what waited keeps the start it had: the warning comes at every return)
             if old.is_some() && self.edit_seen.get(&id).is_some_and(|seen| *seen != edit_at) {
                 self.status = "This message was changed after you began this edit: saving replaces the newer text.".into();
             }
-            self.edit_seen.retain(|k, _| self.edit_stash.contains_key(k));
-            self.edit_seen.insert(id.clone(), edit_at);
+            self.edit_seen.retain(|k, _| self.edit_stash.contains_key(k) || (old.is_some() && *k == id));
+            self.edit_seen.entry(id.clone()).or_insert(edit_at);
             let text = old.unwrap_or(text);
             *self.editing.borrow_mut() = Some((id, text, true));
         }

@@ -9,7 +9,10 @@ Beads `mtl-otu`, `mtl-7ie`. Scheduled messages (the other half of `mtl-otu`) wer
 - Nothing is written before the team's drafts were read; one write per draft at a time.
 - Changed on one side: it travels. Changed on both: a three-way merge (`src/merge3.rs`) from the last version both knew, by lines and then by words. A clash keeps both versions of the line, one under the other, in an order that does not depend on the device, so both end with the same text. Start not known (after a restart only its hash is): lines that both have are kept once.
 - Versions are ordered by the server's `update_at`, never by a local clock. An older version that arrives late changes nothing, unless a write of mine replaced it unseen: then it is merged.
-- A version stored within 10 s of a write of mine that has none of its new words was written without knowing it, and is merged from the version before. A deletion within 2 s of my write leaves my text.
+- A version stored within 60 s of a write of mine that lacks a word, sign or file of it was written without knowing it, as far as anyone can tell, and is merged from the version before. One that has them all is taken as it is: nothing can be lost, and two devices never write in turns for ever. After 60 s what is missing was taken out.
+- A merge never ends empty when one side has text, and never deletes the draft on the server; only sending, emptying the box or burn-on-read does. Its result is checked: if a word one side added is not in it, or the texts are too long to compare (a fixed number of steps for the whole merge), both texts are kept whole.
+- A deletion within 2 s of my write leaves my text.
+- A plain draft made burn-on-read elsewhere: an unchanged copy here goes, from the box and the disk; one typed on stays and becomes burn-on-read here too, until the user switches that off.
 - Nothing from elsewhere enters an open box within 2 s of the last change to its text; the cursor stays with the words around it.
 - Gone on the server and unchanged here since it was in step: cleared here. `Drafts.server` keeps a hash of each server copy across restarts, and marks deletions not yet confirmed; failed deletes are retried every 30 s.
 - Switching burn-on-read off reads the list again before anything is written.
@@ -19,4 +22,4 @@ Beads `mtl-otu`, `mtl-7ie`. Scheduled messages (the other half of `mtl-otu`) wer
 - Missed messages: one notification per reconnect, from the member counts (no extra requests).
 
 ## Known limits
-The server does not say which version a device started from, so for two people typing at the same moment that is a guess: a part of the text can come twice (never lost; about 1 in 100 simulated sessions of constant typing on both sides). A draft of files alone is not synced (the server deletes a draft without text); files from elsewhere have no thumbnail; priority-only changes on an empty box are not kept; other teams' and app-not-running messages do not notify.
+The server does not say which version a device started from, so a doubt keeps both texts and a part can come twice. A device that is cut off, or another client, and overwrites the draft more than 60 s after my last write without having seen it, takes my words out here too. A draft of files alone is not synced (the server deletes a draft without text); files from elsewhere have no thumbnail; priority-only changes on an empty box are not kept; other teams' and app-not-running messages do not notify.

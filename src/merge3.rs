@@ -2,57 +2,102 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The three-way merge of a draft changed on two devices at once (see `draftsync`): lines first, then the words of the lines both changed.
-//! Where both changed the same words, both versions of those lines stay, one under the other: nothing typed is ever dropped. The result does
-//! not depend on which side is called mine, so two devices that merge the same texts end with the same one.
+//! Where both changed the same words, both versions of those lines stay, one under the other. Every result is checked: if a word that one
+//! side added is not in it, or the texts are too long to compare, both texts are kept whole. So something can come twice, but nothing typed
+//! is dropped. The result does not depend on which side is called mine, so two devices that merge the same texts end with the same one.
 
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::HashMap;
 
-/// Most cells of a comparison table. shortcut: a changed part of more than about 2,000 words on both sides counts as one change, and both
-/// versions are kept; use a linear-space diff if drafts get that long.
+/// Most steps of all comparisons of one merge. shortcut: past that (about 2,000 changed words on both sides) parts count as changed as a
+/// whole and both versions are kept; use a linear-space diff if drafts get that long.
 const MAX_CELLS: usize = 4 << 20;
 
-/// `mine` and `theirs` as one text. `base` is the text both started from; `None` when it is not known: then a text that only goes on
+/// What a merge comes to. There is no "nothing": giving up means both texts.
+#[derive(Debug, PartialEq)]
+pub enum Merged {
+    /// Only my side changed (or neither).
+    Mine,
+    /// Only the other side changed.
+    Theirs,
+    /// Text of both; never blank.
+    Both(String),
+}
+
+/// Bring `mine` and `theirs` together. `base` is the text both started from; `None` when it is not known: then a text that only goes on
 /// from the other one replaces it, and lines that both have are kept once.
-pub fn merge(base: Option<&str>, mine: &str, theirs: &str) -> String {
+pub fn merge(base: Option<&str>, mine: &str, theirs: &str) -> Merged {
     if mine == theirs || base == Some(theirs) {
-        return mine.to_string();
+        return Merged::Mine;
     }
     if base == Some(mine) {
-        return theirs.to_string();
+        return Merged::Theirs;
     }
     let (mine, theirs) = if mine <= theirs { (mine, theirs) } else { (theirs, mine) };
+    if base.is_none() && theirs.starts_with(mine) && complete("", mine, theirs, theirs) {
+        return Merged::Both(theirs.to_string()); // (`mine` is the smaller one, so never the other way round)
+    }
+    let left = Cell::new(MAX_CELLS);
     // every line begins with its line break, so that a line is the same one wherever it stands
     let own = |s: &str| if s.is_empty() { String::new() } else { format!("\n{s}") };
     let (m, t, b) = (own(mine), own(theirs), own(base.unwrap_or("")));
     let (ml, tl, mut bl) = (lines(&m), lines(&t), lines(&b));
-    if bl.is_empty() {
-        if theirs.starts_with(mine) {
-            return theirs.to_string(); // (`mine` is the smaller one, so never the other way round)
-        }
-        bl = matches(&ml, &tl).into_iter().map(|(i, _)| ml[i]).collect();
+    if base.is_none() {
+        bl = matches(&ml, &tl, &left).into_iter().map(|(i, _)| ml[i]).collect();
     }
-    let out = diff3(&bl, &ml, &tl, &|b, m, t| Some(same_lines(b, m, t))).unwrap_or_default();
-    out.strip_prefix('\n').map(String::from).unwrap_or(out)
+    let out = diff3(&bl, &ml, &tl, &left, &|b, m, t| Some(same_lines(b, m, t, &left)));
+    let out = out.map(|o| o.strip_prefix('\n').map(String::from).unwrap_or(o));
+    Merged::Both(out.filter(|o| !o.trim().is_empty() && complete(&bl.concat(), mine, theirs, o)).unwrap_or_else(|| {
+        let blank = mine.trim().is_empty() || theirs.trim().is_empty();
+        if blank { format!("{mine}{theirs}") } else { larger(&words(mine), &words(theirs), &left).unwrap_or_else(|| format!("{mine}\n{theirs}")) }
+    }))
 }
 
-/// Does `theirs` have any of the words that are new in `mine`, compared with the `earlier` versions? (Yes when there are none.)
-pub fn knows<'a>(earlier: impl Iterator<Item = &'a str>, mine: &'a str, theirs: &'a str) -> bool {
-    let bare = |s| words(s).into_iter().map(str::trim_start);
-    let (old, there): (HashSet<&str>, HashSet<&str>) = (earlier.flat_map(bare).collect(), bare(theirs).collect());
-    let mut new = bare(mine).filter(|w| !w.is_empty() && !old.contains(w)).peekable();
-    new.peek().is_none() || new.any(|w| there.contains(w))
+/// How often each word or sign is in a text.
+fn count(s: &str) -> HashMap<&str, usize> {
+    let mut n = HashMap::new();
+    for w in words(s).into_iter().map(str::trim_start).filter(|w| !w.is_empty()) {
+        *n.entry(w).or_default() += 1;
+    }
+    n
+}
+
+/// Is every word that one side added still in `out`? (One that the other side took away may be missing once for each.)
+fn complete(base: &str, m: &str, t: &str, out: &str) -> bool {
+    let (b, m, t, out) = (count(base), count(m), count(t), count(out));
+    let has = |n: &HashMap<&str, usize>, w: &str| n.get(w).copied().unwrap_or(0);
+    let side = |s: &HashMap<&str, usize>, other| s.iter().all(|(w, n)| *n <= has(&b, w) || has(&out, w) + has(&b, w).saturating_sub(has(other, w)) >= *n);
+    side(&m, &t) && side(&t, &m)
+}
+
+/// Is every word and sign of `mine` in `theirs`, as often? Then nothing is lost by taking it for a version written after mine.
+pub fn holds_all(theirs: &str, mine: &str) -> bool {
+    let theirs = count(theirs);
+    count(mine).iter().all(|(w, n)| theirs.get(w).is_some_and(|x| x >= n))
 }
 
 /// Lines that both sides changed: merged by words if they changed different ones, else both versions.
-fn same_lines(b: &[&str], m: &[&str], t: &[&str]) -> String {
+fn same_lines(b: &[&str], m: &[&str], t: &[&str], left: &Cell<usize>) -> String {
     let (b, m, t) = (b.concat(), m.concat(), t.concat());
     let (bw, mw, tw) = (words(&b), words(&m), words(&t));
-    diff3(&bw, &mw, &tw, &|b, m, t| larger(m, t).or_else(|| if b.is_empty() { new_line(m, t) } else { None })).or_else(|| larger(&mw, &tw)).unwrap_or_else(|| m + &t)
+    diff3(&bw, &mw, &tw, left, &|b, m, t| larger(m, t, left).or_else(|| if b.is_empty() { new_line(m, t) } else { None }))
+        .or_else(|| larger(&mw, &tw, left))
+        .filter(|out| complete(&b, &m, &t, out))
+        .unwrap_or_else(|| m + &t)
+}
+
+/// Take `n` steps from what is left; `false` when they are not there.
+fn spend(left: &Cell<usize>, n: usize) -> bool {
+    let rest = left.get().checked_sub(n);
+    left.set(rest.unwrap_or(left.get()));
+    rest.is_some()
 }
 
 /// The side that holds all of the other one, if one does (white space aside, as in `matches`).
-fn larger(m: &[&str], t: &[&str]) -> Option<String> {
-    let holds = |a: &[&str], b: &[&str]| b.is_empty() || a.windows(b.len()).any(|w| w.iter().zip(b).all(|(x, y)| x.trim_start() == y.trim_start()));
+fn larger(m: &[&str], t: &[&str], left: &Cell<usize>) -> Option<String> {
+    let holds = |a: &[&str], b: &[&str]| {
+        b.is_empty() || (a.len() >= b.len() && spend(left, (a.len() - b.len() + 1).saturating_mul(b.len())) && a.windows(b.len()).any(|w| w.iter().zip(b).all(|(x, y)| x.trim_start() == y.trim_start())))
+    };
     if holds(t, m) { Some(t.concat()) } else { holds(m, t).then(|| m.concat()) }
 }
 
@@ -72,8 +117,8 @@ type Clash<'a> = &'a dyn Fn(&[&str], &[&str], &[&str]) -> Option<String>;
 
 /// The pieces of `b` that both sides still have stand; between two of them the side that changed wins, and `clash` decides when both did
 /// (`None`: give up).
-fn diff3(b: &[&str], m: &[&str], t: &[&str], clash: Clash) -> Option<String> {
-    let (bm, bt) = (matches(b, m), matches(b, t));
+fn diff3(b: &[&str], m: &[&str], t: &[&str], left: &Cell<usize>, clash: Clash) -> Option<String> {
+    let (bm, bt) = (matches(b, m, left), matches(b, t, left));
     let at = |list: &[(usize, usize)], s: usize| list.binary_search_by_key(&s, |p| p.0).ok().map(|n| list[n].1);
     let mut out = String::new();
     let (mut i, mut j, mut k) = (0, 0, 0);
@@ -99,8 +144,8 @@ fn diff3(b: &[&str], m: &[&str], t: &[&str], clash: Clash) -> Option<String> {
             continue;
         } else {
             out += &clash(cb, cm, ct)?;
-            if next.0 != next.1 && s < b.len() {
-                return None; // what follows no longer fits both
+            if next.0 != next.1 && s < b.len() && !(breaks(next.0) && breaks(next.1)) {
+                return None; // what follows no longer fits both (after a line break it does, however far it is indented)
             }
         }
         if let Some(old) = b.get(s) {
@@ -114,13 +159,13 @@ fn diff3(b: &[&str], m: &[&str], t: &[&str], clash: Clash) -> Option<String> {
 
 /// The longest common subsequence of `a` and `b`, as pairs of places. The white space before a piece does not count: a word typed before
 /// the first one of a line does not make that one another word.
-fn matches(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+fn matches(a: &[&str], b: &[&str], left: &Cell<usize>) -> Vec<(usize, usize)> {
     let (a, b): (Vec<&str>, Vec<&str>) = (a.iter().map(|w| w.trim_start()).collect(), b.iter().map(|w| w.trim_start()).collect());
     let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
     let (n, w) = (a.len() - start - end, b.len() - start - end);
     let mut out: Vec<(usize, usize)> = (0..start).map(|i| (i, i)).collect();
-    if n.saturating_mul(w) <= MAX_CELLS {
+    if n > 0 && w > 0 && spend(left, n.saturating_mul(w)) {
         let (a, b) = (&a[start..start + n], &b[start..start + w]);
         let cell = |i: usize, j: usize| i * (w + 1) + j;
         let mut len = vec![0u32; (n + 1) * (w + 1)];
@@ -178,6 +223,38 @@ pub fn follow(old: &str, new: &str, pos: usize) -> usize {
 mod tests {
     use super::*;
 
+    fn merge(base: Option<&str>, mine: &str, theirs: &str) -> String {
+        match super::merge(base, mine, theirs) {
+            Merged::Mine => mine.to_string(),
+            Merged::Theirs => theirs.to_string(),
+            Merged::Both(s) => s,
+        }
+    }
+
+    #[test]
+    fn white_space_around_a_clash_never_costs_text() {
+        assert_eq!(merge(Some("Plan:\n- call Ann\n- book room"), "Plan:\n- call Ann today\n  - book room", "Plan:\n- call Ann at noon\n- book room"), "Plan:\n- call Ann at noon\n- call Ann today\n  - book room");
+        assert_eq!(merge(Some("Hi\n\nBye"), "Hi Bob\n \nBye", "Hi Eve\n\nBye"), "Hi Bob\nHi Eve\n \nBye");
+        assert_eq!(merge(None, "note one\n  shared line", "note two\nshared line"), "note one\nnote two\nshared line");
+        assert_eq!(merge(Some("( end"), "(end", "( foo end"), "( foo end\n(end", "a word must not grow together with the next");
+        assert_eq!(merge(Some("a b"), "a", "b"), "a\nb", "each took the other's word away: nobody emptied the box");
+        assert_eq!(super::merge(Some("a"), "", "a"), Merged::Mine, "emptied here, not changed there");
+    }
+
+    #[test]
+    fn repeated_signs_do_not_take_long() {
+        let start = std::time::Instant::now();
+        let dots = |n: usize| ".".repeat(n);
+        for (m, t) in [(dots(16_000), dots(8_000) + "x"), (dots(130_000) + "a", dots(130_000) + "b" + &dots(100_000)), (". .\n".repeat(60_000), ".\n . x".repeat(40_000)), ((dots(1_500) + "\nk\n").repeat(80), (dots(1_400) + "y\nk\n").repeat(80))] {
+            for base in [None, Some("start"), Some("k\nk\nk")] {
+                let out = merge(base, &m, &t);
+                assert!(out.len() >= m.len().max(t.len()));
+            }
+        }
+        // (a fraction of this in a release build; generous for a busy test machine)
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+
     #[test]
     fn changes_in_different_places_are_joined() {
         assert_eq!(merge(Some("hello world"), "hello world, and more", "hello there\nhello world"), "hello there\nhello world, and more");
@@ -200,7 +277,8 @@ mod tests {
 
     #[test]
     fn without_a_known_start_common_lines_are_kept_once() {
-        assert_eq!(merge(None, "ab", "abc"), "abc");
+        assert_eq!(merge(None, "ab", "ab c"), "ab c");
+        assert_eq!(merge(None, "a", "and more"), "a\nand more", "a word that only begins like another one");
         assert_eq!(merge(None, "", "abc"), "abc");
         assert_eq!(merge(None, "same\nmine", "same\ntheirs"), "same\nmine\ntheirs");
         assert_eq!(merge(None, "mine", "theirs"), "mine\ntheirs");
@@ -215,10 +293,11 @@ mod tests {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             (seed >> 33) as usize % n
         };
-        const GAPS: [&str; 6] = [" ", " ", " ", "\n", "\n\n", ", "];
-        const OLD: [&str; 8] = ["the", "a", "é", "日本", "👍", "cat", "category", "-"];
-        for round in 0..20_000 {
-            let base: Vec<String> = (0..next(9)).map(|_| format!("{}{}", OLD[next(8)], GAPS[next(6)])).collect();
+        const GAPS: [&str; 14] = [" ", " ", " ", " ", "\n", "\n\n", ", ", ". ", "\n  ", "\n \n", "\n\t", "\t", "\r\n", "\r\n  "];
+        const OLD: [&str; 9] = ["the", "a", "é", "日本", "👍", "cat", "category", "-", "("];
+        let rounds = std::env::var("MERGE_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(20_000);
+        for round in 0..rounds {
+            let base: Vec<String> = (0..next(9)).map(|_| format!("{}{}", OLD[next(9)], GAPS[next(14)])).collect();
             let mut edit = |who: &str| {
                 let mut v = base.clone();
                 let mut typed = Vec::new();
@@ -228,15 +307,16 @@ mod tests {
                         0 if at < v.len() => drop(v.remove(at)),
                         kind => {
                             // now and then both type the same word
-                            let word = if next(4) == 0 { "both".to_string() } else { format!("{who}{n}") };
-                            let piece = format!("{word}{}", GAPS[next(6)]);
+                            let word = match next(6) { 0 => "both".to_string(), 1 => "the".to_string(), _ => format!("{who}{n}") };
+                            let piece = format!("{word}{}", GAPS[next(14)]);
                             if kind == 1 && at < v.len() { v[at] = piece } else { v.insert(at, piece) }
                             typed.push(word);
                         }
                     }
                 }
                 let text = v.concat();
-                typed.retain(|w| text.contains(w.as_str())); // (one it typed over itself is gone)
+                let start = base.concat();
+                typed.retain(|w| count(&text).get(w.as_str()) > count(&start).get(w.as_str())); // (not one it typed over itself, or typed again in place of an old one)
                 (text, typed)
             };
             let ((a, typed_a), (b, typed_b)) = (edit("mine"), edit("yours"));
@@ -253,6 +333,8 @@ mod tests {
                 let has = |s: &str| s.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
                 assert!(has(&out) && has(&blind), "{w} lost, {ctx} {blind:?}");
             }
+            assert!(complete(&base, &a, &b, &out) && complete("", &a, &b, &blind), "{ctx} {blind:?}");
+            assert!((a.trim().is_empty() || b.trim().is_empty()) || !out.trim().is_empty(), "{ctx}");
         }
     }
 
@@ -266,10 +348,11 @@ mod tests {
     }
 
     #[test]
-    fn a_text_that_has_a_word_of_mine_knows_it() {
-        let knows = |earlier: &[&str], mine, theirs| knows(earlier.iter().copied(), mine, theirs);
-        assert!(knows(&["hello"], "hello big world", "hello, world") && knows(&["hello"], "hello", "x") && knows(&["a b"], "a", "a b"));
-        assert!(!knows(&["hello"], "hello world", "hello there") && !knows(&[], "mine", "theirs") && !knows(&["a b", "a"], "a b c", "a b"));
+    fn only_a_text_with_all_my_words_and_signs_holds_mine() {
+        assert!(holds_all("hello, world big. again", "hello big world.") && holds_all("the x  the", "x\nthe the"));
+        for (mine, theirs) in [("hello world.", "hello there."), ("x the cat", "x the dog"), ("x the the", "x the dog"), ("hello world.", "hello world"), ("cat", "category")] {
+            assert!(!holds_all(theirs, mine), "{mine} / {theirs}");
+        }
     }
 
     #[test]

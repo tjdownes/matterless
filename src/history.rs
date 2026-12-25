@@ -285,6 +285,13 @@ mod tests {
             app.begin_edit("p1".into(), "newer".into());
             assert_eq!(app.editing.borrow().as_ref().unwrap().1, "half done");
             assert_eq!(app.status.contains("after you began this edit"), warns, "{}", app.status);
+            if warns {
+                // away and back once more: it is still based on the old text
+                app.drop_editor();
+                app.status.clear();
+                app.begin_edit("p1".into(), "newer".into());
+                assert!(app.status.contains("after you began this edit"));
+            }
             *app.editing.borrow_mut() = None;
         }
         app.status.clear();

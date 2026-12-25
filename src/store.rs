@@ -150,28 +150,29 @@ impl Drafts {
         self.items.retain(|d| now.contains_key(d.key.as_str())); // a changed one is moved to the end below
         changed |= self.items.len() != before;
         for (k, _) in live {
-            let Some(text) = now.get(k.as_str()) else { continue };
-            if self.pushed_out.get(k.as_str()).is_some_and(|t| t == text) {
-                continue;
-            }
-            self.pushed_out.remove(k.as_str());
-            match self.items.iter().position(|d| d.key == *k) {
-                Some(i) if self.items[i].text == *text => {}
-                found => {
-                    if let Some(i) = found {
-                        self.items.remove(i);
-                    }
-                    self.items.push(Draft { key: k.clone(), text: text.to_string(), at: unix_now(), channel: String::new() });
-                    changed = true;
-                }
-            }
+            changed |= now.get(k.as_str()).is_some_and(|text| self.put(k, text));
         }
+        changed
+    }
+
+    /// One draft that is not blank; whether that changed anything.
+    pub fn put(&mut self, key: &str, text: &str) -> bool {
+        let text = cut(text);
+        if self.pushed_out.get(key).is_some_and(|t| t == text) {
+            return false;
+        }
+        self.pushed_out.remove(key);
+        let found = self.items.iter().position(|d| d.key == key);
+        if found.is_some_and(|i| self.items[i].text == text) {
+            return false;
+        }
+        let channel = found.map(|i| self.items.remove(i).channel).unwrap_or_default();
+        self.items.push(Draft { key: key.to_string(), text: text.to_string(), at: unix_now(), channel });
         while self.items.len() > MAX_DRAFTS {
             let old = self.items.remove(0);
             self.pushed_out.insert(old.key, old.text);
-            changed = true;
         }
-        changed
+        true
     }
 
     /// Only the deletions still to be confirmed: what may be kept when drafts themselves may not.

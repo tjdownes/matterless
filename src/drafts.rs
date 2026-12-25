@@ -60,13 +60,17 @@ impl DraftMap {
     }
 }
 
-/// A hash of everything the saved drafts are made from, so a frame where nothing was typed costs no allocation. The boxes that are not
-/// open count by their change number (`DraftMap`).
-fn fingerprint(owner: &str, current: &str, draft: &str, thread: (&str, &str), keep: bool, revs: (u64, u64)) -> u64 {
+/// Hashes of everything the saved drafts are made from, so a frame where nothing was typed costs no allocation: first all but the text of
+/// the open boxes (of which only whether it is blank), then that text. The other boxes count by their change number (`DraftMap`).
+fn fingerprint(owner: &str, current: &str, draft: &str, thread: (&str, &str), keep: bool, revs: (u64, u64)) -> (u64, u64) {
     use std::hash::{Hash, Hasher};
-    let mut d = std::collections::hash_map::DefaultHasher::new();
-    (owner, current, draft, thread, keep, revs).hash(&mut d);
-    d.finish()
+    let hash = |x: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| {
+        let mut d = std::collections::hash_map::DefaultHasher::new();
+        x(&mut d);
+        d.finish()
+    };
+    let blank = |t: &str| t.trim_start().is_empty();
+    (hash(&|d| (owner, current, blank(draft), thread.0, blank(thread.1), keep, revs).hash(d)), hash(&|d| (draft, thread.1).hash(d)))
 }
 
 /// The channel id of a saved channel draft (`c:<id>`); thread drafts (`t:<root>`) have no channel here, so the list leaves them out.
@@ -192,7 +196,7 @@ impl App {
     pub fn sync_drafts(&mut self) {
         let Some(owner) = self.drafts_owner() else { return };
         // nothing allocated while nothing changed: a fingerprint of everything the saved copy is made from (entry order does not matter)
-        let fp = fingerprint(&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or(("", ""), |t| (t.root.as_str(), t.draft.as_str())), self.keeps_drafts(), (self.drafts.rev, self.thread_drafts.rev));
+        let (fp, open) = fingerprint(&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or(("", ""), |t| (t.root.as_str(), t.draft.as_str())), self.keeps_drafts(), (self.drafts.rev, self.thread_drafts.rev));
         let failed = || self.send.unsent.iter().filter(|u| u.error.is_some() && !u.opts.burn && !u.msg.is_empty()); // burn-on-read text never reaches the disk
         let fp = failed().fold(fp, |a, u| {
             use std::hash::{Hash, Hasher};
@@ -218,14 +222,26 @@ impl App {
             (f.uid, matches!(f.up, crate::attach::Up::Done(_))).hash(&mut h);
             a.wrapping_add(h.finish())
         });
-        if self.drafts_fp == Some(fp) {
+        let before = self.drafts_fp.replace((fp, open));
+        if before == Some((fp, open)) {
             return;
         }
         // (`None`: the server's word changed it, not the keyboard)
-        if self.drafts_fp.replace(fp).is_some() && self.dsync.open == self.open_boxes() {
+        if before.is_some() && self.dsync.open == self.open_boxes() {
             self.dsync.typed = Some(self.now);
         }
         self.dsync.dirty = true;
+        // a key typed in an open box touches that draft only, however many there are
+        if before.is_some_and(|(rest, _)| rest == fp) && failed().next().is_none() {
+            let burns = |c: &str| self.send.burn_channels().any(|b| b == c);
+            let channel = self.current.as_ref().filter(|c| !burns(c)).map(|c| (format!("c:{c}"), &self.draft));
+            for (key, text) in channel.into_iter().chain(self.thread.as_ref().map(|t| (format!("t:{}", t.root), &t.draft))) {
+                if self.keeps_drafts() && !text.trim().is_empty() {
+                    self.remember_dirty |= self.draft_store.put(&key, text);
+                }
+            }
+            return;
+        }
         if !self.keeps_drafts() {
             let mut keep = store::Drafts::default();
             keep.owner = owner;
