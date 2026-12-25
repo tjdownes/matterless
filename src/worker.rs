@@ -1388,6 +1388,13 @@ mod tests {
         (Out(tx, egui::Context::default(), None), rx)
     }
 
+    /// A panic in a decoder or a job is caught (`catch_unwind`): with `panic = "abort"` it would end the app instead.
+    #[test]
+    fn the_release_profile_keeps_unwinding() {
+        let release = include_str!("../Cargo.toml").split("[profile.release]").nth(1).unwrap();
+        assert!(release.split("\n[").next().unwrap().lines().any(|l| l.starts_with("panic = \"unwind\"")));
+    }
+
     #[test]
     fn an_update_check_while_one_runs_is_answered() {
         let (o, rx) = out();

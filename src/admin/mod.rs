@@ -8,6 +8,12 @@
 //! to bots, new users and sessions (`accounts.rs`), to the server's configuration (`config.rs`), to roles and channel moderation
 //! (`schemes_edit.rs`), to team override schemes (`schemes_team.rs`), to OAuth apps and plugins (`oauth_apps.rs`, `plugins.rs`), and the user report
 //! export (`reports.rs`).
+//!
+//! Rules for every change made to the server (security audit 2026-12-20, finding 17). What the app shows follows from what the server says
+//! about your roles, so it protects nothing: the server decides. What the app owes the user:
+//! - an id from the server goes into a path only through `api::safe_id`, so a hostile one cannot turn the request into another;
+//! - a `Confirm` names the server, the object and the effect before anything is sent; what destroys something or gives power away also
+//!   asks for a typed word (`Confirm::typed`).
 mod accounts;
 mod accounts_ui;
 mod actions;

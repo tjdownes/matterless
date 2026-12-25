@@ -115,7 +115,8 @@ mod imp {
 
         impl Handler {
             #[unsafe(method(handleGetURL:withReplyEvent:))]
-            fn handle_get_url(&self, event: &AnyObject, _reply: &AnyObject) {
+            fn handle_get_url(&self, event: Option<&AnyObject>, _reply: Option<&AnyObject>) { // (nothing promises that neither is nil)
+                let Some(event) = event else { return };
                 // SAFETY: `event` is the NSAppleEventDescriptor the manager passes; both calls are plain getters that return nil or an object.
                 let url = unsafe {
                     let param: Option<Retained<AnyObject>> = msg_send![event, paramDescriptorForKeyword: DIRECT_OBJECT];
