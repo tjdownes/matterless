@@ -520,7 +520,7 @@ impl App {
                 self.save_settings();
             }
             SecAct::DmLimit(n) => {
-                let old = self.settings;
+                let old = self.settings.clone();
                 self.settings.dm_limit = n;
                 self.write_prefs(serverprefs::diff(&old, &self.settings));
                 self.save_settings();

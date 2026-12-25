@@ -1115,11 +1115,13 @@ mod tests {
         hover_check(true, true, true);
     }
 
-    /// The sender picks these addresses: opening a burn-on-read post must not tell them.
+    /// The sender picks these addresses: opening a burn-on-read post must not tell them, not even with their host in my list.
     #[test]
     fn a_burn_post_asks_for_no_picture_from_elsewhere() {
         let asked = |kind: &str, no_image_proxy: bool| {
-            let post: Post = serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "me", "channel_id": "c1", "message": "x", "type": kind, "create_at": 1,
+            // `w.png`, written in the text, was not clicked: its host is in the list
+            settings::set_view(&settings::Settings { picture_hosts: "evil.example".into(), ..Default::default() });
+            let post: Post = serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "me", "channel_id": "c1", "message": "![w](https://evil.example/w.png) ![n](https://other.example/n.png)", "type": kind, "create_at": 1,
                 "props": {"from_webhook": "true", "override_icon_url": "https://evil.example/i.png", "attachments": [{"text": "t", "image_url": "https://evil.example/c.png"}]},
                 "metadata": {"embeds": [{"type": "image", "url": "https://evil.example/e.png"}, {"type": "opengraph", "url": "https://evil.example/", "data": {"title": "T", "images": [{"secure_url": "https://evil.example/o.png"}]}}]}}))
             .unwrap();
@@ -1144,6 +1146,8 @@ mod tests {
             want_files.take().into_iter().map(|w| w.0).collect::<Vec<_>>()
         };
         let (plain, direct) = (asked("", false), asked("", true));
+        assert!(plain.contains(&"preview:https://evil.example/w.png".into()) && direct.contains(&"direct:https://evil.example/w.png".into()));
+        assert!(!plain.iter().chain(&direct).any(|k| k.contains("other.example")), "a host that is not listed waits for a click");
         assert!(plain.len() >= 4 && plain.iter().all(|k| embeds::direct_target(k).is_none()), "through this server's proxy: {plain:?}");
         assert!(!direct.is_empty() && direct.iter().all(|k| embeds::direct_target(k).is_some()), "this server has none: {direct:?}");
         assert!(asked("burn_on_read", false).is_empty() && asked("burn_on_read", true).is_empty());

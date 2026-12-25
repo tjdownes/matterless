@@ -411,13 +411,15 @@ fn pic_of(s: Option<&PicState>) -> Option<Pic> {
 }
 
 /// `click_only`: never start a direct load by itself, even when the server has no image proxy and the setting allows it for link pictures.
+/// A picture of a host I listed in the settings counts as clicked (never as clicked to go around the server's proxy).
 fn plan_for(v: &PostView, url: &str, auto: bool, click_only: bool) -> Plan {
     let clicks = v.previews.borrow();
+    let listed = crate::settings::picture_host(url);
     if v.caps.no_image_proxy {
         // nothing to ask the proxy: go directly (a failed direct load stays failed until "Try again")
-        return plan_no_proxy(url, pic_of(v.files.get(&direct_key(url))), clicks.contains(&direct_key(url)), !click_only && DIRECT_AUTO.load(std::sync::atomic::Ordering::Relaxed), auto);
+        return plan_no_proxy(url, pic_of(v.files.get(&direct_key(url))), listed || clicks.contains(&direct_key(url)), !click_only && DIRECT_AUTO.load(std::sync::atomic::Ordering::Relaxed), auto);
     }
-    plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), clicks.contains(url), clicks.contains(&direct_key(url)), auto)
+    plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), listed || clicks.contains(url), clicks.contains(&direct_key(url)), auto)
 }
 
 /// "Try again" clicks leave the address here for the app (it owns the picture map and the consent set).

@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Always load pictures from hosts you choose** (bead mtl-2mi3): Settings > Advanced has a list of exact host names whose pictures in messages load without a click. Empty by default, so nothing changes until you add one.
 - **Link previews** (bead mtl-01s): a quoted message names its author instead of "Someone", a linked picture in a format the app cannot read (such as SVG) says so instead of offering a button that fails, and the Load button works after 256 pictures too.
 - **Fixed: with an image proxy on the server, the link shown for an image in a message went to the proxy instead of the image's own site** (bead mtl-th3w). It needs a browser session, so the browser showed an error, and it hid where the image is from.
 - **The note after Copy public link names the site the link points to** (bead mtl-vaex): the server chooses that address, so look before you share it. Reading the text of an X post no longer takes quadratic time on text full of `&`.
