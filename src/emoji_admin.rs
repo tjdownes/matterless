@@ -96,6 +96,12 @@ impl App {
         }
     }
 
+    /// Somebody added one (mine too: `add` replaces by name and id).
+    pub(crate) fn on_emoji_live(&mut self, e: Emoji) {
+        self.custom.add_live(e);
+        self.prepared.borrow_mut().clear();
+    }
+
     pub(crate) fn on_emoji_added(&mut self, r: Result<serde_json::Value, (String, bool)>) {
         let r = r.and_then(|v| parse_one(&v).ok_or_else(|| ("the server's answer could not be read".to_string(), true)));
         match r {

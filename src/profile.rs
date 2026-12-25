@@ -39,6 +39,11 @@ fn field(s: &str, max: usize) -> String {
     clean_to(s, usize::MAX).trim().chars().take(max).collect()
 }
 
+/// Text in my own edit boxes and what they save: like `field`, but keeping what a person may type in their name (see `text::Mode`).
+fn edit_field(s: &str, max: usize) -> String {
+    crate::text::clean(s).chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(max).collect()
+}
+
 /// What the profile card shows, cleaned once when the answer arrives. Empty text means "not shown" (the server hides what its privacy
 /// settings do not let me see, and people leave fields empty).
 #[derive(Debug, PartialEq)]
@@ -113,8 +118,8 @@ fn with_mention(draft: &str, username: &str) -> String {
 fn patch_body(old: &Me, first: &str, last: &str, nickname: &str, position: &str) -> Option<Value> {
     let mut body = serde_json::Map::new();
     for (key, new, old, max) in [("first_name", first, &old.first_name, NAME_MAX), ("last_name", last, &old.last_name, NAME_MAX), ("nickname", nickname, &old.nickname, NAME_MAX), ("position", position, &old.position, POSITION_MAX)] {
-        let new = field(new, max);
-        if new != field(old, max) {
+        let new = edit_field(new, max);
+        if new != edit_field(old, max) {
             body.insert(key.to_string(), Value::String(new));
         }
     }
@@ -195,7 +200,7 @@ impl App {
     pub fn open_my_profile(&mut self) {
         if let Some(me) = &self.me {
             self.profile.picture_error.clear();
-            self.profile.mine = Some(MyDlg { first: field(&me.first_name, NAME_MAX), last: field(&me.last_name, NAME_MAX), nickname: field(&me.nickname, NAME_MAX), position: field(&me.position, POSITION_MAX), saving: false, error: String::new() });
+            self.profile.mine = Some(MyDlg { first: edit_field(&me.first_name, NAME_MAX), last: edit_field(&me.last_name, NAME_MAX), nickname: edit_field(&me.nickname, NAME_MAX), position: edit_field(&me.position, POSITION_MAX), saving: false, error: String::new() });
         }
     }
 
@@ -497,6 +502,11 @@ mod tests {
 
     #[test]
     fn hostile_text_is_cleaned_and_capped() {
+        let name = "\u{645}\u{6CC}\u{200C}\u{62E}"; // Persian with a zero-width non-joiner
+        let old: Me = serde_json::from_value(serde_json::json!({"id": "u", "username": "u", "first_name": name})).unwrap();
+        assert_eq!(old.first_name, name);
+        assert_eq!(patch_body(&old, name, "", "", ""), None);
+        assert_eq!(patch_body(&old, &format!("{name}a\u{202E}\u{7}"), "", "", ""), Some(serde_json::json!({"first_name": format!("{name}a")})));
         assert_eq!(field("a\u{202E}b\nc\u{0}d", 10), "abcd");
         assert_eq!(field("  x  ", 10), "x");
         let d = details(&user(&"f".repeat(500), &"l".repeat(500), "", &"p".repeat(500), &"e".repeat(500)));

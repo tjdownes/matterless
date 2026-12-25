@@ -8,3 +8,38 @@
 - Start at login uses a LaunchAgent (not `SMAppService`), `reg.exe` (not a registry crate) and an autostart file. Why: no `unsafe`, no dependency, works unsigned. Undo: replace `src/autostart.rs`.
 - Start at login opens the window normally, with no "start hidden" option. Why: not asked. Undo: add a flag to the startup entry and hide on the first frame.
 - Both new switches and the login switch are per computer (config file), not server preferences.
+- **Multi-server: one signed-in server at a time** (mtl-v69). Why: live connections to all would need every cache keyed by server; a new `App` per switch isolates them by construction. Undo/extend: the follow-up bead adds background connections.
+- **The others are polled once a minute for unread** instead of no indication. Why: small, and asked for. Undo: drop `State::watch` in `src/servers.rs`.
+- **Settings are shared by all servers**; drafts, searches and last channel are per server. Why: settings are mostly about this device. Server account preferences apply on each sign-in, so one a server never set keeps the last value. Undo: move `settings` into `store::Profile`.
+- **One account per server address.** Why: the keychain entry is keyed by address already; changing it would sign existing users out.
+- **Only a server you are not on can be removed**, and a switch is refused (not confirmed) when something typed would be lost. Why: smallest safe behaviour. Undo: `remove_server` and `switch_blocker`.
+- **With more than one server, signing in to a new address keeps the old entry** (with one, it replaces it as before). Why: never drop a listed server silently.
+# Decisions made without asking
+
+- **Spell check uses the computer's checker, one backend per system (mtl-3e54).** What: macOS `NSSpellChecker` (safe calls), Windows `ISpellChecker` in a new crate `spell-win` (the unsafe code stays out of the app crate), Linux the installed Hunspell dictionaries through `spellbook` (MPL-2.0). Why: no dictionary to ship or keep up to date, the user's languages and learned words, nothing leaves the machine; the dictionary inside the `spellbook` package is licensed GPL version 2 only as far as its files say, so it is not used. Undo: revert the commit (`src/spell.rs`, `spell-win/`).
+- **On by default, kept on this computer.** What: setting `no_spell_check`, not the account. Why: the official desktop app checks spelling by default and it is a per-computer choice. Undo: invert the default in `src/settings.rs`.
+- **Add to dictionary writes to the system's dictionary on macOS and Windows.** Why: that is what other apps do, and words you already added count here. On Linux it is our own `dictionary.txt`. Undo: keep our own list in `Checker::learn`.
+- **The `.deb` recommends `hunspell-en-us`.** Why: without a dictionary there is nothing to check with. Undo: `packaging/linux/build-deb.sh`.
+- **One language on macOS.** What: the checker's automatic language identification is switched off (for this app only). Why: words are checked one at a time, and per-word guessing accepted "plese", "minuts" and "teh" (seen on this Mac). Undo: drop the `setAutomaticallyIdentifiesLanguages(false)` call; mixed-language support would need the text-range call, which is unsafe.
+- **Dialog default focus (mtl-3ax)**: only a primary (non-destructive) footer button is focused on opening; destructive and secondary-only footers focus nothing. Why: Enter as the default action without ever deleting by a repeated Enter. Undo: `Parts::footer` in `src/dialog.rs`.
+- **No default for some questions (mtl-3ax)**: `.no_default()` on the @all question, saving over someone else's message, the large-invitation question and server-sent interactive dialogs, joining a channel from a link, Send now, member role changes and mark-all-read. Why: they open from an Enter, can arrive while one types, or are costly to take back after a double Enter. Undo: remove the call.
+- **Held keys (mtl-3ax)**: a dialog footer ignores repeated Enter and Space. Undo: the `retain` in `Parts::footer`.
+- **Enter in a one-line `kit::Field` presses the footer's primary button (mtl-3ax)**: never a destructive one. Undo: `submits` in `src/kit.rs`.
+- **One line changed in the vendored `egui_commonmark_backend` (mtl-3ax)**: a code block is named "Code" for screen readers. Undo: delete the line in `vendor/egui_commonmark_backend/src/elements.rs`.
+# Decisions
+
+- **One notices file for all platforms** (bead mtl-53n). Why: every installer and the About window already carry `THIRD-PARTY-NOTICES.md`; per-platform files would need packaging and `include_str!` changes for no legal gain (extra notices are harmless), and a column says which platform uses each crate. Undo: make `tools/third-party-notices.sh` write one file per entry of `SHIPPED`.
+- **Licence files in subdirectories of crates are printed** (except under `tests/`). Why: they cover vendored code and data that is compiled in (aws-lc, ring's fiat, chrono-tz, regex-syntax's Unicode tables); printing a few that are not is harmless. Undo: restrict the walk to the crate root.
+- **The staleness check lives in `tools/audit.sh`**, not in `tools/check.sh`. Why: it needs the crates of all platforms fetched (network); CI already runs audit.sh on every pull request. Undo: delete its last three commands.
+# Judgement calls
+
+- **Mute after a click (mtl-xd9):** for 10 s after the server accepts a mute or unmute, member lists do not override it (a list asked for earlier may arrive late). Chosen over request numbering for size. Undo: remove `FavState::settled`.
+- **Profile names (mtl-k2v):** `first_name`, `last_name`, `nickname`, `position` are now cleaned as message text when they arrive (script joiners and direction marks stay, bidi overrides and controls go); every place that shows them cleans them again as a name. Undo: put `deserialize_with = "text"` back on those fields.
+- **Unconfirmed sign-out (mtl-18m):** any logout failure except 401 (already ended) is shown on the sign-in screen; nothing is retried. Undo: drop `Evt::LogoutFailed`.
+- **Custom emoji (mtl-0mw):** follow `emoji_added` and read the list again after a reconnect; no refresh triggered by unknown names (the two cover additions, and unknown names are attacker-chosen). Undo: remove `State::reread` and the `emoji_added` arm.
+- **/leave (mtl-gkz):** already switched channel (the server's `goto_location` is followed), so only the command-list retry and a 30 s limit on a pending page were added; thread-box command notices stay above the channel box (left for a later bead).
+# Decisions
+
+- Minimum desktop app version is on the Web Server page, not Customization: the server guards it with the web server permission. Undo: move its line in `src/admin/config_fields.rs`.
+- Brand image upload, salt regeneration and invite invalidation are not part of the settings pages: they are actions, not settings, and stay in mtl-b37.29 and mtl-b37.12. Undo: nothing to undo.
+- The password page shows one plain sentence instead of copying the web console's error message. Undo: remove `password_rule`.

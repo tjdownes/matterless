@@ -286,6 +286,10 @@ pub struct State {
 
 impl State {
     /// Is this box's text being scheduled right now? Then it must not also be sent.
+    pub fn pending(&self) -> bool {
+        self.busy.is_some() || self.edit.is_some()
+    }
+
     pub fn holds(&self, channel: &str, root: &str) -> bool {
         self.busy.as_ref().is_some_and(|(c, r)| c == channel && r == root)
     }
@@ -571,7 +575,7 @@ impl App {
                             kit::banner(ui, kit::Tone::Info, w);
                         }
                         egui::ScrollArea::vertical().id_salt("sched_text").max_height((area.y - if error.is_some() { 170.0 } else { 90.0 }).max(60.0)).show(ui, |ui| {
-                            ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).char_limit(MAX_POST));
+                            crate::a11y::name(&ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).char_limit(MAX_POST)), "Message");
                         });
                         // Enter in the one-line time field saves
                         go = when_field(ui, when, first, at) && ok;
@@ -584,7 +588,7 @@ impl App {
             }
             Dlg::Confirm { item, send } => {
                 let (title, button) = if *send { ("Send now?", "Send now") } else { ("Delete scheduled message?", "Delete") };
-                dialog::Dialog::new("sched_confirm", title).actions().show(ui, |ui, dlg| {
+                dialog::Dialog::new("sched_confirm", title).no_default().actions().show(ui, |ui, dlg| {
                     dlg.body(ui, |ui, _| {
                         ui.label(kit::caption(&format!("To: {name}")));
                         if let Some(w) = warn {

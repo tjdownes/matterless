@@ -212,6 +212,7 @@ pub fn code_block<'t>(
         // prevent trailing lines
         .desired_rows(1)
         .show(ui);
+    ui.ctx().accesskit_node_builder(output.response.id, |n| n.set_label("Code"));
 
     if let Some(range) = scroll_to_active_match
         && let Some(rect) = highlight_rect_for_byte_range(&output.galley, output.galley_pos, range)

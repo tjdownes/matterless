@@ -384,7 +384,8 @@ impl App {
         let Some(Jump::Confirm(j)) = &self.jump else { return };
         let title = format!("Join # {}?", j.name);
         let (mut go, mut cancel) = (false, false);
-        let out = crate::dialog::Dialog::new("join_link", &title).keep_on_backdrop().actions().show(ui, |ui, dlg| {
+        // no default: it opens when the server answers, perhaps while one is typing
+        let out = crate::dialog::Dialog::new("join_link", &title).keep_on_backdrop().no_default().actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| drop(ui.label(crate::kit::muted("The link points into a public channel you have not joined. Joining adds you as a member, and others in it can see that."))));
             dlg.footer(ui, |ui| {
                 go = crate::kit::primary(ui, "Join channel", true);

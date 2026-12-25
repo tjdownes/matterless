@@ -235,6 +235,8 @@ pub(crate) enum Evt {
     /// The download and checks of an update ended; the flag says which request (a cancelled one's answer is dropped).
     UpdateStaged(std::sync::Arc<std::sync::atomic::AtomicBool>, Result<Box<crate::update_install::Staged>, String>),
     Session { server: String, token: String },
+    /// Another server (spec 077): its address, whether something is unread there, and the mentions.
+    ServerUnread(String, (bool, i64)),
     /// The server's address as used, and its browser sign-in services.
     SsoOptions(Result<(String, Vec<crate::sso::Provider>), String>),
     /// What the keychain (or the development session file) holds for the saved server: read off the UI thread at start-up.
@@ -294,6 +296,10 @@ pub(crate) enum Evt {
     ActDone(String, &'static str),
     /// A line for the status bar (a small action failed).
     Notice(String),
+    /// Signing out did not reach the server (why): the session may still be valid there.
+    LogoutFailed(String),
+    /// A custom emoji was added on the server (`emoji_added`).
+    EmojiLive(custom_emoji::Emoji),
     /// My recently used emoji from the server.
     Recent(Vec<(String, u32)>),
     /// The server refused my status change.

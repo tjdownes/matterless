@@ -104,7 +104,8 @@ Everything below is in 0.5.0. Day-to-day use is described in the [user guide](do
 
 **Experimental or not finished**
 - Sidebar categories and the Admin console preview (a full screen beside the team icons; Edition, Statistics, Server Logs and Permissions pages read-only; Users can also add and change accounts, team memberships and sessions; teams and channels can be changed; bot accounts, webhooks and slash commands can be managed, and server settings can be viewed and changed, each change confirmed; the rest placeholders) are off by default.
-- Not supported yet: multiple servers, mobile-push settings, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
+- Several servers: add, rename, remove and switch between them from the button under the teams; it shows unread messages and mentions on the others.
+- Not supported yet: live notifications from a server you are not on, mobile-push settings, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
 
 ## Quick start
 
@@ -172,7 +173,7 @@ Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-20 at commit `0a6b9da`
 cargo run                      # start the app
 cargo test --workspace         # unit tests
 cargo clippy --all-targets --workspace -- -D warnings
-tools/audit.sh                 # cargo audit and cargo deny (needs: cargo install cargo-audit cargo-deny)
+tools/audit.sh                 # cargo audit and deny, notices up to date (needs: cargo install cargo-audit cargo-deny)
 tools/stats.sh                 # the numbers above
 MATTERLESS_NO_KEYCHAIN=1 cargo run   # never touch the keychain (log in every time)
 MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; see docs/dev-screenshots.md
@@ -181,7 +182,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 - **Branches.** `main` is production, `next` is development and the primary branch. Work on `feat/<topic>` or `fix/<topic>` cut from `next`; changes reach `next` through a pull request. `next` is merged into `main` only for a release, after a review of the release diff.
 - **Process.** Features are specified with [Spec Kit](.specify/memory/constitution.md) (`specs/`), tasks live in [beads](https://github.com/gastownhall/beads) (`bd ready`). AI agents: read [CLAUDE.md](CLAUDE.md). Docs, `docs/help.md` and the changelog change in the same commit as the code; every change gets a hostile review before it is committed.
 - **Parity with the Mattermost web app.** What is built and what is missing, per area: [everyday client](specs/073-client-parity/parity-matrix.md), [left panel](specs/069-left-panel-parity/parity-matrix.md) and [admin console](specs/060-admin-console/parity-matrix.md); search and settings have their own specs ([047](specs/047-search-parity/spec.md), [059](specs/059-settings-parity/spec.md)).
-- **CI** (`.github/workflows/ci.yml`; macOS, Windows and Linux): secret scan, tests, clippy with warnings denied, release build and a check that demo variables are absent from release builds; `tools/audit.sh` (cargo audit and deny) runs on macOS only. Locally, `tools/check.sh` (the same clippy and tests) runs from the pre-commit and pre-push hooks.
+- **CI** (`.github/workflows/ci.yml`; macOS, Windows and Linux): secret scan, tests, clippy with warnings denied, release build and a check that demo variables are absent from release builds; `tools/audit.sh` (cargo audit and deny, third-party notices up to date) runs on macOS only. Locally, `tools/check.sh` (the same clippy and tests) runs from the pre-commit and pre-push hooks.
 - **Architecture.** The UI runs on the main thread. One worker thread makes the ordered network calls, a pool of 6 threads the slow or independent ones, one thread holds the WebSocket, and small threads fetch and decode pictures, emoji and video. They talk over channels, so the UI never blocks on the network.
 
 <details>
@@ -212,8 +213,9 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels and the sidebar "+" menus; slash commands and "only visible to you" messages; `@` `~` `:` `/` completion; bot cards in `src/cards.rs`, their buttons and menus and integrations' forms in `src/interact.rs` |
 | `src/bookmarks.rs` | Channel bookmarks: the bar, its dialog and requests |
 | `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved windows (`src/savedlist.rs`: their search, filter and paging rules), profile card, threads view, unread line and counts |
-| `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links, and the hook that lets the app hold a quit (one of two crates with unsafe code) |
-| `taskbar-badge/` | Windows taskbar overlay badge (`ITaskbarList3`), icon drawn in code (the other crate with unsafe code) |
+| `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links, and the hook that lets the app hold a quit (one of three crates with unsafe code) |
+| `taskbar-badge/` | Windows taskbar overlay badge (`ITaskbarList3`), icon drawn in code (also unsafe code) |
+| `src/spell.rs`, `spell-win/` | Spell check in the message, reply and edit boxes: the computer's own checker (macOS, Windows; the third crate with unsafe code) or its Hunspell dictionaries (Linux) |
 | `src/extlink.rs` | accept rules and the pending slot for such links |
 | `src/desktop.rs` | Badge text, window title and the setter for the app icon (Dock, Windows taskbar, Linux launcher), the rule for the connection banner |
 | `src/security.rs` | My account's security: password, email, multi-factor, signed-in sessions and personal access tokens |
@@ -242,7 +244,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites) or where the save dialog says, opening with the system only for an allow-list of types, the channel Files window |
 | `src/forward.rs` | Forwarding a message (what may go where) and reminders about one |
 | `src/permalink.rs` | Message links: building, recognising links to this server, jumping to a message |
-| `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader live-region helpers |
+| `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader names and live regions, a test that every control in the demo scenes has a name |
 | `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings) and my notification settings |
 | `src/settings.rs` | Preferences (theme, clock, density, notifications), the theme palettes and the fixed-size Settings window |
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
@@ -298,7 +300,7 @@ Issues and pull requests are welcome on [GitHub](https://github.com/tjdownes/mat
 
 matterless is free software under the **GNU General Public License, version 3 or (at your option) any later version** (`GPL-3.0-or-later`). Copyright (C) 2026 TJ Downes. The full text is in [LICENSE](LICENSE). You may use, change and share it; if you distribute it or something built from it, you must release that under the GPL with its source. For use in a product that is not released under the GPL, contact the author ([tjdownes](https://github.com/tjdownes)) about a separate commercial licence.
 
-- **Parts.** [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists every library and bundled file with its licence text; the About window shows it too, and `tools/bundle-macos.sh` copies it into the app. Regenerate it with `tools/third-party-notices.sh` after any change to `Cargo.lock`. [docs/licence-audit.md](docs/licence-audit.md) judges whether each licence combines into a GPL-3.0-or-later work.
+- **Parts.** [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists every library and bundled file with its licence text; the About window shows it too, and every installer (dmg, deb, AppImage, MSI, zip) carries it. It covers the macOS, Linux and Windows builds. Regenerate it with `tools/third-party-notices.sh` after any change to `Cargo.lock`; `tools/audit.sh` (CI) fails when the checked-in copy is stale. [docs/licence-audit.md](docs/licence-audit.md) judges whether each licence combines into a GPL-3.0-or-later work.
 - **Fonts and data.** Inter (SIL Open Font License, `assets/Inter-LICENSE.txt`) and, from egui's default fonts, Noto Emoji (SIL OFL) and Ubuntu-Light (Ubuntu Font Licence) are embedded as data. The emoji name list comes from iamcal/emoji-data (MIT, `assets/emoji-data-LICENSE.txt`). The logo (`assets/logo/`) is an original work under the same licence and is not Mattermost's logo. Open point: the FSF regards the SIL OFL and the Ubuntu Font Licence as GPL-incompatible as licences for programs; the fonts are embedded as data and kept by the owner's decision, to be revisited before any binary distribution to others ([docs/licence-audit.md](docs/licence-audit.md)).
 - **YouTube** playback on macOS uses the system web view through the `wry` crate (MIT or Apache-2.0); the video is played by YouTube's own embedded player, which belongs to Google.
 - **FFmpeg**, used by the video helper, is not part of the source. A development build uses Homebrew's copy; `tools/bundle-macos.sh` copies Homebrew's FFmpeg libraries (a GPL-3.0-or-later build with x264 and x265, plus ten more libraries) into the macOS app bundle; the owner's decision (2026-12-20) is to ship that build with notices and a source offer. Their licences and texts are in [THIRD-PARTY-FFMPEG.md](THIRD-PARTY-FFMPEG.md) and the written offer of their source (upstream URLs and checksums, FFmpeg's configuration, how to rebuild or replace them) is [SOURCE-OFFER.md](SOURCE-OFFER.md); both are generated by `tools/ffmpeg-notices.sh`, are inside the app (Resources) and the dmg (`Licenses` folder), and the source archives are attached to the release ([docs/licence-audit.md](docs/licence-audit.md)).

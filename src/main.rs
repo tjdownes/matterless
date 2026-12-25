@@ -21,6 +21,7 @@ mod custom_status;
 mod complete;
 mod embeds;
 mod social;
+mod spell;
 mod signin_window;
 mod sso;
 mod custom_emoji;
@@ -55,6 +56,7 @@ mod outbox;
 mod settings;
 mod sidebar;
 mod serverprefs;
+mod servers;
 mod notifprefs;
 mod player;
 mod priority;
@@ -208,7 +210,7 @@ fn ev_kind(e: &Evt) -> boot::Ev {
     match e {
         Evt::Attempt(n) => boot::Ev::Attempt(*n),
         Evt::Stored(_) => boot::Ev::Stored,
-        Evt::Update { .. } | Evt::UpdateStaged(..) => boot::Ev::Always,
+        Evt::Update { .. } | Evt::UpdateStaged(..) | Evt::ServerUnread(..) | Evt::LogoutFailed(_) => boot::Ev::Always,
         Evt::Me(_) | Evt::Teams(_) | Evt::ResumeFailed { .. } | Evt::SsoOptions(_) | Evt::Err(_) => boot::Ev::Attempted,
         _ => boot::Ev::Other,
     }
@@ -721,6 +723,8 @@ struct App {
     pending: Vec<String>,
     /// Normalized server URL of the signed-in session (keychain key).
     server: String,
+    /// The other servers (spec 077).
+    servers: servers::State,
 }
 
 /// The open autocomplete list: the word, the cursor (characters), what to insert for each choice with its label, and the highlighted one.
@@ -894,19 +898,27 @@ fn admit_lookup(asked: &mut HashSet<String>, pending: &mut Vec<String>, id: &str
 impl App {
     fn new(ctx: egui::Context, ext_inbox: extlink::Inbox, demo: Option<demo::Run>) -> Self {
         theme(&ctx);
+        let mut app = Self::with_config(ctx, ext_inbox, Config::load(), demo.is_none());
+        app.demo = demo;
+        if app.demo.is_some() {
+            app.demo_start(app.events.0.clone());
+        }
+        app
+    }
+
+    /// A fresh app for the server `cfg` names: at start-up, and on every switch of server (`servers`). `live`: not in demo mode.
+    fn with_config(ctx: egui::Context, ext_inbox: extlink::Inbox, cfg: Config, live: bool) -> Self {
         let (ctx_tx, rx) = std::sync::mpsc::sync_channel(worker::EVT_QUEUE);
         let (tx, cmd_rx) = channel();
         let (attach_tx, attach_rx) = channel();
-        let demo_tx = ctx_tx.clone();
         let out = Out(ctx_tx, ctx.clone(), None);
         let out2 = out.clone();
         let logo = about::logo_image().map(|i| ctx.load_texture("logo", i, egui::TextureOptions::LINEAR));
-        if demo.is_none() {
+        if live {
             attach::clean_stale(); // pasted pictures of an earlier run
             thread::spawn(move || worker(cmd_rx, out));
             thread::spawn(files::sweep_stale);
         } // demo: no worker, so every command is dropped (its receiver goes away here)
-        let cfg = Config::load();
         ctx.set_theme(cfg.settings.theme.preference()); // the first frame's background is the saved theme's, not a white flash
         if cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off {
             // the keychain can take a moment (or ask for a password): never on the thread that paints the first frame
@@ -947,7 +959,7 @@ impl App {
             pat: String::new(),
             token_login: cfg.token_login,
             ctx,
-            demo,
+            demo: None,
             thread: None,
             more_history: false,
             loading_older: None,
@@ -1126,9 +1138,10 @@ impl App {
             refreshed_at: -100.0,
             pending: vec![],
             server: String::new(),
+            servers: servers::State::new(cfg.name, cfg.others),
         };
-        if app.demo.is_some() {
-            app.demo_start(demo_tx);
+        if live && store::storage() != store::Storage::Off {
+            app.servers.watch(&app.events);
         }
         app
     }
@@ -1157,6 +1170,7 @@ impl App {
         self.logged_in = false;
         self.unread_only = false;
         self.dm = None;
+        self.servers.close(); // (the list and its unread marks are not the session's)
         self.boot.sign_out();
         self.ext_pending.clear(); // a link that waited for the old session is not for the next one
         self.me = None;
@@ -1304,7 +1318,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1453,7 +1467,11 @@ impl App {
             (None, true) => "Delete for everyone?",
             (None, false) => "Delete this message?",
         };
-        let out = dialog::Dialog::new("confirm_delete", title).actions().show(ui, |ui, dlg| {
+        let mut d = dialog::Dialog::new("confirm_delete", title).actions();
+        if save.is_some() {
+            d = d.no_default(); // asked by the Enter that saved the edit: a second one must not answer
+        }
+        let out = d.show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 if let Some(who) = &author {
                     ui.label(kit::muted(&format!("Written by {who}.")));
@@ -1508,7 +1526,7 @@ impl App {
 
     /// The one list of windows: all but the switcher, search and the pinned and saved lists, which some keys treat differently.
     fn windows_over_lists(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal()
+        self.pickers > 0 || self.link_ask.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
     }
 
     /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
@@ -2458,6 +2476,7 @@ impl App {
             self.scrub_burn(&p);
         }
         // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
+        self.edit_stash.remove(&id);
         let first_time = self.deleted.insert(id.clone());
         self.cmdst.notes.retain(|n| n.id != id);
         if self.deleted.len() > 5000 {
@@ -2954,6 +2973,7 @@ impl App {
                             let col = if self.status.ends_with('…') { pal().muted } else { pal().error };
                             ui.label(RichText::new(&self.status).color(col));
                             ui.add_space(8.0);
+                            self.server_links(ui);
                             if ui.link("About matterless").clicked() {
                                 self.about = true;
                             }
@@ -3066,6 +3086,9 @@ impl eframe::App for App {
     /// `request_repaint` for every event, so this is where live events are applied then and the Dock badge and notifications keep up.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         desktop::remember_window(frame);
+        if let Some(act) = self.servers.act.take() {
+            self.switch_server(act);
+        }
         // The one place every status text passes before it is drawn: whatever its source (a server's words included), it is a clean, short line.
         if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
             self.status = clean_to(&self.status, STATUS_MAX);
