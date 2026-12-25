@@ -346,6 +346,11 @@ fn participants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D
     Ok(v.as_array().into_iter().flatten().filter_map(|u| u["id"].as_str().map(String::from)).collect())
 }
 
+/// Did this person leave their last activity visible? Their profile only says so when it was changed.
+fn shows_last_active(user: &Value) -> bool {
+    !matches!(&user["props"]["show_last_active"], Value::Bool(false)) && user["props"]["show_last_active"] != "false"
+}
+
 fn post_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority::PostProps, D::Error> {
     Ok(crate::priority::PostProps::from_json(&Value::deserialize(d)?))
 }
@@ -992,9 +997,10 @@ impl Client {
         self.post("/users/search", json!({"term": term}))
     }
 
-    /// People for the Direct Messages window: accounts of `team` matching `term`, deactivated ones too, at most 50 (the server's own `limit`).
+    /// People for the Direct Messages window: active accounts of `team` matching `term`, at most 50. The server cuts the list off before
+    /// the app sees it, so deactivated ones asked for as well would push active ones out: `dm.rs` adds those I have a conversation with.
     pub fn search_people(&self, team: &str, term: &str) -> R<Vec<Me>> {
-        self.post("/users/search", json!({"term": term, "team_id": safe_id(team)?, "allow_inactive": true, "limit": 50}))
+        self.post("/users/search", json!({"term": term, "team_id": safe_id(team)?, "limit": 50}))
     }
 
     /// Opens (creating if needed) my direct channel with `other`.
@@ -1640,7 +1646,7 @@ impl Client {
     /// all the same and leaves it to the app).
     pub fn last_activity(&self, id: &str) -> R<i64> {
         let id = safe_id(id)?;
-        if self.get_value(&format!("/users/{id}"))?["props"]["show_last_active"] == "false" {
+        if !shows_last_active(&self.get_value(&format!("/users/{id}"))?) {
             return Ok(0);
         }
         Ok(self.call("GET", &format!("/users/{id}/status"), None)?["last_activity_at"].as_i64().unwrap_or(0))
@@ -2291,6 +2297,14 @@ pub(crate) mod tests {
         assert_eq!(ids(&f)[0], "p0");
         let last = f.posts.last().unwrap().create_at as usize;
         assert!((9_900..12_000).contains(&last), "{last}");
+    }
+
+    #[test]
+    fn someone_who_hides_their_last_activity_is_left_alone() {
+        use serde_json::json;
+        for (props, shown) in [(json!({"show_last_active": "false"}), false), (json!({"show_last_active": false}), false), (json!({"show_last_active": "true"}), true), (json!({}), true), (json!(null), true)] {
+            assert_eq!(crate::api::shows_last_active(&json!({"props": props})), shown, "{props}");
+        }
     }
 
     #[test]

@@ -94,10 +94,11 @@ pub struct TeamPost {
 }
 
 /// From a `posted` event: `data.team_id` (the envelope's `broadcast.team_id` is always empty) and, for a channel message the server counts,
-/// the rest. `None` for a direct or group message (in no team) and for join and leave notices.
+/// the rest. `None` for a direct or group message (in no team) and for what the server leaves out of its counts: join and leave notices and
+/// silent posts of integrations.
 pub fn team_post(p: &api::Post, kind: &str, data: Value) -> Option<TeamPost> {
     let team = data["team_id"].as_str().filter(|t| safe_id(t).is_ok()).unwrap_or("").to_string();
-    (!matches!(kind, "D" | "G") && !p.is_join_leave()).then(|| TeamPost { team, channel: p.channel_id.clone(), user: p.user_id.clone(), reply: !p.root_id.is_empty(), data: json!({"mentions": data["mentions"]}) })
+    (!matches!(kind, "D" | "G") && !p.is_join_leave() && !p.props.silent).then(|| TeamPost { team, channel: p.channel_id.clone(), user: p.user_id.clone(), reply: !p.root_id.is_empty(), data: json!({"mentions": data["mentions"]}) })
 }
 
 /// How long after a join the new team is opened when the list that holds it arrives.
@@ -440,7 +441,8 @@ impl App {
     }
 
     /// A message in another team: counted here as the server does (`team_unread_soon` where that is not possible). A muted channel only counts
-    /// its mentions.
+    /// its mentions. shortcut: a message the server had already counted in an answer that arrived just before its event is counted twice until
+    /// the next read (60 s at most); the answer would have to say up to which post it counts.
     pub fn on_team_post(&mut self, p: TeamPost) {
         if self.teams.len() < 2 || p.user == self.my_id() || self.team_id() == Some(p.team.as_str()) {
             return;
@@ -789,6 +791,10 @@ mod tests {
         let event = |channel: &str, user: &str, root: &str, team: &str, named: bool| team_post(&post(channel, user, root, ""), "O", data(team, named)).unwrap();
         assert_eq!(team_post(&post("c", "u", "", ""), "D", data("", true)), None, "in no team");
         assert_eq!(team_post(&post("c", "u", "", "system_join_channel"), "O", data("t2", false)), None);
+        for (props, counted) in [(json!({"silent_notification": true}), false), (json!({"silent_notification": true, "force_notification": "x"}), true), (json!({"silent_notification": "true"}), true)] {
+            let p = api::Post { props: crate::priority::PostProps::from_json(&props), ..post("c", "u", "", "") };
+            assert_eq!(team_post(&p, "O", data("t2", false)).is_some(), counted, "{props}");
+        }
 
         a.on_team_post(event("c", "u", "", "t2", false));
         assert!(a.team_unread_soon && a.team_unread.is_empty() && a.team_muted.get("t2") == Some(&None), "the muted channels are asked for first");
@@ -813,6 +819,14 @@ mod tests {
             assert!(std::mem::take(&mut a.team_unread_soon), "{unknown:?}");
         }
         assert_eq!(a.team_unread.len(), 1);
+
+        // a channel was muted or unmuted: the list is read again before anything is counted
+        a.on_member_muted("c", "me", true);
+        assert!(a.team_muted.is_empty());
+        a.on_team_muted("t2".into(), HashSet::new());
+        assert!(a.team_muted.is_empty(), "an answer from before the change is not used");
+        a.on_team_post(event("c", "u", "", "t2", false));
+        assert!(a.team_unread_soon && a.team_unread["t2"] == (3, 2));
     }
 
     #[test]

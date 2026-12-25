@@ -124,17 +124,23 @@ fn can_add(c: &Channel, may: &HashMap<String, MayAdd>) -> bool {
 
 /// A channel in the list of "Add to channel". The handle is the part no other channel of the team has: two may share a name.
 #[derive(Clone, Debug, PartialEq)]
-struct Target {
+pub(crate) struct Target {
     id: String,
     name: String,
     handle: String,
     private: bool,
 }
 
+impl Target {
+    pub(crate) fn of(c: &Channel) -> Target {
+        Target { id: c.id.clone(), name: clean_to(if c.display_name.is_empty() { &c.name } else { &c.display_name }, 64), handle: clean_to(&c.name, 64), private: c.kind == "P" }
+    }
+}
+
 /// The channels a person can be added to (`can_add`), by name, at most `max`, and how many
 /// more there are. shortcut: no filter box, so channels past `max` cannot be picked here (use the channel's Details window).
 fn addable(channels: &[Channel], may: &HashMap<String, MayAdd>, max: usize) -> (Vec<Target>, usize) {
-    let mut v: Vec<_> = channels.iter().filter(|c| can_add(c, may)).map(|c| Target { id: c.id.clone(), name: clean_to(if c.display_name.is_empty() { &c.name } else { &c.display_name }, 64), handle: clean_to(&c.name, 64), private: c.kind == "P" }).collect();
+    let mut v: Vec<_> = channels.iter().filter(|c| can_add(c, may)).map(Target::of).collect();
     v.sort_by_cached_key(|t| (t.name.to_lowercase(), t.handle.clone()));
     let more = v.len().saturating_sub(max);
     v.truncate(max);
@@ -142,7 +148,7 @@ fn addable(channels: &[Channel], may: &HashMap<String, MayAdd>, max: usize) -> (
 }
 
 /// The question before someone is added: names them, the channel and the team. Returns the channel once it is answered with yes.
-fn confirm_add(ui: &egui::Ui, ask: &mut Option<Target>, user: &str, title: &str, team: &str) -> Option<Target> {
+pub(crate) fn confirm_add(ui: &egui::Ui, ask: &mut Option<Target>, user: &str, title: &str, team: &str) -> Option<Target> {
     let t = ask.as_ref()?;
     let (mut yes, mut no) = (false, false);
     let who = if title.is_empty() || title == user { format!("@{user}") } else { format!("@{user} ({title})") };
@@ -271,7 +277,7 @@ impl App {
         self.profile.card = Some(Card { id: id.clone(), shown: None, opening: false, error: String::new(), seen: 0, picking: false, confirm: None });
         self.want_avatars.borrow_mut().push(id.clone());
         self.cmd(Cmd::Profile(id.clone()));
-        if !self.caps.hide_last_active {
+        if self.caps.last_active {
             self.cmd(Cmd::ProfileSeen(id.clone()));
         }
         self.ask_may_add();

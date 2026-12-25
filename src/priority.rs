@@ -125,7 +125,7 @@ pub struct Caps {
     pub latex: bool,
     pub inline_latex: bool,
     /// The server shows nobody when people were last active.
-    pub hide_last_active: bool,
+    pub last_active: bool,
 }
 
 impl Caps {
@@ -148,7 +148,7 @@ impl Caps {
             confirm_mentions: on("EnableConfirmNotificationsToChannel"),
             public_link: on("EnablePublicLink"),
             scheduled: on("ScheduledPosts"),
-            hide_last_active: v["EnableLastActiveTime"] == "false",
+            last_active: on("EnableLastActiveTime"),
             crt: false,
             crt_default: None,
             sync_drafts: on("AllowSyncedDrafts"),
@@ -246,6 +246,8 @@ pub struct PostProps {
     pub expire_at: i64,
     pub read_ms: i64,
     pub about: Vec<String>,
+    /// The server leaves this post out of the unread counts and tells nobody (`silent_notification`, unless `force_notification`).
+    pub silent: bool,
     /// The old and new value of a header or purpose change.
     pub old: String,
     pub new: String,
@@ -261,7 +263,9 @@ impl PostProps {
         let about = ["username", "addedUsername", "removedUsername"].iter().filter_map(|k| props[*k].as_str()).filter(username).map(String::from).collect();
         let text = |a: &str, b: &str| props[a].as_str().or_else(|| props[b].as_str()).unwrap_or("").chars().take(600).collect();
         let (old, new) = (text("old_header", "old_purpose"), text("new_header", "new_purpose"));
-        PostProps { old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about, bot: crate::botpost::BotProps::from_json(props), cards: crate::cards::parse(&props["attachments"]) }
+        let force = &props["force_notification"];
+        let silent = props["silent_notification"] == true && force != &Value::Bool(true) && force.as_str().is_none_or(str::is_empty);
+        PostProps { silent, old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about, bot: crate::botpost::BotProps::from_json(props), cards: crate::cards::parse(&props["attachments"]) }
     }
 }
 
@@ -695,6 +699,8 @@ mod tests {
             "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600"});
         assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() });
         assert_eq!(Caps::parse(&json!({})), Caps { interval_min: 1, ..Default::default() }); // nothing offered
+        let seen = |v: &str| Caps::parse(&json!({"EnableLastActiveTime": v})).last_active;
+        assert!(seen("true") && !seen("false") && !seen("") && !Caps::default().last_active, "hidden unless the server says otherwise");
         let latex = |a: &str, b: &str| { let c = Caps::parse(&json!({"EnableLatex": a, "EnableInlineLatex": b})); (c.latex, c.inline_latex) };
         assert_eq!([latex("true", "true"), latex("true", "false"), latex("false", "true")], [(true, true), (true, false), (false, false)]); // inline needs both
         assert!(Caps::parse(&json!({"HasImageProxy": "false"})).no_image_proxy && !Caps::parse(&json!({"HasImageProxy": "true"})).no_image_proxy);

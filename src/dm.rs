@@ -37,10 +37,21 @@ fn toggle(chosen: &mut Vec<Me>, u: &Me) -> Result<(), String> {
     Ok(())
 }
 
-/// The server's people as rows: safe ids, each once, at most 50. Someone deactivated is only there while I have a conversation with them.
-fn people_rows(list: Vec<Me>, has_dm: impl Fn(&str) -> bool) -> Vec<Me> {
+/// The server's active people as rows, safe ids, each once, at most 50; then `gone`, the deactivated ones of my own conversations.
+fn people_rows(list: Vec<Me>, gone: Vec<Me>) -> Vec<Me> {
     let mut seen = HashSet::new();
-    list.into_iter().filter(|u| safe_id(&u.id).is_ok() && (u.delete_at == 0 || has_dm(&u.id)) && seen.insert(u.id.clone())).take(RESULTS_MAX).collect()
+    let active = list.into_iter().filter(|u| u.delete_at == 0 && safe_id(&u.id).is_ok()).take(2 * RESULTS_MAX);
+    let mut rows: Vec<Me> = active.filter(|u| seen.insert(u.id.clone())).take(RESULTS_MAX).collect();
+    rows.extend(gone.into_iter().filter(|u| seen.insert(u.id.clone())).take(RECENT_MAX));
+    rows
+}
+
+/// The deactivated people I have a direct message with whose username contains `term`.
+/// shortcut: by username only, the app does not keep the full names of these people; ask for their records if that is missed.
+fn gone_partners(channels: &[Channel], me: &str, names: &HashMap<String, String>, gone: &HashSet<String>, term: &str) -> Vec<Me> {
+    let term = term.trim_start_matches('@').to_lowercase();
+    let ids = channels.iter().filter(|c| c.kind == "D" && c.delete_at == 0).filter_map(|c| dm_other(&c.name, me)).filter(|id| gone.contains(*id) && safe_id(id).is_ok());
+    ids.filter_map(|id| Some(Me { id: id.into(), username: names.get(id).filter(|n| n.to_lowercase().contains(&term))?.clone(), delete_at: 1, ..Default::default() })).collect()
 }
 
 /// Me (a conversation of my own) and deactivated people are never picked for a message with others: a click opens the conversation.
@@ -74,7 +85,7 @@ fn recent(channels: &[Channel], me: &str, names: &HashMap<String, String>, gone:
 }
 
 /// Full name, else the username (the shown title of a person).
-fn title(u: &Me) -> String {
+pub(crate) fn title(u: &Me) -> String {
     let full = clean_to(&format!("{} {}", u.first_name, u.last_name), 129);
     let full = full.trim();
     if full.is_empty() { clean_name(&u.username).to_string() } else { full.to_string() }
@@ -106,12 +117,12 @@ pub struct DmDlg {
 
 impl DmDlg {
     /// Keep an answer only when it is the one asked for last.
-    fn take_people(&mut self, seq: u64, result: Result<Vec<Me>, String>, has_dm: impl Fn(&str) -> bool) -> bool {
+    fn take_people(&mut self, seq: u64, result: Result<Vec<Me>, String>, gone: impl FnOnce(&str) -> Vec<Me>) -> bool {
         if self.asked_seq != seq || self.asked.is_empty() {
             return false;
         }
         self.gen_ += 1;
-        self.results = Some(result.map(|l| people_rows(l, has_dm)).map_err(|e| clean_to(&e, 200)));
+        self.results = Some(result.map(|l| people_rows(l, gone(&self.asked))).map_err(|e| clean_to(&e, 200)));
         true
     }
 }
@@ -148,12 +159,14 @@ impl App {
     pub fn on_dm_people(&mut self, seq: u64, result: Result<Vec<Me>, String>) {
         let me = self.my_id().to_string();
         let Some(d) = self.dm.as_mut() else { return };
-        if !d.take_people(seq, result, |id| self.channels.iter().any(|c| c.kind == "D" && dm_other(&c.name, &me) == Some(id))) {
+        if !d.take_people(seq, result, |term| gone_partners(&self.channels, &me, &self.names, &self.deactivated, term)) {
             return;
         }
         if let Some(Ok(rows)) = &d.results {
             for u in rows {
-                if u.delete_at > 0 { self.deactivated.insert(u.id.clone()) } else { self.deactivated.remove(&u.id) };
+                if u.delete_at == 0 {
+                    self.deactivated.remove(&u.id);
+                }
             }
             let ask: Vec<String> = rows.iter().filter(|u| !self.presence.contains_key(&u.id)).map(|u| u.id.clone()).collect();
             for u in rows {
@@ -450,14 +463,49 @@ mod tests {
     }
 
     #[test]
-    fn answers_keep_safe_unique_people_at_most_50_and_deactivated_ones_only_with_a_conversation() {
+    fn answers_keep_safe_unique_active_people_and_add_my_deactivated_ones() {
         let gone = |id| Me { delete_at: 5, ..user(id) };
-        let mut list = vec![gone(A), gone(C), user(ME), user("bad id"), user(B), user(B)];
+        let mut list = vec![gone(A), user(ME), user("bad id"), user(B), user(B)];
         list.extend((0..80).map(|i| user(&format!("{i:026}"))));
-        let rows = people_rows(list, |id| id == C);
-        assert_eq!(rows.len(), RESULTS_MAX);
-        assert_eq!(rows[..3].iter().map(|u| u.id.as_str()).collect::<Vec<_>>(), [C, ME, B]);
-        assert!(opens_alone(&rows[0], ME) && opens_alone(&rows[1], ME) && !opens_alone(&rows[2], ME));
+        let rows = people_rows(list, vec![gone(C), gone(B)]);
+        assert_eq!(rows.len(), RESULTS_MAX + 1, "a full list of active people does not push mine out, nor mine them");
+        assert_eq!(rows[..2].iter().map(|u| u.id.as_str()).collect::<Vec<_>>(), [ME, B]);
+        assert!(rows.last().is_some_and(|u| u.id == C) && !rows.iter().any(|u| u.id == A));
+        assert!(opens_alone(rows.last().unwrap(), ME) && opens_alone(&rows[0], ME) && !opens_alone(&rows[1], ME));
+    }
+
+    #[test]
+    fn deactivated_people_are_found_among_my_own_conversations_only() {
+        let names = HashMap::from([(A, "Anna"), (B, "bob"), (C, "hanna")].map(|(k, v)| (k.to_string(), v.to_string())));
+        let cs = [chan("c1", &format!("{A}__{ME}"), "D", 1), chan("c2", &format!("{ME}__{B}"), "D", 1), chan("c3", C, "O", 1)];
+        let gone = HashSet::from([A, B, C].map(String::from));
+        let found = |gone: &HashSet<String>, term: &str| gone_partners(&cs, ME, &names, gone, term).into_iter().map(|u| (u.username, u.delete_at > 0)).collect::<Vec<_>>();
+        assert_eq!(found(&gone, "@ANN"), [("Anna".to_string(), true)], "hanna is no partner of mine");
+        assert!(found(&HashSet::new(), "ann").is_empty(), "an active partner comes from the server");
+    }
+
+    #[test]
+    fn my_own_conversation_is_created_when_there_is_none() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        app.me = Some(user(ME));
+        app.teams = vec![Team { id: "t1".into(), name: "t1".into(), display_name: "One".into(), delete_at: 0, last_team_icon_update: 0 }];
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.open_dm_with("nm".into());
+        let d = app.dm.as_mut().unwrap();
+        (d.asked, d.asked_seq) = ("nm".into(), 5);
+        app.on_dm_people(5, Ok(vec![user(ME)]));
+        let win = app.dm.as_ref().unwrap().win;
+        let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let ctx = egui::Context::default();
+        for events in [vec![], vec![enter]] {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.dm_ui(ui)).textures_delta.clear();
+        }
+        let asked: Vec<_> = rx.try_iter().filter_map(|c| if let Cmd::DmOpen { ids, seq } = c { Some((ids, seq)) } else { None }).collect();
+        assert_eq!(asked, [(vec![ME.to_string()], win)]);
+        assert!(app.dm.as_ref().unwrap().busy);
+        app.on_dm_done(win, Ok(chan("mine", &format!("{ME}__{ME}"), "D", 0)));
+        assert!(app.dm.is_none() && app.current.as_deref() == Some("mine"));
     }
 
     #[test]
@@ -478,12 +526,12 @@ mod tests {
     #[test]
     fn only_the_latest_request_number_is_answered() {
         let mut d = DmDlg { asked: "an".into(), asked_seq: 7, ..Default::default() };
-        assert!(!d.take_people(6, Ok(vec![user(A)]), |_| false));
+        assert!(!d.take_people(6, Ok(vec![user(A)]), |_| vec![]));
         assert!(d.results.is_none());
-        assert!(d.take_people(7, Ok(vec![user(A)]), |_| false));
+        assert!(d.take_people(7, Ok(vec![user(A)]), |_| vec![]));
         assert_eq!(d.results.as_ref().unwrap().as_ref().unwrap().len(), 1);
         d.asked.clear(); // the box was emptied meanwhile
-        assert!(!d.take_people(7, Ok(vec![]), |_| false));
+        assert!(!d.take_people(7, Ok(vec![]), |_| vec![]));
     }
 
     #[test]

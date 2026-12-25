@@ -83,6 +83,24 @@ impl Default for Add {
     }
 }
 
+/// What became of `asked` (id, username) in the server's answer: the ids added, "Added …" and "Not added: …" with the reasons (or "").
+pub fn outcome(asked: &[(String, String)], answer: &Value) -> (Vec<String>, String, String) {
+    let (mut ids, mut added, mut refused) = (vec![], vec![], vec![]);
+    for (id, user) in asked {
+        match answer.as_array().into_iter().flatten().find(|m| m["user_id"].as_str() == Some(id.as_str())) {
+            Some(m) if m["error"].is_null() => {
+                ids.push(id.clone());
+                added.push(format!("@{user}"));
+            }
+            Some(m) => refused.push(format!("@{user}: {}", clean_to(m["error"]["message"].as_str().unwrap_or("refused"), 120))),
+            None => refused.push(format!("@{user}: the server did not say")),
+        }
+    }
+    let note = if added.is_empty() { String::new() } else { format!("Added {}.", added.join(", ")) };
+    let error = if refused.is_empty() { String::new() } else { clean_to(&format!("Not added: {}", refused.join("; ")), 600) };
+    (ids, note, error)
+}
+
 /// What the tab asks for.
 #[derive(Debug, PartialEq)]
 pub enum Ask {
@@ -123,26 +141,24 @@ impl Add {
             Ok(v) => v,
             Err(e) => return self.error = format!("Could not add them: {e}"),
         };
-        let entry = |id: &str| answer.as_array().into_iter().flatten().find(|m| m["user_id"].as_str() == Some(id));
-        let (mut added, mut refused) = (vec![], vec![]);
-        for p in self.picked.iter().filter(|p| asked.contains(&p.id)) {
-            match entry(&p.id) {
-                Some(m) if m["error"].is_null() => added.push(p.clone()),
-                Some(m) => refused.push(format!("@{}: {}", p.user, clean_to(m["error"]["message"].as_str().unwrap_or("refused"), 120))),
-                None => refused.push(format!("@{}: the server did not say", p.user)),
-            }
-        }
-        let gone = |p: &Person| added.iter().any(|a| a.id == p.id);
+        let people: Vec<_> = self.picked_names().filter(|p| asked.contains(&p.0)).collect();
+        let (added, note, error) = outcome(&people, &answer);
+        let gone = |p: &Person| added.contains(&p.id);
         self.picked.retain(|p| !gone(p));
         if let Some(f) = &mut self.found {
             f.retain(|p| !gone(p));
         }
-        if !added.is_empty() {
-            self.note = format!("Added {}.", added.iter().map(|p| format!("@{}", p.user)).collect::<Vec<_>>().join(", "));
+        if !note.is_empty() {
+            self.note = note;
         }
-        if !refused.is_empty() {
-            self.error = clean_to(&format!("Not added: {}", refused.join("; ")), 600);
+        if !error.is_empty() {
+            self.error = error;
         }
+    }
+
+    /// Those picked, as (id, username): the window may be closed when the answer comes.
+    pub fn picked_names(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.picked.iter().map(|p| (p.id.clone(), p.user.clone()))
     }
 
     fn toggle(&mut self, p: &Person) {

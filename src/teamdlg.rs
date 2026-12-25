@@ -380,7 +380,8 @@ pub struct Settings {
     busy: bool,
     regen: bool,
     /// "Remove the icon?" is asked.
-    drop_icon: bool,
+    /// A change of the icon waiting for a yes: `SetIcon` or `RemoveIcon`.
+    ask_icon: Option<TeamReq>,
     error: String,
     note: String,
 }
@@ -562,7 +563,7 @@ struct SetOut {
     save: bool,
     regen: bool,
     pick_icon: bool,
-    remove_icon: bool,
+    icon: Option<TeamReq>,
 }
 
 /// `has_icon`: the team has a picture on the server; `icon`: it, once it is loaded.
@@ -594,7 +595,7 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, has_icon: bool, icon
                         ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), egui::StrokeKind::Inside);
                         pick_icon = kit::secondary_tip(ui, if has_icon { "Change icon…" } else { "Upload icon…" }, !off, "A PNG or JPEG of at most 10 MB");
                         if has_icon && kit::secondary(ui, "Remove icon…", !off) {
-                            d.drop_icon = true;
+                            d.ask_icon = Some(TeamReq::RemoveIcon);
                         }
                         ui.add(egui::Label::new(kit::caption("Changed at once, for everyone in the team.")).wrap());
                     });
@@ -634,7 +635,7 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, has_icon: bool, icon
             cancel = kit::secondary(ui, "Cancel", true);
         });
     });
-    let mut out = SetOut { rect: o.rect, close: o.close || cancel, save, regen: false, pick_icon, remove_icon: false };
+    let mut out = SetOut { rect: o.rect, close: o.close || cancel, save, regen: false, pick_icon, icon: None };
     if ask_regen {
         d.regen = true;
     }
@@ -652,19 +653,22 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, has_icon: bool, icon
         }
         out.regen = yes;
     }
-    if d.drop_icon {
+    if let Some(ask) = &d.ask_icon {
         let (mut yes, mut no) = (false, false);
-        let c = Dialog::new("confirm_icon", &format!("Remove the icon of {team}?")).actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| drop(ui.label(kit::muted("Everyone in the team sees its initials instead. The picture is deleted from the server."))));
+        let (title, text, button) = match ask {
+            TeamReq::SetIcon(path) => (format!("Replace the team icon for everyone in {team}?"), format!("{} is uploaded and takes the place of the picture on the server.", clean_to(&upload_name(path), 120)), "Replace icon"),
+            _ => (format!("Remove the icon of {team}?"), "Everyone in the team sees its initials instead. The picture is deleted from the server.".into(), "Remove icon"),
+        };
+        let c = Dialog::new("confirm_icon", &title).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| drop(ui.label(kit::muted(&text))));
             dlg.footer(ui, |ui| {
-                yes = kit::danger(ui, "Remove icon", true);
+                yes = kit::danger(ui, button, true);
                 no = kit::secondary(ui, "Cancel", true);
             });
         });
         if yes || no || c.close {
-            d.drop_icon = false;
+            out.icon = d.ask_icon.take().filter(|_| yes);
         }
-        out.remove_icon = yes;
     }
     out
 }
@@ -815,7 +819,7 @@ impl App {
                 self.cmd(Cmd::TeamReq { seq: self.team_seq, team: id, req: TeamReq::MayAdd });
             }
             A::Settings => {
-                let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, drop_icon: false, error: String::new(), note: String::new() };
+                let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, ask_icon: None, error: String::new(), note: String::new() };
                 self.open_team_dlg(id, name, Kind::Settings(s), Some(TeamReq::Info));
             }
             A::Members => self.open_team_dlg(id, name, Kind::Members(Members::default()), Some(TeamReq::Members { page: 0, term: String::new() })),
@@ -836,6 +840,23 @@ impl App {
     pub fn team_dlg_check(&mut self) {
         if self.team_dlg.as_ref().is_some_and(|d| !d.team.is_empty() && !self.teams.iter().any(|t| t.id == d.team)) {
             self.team_dlg = None;
+        }
+    }
+
+    /// An answer that came after its window was closed: what changed the team for others is told in the status line.
+    fn team_ans_late(&mut self, team: &str, req: &TeamReq, result: Result<Value, String>) {
+        let name = self.teams.iter().find(|t| t.id == team).map_or_else(|| "the team".into(), |t| clean_to(&t.display_name, NAME_MAX));
+        match (req, result) {
+            (TeamReq::AddPeople(ids), Ok(v)) => {
+                let people: Vec<_> = ids.iter().map(|id| (id.clone(), self.names.get(id).map_or_else(|| id.clone(), |n| clean_name(n).to_string()))).collect();
+                let (_, note, error) = crate::teamadd::outcome(&people, &v);
+                let text = clean_to(&format!("{name}: {}", format!("{error} {note}").trim()), 600); // who was refused comes first: the line may be cut
+                if error.is_empty() { self.notice(text) } else { self.status = text }
+            }
+            (TeamReq::AddPeople(_), Err(e)) => self.status = clean_to(&format!("Could not add people to {name}: {e}"), 240),
+            (TeamReq::SetIcon(_) | TeamReq::RemoveIcon, Ok(_)) => self.cmd(Cmd::TeamsRefresh),
+            (TeamReq::SetIcon(_) | TeamReq::RemoveIcon, Err(e)) => self.status = clean_to(&format!("Could not change the icon of {name}: {e}"), 240),
+            _ => {}
         }
     }
 
@@ -860,10 +881,7 @@ impl App {
             return;
         }
         let Some(t) = self.team_dlg.as_mut().filter(|t| t.seq == seq && t.team == team) else {
-            if let (TeamReq::AddPeople(_), Err(e)) = (&req, &result) {
-                self.status = clean_to(&format!("Could not add people to the team: {e}"), 240); // the window was closed meanwhile
-            }
-            return;
+            return self.team_ans_late(&team, &req, result);
         };
         let result = result.map_err(|e| clean_to(&e, 240));
         let (mut refresh, mut open_new, mut close, mut follow) = (false, None, false, None);
@@ -979,10 +997,16 @@ impl App {
         }
     }
 
-    /// The file picker's answer: uploaded if that team's settings are still open.
+    /// The file picker's answer, if that team's settings are still open: a first icon is uploaded, another one asks first.
     pub(crate) fn team_icon_picked(&mut self, team: &str, path: std::path::PathBuf) {
+        let has_icon = self.teams.iter().any(|t| t.id == team && t.last_team_icon_update > 0);
         let Some(TeamDlg { seq, kind: Kind::Settings(d), .. }) = self.team_dlg.as_mut().filter(|t| t.team == team) else { return };
-        if !d.busy {
+        if d.busy {
+            return;
+        }
+        if has_icon {
+            d.ask_icon = Some(TeamReq::SetIcon(path));
+        } else {
             (d.busy, d.error, d.note) = (true, String::new(), "Uploading the icon…".into());
             let seq = *seq;
             self.cmd(Cmd::TeamReq { seq, team: team.into(), req: TeamReq::SetIcon(path) });
@@ -1011,7 +1035,12 @@ impl App {
                     Inv::Close => close = true,
                     Inv::Send(list) => (d.busy, d.error, d.note, send) = (true, String::new(), String::new(), Some(TeamReq::Invite(list))),
                     Inv::People(crate::teamadd::Ask::Find(term)) => send = Some(TeamReq::FindPeople { term }),
-                    Inv::People(crate::teamadd::Ask::Add(ids)) => send = Some(TeamReq::AddPeople(ids)),
+                    Inv::People(crate::teamadd::Ask::Add(ids)) => {
+                        for (id, user) in d.add.picked_names() {
+                            self.names.entry(id).or_insert(user);
+                        }
+                        send = Some(TeamReq::AddPeople(ids));
+                    }
                     Inv::None => {}
                 }
                 if let Some(link) = copy {
@@ -1029,8 +1058,8 @@ impl App {
                     self.pickers += 1;
                     attach::pick(ui.ctx(), &self.attach_tx, attach::Dest::TeamIcon(t.team.clone()), self.attach_gen);
                 }
-                if o.remove_icon {
-                    (d.busy, d.error, d.note, send) = (true, String::new(), String::new(), Some(TeamReq::RemoveIcon));
+                if let Some(req) = o.icon.filter(|_| !d.busy) {
+                    (d.busy, d.error, d.note, send) = (true, String::new(), "Changing the icon…".into(), Some(req));
                 }
                 close = o.close;
                 if o.save {
@@ -1422,7 +1451,7 @@ mod tests {
     #[test]
     fn settings_text_from_the_server_is_cleaned_on_load() {
         let mut a = app();
-        let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, drop_icon: false, error: String::new(), note: String::new() };
+        let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, ask_icon: None, error: String::new(), note: String::new() };
         a.open_team_dlg("t1".into(), "One".into(), Kind::Settings(s), None);
         let seq = a.team_seq;
         a.on_team_ans(seq, "t1".into(), TeamReq::Info, Ok(json!({"display_name": "L\u{202e}ab", "description": "d\u{202e}x\n".to_string() + &"y".repeat(100), "allowed_domains": "A.com, evil\u{202e}.com,<b>", "allow_open_invite": true})));
@@ -1444,6 +1473,56 @@ mod tests {
         a.on_team_ans(seq, "t1".into(), TeamReq::SetIcon("x.png".into()), Err("403 no".into()));
         let Kind::Settings(d) = &a.team_dlg.as_ref().unwrap().kind else { panic!() };
         assert!(!d.busy && d.note.is_empty() && d.error == "Could not change the icon: 403 no");
+    }
+
+    #[test]
+    fn another_icon_asks_first_and_none_is_taken_while_one_is_on_its_way() {
+        let mut a = app();
+        a.teams[0].last_team_icon_update = 5;
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.tx = tx;
+        a.open_team_dlg("t1".into(), "One".into(), Kind::Settings(Settings { loaded: true, ..access_settings() }), None);
+        let asks = |a: &App| match &a.team_dlg.as_ref().unwrap().kind {
+            Kind::Settings(d) => d.ask_icon.is_some(),
+            _ => panic!(),
+        };
+        a.team_icon_picked("t1", "x.png".into());
+        assert!(asks(&a) && rx.try_iter().count() == 0, "nothing is sent before the yes");
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let frame = |a: &mut App, events: Vec<egui::Event>| ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| a.team_dlg_ui(ui)).textures_delta.clear();
+        for _ in 0..3 {
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear()); // the last frame's places: the window finds its size first
+            frame(&mut a, vec![]);
+        }
+        let at = seen("button Replace icon").expect("the question").center();
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut a, vec![egui::Event::PointerMoved(at), press(true)]);
+        frame(&mut a, vec![press(false)]);
+        let sent = |c: Cmd| matches!(c, Cmd::TeamReq { req: TeamReq::SetIcon(p), .. } if p == std::path::Path::new("x.png"));
+        assert_eq!((rx.try_iter().map(sent).collect::<Vec<_>>(), asks(&a)), (vec![true], false));
+        a.team_icon_picked("t1", "y.png".into());
+        assert!(!asks(&a) && rx.try_iter().count() == 0, "a second pick while the first is on its way");
+    }
+
+    #[test]
+    fn answers_after_the_window_was_closed_are_told() {
+        let mut a = app();
+        a.names.extend([("u1".to_string(), "ann".to_string()), ("u2".to_string(), "fay".to_string())]);
+        let ids = || TeamReq::AddPeople(vec!["u1".into(), "u2".into()]);
+        a.on_team_ans(7, "t1".into(), ids(), Ok(json!([{"user_id": "u1", "error": null}, {"user_id": "u2", "error": {"message": "too many"}}])));
+        assert_eq!(a.status, "One: Not added: @fay: too many Added @ann.");
+        a.on_team_ans(7, "t1".into(), ids(), Ok(json!([{"user_id": "u1"}, {"user_id": "u2"}])));
+        assert_eq!(a.status, "One: Added @ann, @fay.");
+        for req in [TeamReq::SetIcon("x.png".into()), TeamReq::RemoveIcon] {
+            a.status.clear();
+            a.on_team_ans(7, "t1".into(), req, Err("403 no".into()));
+            assert_eq!(a.status, "Could not change the icon of One: 403 no");
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.tx = tx;
+        a.on_team_ans(7, "t1".into(), TeamReq::RemoveIcon, Ok(Value::Null));
+        assert!(matches!(rx.try_iter().next(), Some(Cmd::TeamsRefresh)), "the rail shows the change");
     }
 
     // ---- real window geometry ----
@@ -1475,7 +1554,7 @@ mod tests {
             fits(email, "invite");
             let mut a = Invite { add: crate::teamadd::Add::demo(), ..Default::default() };
             assert_eq!(draw(screen, |ui| invite_ui_rect(ui, &mut a)).size(), email.size(), "both tabs of the invite window");
-            let mut s = Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, drop_icon: false, error: "Could not save: refused".into(), note: String::new() };
+            let mut s = Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, ask_icon: None, error: "Could not save: refused".into(), note: String::new() };
             fits(draw(screen, |ui| settings_ui_rect(ui, &mut s)), "settings");
             let mut m = Members { rows: dummy_rows(120), more: true, loaded: true, error: "Could not list members: refused".into(), ..Default::default() };
             let one = draw(screen, |ui| members_ui_rect(ui, &mut m));
@@ -1517,7 +1596,7 @@ mod tests {
                 let mut a = Invite { add: crate::teamadd::Add::demo(), ..Default::default() };
                 assert_eq!(over_footer(screen, light, |ui| invite_ui_rect(ui, &mut a)), vec![], "add people {at}");
                 for tab in [Tab::Info, Tab::Access] {
-                    let mut s = Settings { tab, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, drop_icon: false, error: "Could not save: refused".into(), note: "The invite link was regenerated.".into() };
+                    let mut s = Settings { tab, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, ask_icon: None, error: "Could not save: refused".into(), note: "The invite link was regenerated.".into() };
                     assert_eq!(over_footer(screen, light, |ui| settings_ui_rect(ui, &mut s)), vec![], "settings {tab:?} {at}");
                 }
                 let mut m = Members { rows: dummy_rows(120), more: true, loaded: true, error: "Could not list members: refused".into(), ..Default::default() };
@@ -1528,7 +1607,7 @@ mod tests {
     }
 
     fn access_settings() -> Settings {
-        Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, drop_icon: false, error: String::new(), note: "The invite link was regenerated.".into() }
+        Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, ask_icon: None, error: String::new(), note: "The invite link was regenerated.".into() }
     }
 
     fn seen(name: &str) -> Option<egui::Rect> {
