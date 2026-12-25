@@ -142,7 +142,9 @@ The server button under the teams on the far left lists your servers, with the c
 - **Remove …** forgets another server: its saved sign-in and unsent drafts are deleted from this computer and the session is ended on the server (a personal access token is not revoked). Switch away from a server to remove it.
 - The button shows a count of mentions, or a dot for unread messages, on the other servers, kept up to date live. The Dock, taskbar, tray and window title count them too, also while you are signed out of the current server. Only servers you stay signed in to take part.
 - A direct message or mention on another server raises a desktop notification that starts with that server's name. It follows your notification settings, muted channels and Do Not Disturb on that server, and this app's Alerts switch and notification level. **Clicking it** (macOS) switches to that server and opens the message; if the switch is refused (see below), the reason shows at the bottom of the window. Messages that arrived while a server could not be reached only show in the count.
-- Being connected shows you as online on those servers too, and as Away when you are away from the computer, as in the official desktop app.
+- At most 5 notifications in 10 seconds come from one server; the count includes the rest.
+- **While the app runs you show as online on every server in the list you stay signed in to** (Away after 5 minutes without input). Mattermost then sends you no email notifications from them, and phone notifications that you set to come only when away or offline stay quiet.
+- A server that has signed you out says **(signed out)** in the list, and one whose saved sign-in could not be read says so. Choose it to sign in again.
 
 Each server keeps its own drafts, searches and last channel. Settings (theme, text size, notifications) are the same for all. One account per server address.
 

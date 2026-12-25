@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Several Mattermost servers, one signed-in at a time (spec 077). The current server's settings are the top-level fields of `Config`
+//! Several Mattermost servers, one on screen at a time (spec 077; `servers_live` keeps the others connected). The current server's settings are the top-level fields of `Config`
 //! (as with one server); the others wait in `Config::others`. Switching builds a new `App`, so nothing of one server can reach the next.
 
 use super::*;
-use std::{mem::take, sync::{Mutex, PoisonError}};
+use std::{mem::take, sync::{Mutex, PoisonError, atomic::{AtomicU8, Ordering}}};
 use store::{Config, Profile};
 
 /// Seconds between two notifications about one channel of another server.
 const TOLD_GAP: f64 = 3.0;
+/// And at most `TOLD_MAX` from one server in `TOLD_SPAN` seconds: it chooses the channel ids. The badge counts the rest.
+const TOLD_MAX: usize = 5;
+const TOLD_SPAN: f64 = 10.0;
 const NAME_MAX: usize = 40;
 
 /// What the list shows for a server: its name, else its address without the scheme.
@@ -67,8 +70,12 @@ pub struct State {
     discard_asked: Option<HashMap<String, String>>,
     /// The live connections of the others, by address; dropping one ends it.
     live: HashMap<String, servers_live::Link>,
-    /// When a channel (server, id) was last notified about.
-    told: HashMap<(String, String), f64>,
+    /// Why a server's connection ended, by address.
+    ended: HashMap<String, &'static str>,
+    /// What the app wants to hear about (`servers_live::level`), shared with the connections.
+    level: Arc<AtomicU8>,
+    /// The last notifications: server, channel, when.
+    told: Vec<(String, String, f64)>,
     /// The clicked notification's server and post. One slot; it outlives a switch, which replaces the whole `App`.
     clicked: Arc<Mutex<Option<(String, String)>>>,
 }
@@ -92,8 +99,16 @@ impl State {
         let want: Vec<&String> = self.others.iter().filter(|p| p.stay_signed_in).map(|p| &p.server).collect();
         self.live.retain(|s, _| want.contains(&s));
         for s in want {
-            self.live.entry(s.clone()).or_insert_with(|| servers_live::connect(s, out));
+            self.live.entry(s.clone()).or_insert_with(|| {
+                self.ended.remove(s);
+                servers_live::connect(s, out, &self.level)
+            });
         }
+    }
+
+    /// Tell the connections which messages the app would show; they send no others.
+    pub fn set_level(&self, alerts: bool, mode: settings::NotifyMode) {
+        self.level.store(servers_live::level(alerts, mode), Ordering::Relaxed);
     }
 
     /// All the other servers together: (something unread, mentions).
@@ -106,6 +121,14 @@ impl App {
     pub(crate) fn on_server_unread(&mut self, server: String, u: (bool, i64)) {
         if self.servers.others.iter().any(|p| p.server == server) {
             self.servers.unread.insert(server, u);
+        }
+    }
+
+    /// Signed out there, or the saved sign-in cannot be read: the list says so, and an old count would mislead.
+    pub(crate) fn on_server_ended(&mut self, server: String, why: &'static str) {
+        if self.servers.others.iter().any(|p| p.server == server) {
+            self.servers.unread.remove(&server);
+            self.servers.ended.insert(server, why);
         }
     }
 
@@ -123,12 +146,14 @@ impl App {
     /// The title, which names the server, and the text; `None`: nothing is shown.
     fn server_note(&mut self, n: &servers_live::Note) -> Option<(String, String)> {
         let p = self.servers.others.iter().find(|p| p.server == n.server)?; // removed meanwhile
-        let key = (n.server.clone(), n.channel.clone());
-        self.servers.told.retain(|_, at| self.now - *at < TOLD_GAP);
-        if !servers_live::wanted(n.asked, self.settings.notify, self.alerts) || self.servers.told.contains_key(&key) {
+        let told = &mut self.servers.told;
+        told.retain(|t| self.now - t.2 < TOLD_SPAN);
+        let full = told.iter().filter(|t| t.0 == n.server).count() >= TOLD_MAX;
+        let just_now = told.iter().any(|t| t.0 == n.server && t.1 == n.channel && self.now - t.2 < TOLD_GAP);
+        if !servers_live::wanted(n.asked, self.settings.notify, self.alerts) || full || just_now {
             return None;
         }
-        self.servers.told.insert(key, self.now);
+        told.push((n.server.clone(), n.channel.clone(), self.now));
         Some((format!("{}: {}", label(&p.name, &p.server), n.title), n.body.clone()))
     }
 
@@ -331,7 +356,7 @@ impl App {
             let text = match self.servers.unread.get(server) {
                 Some((_, n @ 1..)) => format!("{name}  ({n} mentions)"),
                 Some((true, _)) => format!("{name}  (unread)"),
-                _ => name.clone(),
+                _ => self.servers.ended.get(server).map_or_else(|| name.clone(), |why| format!("{name}  ({why})")),
             };
             if ui.button(text).clicked() {
                 self.servers.act = Some(Act::Switch(server.clone()));
@@ -617,12 +642,28 @@ mod tests {
         assert!(app.server_note(&note("c2", true)).is_some());
         app.now += TOLD_GAP;
         assert!(app.server_note(&note("c1", true)).is_some());
+        // a server that invents channels gets its five, then waits
+        let shown = (0..1000).filter(|i| app.server_note(&note(&format!("x{i}"), true)).is_some()).count();
+        assert_eq!(shown, TOLD_MAX - 3);
+        app.now += TOLD_SPAN;
+        assert!(app.server_note(&note("c1", true)).is_some());
         assert_eq!(app.servers.told.len(), 1, "old ones are forgotten");
+        app.now += TOLD_SPAN;
         app.alerts = false;
         assert_eq!(app.server_note(&note("c3", true)), None);
         app.alerts = true;
         app.servers.others.clear();
         assert_eq!(app.server_note(&note("c3", true)), None, "removed meanwhile");
+    }
+
+    #[test]
+    fn a_server_that_signed_me_out_loses_its_count_and_says_why() {
+        let mut app = on_a();
+        app.on_server_unread("https://b.test".into(), (true, 3));
+        app.on_server_ended("https://b.test".into(), servers_live::SIGNED_OUT);
+        app.on_server_ended("https://gone.test".into(), servers_live::SIGNED_OUT);
+        assert_eq!((app.servers.total(), app.servers.ended.len()), ((false, 0), 1));
+        assert_eq!(app.servers.ended["https://b.test"], "signed out");
     }
 
     #[test]

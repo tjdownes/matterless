@@ -1040,8 +1040,9 @@ impl Client {
 
     /// `team_unread` with direct and group messages too: they have no team, and the server leaves out only the team named in
     /// `exclude_team` (unnamed: the empty one, theirs).
-    pub fn server_unread(&self, crt: bool) -> R<Value> {
-        self.call("GET", &format!("/users/me/teams/unread?exclude_team=none&include_collapsed_threads={crt}"), None)
+    /// An answer that is no list (a hotel's sign-in page) is an error, not "nothing unread".
+    pub fn server_unread(&self, crt: bool) -> R<Vec<Value>> {
+        self.get(&format!("/users/me/teams/unread?exclude_team=none&include_collapsed_threads={crt}"))
     }
 
     /// The pages of `GET /teams` (the teams I could join), at most `MAX_TEAMS` teams.
@@ -1130,11 +1131,34 @@ impl Client {
         let Ok(v) = self.get::<Value>("/config/client?format=old") else { return Default::default() };
         let mut caps = crate::priority::Caps::parse(&v);
         let server = v["CollapsedThreads"].as_str().unwrap_or("");
-        // my own choice only matters where the server leaves it to me; unset (404) means the server's default
-        let mine = server.starts_with("default_").then(|| self.get::<Value>("/users/me/preferences/display_settings/name/collapsed_reply_threads").ok()).flatten();
-        caps.crt = crate::threads::crt_on(server, mine.as_ref().and_then(|p| p["value"].as_str()));
+        caps.crt = self.crt_for(server).unwrap_or_else(|_| crate::threads::crt_on(server, None));
         caps.crt_default = server.starts_with("default_").then(|| server == "default_on");
         caps
+    }
+
+    /// Whether collapsed reply threads are on for me, for the server's `CollapsedThreads` setting.
+    fn crt_for(&self, server: &str) -> R<bool> {
+        // my own choice only matters where the server leaves it to me; unset (404) means the server's default
+        let mine = if server.starts_with("default_") {
+            match self.get::<Value>("/users/me/preferences/display_settings/name/collapsed_reply_threads") {
+                Err(e) if !matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => return Err(e),
+                r => r.ok(),
+            }
+        } else {
+            None
+        };
+        Ok(crate::threads::crt_on(server, mine.as_ref().and_then(|p| p["value"].as_str())))
+    }
+
+    /// `caps().crt`, but not being able to tell is an error.
+    pub fn my_crt(&self) -> R<bool> {
+        self.crt_for(self.get::<Value>("/config/client?format=old")?["CollapsedThreads"].as_str().unwrap_or(""))
+    }
+
+    /// My presence ("dnd", ...) and when Do Not Disturb ends (unix seconds); unlike `statuses`, a failure is an error.
+    pub fn my_status(&self, me: &str) -> R<(String, Option<i64>)> {
+        let v: Value = self.get(&format!("/users/{}/status", safe_id(me)?))?;
+        Ok((v["status"].as_str().ok_or("no status in the answer")?.to_string(), v["dnd_end_time"].as_i64()))
     }
 
     /// My drafts in a team (and in direct and group messages). Entries that do not check out are left out.

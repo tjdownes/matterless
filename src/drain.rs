@@ -23,6 +23,7 @@ impl App {
                 Evt::Attempt(_) => {} // recorded by `gate.admit`
                 Evt::Stored(r) => self.on_stored(r),
                 Evt::ServerUnread(server, u) => self.on_server_unread(server, u),
+                Evt::ServerEnded(server, why) => self.on_server_ended(server, why),
                 Evt::ServerPost(n) => self.on_server_post(*n),
                 Evt::Update { manual, result } => self.on_update(manual, result),
                 Evt::UpdateStaged(job, result) => self.on_update_staged(job, result),

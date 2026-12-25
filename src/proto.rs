@@ -237,6 +237,8 @@ pub(crate) enum Evt {
     Session { server: String, token: String },
     /// Another server (spec 077): its address, whether something is unread there, and the mentions.
     ServerUnread(String, (bool, i64)),
+    /// Another server's connection ended for good, and why (a few words for the list).
+    ServerEnded(String, &'static str),
     /// A message on another server that may deserve a notification.
     ServerPost(Box<crate::servers_live::Note>),
     /// The server's address as used, and its browser sign-in services.

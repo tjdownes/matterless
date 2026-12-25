@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     net::{Shutdown, TcpStream},
-    sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}},
+    sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, AtomicU8, Ordering}},
     thread,
     time::{Duration, Instant},
 };
@@ -28,6 +28,11 @@ const RECOUNT_GAP: Duration = Duration::from_secs(10);
 const OFFLINE_GAP: Duration = Duration::from_secs(60);
 /// And in any case this often: no event tells about everything (a deleted message, a server with "viewed" events off).
 const RECOUNT_EVERY: Duration = Duration::from_secs(600);
+/// After a channel's notification settings could not be read, none are asked for this long (a busy server says itself how long).
+const PROPS_WAIT: Duration = Duration::from_secs(60);
+/// Why a connection ended, for the list.
+pub const SIGNED_OUT: &str = "signed out";
+const UNREADABLE: &str = "saved sign-in could not be read";
 /// Longest sender or channel name in a notification's title.
 const TITLE_NAME_MAX: usize = 64;
 
@@ -52,20 +57,25 @@ fn hang_up(socket: &Mutex<Option<TcpStream>>) {
     }
 }
 
-/// Connect to `server` with its own saved sign-in; without one the thread ends at once.
-pub fn connect(server: &str, out: &worker::Out) -> Link {
+/// Connect to `server` with its own saved sign-in; without one the thread ends at once. `level`: see `level`.
+pub fn connect(server: &str, out: &worker::Out, level: &Arc<AtomicU8>) -> Link {
     let key = server.to_string();
     // the keychain can take a moment: read on the new thread
-    connect_with(server, move || store::token_get(&key).ok().flatten().map(|(token, _)| token), out)
+    let token = move || store::token_get(&key).map_err(|_| UNREADABLE)?.map(|(token, _)| token).ok_or(SIGNED_OUT);
+    connect_with(server, token, out, level)
 }
 
-fn connect_with(server: &str, token: impl FnOnce() -> Option<String> + Send + 'static, out: &worker::Out) -> Link {
+fn connect_with(server: &str, token: impl FnOnce() -> Result<String, &'static str> + Send + 'static, out: &worker::Out, level: &Arc<AtomicU8>) -> Link {
     let link = Link::default();
-    let (server, stop, socket, out) = (server.to_string(), link.stop.clone(), link.socket.clone(), out.gated(&link.stop));
+    let (server, stop, socket, out, level) = (server.to_string(), link.stop.clone(), link.socket.clone(), out.gated(&link.stop), level.clone());
     thread::spawn(move || {
-        let Some(c) = token().and_then(|t| Client::from_token(&server, &t).ok()) else { return };
-        let mut live = Live { server, client: c.clone(), out, socket, up: false, me: None, me_stale: true, prefs: Prefs::default(), dnd: (false, None), crt: false, props: HashMap::new(), total: (false, 0), dirty: true, counted: None };
-        api::ws_loop(c, stop, |e| live.on(e));
+        match token().and_then(|t| Client::from_token(&server, &t).map_err(|_| SIGNED_OUT)) {
+            Ok(c) => {
+                let mut live = Live::new(server, c.clone(), out, socket, level);
+                api::ws_loop(c, stop, |e| live.on(e));
+            }
+            Err(why) => out.send(Evt::ServerEnded(server, why)),
+        }
     });
     link
 }
@@ -86,6 +96,17 @@ pub fn wanted(asked: bool, mode: NotifyMode, alerts: bool) -> bool {
     alerts && (mode == NotifyMode::All || (mode == NotifyMode::Mentions && asked))
 }
 
+/// Which messages the app would show at all, as one number for the threads: 0 all of them (also until the app has said), 1 those my
+/// settings there ask for, 2 none.
+pub fn level(alerts: bool, mode: NotifyMode) -> u8 {
+    if wanted(false, mode, alerts) { 0 } else if wanted(true, mode, alerts) { 1 } else { 2 }
+}
+
+/// A 401: the session is over. `Client::call` only words the status into its error, the other requests keep it.
+fn signed_out(e: &(dyn std::error::Error + 'static)) -> bool {
+    api::is_unauthorized(e) || e.to_string().starts_with("401")
+}
+
 /// Whether to ask for the totals now. `since`: how long ago they were last asked for.
 fn recount_due(dirty: bool, since: Option<Duration>) -> bool {
     since.is_none_or(|s| s >= RECOUNT_EVERY || (dirty && s >= RECOUNT_GAP))
@@ -93,8 +114,8 @@ fn recount_due(dirty: bool, since: Option<Duration>) -> bool {
 
 /// (something unread, mentions) from `GET /users/me/teams/unread`. With collapsed reply threads (`crt`) the channel numbers are those
 /// without replies, and the threads I follow are counted beside them.
-pub fn unread_total(v: &Value, crt: bool) -> (bool, i64) {
-    v.as_array().into_iter().flatten().take(1000).fold((false, 0), |(unread, mentions), e| {
+fn unread_total(v: &[Value], crt: bool) -> (bool, i64) {
+    v.iter().take(1000).fold((false, 0), |(unread, mentions), e| {
         let n = |k: &str| e[k].as_i64().map(|n| n.max(0));
         let count = |all: &str, root: &str, threads: &str| if crt { n(root).or(n(all)).unwrap_or(0).saturating_add(n(threads).unwrap_or(0)) } else { n(all).unwrap_or(0) };
         let (msgs, m) = (count("msg_count", "msg_count_root", "thread_count"), count("mention_count", "mention_count_root", "thread_mention_count"));
@@ -102,16 +123,9 @@ pub fn unread_total(v: &Value, crt: bool) -> (bool, i64) {
     })
 }
 
-/// My part in the thread of a reply, as the server says it: the event names me among those it mentions, or among the thread's followers.
-fn thread_of(data: &Value, me: &str) -> Thread {
-    let names_me = |k: &str| data[k].as_str().and_then(|s| serde_json::from_str::<Vec<String>>(s).ok()).is_some_and(|l| l.iter().any(|u| u == me));
-    if names_me("mentions") {
-        Thread::Mine
-    } else if names_me("followers") {
-        Thread::Joined
-    } else {
-        Thread::None
-    }
+/// Whether a list of the event (`mentions`: whom it names; `followers`: whom it is worth telling as followers of its thread) has me in it.
+fn lists_me(data: &Value, key: &str, me: &str) -> bool {
+    data[key].as_str().and_then(|s| serde_json::from_str::<Vec<String>>(s).ok()).is_some_and(|l| l.iter().any(|u| u == me))
 }
 
 struct Live {
@@ -134,9 +148,16 @@ struct Live {
     /// Something happened that the totals may not show yet.
     dirty: bool,
     counted: Option<Instant>,
+    /// No channel settings are asked for before this.
+    props_after: Option<Instant>,
+    level: Arc<AtomicU8>,
 }
 
 impl Live {
+    fn new(server: String, client: Client, out: worker::Out, socket: Arc<Mutex<Option<TcpStream>>>, level: Arc<AtomicU8>) -> Live {
+        Live { server, client, out, socket, up: false, me: None, me_stale: true, prefs: Prefs::default(), dnd: (false, None), crt: false, props: HashMap::new(), total: (false, 0), dirty: true, counted: None, props_after: None, level }
+    }
+
     fn on(&mut self, e: WsEvent) {
         if let WsEvent::Socket(s) = e {
             // kept even when the link was just dropped: whoever comes second of this and `Link::drop` closes it
@@ -154,8 +175,9 @@ impl Live {
         let mine = |u: &str| self.me.as_deref() == Some(u);
         match e {
             WsEvent::Connected => {
-                (self.up, self.me_stale, self.dirty) = (true, true, true);
-                self.props.clear(); // changes made meanwhile were missed
+                // changes made meanwhile were missed: nothing is judged by the old settings or status
+                (self.up, self.me, self.me_stale, self.dirty) = (true, None, true, true);
+                self.props.clear();
             }
             WsEvent::Retry(_) => {
                 self.up = false;
@@ -165,10 +187,7 @@ impl Live {
                     self.recount();
                 }
             }
-            WsEvent::AuthFailed => {
-                hang_up(&self.socket);
-                self.tell((false, 0)); // signed out there: `ws_loop` ends
-            }
+            WsEvent::AuthFailed => self.end(),
             WsEvent::Tick if self.up => self.recount(),
             WsEvent::Unread(..) | WsEvent::Viewed | WsEvent::Threads => self.dirty = true,
             WsEvent::Status(u, s, end) if mine(&u) => self.dnd = (s == "dnd", dnd_end_after(&s, end)),
@@ -194,20 +213,39 @@ impl Live {
                 self.tell(unread_total(&v, self.crt));
             }
             Err(e) => {
-                // the last answer stays, and the question is asked again (a busy server says when)
-                self.dirty = true;
-                self.counted = Some(Instant::now() + e.downcast_ref::<api::RateLimited>().map_or(Duration::ZERO, |l| l.0));
+                self.dirty = true; // the last answer stays, and the question is asked again
+                self.failed(e.as_ref());
             }
         }
     }
 
+    /// A request failed: over for good when the session is, and a busy server is left alone for as long as it asks.
+    fn failed(&mut self, e: &(dyn std::error::Error + 'static)) {
+        if signed_out(e) {
+            self.end();
+        } else if let Some(l) = e.downcast_ref::<api::RateLimited>() {
+            let then = Instant::now() + l.0;
+            (self.counted, self.props_after) = (Some(then), Some(then));
+        }
+    }
+
+    /// Signed out there: say so, and stop (`ws_loop` sees the flag).
+    fn end(&mut self) {
+        self.out.send(Evt::ServerEnded(self.server.clone(), SIGNED_OUT));
+        if let Some(stop) = &self.out.2 {
+            stop.store(true, Ordering::SeqCst);
+        }
+        hang_up(&self.socket);
+    }
+
+    /// All or nothing: with only some of it, Do Not Disturb or a muted thread could be missed.
     fn load_me(&mut self) -> api::R<()> {
         let me = self.client.me()?;
+        let (status, end) = self.client.my_status(&me.id)?;
+        self.crt = self.client.my_crt()?;
+        self.dnd = (status == "dnd", dnd_end_after(&status, end));
         self.prefs = Prefs::of(&me);
-        self.dnd = self.client.statuses(std::slice::from_ref(&me.id)).into_iter().find(|s| s.0 == me.id).map_or((false, None), |(_, s, end)| (s == "dnd", dnd_end_after(&s, end)));
-        self.crt = self.client.caps().crt;
-        self.me = Some(me.id);
-        self.me_stale = false;
+        (self.me, self.me_stale) = (Some(me.id), false);
         Ok(())
     }
 
@@ -216,45 +254,69 @@ impl Live {
         self.out.send(Evt::ServerUnread(self.server.clone(), total));
     }
 
-    /// My settings for a channel, asked for once. Not readable: the defaults, so a mention is not lost.
-    fn props_of(&mut self, channel: &str) -> ChannelProps {
+    /// My settings for a channel, asked for once; `None` while they cannot be read.
+    fn props_of(&mut self, channel: &str) -> Option<ChannelProps> {
         if let Some(p) = self.props.get(channel) {
-            return *p;
+            return Some(*p);
         }
-        let Ok(p) = self.client.my_notify_props(channel) else { return ChannelProps::default() };
-        if self.props.len() >= PROPS_MAX {
-            self.props.clear();
+        if self.props_after.is_some_and(|t| Instant::now() < t) {
+            return None;
         }
-        self.props.insert(channel.to_string(), p);
-        p
+        match self.client.my_notify_props(channel) {
+            Ok(p) => {
+                if self.props.len() >= PROPS_MAX {
+                    self.props.clear();
+                }
+                self.props.insert(channel.to_string(), p);
+                Some(p)
+            }
+            Err(e) => {
+                self.props_after = Some(Instant::now() + PROPS_WAIT);
+                self.failed(e.as_ref());
+                None
+            }
+        }
     }
 
-    /// A new message, by the same rules as on the server on screen (`notify::decide`).
+    /// A new message, by the same rules as on the server on screen (`notify::decide`), and by whom the server says it names.
     fn posted(&mut self, mut p: api::Post, kind: &str, data: &Value) {
         let Some(me) = self.me.clone() else { return };
         if p.is_system() || p.user_id == me || api::safe_id(&p.id).is_err() || api::safe_id(&p.channel_id).is_err() {
             return;
         }
         priority::seal_if_burn(&mut p, &me, &HashMap::new());
-        let (direct, props) = (matches!(kind, "D" | "G"), self.props_of(&p.channel_id));
-        let thread = if p.root_id.is_empty() { Thread::None } else { thread_of(data, &me) };
-        let incoming = Incoming { message: &p.message, mine: false, direct, thread };
-        let v = notify::decide(&incoming, &props, &self.prefs);
+        let Some(props) = self.props_of(&p.channel_id) else {
+            self.dirty = true; // the channel may be muted: no notification, and the server's count decides
+            return;
+        };
+        let direct = matches!(kind, "D" | "G");
+        // (a direct message always mentions me: that alone must not wake a muted one)
+        let named = !direct && lists_me(data, "mentions", &me);
+        let follows = self.crt && !p.root_id.is_empty() && lists_me(data, "followers", &me);
+        let incoming = |named| Incoming { message: &p.message, mine: false, direct, thread: Thread::None, named };
+        let v = notify::decide(&incoming(named), &props, &self.prefs);
+        // a reply in a thread I follow is worth telling, but the server counts it as no mention
+        let asked = v.desktop || (follows && notify::decide(&incoming(true), &props, &self.prefs).desktop);
         // with collapsed reply threads a reply marks nothing unread unless I follow its thread
-        let unread = v.unread && (!self.crt || p.root_id.is_empty() || thread != Thread::None);
+        let unread = v.unread && (!self.crt || p.root_id.is_empty() || follows);
         let total = (self.total.0 || unread || v.mention, self.total.1.saturating_add(i64::from(v.mention)));
         if total != self.total {
             self.dirty = true; // shown at once, then confirmed: the last count may have included this one already
             self.tell(total);
         }
-        if dnd_active(self.dnd.0, self.dnd.1, now_unix()) || !notify::apply_mode(v, NotifyMode::All, &incoming, &props).desktop {
+        let show = match self.level.load(Ordering::Relaxed) {
+            0 => asked || notify::apply_mode(v, NotifyMode::All, &incoming(named), &props).desktop,
+            1 => asked,
+            _ => false,
+        };
+        if !show || dnd_active(self.dnd.0, self.dnd.1, now_unix()) {
             return;
         }
         let name = |k: &str| clean_to(data[k].as_str().unwrap_or("").trim_start_matches('@'), TITLE_NAME_MAX);
         let who = Some(name("sender_name")).filter(|n| !n.is_empty()).unwrap_or_else(|| "Someone".into());
         let title = if direct { who } else { format!("{who} in # {}", name("channel_display_name")) };
         let body = priority::alert_text(&p).map_or_else(|| notify::preview(p.preview_text(), 120), String::from);
-        self.out.send(Evt::ServerPost(Box::new(Note { server: self.server.clone(), channel: p.channel_id, post: p.id, title, body, asked: v.desktop })));
+        self.out.send(Evt::ServerPost(Box::new(Note { server: self.server.clone(), channel: p.channel_id, post: p.id, title, body, asked })));
     }
 }
 
@@ -267,15 +329,13 @@ mod tests {
 
     #[test]
     fn unread_sums_every_entry_direct_messages_included() {
-        let v = json!([{"team_id": "t1", "msg_count": 4, "mention_count": 1}, {"team_id": "", "msg_count": 2, "mention_count": 2}, {"team_id": "t2", "msg_count": -3}]);
-        assert_eq!(unread_total(&v, false), (true, 3));
-        assert_eq!(unread_total(&json!([{"msg_count": 0, "mention_count": 0}]), false), (false, 0));
-        assert_eq!(unread_total(&json!({"message": "no"}), false), (false, 0));
+        let total = |v: Value, crt| unread_total(v.as_array().unwrap(), crt);
+        assert_eq!(total(json!([{"team_id": "t1", "msg_count": 4, "mention_count": 1}, {"team_id": "", "msg_count": 2, "mention_count": 2}, {"team_id": "t2", "msg_count": -3}]), false), (true, 3));
+        assert_eq!(total(json!([{"msg_count": 0, "mention_count": 0}, null]), false), (false, 0));
         // collapsed threads: replies count only through the threads I follow
         let v = json!([{"msg_count": 5, "msg_count_root": 0, "mention_count": 2, "mention_count_root": 0, "thread_count": 0, "thread_mention_count": 0}]);
-        assert_eq!((unread_total(&v, true), unread_total(&v, false)), ((false, 0), (true, 2)));
-        let v = json!([{"msg_count_root": 0, "mention_count_root": 1, "thread_count": 3, "thread_mention_count": 2}]);
-        assert_eq!(unread_total(&v, true), (true, 3));
+        assert_eq!((total(v.clone(), true), total(v, false)), ((false, 0), (true, 2)));
+        assert_eq!(total(json!([{"msg_count_root": 0, "mention_count_root": 1, "thread_count": 3, "thread_mention_count": 2}]), true), (true, 3));
     }
 
     #[test]
@@ -284,6 +344,7 @@ mod tests {
         for (asked, mode, alerts, shown) in [(true, Mentions, true, true), (false, Mentions, true, false), (false, All, true, true), (true, Nothing, true, false), (true, Mentions, false, false), (true, All, false, false)] {
             assert_eq!(wanted(asked, mode, alerts), shown, "{asked} {mode:?} {alerts}");
         }
+        assert_eq!([level(true, All), level(true, Mentions), level(true, Nothing), level(false, All)], [0, 1, 2, 2]);
     }
 
     #[test]
@@ -294,22 +355,16 @@ mod tests {
         assert!(!recount_due(false, s(599)) && recount_due(false, s(600)));
     }
 
-    #[test]
-    fn the_server_says_what_a_reply_is_to_me() {
-        assert_eq!(thread_of(&json!({"mentions": "[\"u1\",\"me\"]"}), "me"), Thread::Mine);
-        assert_eq!(thread_of(&json!({"followers": "[\"me\"]", "mentions": "[\"u1\"]"}), "me"), Thread::Joined);
-        assert_eq!(thread_of(&json!({"mentions": "junk", "followers": 7}), "me"), Thread::None);
-    }
-
     /// A tiny Mattermost on 127.0.0.1: answers the REST calls of `Live` and hands each authenticated live connection to the test.
-    /// Every token it is given goes to `tokens`.
-    fn fake(tokens: mpsc::Sender<String>) -> (String, mpsc::Receiver<tungstenite::WebSocket<TcpStream>>) {
+    /// Every token it is given goes to `tokens`. `special` may answer a path itself, with a whole response.
+    fn fake(tokens: mpsc::Sender<String>, special: impl Fn(&str) -> Option<&'static str> + Send + Sync + 'static) -> (String, mpsc::Receiver<tungstenite::WebSocket<TcpStream>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         let (tx, rx) = mpsc::channel();
+        let special = Arc::new(special);
         thread::spawn(move || {
             for mut s in l.incoming().flatten() {
-                let (tokens, tx) = (tokens.clone(), tx.clone());
+                let (tokens, tx, special) = (tokens.clone(), tx.clone(), special.clone());
                 thread::spawn(move || {
                     let mut buf = [0u8; 4096];
                     let n = s.peek(&mut buf).unwrap_or(0);
@@ -332,12 +387,17 @@ mod tests {
                         let _ = tokens.send(t);
                     }
                     let path = req.split(' ').nth(1).unwrap_or("");
-                    let body = match path.trim_start_matches("/api/v4") {
+                    let path = path.trim_start_matches("/api/v4");
+                    if let Some(answer) = special(path) {
+                        let _ = s.write_all(answer.as_bytes());
+                        return;
+                    }
+                    let body = match path {
                         "/users/me" => r#"{"id":"me","username":"ann","notify_props":{"desktop":"mention"}}"#,
                         p if p.starts_with("/users/me/teams/unread") => r#"[{"team_id":"t","msg_count":0,"mention_count":2}]"#,
                         "/channels/muted/members/me" => r#"{"channel_id":"muted","msg_count":0,"mention_count":0,"notify_props":{"mark_unread":"mention"}}"#,
                         p if p.starts_with("/channels/") => r#"{"channel_id":"c","msg_count":0,"mention_count":0,"notify_props":{}}"#,
-                        "/users/status/ids" => r#"[{"user_id":"me","status":"online"}]"#,
+                        "/users/me/status" => r#"{"user_id":"me","status":"online"}"#,
                         _ => "{}",
                     };
                     let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
@@ -358,9 +418,9 @@ mod tests {
         let out = worker::Out(tx, eframe::egui::Context::default(), None);
         let (ta, tokens_a) = mpsc::channel();
         let (tb, tokens_b) = mpsc::channel();
-        let ((a, conn_a), (b, conn_b)) = (fake(ta), fake(tb));
-        let link_a = connect_with(&a, || Some("token-a".into()), &out);
-        let _link_b = connect_with(&b, || Some("token-b".into()), &out);
+        let ((a, conn_a), (b, conn_b)) = (fake(ta, |_| None), fake(tb, |_| None));
+        let link_a = connect_with(&a, || Ok("token-a".into()), &out, &Default::default());
+        let _link_b = connect_with(&b, || Ok("token-b".into()), &out, &Default::default());
         let wait = Duration::from_secs(20);
         let (mut ws_a, mut ws_b) = (conn_a.recv_timeout(wait).unwrap(), conn_b.recv_timeout(wait).unwrap());
         // both say what waits there
@@ -402,17 +462,17 @@ mod tests {
     }
 
     #[test]
-    fn a_rejected_session_clears_the_count_and_closes_the_connection() {
+    fn a_rejected_session_is_reported_and_closes_the_connection() {
         let (tx, rx) = mpsc::sync_channel(64);
         let out = worker::Out(tx, eframe::egui::Context::default(), None);
         let (t, _tokens) = mpsc::channel();
-        let (base, conns) = fake(t);
-        let _link = connect_with(&base, || Some("t".into()), &out);
+        let (base, conns) = fake(t, |_| None);
+        let _link = connect_with(&base, || Ok("t".into()), &out, &Default::default());
         let wait = Duration::from_secs(20);
         let mut ws = conns.recv_timeout(wait).unwrap();
         assert!(matches!(rx.recv_timeout(wait).unwrap(), Evt::ServerUnread(_, (true, 2))));
         ws.send(Message::text(r#"{"status":"FAIL","error":{"status_code":401}}"#)).unwrap();
-        assert!(matches!(rx.recv_timeout(wait).unwrap(), Evt::ServerUnread(_, (false, 0))));
+        assert!(matches!(rx.recv_timeout(wait).unwrap(), Evt::ServerEnded(s, SIGNED_OUT) if s == base));
         ws.get_ref().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let end = loop {
             if let Err(e) = ws.read() {
@@ -421,6 +481,162 @@ mod tests {
         };
         assert!(!matches!(&end, tungstenite::Error::Io(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)), "still open: {end}");
         assert!(conns.recv_timeout(Duration::from_secs(5)).is_err(), "no reconnect");
+    }
+
+    const EXPIRED: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    const BUSY: &str = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    const PORTAL: &str = "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<html>Hi</html";
+
+    /// A `Live` that is signed in as "me" (ann), with its events; nothing runs until the test says so.
+    fn signed_in(base: &str) -> (Live, mpsc::Receiver<Evt>) {
+        let (tx, rx) = mpsc::sync_channel(4096);
+        let out = worker::Out(tx, eframe::egui::Context::default(), None).gated(&Default::default());
+        let mut l = Live::new(base.into(), Client::from_token(base, "t").unwrap(), out, Default::default(), Default::default());
+        (l.up, l.me, l.me_stale, l.dirty, l.counted) = (true, Some("me".into()), false, false, Some(Instant::now()));
+        l.prefs = Prefs::of(&serde_json::from_value(json!({"id": "me", "username": "ann", "notify_props": {"desktop": "mention"}})).unwrap());
+        (l, rx)
+    }
+
+    fn message(user: &str, channel: &str, root: &str, text: &str) -> api::Post {
+        serde_json::from_value(json!({"id": "p1", "user_id": user, "channel_id": channel, "root_id": root, "message": text})).unwrap()
+    }
+
+    #[test]
+    fn what_a_message_does() {
+        let me = |k: &str| json!({k: "[\"u1\",\"me\"]"});
+        let none = json!({});
+        struct Case(&'static str, api::Post, &'static str, Value, fn(&mut Live), (bool, i64), Option<bool>);
+        let plain: fn(&mut Live) = |_| {};
+        let crt: fn(&mut Live) = |l| l.crt = true;
+        let dnd: fn(&mut Live) = |l| l.dnd = (true, None);
+        let asked_only: fn(&mut Live) = |l| l.level.store(1, Ordering::Relaxed);
+        // name, message, channel kind, event data, state, the totals after it, the notification (asked for or not)
+        for Case(name, p, kind, data, set, total, note) in [
+            Case("chatter", message("bob", "c", "", "hi"), "O", none.clone(), plain, (true, 0), Some(false)),
+            Case("chatter, not wanted", message("bob", "c", "", "hi"), "O", none.clone(), asked_only, (true, 0), None),
+            Case("nothing wanted", message("bob", "c", "", "@ann"), "O", none.clone(), |l| l.level.store(2, Ordering::Relaxed), (true, 1), None),
+            Case("my name", message("bob", "c", "", "hey @ann"), "O", none.clone(), asked_only, (true, 1), Some(true)),
+            Case("a group or a keyword only the server knows", message("bob", "c", "", "@devs"), "O", me("mentions"), asked_only, (true, 1), Some(true)),
+            Case("others named", message("bob", "c", "", "@devs"), "O", json!({"mentions": "[\"u1\"]"}), asked_only, (true, 0), None),
+            Case("a list that is none", message("bob", "c", "", "x"), "O", json!({"mentions": 7, "followers": "junk"}), asked_only, (true, 0), None),
+            Case("named in a muted channel", message("bob", "muted", "", "@devs"), "O", me("mentions"), plain, (true, 1), None),
+            Case("a direct message", message("bob", "c", "", "hi"), "D", me("mentions"), asked_only, (true, 1), Some(true)),
+            Case("a muted direct message", message("bob", "muted", "", "hi"), "D", me("mentions"), plain, (true, 1), None),
+            Case("my own", message("me", "c", "", "@ann"), "D", me("mentions"), plain, (false, 0), None),
+            Case("do not disturb", message("bob", "c", "", "@ann"), "O", none.clone(), dnd, (true, 1), None),
+            Case("do not disturb that has ended", message("bob", "c", "", "@ann"), "O", none.clone(), |l| l.dnd = (true, Some(1)), (true, 1), Some(true)),
+            Case("a reply", message("bob", "c", "r", "hi"), "O", none.clone(), plain, (true, 0), Some(false)),
+            Case("a reply, collapsed threads", message("bob", "c", "r", "hi"), "O", none.clone(), crt, (false, 0), Some(false)),
+            Case("a reply I follow, collapsed threads", message("bob", "c", "r", "hi"), "O", me("followers"), |l| (l.crt, _) = (true, l.level.store(1, Ordering::Relaxed)), (true, 0), Some(true)),
+            Case("a reply I follow, muted", message("bob", "muted", "r", "hi"), "O", me("followers"), crt, (false, 0), None),
+            Case("followers mean nothing without collapsed threads", message("bob", "c", "r", "hi"), "O", me("followers"), asked_only, (true, 0), None),
+            Case("before I am known", message("bob", "c", "", "@ann"), "O", none.clone(), |l| l.me = None, (false, 0), None),
+        ] {
+            let (mut l, rx) = signed_in("http://localhost:1");
+            l.props = HashMap::from([("c".into(), ChannelProps::default()), ("muted".into(), ChannelProps { mark_mentions_only: true, ..Default::default() })]);
+            set(&mut l);
+            l.on(WsEvent::Post(Box::new(p), kind.into(), data));
+            let mut got = None;
+            for e in rx.try_iter() {
+                if let Evt::ServerPost(n) = e {
+                    got = Some(n.asked);
+                }
+            }
+            assert_eq!((l.total, got), (total, note), "{name}");
+            assert_eq!(l.dirty, total != (false, 0), "{name}: a raised count is confirmed");
+        }
+    }
+
+    /// `Live` against a server that answers `on` with `answer`, and how often it was asked that.
+    fn refused_at(on: &'static str, answer: &'static str) -> (Live, mpsc::Receiver<Evt>, mpsc::Receiver<()>) {
+        let (asked, count) = mpsc::channel();
+        let (base, _) = fake(mpsc::channel().0, move |p| p.starts_with(on).then(|| {
+            let _ = asked.send(());
+            answer
+        }));
+        let (l, rx) = signed_in(&base);
+        (l, rx, count)
+    }
+
+    #[test]
+    fn a_401_to_any_request_ends_it() {
+        for at in ["/users/me", "/users/me/teams/unread", "/channels/c/"] {
+            let (mut l, rx, count) = refused_at(at, EXPIRED);
+            l.me_stale = at == "/users/me";
+            l.total = (true, 3);
+            l.counted = None;
+            if at.starts_with("/channels") {
+                l.on(WsEvent::Post(Box::new(message("bob", "c", "", "@ann")), "O".into(), json!({})));
+            } else {
+                l.on(WsEvent::Tick);
+            }
+            assert!(matches!(rx.try_recv(), Ok(Evt::ServerEnded(..))), "{at}");
+            assert!(l.out.closed(), "{at}: the connection's loop ends");
+            l.counted = None;
+            l.on(WsEvent::Tick);
+            assert!(rx.try_recv().is_err() && count.try_iter().count() == 1, "{at}: not asked again");
+        }
+    }
+
+    #[test]
+    fn a_busy_server_is_left_alone_and_a_channel_it_hides_stays_silent() {
+        for answer in [BUSY, PORTAL] {
+            let (mut l, rx, count) = refused_at("/channels/", answer);
+            for i in 0..200 {
+                l.on(WsEvent::Post(Box::new(message("bob", &format!("c{i}"), "", "@ann")), "O".into(), json!({})));
+            }
+            assert_eq!(count.try_iter().count(), 1);
+            assert!(rx.try_recv().is_err() && l.dirty, "it may be muted: only the recount says");
+            let left = l.props_after.unwrap() - Instant::now();
+            assert!(left > Duration::from_secs(50) && left <= Duration::from_secs(60), "{left:?}");
+        }
+        let (mut l, _rx, count) = refused_at("/users/me/teams/unread", BUSY);
+        l.counted = None;
+        for _ in 0..5 {
+            l.on(WsEvent::Tick);
+        }
+        assert_eq!(count.try_iter().count(), 1);
+        assert!(l.counted.unwrap() > Instant::now() + Duration::from_secs(50));
+    }
+
+    #[test]
+    fn an_unreadable_answer_keeps_the_count() {
+        let (mut l, rx, _count) = refused_at("/users/me/teams/unread", PORTAL);
+        (l.total, l.counted) = ((true, 3), None);
+        l.on(WsEvent::Tick);
+        assert!(l.dirty && l.total == (true, 3) && rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn not_knowing_my_status_or_threads_is_asked_again() {
+        for at in ["/users/me/status", "/config/client"] {
+            let (mut l, _rx, _count) = refused_at(at, BUSY);
+            l.on(WsEvent::Connected);
+            l.counted = None;
+            l.on(WsEvent::Tick);
+            assert!(l.me_stale && l.dirty && l.me.is_none(), "{at}: nothing is judged until all of it is known");
+        }
+    }
+
+    #[test]
+    fn without_a_live_connection_the_totals_are_still_asked_for_now_and_then() {
+        let (mut l, rx, _count) = refused_at("/nothing", BUSY);
+        l.on(WsEvent::Retry(1));
+        assert!(rx.try_recv().is_err(), "asked a moment ago");
+        l.counted = Instant::now().checked_sub(OFFLINE_GAP);
+        l.on(WsEvent::Retry(2));
+        assert!(matches!(rx.try_recv(), Ok(Evt::ServerUnread(_, (true, 2)))));
+        l.counted = Instant::now().checked_sub(RECOUNT_EVERY);
+        l.on(WsEvent::Tick);
+        assert!(rx.try_recv().is_err(), "a tick before the connection answered asks nothing");
+    }
+
+    #[test]
+    fn an_unusable_saved_sign_in_is_reported() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let out = worker::Out(tx, eframe::egui::Context::default(), None);
+        let _link = connect_with("https://b.test", || Err(UNREADABLE), &out, &Default::default());
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(20)), Ok(Evt::ServerEnded(s, UNREADABLE)) if s == "https://b.test"));
     }
 
     /// What idle background servers cost this process (spec 077). Run alone, in release:
@@ -436,9 +652,9 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(4096);
         let out = worker::Out(tx, eframe::egui::Context::default(), None);
         let (t, _tokens) = mpsc::channel();
-        let (base, conns) = fake(t);
+        let (base, conns) = fake(t, |_| None);
         for n in [0, 1, 20] {
-            let links: Vec<Link> = (0..n).map(|_| connect_with(&base, || Some("t".into()), &out)).collect();
+            let links: Vec<Link> = (0..n).map(|_| connect_with(&base, || Ok("t".into()), &out, &Default::default())).collect();
             for _ in &links {
                 let mut ws = conns.recv().unwrap();
                 thread::spawn(move || while ws.read().is_ok() {}); // answers pings, and is one of the threads counted
