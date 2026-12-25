@@ -151,7 +151,7 @@ pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, s
     });
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let _ = tx.send(read_replies(&mut stdout, side, key));
+        let _ = tx.send(read_hello(&mut stdout).and_then(|()| read_replies(&mut stdout, side, key)));
     });
     // wait in short steps so memory can be watched: av_max_alloc limits one allocation, not the total
     let start = Instant::now();
@@ -265,7 +265,7 @@ impl Session {
             }
         });
         let reader = Reader { sh: shared.clone(), t0, frames: frame_tx, events: ev_tx.clone(), kill: kill.clone(), ring: ring.map(|r| r.0), wake: wake.clone() };
-        std::thread::spawn(move || reader.run(BufReader::with_capacity(1 << 20, stdout)));
+        std::thread::spawn(move || reader.start(BufReader::with_capacity(1 << 20, stdout)));
         // watchdog: the only owner of the child. It ends it on request, on a stall, on too much memory, or when the helper is gone.
         let sh = shared.clone();
         std::thread::spawn(move || {
@@ -401,6 +401,16 @@ impl Reader {
     fn fail(&self, why: String) {
         let _ = self.events.send(Event::Failed(why));
         (self.wake)();
+    }
+
+    fn start<R: Read>(self, mut r: R) {
+        match read_hello(&mut r) {
+            Ok(()) => self.run(r),
+            Err(e) => {
+                self.fail(format!("This cannot be played: {e}."));
+                let _ = self.kill.send(());
+            }
+        }
     }
 
     fn run<R: Read>(self, mut r: R) {
@@ -631,6 +641,25 @@ mod tests {
         // the stream ended without a stop: that is reported, and the helper is told to go
         assert!(matches!(r.events.try_recv(), Ok(Event::Failed(_))));
         assert!(r.kill.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_helper_of_another_version_is_refused_before_anything_it_says() {
+        let r = rig(4);
+        r.reader.start([msg(R_META, &[META]), msg(R_FRAME, &[&frame(4, 2, 0)])].concat().as_slice()); // as 0.5.0 began
+        assert!(matches!(r.events.try_recv(), Ok(Event::Failed(m)) if m.contains("another version")));
+        assert!(r.events.try_recv().is_err() && r.frames.try_recv().is_err() && r.kill.try_recv().is_ok());
+        let r = rig(4);
+        r.reader.start([msg(R_HELLO, &[VERSION.as_bytes()]), msg(R_META, &[META])].concat().as_slice());
+        assert!(matches!(r.events.try_recv(), Ok(Event::Meta { .. })));
+    }
+
+    /// `VERSION` is each program's own: a release that raises only the app's would lose video and PDF pages.
+    #[test]
+    fn the_helpers_have_the_version_of_the_app() {
+        for manifest in [include_str!("../video-helper/Cargo.toml"), include_str!("../pdf-helper/Cargo.toml")] {
+            assert!(manifest.contains(&format!("\nversion = \"{VERSION}\"\n")), "{manifest}");
+        }
     }
 
     #[test]

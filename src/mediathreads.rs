@@ -23,8 +23,8 @@ pub(crate) type VideoCache = Arc<std::sync::Mutex<std::collections::VecDeque<(St
 const VIDEO_CACHE_LEN: usize = 2;
 
 /// Keep `bytes` for `id` (the newest `VIDEO_CACHE_LEN` are kept) and hand back the shared copy.
-fn cache_video(cache: &VideoCache, id: &str, bytes: &[u8]) -> Arc<Vec<u8>> {
-    let b = Arc::new(bytes.to_vec());
+fn cache_video(cache: &VideoCache, id: &str, bytes: Vec<u8>) -> Arc<Vec<u8>> {
+    let b = Arc::new(bytes);
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
     c.retain(|(i, _)| i != id);
     c.push_back((id.to_string(), b.clone()));
@@ -49,7 +49,7 @@ pub(crate) fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cach
             let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id).map(|(_, b)| b.clone());
             let bytes = match hit {
                 Some(b) => Ok(b),
-                None => c.file_bytes(&id, video::MAX_PREVIEW_BYTES).map(|b| cache_video(&cache, &id, &b)).map_err(|e| e.to_string()),
+                None => c.file_bytes(&id, video::MAX_PREVIEW_BYTES).map(|b| cache_video(&cache, &id, b)).map_err(|e| e.to_string()),
             };
             if !stop.load(Ordering::Relaxed) {
                 out.send(Evt::VideoBytes(id, bytes));
@@ -199,12 +199,13 @@ pub(crate) fn load_picture(c: &Client, out: &Out, key: Key) {
 /// A video's poster frame (no second try: a second 30 MB download is not worth it); the whole file is kept for the player.
 pub(crate) fn load_poster(c: &Client, out: &Out, cache: &VideoCache, key: Key) {
     let Key::Video(id) = &key else { return };
-    let poster = |bytes: &[u8]| {
+    let fetched = with_retry(false, || out.closed(), || c.file_bytes(id, video::MAX_PREVIEW_BYTES)).map_err(|e| e.to_string());
+    let poster = |bytes| {
         let p = video::poster(cache_video(cache, id, bytes))?;
         out.send(Evt::VideoLength(id.clone(), p.duration_ms));
         Ok(p.picture)
     };
-    let picture = decode_fetched(with_retry(false, || out.closed(), || c.file_bytes(id, video::MAX_PREVIEW_BYTES)), poster);
+    let picture = fetched.and_then(|bytes| guarded("the picture reader crashed on this file", || poster(bytes)));
     out.send(Evt::Picture(key, picture));
 }
 

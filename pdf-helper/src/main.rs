@@ -15,7 +15,7 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
-use proto::{EXIT_TOO_LARGE, MAX_MEDIA, MAX_SIDE, R_DONE, R_ERROR, R_FRAME, R_META, write_msg};
+use proto::{EXIT_TOO_LARGE, MAX_MEDIA, MAX_SIDE, R_DONE, R_ERROR, R_FRAME, R_HELLO, R_META, VERSION, write_msg};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -152,6 +152,7 @@ fn draw(page: usize, side: u32) -> Result<(), String> {
 }
 
 fn main() {
+    let _ = write_msg(&mut io::stdout().lock(), R_HELLO, &[VERSION.as_bytes()]);
     no_crash_reports();
     std::panic::set_hook(Box::new(|_| {})); // a panic message can quote the document
     let mut args = std::env::args().skip(1).map(|a| a.parse::<u32>());

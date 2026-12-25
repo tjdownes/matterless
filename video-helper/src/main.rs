@@ -376,6 +376,7 @@ fn play_main() -> Result<(), String> {
 }
 
 fn main() {
+    let _ = write_msg(&mut io::stdout().lock(), R_HELLO, &[VERSION.as_bytes()]);
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("poster") => {

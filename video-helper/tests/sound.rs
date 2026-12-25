@@ -42,6 +42,7 @@ fn play(file: &[u8], then: &[Command]) -> Vec<(u8, Vec<u8>)> {
         let (ty, p) = c.encode();
         let _ = write_msg(&mut to, ty, &[&p]);
     }
+    read_hello(&mut from).unwrap();
     let mut got = vec![];
     while let Ok((ty, p)) = read_msg(&mut from) {
         validate_reply(ty, &p, 960, 540).unwrap();
@@ -121,6 +122,7 @@ fn a_poster_opens_only_video_formats() {
         let mut child = Process::new(env!("CARGO_BIN_EXE_video-helper")).args(["poster", "64"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
         to.write_all(&(file.len() as u64).to_le_bytes()).and_then(|()| to.write_all(&file)).unwrap();
+        read_hello(&mut from).unwrap();
         let (ty, why) = read_msg(&mut from).unwrap();
         child.wait().unwrap();
         // refused when it is opened, not later for want of a picture

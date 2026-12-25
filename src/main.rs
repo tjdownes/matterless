@@ -364,6 +364,8 @@ const MAX_AVATARS: usize = 300;
 const NEW_AVATARS: usize = 20;
 /// Attached pictures kept as textures (about 4 MB each at most).
 const MAX_PICTURES: usize = 16;
+/// Video posters kept as textures, apart from the pictures (at most 1.6 MB each): a dropped one costs a download of up to 16 MB.
+const MAX_POSTERS: usize = 64;
 /// Webhook pictures kept as textures, apart from the attached ones: decoded at 96 px (36 KB each, about 9 MB in all).
 const MAX_ICONS: usize = 256;
 
@@ -515,7 +517,7 @@ struct App {
     avatars: HashMap<String, PicState>,
     /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
     team_icons: HashMap<String, (i64, PicState)>,
-    /// Attached pictures by file id; at most `MAX_PICTURES` kept (webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
+    /// Attached pictures by file id; at most `MAX_PICTURES` kept (posters: `MAX_POSTERS`, webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
     files: HashMap<String, PicState>,
     /// Pictures that failed for a passing reason: tries so far and when the next is due (`drain_media.rs`).
     picture_retry: HashMap<Key, (usize, f64)>,
@@ -1432,12 +1434,15 @@ impl App {
         }
     }
 
-    /// Keep at most `MAX_PICTURES` attached and `MAX_ICONS` webhook pictures decoded in memory (see `pictures_to_evict`).
+    /// Keep at most `MAX_PICTURES` attached pictures, `MAX_POSTERS` video posters and `MAX_ICONS` webhook pictures decoded in memory (see
+    /// `pictures_to_evict`).
     fn evict_pictures(&mut self) {
         let ready = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0)));
-        let (icons, pictures): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
+        let (icons, files): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
+        let (posters, pictures): (Vec<_>, Vec<_>) = files.into_iter().partition(|(id, _)| self.video_len.contains_key(id)); // (known since the poster was made)
         let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
         let mut gone = pictures_to_evict(&pictures, MAX_PICTURES, self.frame, viewing);
+        gone.extend(pictures_to_evict(&posters, MAX_POSTERS, self.frame, None));
         gone.extend(pictures_to_evict(&icons, MAX_ICONS, self.frame, None));
         for id in gone {
             self.files.remove(&id);
@@ -3420,7 +3425,7 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn webhook_pictures_do_not_crowd_out_attached_ones() {
+    fn webhook_pictures_and_video_posters_do_not_crowd_out_attached_ones() {
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), None);
         let t = ctx.load_texture("t", egui::ColorImage::new([1, 1], vec![Color32::BLACK]), Default::default());
@@ -3428,10 +3433,15 @@ mod tests {
             app.files.insert(format!("icon:https://x.example/{i}"), PicState::Ready(t.clone()));
             app.files.insert(format!("file{i}"), PicState::Ready(t.clone()));
         }
+        for i in 0..MAX_POSTERS + 5 {
+            app.files.insert(format!("video{i}"), PicState::Ready(t.clone()));
+            app.video_len.insert(format!("video{i}"), 1000);
+        }
         app.frame = 100;
         app.evict_pictures();
         let icons = app.files.keys().filter(|k| embeds::is_icon_key(k)).count();
-        assert_eq!((icons, app.files.len() - icons), (30, MAX_PICTURES));
+        let posters = app.files.keys().filter(|k| k.starts_with("video")).count();
+        assert_eq!((icons, posters, app.files.len() - icons - posters), (30, MAX_POSTERS, MAX_PICTURES));
     }
 
     #[test]

@@ -5,11 +5,14 @@
 //!
 //! * App to helper (stdin): `u64` little-endian length, then that many bytes of media. The helper never gets a path or a URL.
 //!   Playback then continues on the SAME stdin with commands `[u8 type][u32 LE length][payload]` (see `Command`).
-//! * Helper to app (stdout): messages `[u8 type][u32 LE length][payload]`.
+//! * Helper to app (stdout): messages `[u8 type][u32 LE length][payload]`. The first is `R_HELLO`, sent before anything is read.
 //!
 //! Everything the helper sends is untrusted: the app calls `validate_reply` before it touches a payload.
 
 use std::io::{self, Read, Write};
+
+/// App and helpers are built and installed together, so their versions must be equal. (Development builds of one version are not told apart.)
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Largest media file handed to the helper.
 pub const MAX_MEDIA: u64 = 64 << 20;
@@ -26,6 +29,7 @@ pub const R_AUDIO: u8 = 3; // i64 pts_ms, then f32 little-endian interleaved ste
 pub const R_ERROR: u8 = 4; // utf8 text
 pub const R_EOF: u8 = 5; // the end of the media was reached (a seek starts it again)
 pub const R_DONE: u8 = 6; // empty: a command finished; `b'S'` + u32 seq: the seek with that number is done, everything before is stale
+pub const R_HELLO: u8 = 7; // `VERSION`, once, first (`read_hello`)
 
 /// Most stereo frames (one sample per channel) in one audio message.
 pub const MAX_AUDIO_FRAMES: usize = 16384;
@@ -125,6 +129,16 @@ pub fn read_msg<R: Read>(r: &mut R) -> io::Result<(u8, Vec<u8>)> {
     let mut v = vec![0u8; len];
     r.read_exact(&mut v)?;
     Ok((h[0], v))
+}
+
+/// The first message of a helper. An error means that it is not the one that belongs to this app: nothing else it says can be trusted to mean
+/// what this app takes it for.
+pub fn read_hello<R: Read>(r: &mut R) -> Result<(), String> {
+    match read_msg(r) {
+        Ok((R_HELLO, v)) if v == VERSION.as_bytes() => Ok(()),
+        Ok(_) => Err("a helper program next to matterless is from another version; install matterless again".into()),
+        Err(e) => Err(format!("the helper stopped: {e}")),
+    }
 }
 
 /// Check a reply before use. `Err` means the helper misbehaved: the caller must drop it. Frames may not be bigger than `max_w` x `max_h`
@@ -244,6 +258,21 @@ mod tests {
         assert!(validate_reply(R_EOF, &[], 1, 1).is_ok() && validate_reply(R_EOF, &[0], 1, 1).is_err());
         assert!(validate_reply(R_META, &vec![b'a'; 16 * 1024], 1, 1).is_ok() && validate_reply(R_ERROR, &vec![b'a'; 16 * 1024 + 1], 1, 1).is_err());
         assert!(validate_reply(0, &[], 1, 1).is_err() && validate_reply(99, &[], 1, 1).is_err() && validate_reply(7, &[], 1, 1).is_err());
+    }
+
+    #[test]
+    fn only_a_helper_of_this_version_is_listened_to() {
+        let hello = |ty, text: &[u8]| {
+            let mut v = vec![];
+            write_msg(&mut v, ty, &[text]).unwrap();
+            read_hello(&mut v.as_slice())
+        };
+        assert_eq!(hello(R_HELLO, VERSION.as_bytes()), Ok(()));
+        // another version, and what helpers up to 0.5.0 said first
+        for (ty, text) in [(R_HELLO, &b"0.4.9"[..]), (R_HELLO, b""), (R_META, b"pages=1\n"), (R_ERROR, b"nope")] {
+            assert!(hello(ty, text).unwrap_err().contains("another version"));
+        }
+        assert!(read_hello(&mut [].as_slice()).unwrap_err().contains("stopped"));
     }
 
     #[test]

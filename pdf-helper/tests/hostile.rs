@@ -37,6 +37,7 @@ fn ask(file: &[u8], page: usize) -> Answer {
     let input = file.to_vec();
     std::thread::spawn(move || to.write_all(&(input.len() as u64).to_le_bytes()).and_then(|()| to.write_all(&input)));
     let reader = std::thread::spawn(move || {
+        read_hello(&mut from).unwrap();
         let mut got = vec![];
         while let Ok(m) = read_msg(&mut from) {
             got.push(m);
