@@ -6,17 +6,26 @@
 //! Log lines are hostile and may hold private data: cleaned, capped, kept in memory for the open console only, never logged.
 //! The export is the server's own (`POST /reports/users/export`): it sends the CSV to the administrator as a direct message and needs a
 //! Professional or higher licence; the server's refusal is shown as it comes.
-//! shortcut: the level filter works on the loaded page only, not the whole log (`POST /logs/query` could, on newer servers).
+//! A level or search words send `POST /logs/query`, which looks through the whole log file (JSON lines only). It has no usable paging (a
+//! page skips lines, not matches), so the newest `MATCHES_MAX` are asked for. Servers before 12.2 ignore the search words without a word:
+//! every line is checked again here and the page says so.
 use super::confirm::{Answer, Confirm};
 use super::list::{self, Line, cl, combo, friendly, table, col};
 use super::stats::Slot;
+use super::users;
 use crate::api::Client;
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 const FORBIDDEN: &str = "The server does not let you see this. Ask a system administrator for permission.";
 const PER_PAGE: usize = 200;
+/// The most matches asked for from each node.
+const MATCHES_MAX: usize = 1000;
+/// The longest search words the server takes.
+const TERM_MAX: usize = 256;
+/// The most plugins offered for the support packet.
+const PLUGINS_MAX: usize = 50;
 const MSG_MAX: usize = 2000;
 /// The most lines kept from one answer (a cluster sends a page for every node).
 const LINES_MAX: usize = 5000;
@@ -33,11 +42,25 @@ pub struct LogLine {
     caller: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum File {
     Log,
-    SupportPacket,
+    /// With the server's logs or not, and the plugins that add their data only when asked.
+    SupportPacket { logs: bool, plugins: Vec<String> },
 }
+
+/// Lines, newest first.
+#[derive(Default, Debug, PartialEq)]
+pub struct Logs {
+    lines: Vec<LogLine>,
+    /// There are older ones.
+    more: bool,
+    /// The server ignored the search words.
+    unsearched: bool,
+}
+
+/// A plugin that adds data to the support packet when asked: id, name, ticked.
+type Extra = (String, String, bool);
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Range {
@@ -74,13 +97,14 @@ pub enum Level {
 impl Level {
     const ITEMS: [(Level, &'static str); 5] = [(Level::All, "All levels"), (Level::Error, "Error"), (Level::Warn, "Warning"), (Level::Info, "Info"), (Level::Debug, "Debug")];
 
-    fn shows(self, level: &str) -> bool {
+    /// The server's names for it (it compares them exactly).
+    fn names(self) -> &'static [&'static str] {
         match self {
-            Level::All => true,
-            Level::Error => matches!(level, "error" | "fatal" | "panic" | "critical"),
-            Level::Warn => level == "warn",
-            Level::Info => level == "info",
-            Level::Debug => matches!(level, "debug" | "trace"),
+            Level::All => &[],
+            Level::Error => &["error", "fatal", "panic", "critical"],
+            Level::Warn => &["warn"],
+            Level::Info => &["info"],
+            Level::Debug => &["debug", "trace"],
         }
     }
 }
@@ -88,32 +112,111 @@ impl Level {
 pub enum Req {
     /// Page 0 is the newest lines.
     Logs(u32),
+    /// The newest matches in the whole log.
+    Search(Level, String),
+    /// The plugins that can add to the support packet.
+    Plugins,
     Download(File),
-    Export(Range),
+    /// The query of the export, as confirmed.
+    Export(String),
 }
 
 pub enum Ans {
-    /// Newest first, and whether there are older lines.
-    Logs(Vec<LogLine>, bool),
+    Logs(Logs),
+    Plugins(Vec<Extra>),
     /// Where the file was saved.
     Saved(String),
     Exporting,
 }
 
-/// One log line: the server's JSON format, or plain text kept whole. The other JSON fields (the error, the path) follow the message.
+fn text(v: &Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), str::to_string)
+}
+
+/// A line of the server's JSON format. The other fields (the error, the path) follow the message.
+fn entry(o: &Map<String, Value>) -> LogLine {
+    let get = |k: &str, max| o.get(k).map_or(String::new(), |v| cl(v, max));
+    let mut message = get("msg", MSG_MAX);
+    for (k, v) in o.iter().filter(|(k, _)| !["timestamp", "level", "msg", "caller"].contains(&k.as_str())).take(20) {
+        message.push_str(&format!(" {k}={}", text(v)));
+    }
+    LogLine { time: get("timestamp", 40), level: get("level", 10).to_ascii_lowercase(), message: cl(&Value::from(message), MSG_MAX), caller: get("caller", 120) }
+}
+
+/// One log line: JSON, or plain text kept whole.
 fn line(raw: &str) -> LogLine {
     match serde_json::from_str::<Value>(raw) {
-        Ok(Value::Object(o)) => {
-            let get = |k: &str, max| o.get(k).map_or(String::new(), |v| cl(v, max));
-            let mut message = get("msg", MSG_MAX);
-            for (k, v) in o.iter().filter(|(k, _)| !["timestamp", "level", "msg", "caller"].contains(&k.as_str())).take(20) {
-                let v = v.as_str().map_or_else(|| v.to_string(), str::to_string);
-                message.push_str(&format!(" {k}={v}"));
-            }
-            LogLine { time: get("timestamp", 40), level: get("level", 10).to_ascii_lowercase(), message: cl(&Value::from(message), MSG_MAX), caller: get("caller", 120) }
-        }
+        Ok(Value::Object(o)) => entry(&o),
         _ => LogLine { message: cl(&Value::from(raw), MSG_MAX), ..Default::default() },
     }
+}
+
+/// Adds a line of `node` (empty: the only one). False when the page is full, which its last line says.
+fn add(lines: &mut Vec<LogLine>, node: &str, mut l: LogLine) -> bool {
+    if lines.len() == LINES_MAX {
+        lines.push(LogLine { message: "More lines were not shown: download the log file.".into(), ..Default::default() });
+        return false;
+    }
+    if !node.is_empty() {
+        l.message = format!("[{node}] {}", l.message);
+    }
+    lines.push(l);
+    true
+}
+
+/// The answer of `POST /logs/query`: `{node: [line, ..]}`, oldest first. `term`: the search words (the server ignores case, and does not
+/// look at the time and level).
+fn matches(v: &Value, term: &str) -> Result<Ans, String> {
+    let nodes = v.as_object().ok_or("unexpected answer")?;
+    let term = term.to_lowercase();
+    let holds = |o: &Map<String, Value>| term.is_empty() || o.iter().any(|(k, v)| !["timestamp", "level"].contains(&k.as_str()) && text(v).to_lowercase().contains(&term));
+    let mut a = Logs::default();
+    'all: for (node, list) in nodes {
+        let node = if nodes.len() > 1 { cl(&Value::from(node.as_str()), 64) } else { String::new() };
+        let list = list.as_array().map_or(&[][..], Vec::as_slice);
+        a.more |= list.len() >= MATCHES_MAX;
+        for o in list.iter().rev().filter_map(Value::as_object) {
+            // (a search that took too long ends with a line that says so)
+            if o.get("scan_limited") != Some(&Value::Bool(true)) && !holds(o) {
+                a.unsearched = true;
+            } else if !add(&mut a.lines, &node, entry(o)) {
+                break 'all;
+            }
+        }
+    }
+    Ok(Ans::Logs(a))
+}
+
+/// The running plugins that say (`props.support_packet`) that they add to the support packet only when asked.
+fn extras(v: &Value) -> Result<Ans, String> {
+    let one = |p: &Value| {
+        let id = p["id"].as_str().filter(|i| super::plugins::valid_id(i) && !p["props"]["support_packet"].is_null())?;
+        Some((id.to_string(), Some(cl(&p["name"], 64)).filter(|n| !n.is_empty()).unwrap_or_else(|| id.into()), false))
+    };
+    Ok(Ans::Plugins(v["active"].as_array().ok_or("unexpected answer")?.iter().filter_map(one).take(PLUGINS_MAX).collect()))
+}
+
+/// The query of the export with the filters of the Users page, and the same in words.
+fn export(range: Range, q: &users::Query) -> (String, Vec<String>) {
+    fn label<T: PartialEq>(items: &[(T, &str)], cur: &T) -> String {
+        items.iter().find(|(k, _)| k == cur).map_or(String::new(), |(_, l)| l.to_string())
+    }
+    let mut s = url::form_urlencoded::Serializer::new(String::new());
+    s.append_pair("date_range", range.value());
+    let mut words = vec![format!("Activity dates: {}", label(&Range::ITEMS, &range))];
+    if !q.role.is_empty() {
+        s.append_pair("role_filter", q.role);
+        words.push(format!("Role: {}", label(&users::ROLES, &q.role)));
+    }
+    if q.status != users::Status::All {
+        s.append_pair(if q.status == users::Status::Active { "hide_inactive" } else { "hide_active" }, "true");
+        words.push(format!("Status: {}", label(&users::STATUSES, &q.status)));
+    }
+    if !q.term.is_empty() {
+        s.append_pair("search_term", &q.term);
+        words.push(format!("Search: {} (servers older than Mattermost 12 ignore this and send everyone else too)", q.term));
+    }
+    (s.finish(), words)
 }
 
 /// The line the server draws around a node's name in a clustered answer.
@@ -140,24 +243,17 @@ fn lines(v: &Value) -> Result<Ans, String> {
         }
         i += 1;
     }
-    let mut shown = Vec::new();
-    let mut more = false;
-    for (node, mut raw) in nodes {
+    let mut a = Logs::default();
+    'all: for (node, mut raw) in nodes {
         raw.retain(|s| !s.trim().is_empty()); // the blank lines between nodes are not log lines
-        more |= raw.len() >= PER_PAGE;
+        a.more |= raw.len() >= PER_PAGE;
         for r in raw.into_iter().rev() {
-            if shown.len() == LINES_MAX {
-                shown.push(LogLine { message: "More lines were not shown: download the log file.".into(), ..Default::default() });
-                return Ok(Ans::Logs(shown, more));
+            if !add(&mut a.lines, &node, line(r)) {
+                break 'all;
             }
-            let mut l = line(r);
-            if !node.is_empty() {
-                l.message = format!("[{node}] {}", l.message);
-            }
-            shown.push(l);
         }
     }
-    Ok(Ans::Logs(shown, more))
+    Ok(Ans::Logs(a))
 }
 
 /// Passes the download through until the session ends.
@@ -182,8 +278,11 @@ impl<W: std::io::Write> std::io::Write for UntilStopped<'_, W> {
 fn save(c: &Client, file: File, stopped: &dyn Fn() -> bool) -> Result<Ans, String> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let (path, name) = match file {
-        File::Log => ("/logs/download", format!("mattermost-logs-{stamp}.log")),
-        File::SupportPacket => ("/system/support_packet", format!("mattermost-support-packet-{stamp}.zip")),
+        File::Log => ("/logs/download".to_string(), format!("mattermost-logs-{stamp}.log")),
+        File::SupportPacket { logs, plugins } => {
+            let plugins: String = plugins.iter().map(|id| format!("&plugin_packets={id}")).collect(); // `valid_id`: nothing to escape
+            (format!("/system/support_packet?basic_server_logs={logs}{plugins}"), format!("mattermost-support-packet-{stamp}.zip"))
+        }
     };
     let dir = crate::files::downloads_dir().ok_or("there is no Downloads folder")?;
     let (saved, _) = crate::files::save_with(&dir, true, &name, false, |f| {
@@ -193,7 +292,7 @@ fn save(c: &Client, file: File, stopped: &dyn Fn() -> bool) -> Result<Ans, Strin
             use std::os::unix::fs::PermissionsExt;
             f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
-        c.download_admin(path, DOWNLOAD_MAX, &mut UntilStopped { to: f, stopped }).map(|_| ()).map_err(|e| std::io::Error::other(e.to_string()))
+        c.download_admin(&path, DOWNLOAD_MAX, &mut UntilStopped { to: f, stopped }).map(|_| ()).map_err(|e| std::io::Error::other(e.to_string()))
     })
     .map_err(|e| e.to_string())?; // the server's own words: "no permission" and "no licence" are both 403
     Ok(Ans::Saved(saved.display().to_string()))
@@ -204,10 +303,15 @@ fn save(c: &Client, file: File, stopped: &dyn Fn() -> bool) -> Result<Ans, Strin
 pub fn fetch(c: &Client, req: Req, stopped: &dyn Fn() -> bool) -> Result<Ans, String> {
     let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string(), FORBIDDEN);
     match req {
-        Req::Logs(page) => lines(&c.get_large(&format!("/logs?page={page}&logs_per_page={PER_PAGE}"), PAGE_MAX).map_err(err)?),
+        Req::Logs(page) => lines(&c.large(&format!("/logs?page={page}&logs_per_page={PER_PAGE}"), None, PAGE_MAX).map_err(err)?),
+        Req::Search(level, term) => {
+            let filter = json!({"log_levels": level.names(), "search": term});
+            matches(&c.large(&format!("/logs/query?page=0&logs_per_page={MATCHES_MAX}"), Some(filter), PAGE_MAX).map_err(err)?, &term)
+        }
+        Req::Plugins => extras(&c.get_value("/plugins").map_err(err)?),
         Req::Download(file) => save(c, file, stopped),
         // a refusal here (no licence, not an administrator) is shown in the server's words
-        Req::Export(range) => c.post_value(&format!("/reports/users/export?date_range={}", range.value()), serde_json::json!({})).map(|_| Ans::Exporting).map_err(|e| e.to_string()),
+        Req::Export(query) => c.post_value(&format!("/reports/users/export?{query}"), json!({})).map(|_| Ans::Exporting).map_err(|e| e.to_string()),
     }
 }
 
@@ -215,14 +319,21 @@ pub fn fetch(c: &Client, req: Req, stopped: &dyn Fn() -> bool) -> Result<Ans, St
 pub struct State {
     count: u64,
     page: u32,
-    logs: Slot<(Vec<LogLine>, bool)>,
+    logs: Slot<Logs>,
     level: Level,
+    /// What is in the search box, and the words last searched for.
+    typed: String,
+    term: String,
     /// The line clicked, shown whole.
     picked: Option<LogLine>,
     file: Slot<String>,
     range: Range,
     export: Slot<()>,
-    confirm: Option<Confirm>,
+    /// The question, and the query it is about.
+    confirm: Option<(Confirm, String)>,
+    /// The choices for the support packet are open: with the server's logs or not.
+    packet: Option<bool>,
+    extras: Slot<Vec<Extra>>,
 }
 
 impl State {
@@ -239,34 +350,29 @@ impl State {
     }
 
     pub fn apply(&mut self, seq: u64, r: Result<Ans, String>) {
-        let wrong = || "unexpected answer".to_string();
-        if seq == self.logs.seq {
-            self.logs.data = Some(r.and_then(|a| match a {
-                Ans::Logs(l, more) => Ok((l, more)),
-                _ => Err(wrong()),
-            }));
-        } else if seq == self.file.seq {
-            self.file.data = Some(r.and_then(|a| match a {
-                Ans::Saved(p) => Ok(p),
-                _ => Err(wrong()),
-            }));
-        } else if seq == self.export.seq {
-            self.export.data = Some(r.and_then(|a| match a {
-                Ans::Exporting => Ok(()),
-                _ => Err(wrong()),
-            }));
-        }
+        let mut r = Some(r);
+        self.logs.take(seq, &mut r, |a| if let Ans::Logs(l) = a { Some(l) } else { None });
+        self.extras.take(seq, &mut r, |a| if let Ans::Plugins(p) = a { Some(p) } else { None });
+        self.file.take(seq, &mut r, |a| if let Ans::Saved(p) = a { Some(p) } else { None });
+        self.export.take(seq, &mut r, |a| matches!(a, Ans::Exporting).then_some(()));
+    }
+
+    fn searching(&self) -> bool {
+        self.level != Level::All || !self.term.is_empty()
     }
 
     fn ask_logs(&mut self) -> (u64, Req) {
         self.picked = None;
-        self.logs.ask(&mut self.count, Req::Logs(self.page))
+        let req = if self.searching() { Req::Search(self.level, self.term.clone()) } else { Req::Logs(self.page) };
+        self.logs.ask(&mut self.count, req)
     }
 
     /// Fixture lines for the screenshot harness.
     pub fn demo(&mut self) {
-        let (seq, req) = self.ask_logs();
-        self.apply(seq, demo_answer(&req));
+        self.packet = Some(true);
+        for (seq, req) in [self.ask_logs(), self.extras.ask(&mut self.count, Req::Plugins)] {
+            self.apply(seq, demo_answer(&req));
+        }
     }
 
     /// Close the line shown whole. False: none was.
@@ -279,14 +385,14 @@ impl State {
     }
 
     /// The export button and its outcome, above the Users list.
-    pub fn export_bar(&mut self, ui: &mut egui::Ui, server: &str) {
+    pub fn export_bar(&mut self, ui: &mut egui::Ui, server: &str, filter: &users::Query) {
         let busy = self.export.seq != 0 && self.export.data.is_none();
         ui.horizontal_wrapped(|ui| {
             combo(ui, "admin_export_range", &mut self.range, &Range::ITEMS);
             if ui.add_enabled(!busy, egui::Button::new("Export user report…")).clicked() {
-                let dates = Range::ITEMS.iter().find(|(r, _)| *r == self.range).map_or("", |(_, l)| l);
-                let effect = "The server makes a CSV of all users and sends it to you as a direct message from the system bot.";
-                self.confirm = Some(Confirm::new(server, "Export", "the user report", effect).button("Export").details(vec![format!("Activity dates: {dates}")]));
+                let (query, words) = export(self.range, filter);
+                let effect = "The server makes a CSV of the users that match and sends it to you as a direct message from the system bot.";
+                self.confirm = Some((Confirm::new(server, "Export", "the user report", effect).button("Export").details(words), query));
             }
         });
         match &self.export.data {
@@ -306,19 +412,57 @@ impl State {
 
     /// The export's confirmation; `may` is whether I am still a system administrator with the console open.
     pub fn show_confirm(&mut self, ui: &mut egui::Ui, may: bool) -> Option<(u64, Req)> {
-        let mut c = self.confirm.take()?;
+        let (mut c, query) = self.confirm.take()?;
         if !may {
             return None;
         }
         match c.show(ui) {
             Answer::Pending => {
-                self.confirm = Some(c);
+                self.confirm = Some((c, query));
                 None
             }
-            Answer::Confirmed => Some(self.export.ask(&mut self.count, Req::Export(self.range))),
+            Answer::Confirmed => Some(self.export.ask(&mut self.count, Req::Export(query))),
             Answer::Cancelled => None,
         }
     }
+}
+
+/// The line above the log lines.
+fn status(shown: usize, searching: bool, more: bool, unsearched: bool) -> String {
+    let mut s = match (shown, searching) {
+        (0, true) => "No lines match. Only lines the server writes as JSON can be searched.".to_string(),
+        (0, false) => "No lines on this page.".into(),
+        (n, true) => format!("{n} found in the whole log. Click a line to read it whole."),
+        (_, false) => "Click a line to read it whole.".into(),
+    };
+    if unsearched {
+        s = format!("{shown} found. This server cannot search its log for words (Mattermost 12.2 can): only its newest {MATCHES_MAX} lines of the chosen level were looked at.");
+    } else if searching && more {
+        s += &format!(" These are the newest {MATCHES_MAX} matches: narrow the search, or download the log file for older ones.");
+    }
+    s
+}
+
+/// The choices for the support packet, when open. Returns the file to download once the button is pressed.
+fn packet(ui: &mut egui::Ui, st: &mut State, busy: bool) -> Option<File> {
+    let logs = st.packet.as_mut()?;
+    let mut go = false;
+    egui::Frame::new().fill(pal().panel).inner_margin(12.0).corner_radius(8).show(ui, |ui| {
+        ui.add(egui::Label::new(RichText::new("The packet describes the server for Mattermost's support: version, settings without secrets, counts, plugins. Look through it before you pass it on.").color(pal().muted)).wrap());
+        ui.checkbox(logs, "Include the server's logs");
+        match &mut st.extras.data {
+            Some(Ok(plugins)) => {
+                for (_, name, on) in plugins {
+                    ui.checkbox(on, format!("Include data of the plugin {name}"));
+                }
+            }
+            Some(Err(e)) => drop(ui.colored_label(pal().danger, format!("The plugins that can add data could not be read: {e}"))),
+            None => drop(ui.label(RichText::new("Asking which plugins can add data…").color(pal().muted))),
+        }
+        go = ui.add_enabled(!busy, egui::Button::new("Download support packet")).clicked();
+    });
+    let plugins = st.extras.data.iter().flatten().flatten().filter(|p| p.2).map(|p| p.0.clone()).collect();
+    go.then_some(File::SupportPacket { logs: *logs, plugins })
 }
 
 /// The page. Returns the request to send, if one is due.
@@ -337,10 +481,16 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, is_admin: bool) -> Option<(u64, R
             out = Some(st.file.ask(&mut st.count, Req::Download(File::Log)));
         }
         // the server gives the support packet to system administrators only, on licensed servers
-        if is_admin && ui.add_enabled(!busy, egui::Button::new("Download support packet")).clicked() {
-            out = Some(st.file.ask(&mut st.count, Req::Download(File::SupportPacket)));
+        if is_admin && ui.add_enabled(!busy, egui::Button::new("Support packet…").selected(st.packet.is_some())).clicked() {
+            st.packet = if st.packet.is_some() { None } else { Some(true) };
+            if st.packet.is_some() {
+                out = Some(st.extras.ask(&mut st.count, Req::Plugins));
+            }
         }
     });
+    if is_admin && let Some(file) = packet(ui, st, busy) {
+        out = Some(st.file.ask(&mut st.count, Req::Download(file)));
+    }
     match &st.file.data {
         Some(Ok(path)) => {
             ui.add(egui::Label::new(format!("Saved to {path}")).wrap());
@@ -354,14 +504,24 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, is_admin: bool) -> Option<(u64, R
         None => {}
     }
     ui.add_space(6.0);
-    combo(ui, "admin_log_level", &mut st.level, &Level::ITEMS);
+    ui.horizontal_wrapped(|ui| {
+        let r = ui.add(egui::TextEdit::singleline(&mut st.typed).hint_text("Search the whole log").char_limit(TERM_MAX).desired_width(220.0_f32.min(ui.available_width())));
+        let search = (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Search").clicked();
+        if search {
+            st.term = st.typed.trim().to_string();
+        }
+        if combo(ui, "admin_log_level", &mut st.level, &Level::ITEMS) || search {
+            st.page = 0;
+            out = Some(st.ask_logs());
+        }
+    });
     // no `?` here: a request already due (`out`) must still be sent while the lines load
-    let Some((all, more)) = list::loaded(ui, &st.logs.data) else { return out };
-    let (rows, more) = (all.iter().filter(|l| st.level.shows(&l.level)).collect::<Vec<_>>(), *more);
-    ui.label(RichText::new(if rows.is_empty() { "No lines on this page match." } else { "Click a line to read it whole." }).color(pal().muted));
-    let row = |l: &&LogLine| Line { cells: vec![l.time.get(5..19).unwrap_or(&l.time).to_string(), l.level.clone(), l.message.clone(), l.caller.clone()], dim: false, hover: l.message.clone(), label: format!("{} {} {}", l.time, l.level, l.message) };
+    let Some(Logs { lines: rows, more, unsearched }) = list::loaded(ui, &st.logs.data) else { return out };
+    let (searching, more) = (st.searching(), *more);
+    ui.add(egui::Label::new(RichText::new(status(rows.len(), searching, more, *unsearched)).color(pal().muted)).wrap());
+    let row = |l: &LogLine| Line { cells: vec![l.time.get(5..19).unwrap_or(&l.time).to_string(), l.level.clone(), l.message.clone(), l.caller.clone()], dim: false, hover: l.message.clone(), label: format!("{} {} {}", l.time, l.level, l.message) };
     // the picked line is shown whole right under its row; picking it again closes it
-    let at = st.picked.as_ref().and_then(|p| rows.iter().position(|l| *l == p));
+    let at = st.picked.as_ref().and_then(|p| rows.iter().position(|l| l == p));
     let whole = |ui: &mut egui::Ui| {
         let Some(p) = &st.picked else { return };
         let text = format!("{} {} {}\n{}", p.time, p.level, p.caller, p.message);
@@ -374,8 +534,11 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, is_admin: bool) -> Option<(u64, R
         });
     };
     let cols = [col("Time", 120.0, 0.0, 2), col("Level", 56.0, 0.0, 3), col("Message", 220.0, 4.0, 0), col("Caller", 180.0, 1.0, 4)];
-    if let Some(i) = table(ui, "admin_log_rows", &cols, &rows, row, at.map(|at| (at, &whole as &dyn Fn(&mut egui::Ui)))) {
+    if let Some(i) = table(ui, "admin_log_rows", &cols, rows, row, at.map(|at| (at, &whole as &dyn Fn(&mut egui::Ui)))) {
         st.picked = if at == Some(i) { None } else { Some(rows[i].clone()) };
+    }
+    if searching {
+        return out;
     }
     let mut to = None;
     list::sticky(ui, |ui| {
@@ -397,11 +560,18 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, is_admin: bool) -> Option<(u64, R
 /// What demo mode (which sends no requests and writes no files) answers.
 pub fn demo_answer(req: &Req) -> Result<Ans, String> {
     match req {
-        Req::Logs(_) => lines(&serde_json::json!([
+        Req::Logs(_) => lines(&json!([
             r#"{"timestamp":"2026-12-24 09:00:01.000 Z","level":"info","msg":"Server is listening","caller":"app/server.go:900"}"#,
             r#"{"timestamp":"2026-12-24 09:02:10.000 Z","level":"warn","msg":"SiteURL is not reachable","caller":"app/server.go:412"}"#,
             r#"{"timestamp":"2026-12-24 09:05:42.000 Z","level":"error","msg":"Failed to send email","caller":"app/email.go:77"}"#,
         ])),
+        Req::Search(level, term) => {
+            let line = |level: &str, msg: &str| json!({"timestamp": "2026-12-24 09:05:42.000 Z", "level": level, "msg": msg, "caller": "app/email.go:77"});
+            let all = [line("info", "Server is listening"), line("warn", "SiteURL is not reachable"), line("error", "Failed to send email")];
+            let found: Vec<&Value> = all.iter().filter(|l| (*level == Level::All || level.names().iter().any(|n| l["level"] == *n)) && text(&l["msg"]).to_lowercase().contains(&term.to_lowercase())).collect();
+            matches(&json!({"default": found}), term)
+        }
+        Req::Plugins => extras(&json!({"active": [{"id": "com.example.board", "name": "Board", "props": {"support_packet": "Board data"}}]})),
         Req::Download(_) => Err("Demo mode: nothing was downloaded.".into()),
         Req::Export(_) => Err("Demo mode: nothing was sent.".into()),
     }
@@ -410,19 +580,18 @@ pub fn demo_answer(req: &Req) -> Result<Ans, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn lines_are_newest_first_cleaned_and_capped() {
         let long = format!(r#"{{"level":"ERROR","msg":"a\u202eb\n{}"}}"#, "x".repeat(5000));
-        let Ok(Ans::Logs(l, more)) = lines(&json!(["plain text", 7, "", long])) else { panic!() };
+        let Ok(Ans::Logs(Logs { lines: l, more, .. })) = lines(&json!(["plain text", 7, "", long])) else { panic!() };
         assert_eq!((l.len(), more), (2, false));
         assert_eq!(l[0].level, "error");
         assert!(l[0].message.starts_with("ab x") && l[0].message.chars().count() <= MSG_MAX + 1);
         assert_eq!(l[1].message, "plain text");
         assert!(lines(&Value::Null).is_err());
         let many: Vec<String> = (0..PER_PAGE + 5).map(|i| i.to_string()).collect();
-        let Ok(Ans::Logs(l, true)) = lines(&json!(many)) else { panic!() };
+        let Ok(Ans::Logs(Logs { lines: l, more: true, .. })) = lines(&json!(many)) else { panic!() };
         assert_eq!((l.len(), l[0].message.as_str()), (PER_PAGE + 5, "204"));
     }
 
@@ -441,7 +610,7 @@ mod tests {
         v.extend(["".into(), "".into()]);
         v.extend(head("b"));
         v.extend(["b0".into(), "b1".into()]);
-        let Ok(Ans::Logs(l, more)) = lines(&json!(v)) else { panic!() };
+        let Ok(Ans::Logs(Logs { lines: l, more, .. })) = lines(&json!(v)) else { panic!() };
         assert_eq!((l.len(), more), (PER_PAGE + 2, true));
         assert_eq!((l[0].message.as_str(), l[PER_PAGE].message.as_str(), l[PER_PAGE + 1].message.as_str()), ("[a] a199", "[b] b1", "[b] b0"));
     }
@@ -469,9 +638,39 @@ mod tests {
     }
 
     #[test]
-    fn the_level_filter_groups_the_server_levels() {
-        assert!(Level::All.shows("") && Level::Error.shows("fatal") && Level::Debug.shows("trace"));
-        assert!(!Level::Error.shows("warn") && !Level::Warn.shows("") && !Level::Info.shows("error"));
+    fn a_search_asks_the_server_and_checks_that_it_searched() {
+        let (c, asked) = super::super::crud::serve(vec![
+            (200, r#"{"default":[{"level":"error","msg":"old"},{"level":"error","msg":"x","error":"SMTP refused"}, 7, {"level":"warn","msg":"Log scan stopped at its limit","scan_limited":true}]}"#),
+            (200, r#"{"b":[{"msg":"smtp b"}],"a":[{"msg":"smtp a1"},{"msg":"smtp a2"}]}"#),
+        ]);
+        let go = |level| match fetch(&c, Req::Search(level, "smtp".into()), &|| false) {
+            Ok(Ans::Logs(l)) => (l.lines.iter().map(|l| l.message.clone()).collect::<Vec<_>>(), l.more, l.unsearched),
+            _ => panic!(),
+        };
+        // an old server ignored the words: the line without them is not shown, and that is said
+        assert_eq!(go(Level::Error), (vec!["Log scan stopped at its limit scan_limited=true".to_string(), "x error=SMTP refused".into()], false, true));
+        assert_eq!(go(Level::All), (["[a] smtp a2", "[a] smtp a1", "[b] smtp b"].map(String::from).to_vec(), false, false));
+        assert_eq!(asked.lock().unwrap()[0], format!(r#"POST /logs/query?page=0&logs_per_page={MATCHES_MAX} {{"log_levels":["error","fatal","panic","critical"],"search":"smtp"}}"#));
+        assert!(matches(&Value::Null, "").is_err());
+        assert!(status(3, true, false, true).contains("cannot search") && status(MATCHES_MAX, true, true, false).contains("newest 1000"));
+    }
+
+    #[test]
+    fn the_support_packet_asks_only_for_checked_plugins() {
+        let v = json!({"active": [{"id": "com.a", "name": "A\u{202e}", "props": {"support_packet": "x"}}, {"id": "com.b", "name": "B"}, {"id": "a&b=c", "props": {"support_packet": "x"}}], "inactive": [{"id": "com.c", "props": {"support_packet": "x"}}]});
+        let Ok(Ans::Plugins(p)) = extras(&v) else { panic!() };
+        assert_eq!(p, [("com.a".to_string(), "A".to_string(), false)]);
+        assert!(extras(&Value::Null).is_err());
+    }
+
+    #[test]
+    fn the_export_carries_the_filters_and_says_them() {
+        let q = users::Query { term: "a&hide_active=true é".into(), role: "system_admin", status: users::Status::Active, page: 3 };
+        let (query, words) = export(Range::Month, &q);
+        assert_eq!(query, "date_range=last_30_days&role_filter=system_admin&hide_inactive=true&search_term=a%26hide_active%3Dtrue+%C3%A9");
+        assert_eq!((words.len(), words[1].as_str(), words[2].as_str()), (4, "Role: System admin", "Status: Active"));
+        assert_eq!(export(Range::All, &users::Query::default()), ("date_range=all_time".to_string(), vec!["Activity dates: All time".to_string()]));
+        assert_eq!(export(Range::All, &users::Query { status: users::Status::Deactivated, ..Default::default() }).0, "date_range=all_time&hide_active=true");
     }
 
     #[test]

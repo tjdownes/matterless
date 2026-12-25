@@ -1483,8 +1483,13 @@ impl Client {
     }
 
     /// `get_value` for an answer that may be larger than ureq's 10 MB default; one over `max` bytes is an error that says so.
-    pub fn get_large(&self, path: &str, max: u64) -> R<Value> {
-        let r = self.agent.get(format!("{}/api/v4{path}", self.base)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+    /// With a `body` it is a POST, and the server may take a while (a search through its log stops after 20 s on each node).
+    pub fn large(&self, path: &str, body: Option<Value>, max: u64) -> R<Value> {
+        let (url, auth, wait) = (format!("{}/api/v4{path}", self.base), format!("Bearer {}", self.token), Some(Duration::from_secs(60)));
+        let r = match body {
+            Some(b) => self.agent.post(url).config().http_status_as_error(false).timeout_global(wait).build().header("Authorization", auth).send_json(b)?,
+            None => self.agent.get(url).config().http_status_as_error(false).timeout_global(wait).build().header("Authorization", auth).call()?,
+        };
         Self::explain(r)?.body_mut().with_config().limit(max).read_json().map_err(|e| format!("could not read the answer (the most read is {} MB): {e}", max >> 20).into())
     }
 

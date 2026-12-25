@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 const SEARCH_MAX: usize = 100;
 const TEAMS_MAX: usize = 50;
 /// Server roles that can be filtered on: (the `role` parameter, the label).
-const ROLES: [(&str, &str); 6] = [("", "Any role"), ("system_admin", "System admin"), ("system_manager", "System manager"), ("system_user_manager", "User manager"), ("system_read_only_admin", "Read-only admin"), ("system_guest", "Guest")];
+pub(super) const ROLES: [(&str, &str); 6] = [("", "Any role"), ("system_admin", "System admin"), ("system_manager", "System manager"), ("system_user_manager", "User manager"), ("system_read_only_admin", "Read-only admin"), ("system_guest", "Guest")];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Status {
@@ -27,6 +27,8 @@ pub enum Status {
     Active,
     Deactivated,
 }
+
+pub(super) const STATUSES: [(Status, &str); 3] = [(Status::All, "Any status"), (Status::Active, "Active"), (Status::Deactivated, "Deactivated")];
 
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct Query {
@@ -297,8 +299,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool, tools: impl Fn
     }
     tools(ui);
     let filters = |ui: &mut egui::Ui, q: &mut Query| {
-        let statuses = [(Status::All, "Any status"), (Status::Active, "Active"), (Status::Deactivated, "Deactivated")];
-        combo(ui, "admin_users_role", &mut q.role, &ROLES) | combo(ui, "admin_users_status", &mut q.status, &statuses)
+        combo(ui, "admin_users_role", &mut q.role, &ROLES) | combo(ui, "admin_users_status", &mut q.status, &STATUSES)
     };
     let line = |st: &mut UsersState| {
         if st.rows.is_empty() {

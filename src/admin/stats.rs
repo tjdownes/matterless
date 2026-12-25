@@ -211,7 +211,7 @@ impl<T> Slot<T> {
     }
 
     /// Takes the answer to request `seq` if this slot waits for it: `get` picks its kind of answer.
-    fn take<A>(&mut self, seq: u64, r: &mut Option<Result<A, String>>, get: impl FnOnce(A) -> Option<T>) {
+    pub fn take<A>(&mut self, seq: u64, r: &mut Option<Result<A, String>>, get: impl FnOnce(A) -> Option<T>) {
         if seq == self.seq && let Some(r) = r.take() {
             self.data = Some(r.and_then(|a| get(a).ok_or_else(|| "unexpected answer".into())));
         }

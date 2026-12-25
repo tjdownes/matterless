@@ -344,9 +344,10 @@ impl App {
             "users" if a.accounts.adding_user() => accounts_ui::add_user(ui, &mut a.accounts, server),
             "users" => {
                 let (actions, accounts, reports) = (&mut a.user_actions, &mut a.accounts, &mut a.reports);
+                let filter = a.users.q.clone();
                 let tools = |ui: &mut egui::Ui| {
                     if access.is_admin() {
-                        reports.export_bar(ui, server);
+                        reports.export_bar(ui, server, &filter);
                     }
                     accounts_ui::users_tools(ui, accounts, server, access.is_admin());
                 };

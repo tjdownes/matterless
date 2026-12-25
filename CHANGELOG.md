@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Admin console: search the whole server log, choose what the support packet holds, and export the users you filtered** (bead mtl-b37.30): the level filter now covers the whole log instead of one page, words can be searched for (Mattermost 12.2 or newer), the support packet can leave out the logs or add plugin data, and the user report follows the Users page's search, role and status.
 - **Admin console: Workspace Optimization** (bead mtl-b37.23) checks the Site URL and HTTPS, mobile session length, file storage, whether the server runs as root, and whether search needs Elasticsearch, each with the reason. What the server does not tell shows as Not checked.
 - **Admin console: charts on Site and Team Statistics** (bead mtl-b37.24): **Load charts** draws posts, people who posted and posts by bots for each of the last days, with the numbers as a list too.
 - **Docs: contradictions left by merges are gone** (beads mtl-uc4p, mtl-ui9p, mtl-fiyt): README and help no longer say that several servers, the tray icon or live notifications are missing, help says which Admin pages were run against a test server, and each parity matrix has one total. `tools/check-docs.sh` (hooks and CI) now fails on conflict markers, doubled lines, list items and table rows, wrong matrix totals and a few outdated claims.
