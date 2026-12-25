@@ -3,13 +3,20 @@
 
 //! matterless-pdf: draws one page of an untrusted PDF. `matterless-pdf <page from 0> <largest side in pixels>`, one process per page.
 //! Input: stdin (`u64` little-endian length, then the file). Output: stdout, the messages of `video_proto.rs`: the page count, the page as
-//! RGBA, the end. The file is hostile: the app starts this under `sandbox-exec`, and before a byte is parsed the process also gives up opening
-//! files, sockets and processes and checks that this holds. It never holds more than `MAX_MEMORY`. macOS only, like the app's use of it.
+//! RGBA, the end. The file is hostile: on macOS the app starts this under `sandbox-exec`, on Linux it shuts itself in (`sandbox`), and before
+//! a byte is read the process also gives up opening files, sockets and processes and checks that this holds. It never holds more than
+//! `MAX_MEMORY`. macOS and Linux only, like the app's use of it.
 //! The renderer runs no scripts or actions and follows no links; nothing here does either.
 
 #[allow(dead_code)] // the app uses the reading half
 #[path = "../../src/video_proto.rs"]
 mod proto;
+
+#[path = "../../latex-helper/src/inherited.rs"]
+mod inherited;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "../../latex-helper/src/sandbox.rs"]
+mod sandbox;
 
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
@@ -19,7 +26,6 @@ use proto::{EXIT_TOO_LARGE, MAX_MEDIA, MAX_SIDE, R_DONE, R_ERROR, R_FRAME, R_MET
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 /// The most memory all allocations together may hold. Counted here because macOS refuses a small `RLIMIT_AS`.
 const MAX_MEMORY: usize = 768 << 20;
@@ -82,30 +88,33 @@ fn no_crash_reports() {
 /// From here on: no new file, socket or process, no file growth, no core dump, and ten seconds of processor time. Stdin and stdout stay
 /// open. The limits are hard, so nothing in this process can raise them again. Tried out before it is trusted: if one does not hold, no
 /// file is read.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn lock_down() -> Result<(), String> {
-    for (what, max) in [(libc::RLIMIT_CPU, 10), (libc::RLIMIT_FSIZE, 0), (libc::RLIMIT_CORE, 0), (libc::RLIMIT_NPROC, 0), (libc::RLIMIT_NOFILE, 0)] {
+    let limits = [
+        (libc::RLIMIT_CPU, 10),
+        (libc::RLIMIT_FSIZE, 0),
+        (libc::RLIMIT_CORE, 0),
+        (libc::RLIMIT_NPROC, 0),
+        (libc::RLIMIT_NOFILE, 0),
+        #[cfg(target_os = "linux")] // also what the allocator below does not see (macOS refuses this one)
+        (libc::RLIMIT_AS, 2 * MAX_MEMORY as u64),
+    ];
+    for (what, max) in limits {
         let l = libc::rlimit { rlim_cur: max, rlim_max: max };
         // SAFETY: a plain system call reading one struct
         if unsafe { libc::setrlimit(what, &l) } != 0 {
             return Err(format!("cannot lock down: {}", io::Error::last_os_error()));
         }
     }
-    let file = std::fs::File::open("/usr/lib/dyld").is_ok(); // (the sandbox lets this one be read)
-    // SAFETY: plain system calls; a child, if there is one after all, ends at once
-    let (socket, child) = unsafe { (libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0), libc::fork()) };
-    if child == 0 {
-        unsafe { libc::_exit(0) }
-    }
-    if file || socket >= 0 || child > 0 {
-        return Err("the lock-down does not hold".into());
-    }
+    sandbox::seal().ok_or("the lock-down does not hold")?;
+    #[cfg(target_os = "linux")]
+    sandbox::break_out();
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn lock_down() -> Result<(), String> {
-    Err("there is no sandbox for it on this system".into()) // mtl-zina
+    Err("there is no sandbox for it on this system".into()) // mtl-2aon
 }
 
 fn read_file() -> Result<Vec<u8>, String> {
@@ -152,15 +161,20 @@ fn draw(page: usize, side: u32) -> Result<(), String> {
 }
 
 fn main() {
+    if inherited::close().is_none() {
+        std::process::exit(1);
+    }
     no_crash_reports();
     std::panic::set_hook(Box::new(|_| {})); // a panic message can quote the document
     let mut args = std::env::args().skip(1).map(|a| a.parse::<u32>());
     let (Some(Ok(page)), Some(Ok(side))) = (args.next(), args.next()) else { std::process::exit(2) };
     // if the app dies nobody kills us: stop ourselves after a while
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(30));
-        std::process::exit(2);
-    });
+    // SAFETY: a plain system call; the signal ends the process
+    unsafe { libc::alarm(30) };
+    #[cfg(target_os = "linux")]
+    if sandbox::landlock().is_none() {
+        std::process::exit(1);
+    }
     let work = std::thread::Builder::new().stack_size(STACK).spawn(move || draw(page as usize, side.clamp(1, MAX_SIDE)));
     let e = match work.map(|w| w.join()) {
         Ok(Ok(Ok(()))) => return,

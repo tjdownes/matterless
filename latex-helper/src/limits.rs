@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! What this process may use, whatever a formula does. All unsafe code of this crate is here.
+//! What this process may use, whatever a formula does. All unsafe code of this crate is here, in `inherited` and in `sandbox`.
 //!
 //! - Memory: the allocator below ends the process before it goes over `MEMORY`. It is ours because macOS has no limit that
 //!   works: `RLIMIT_AS` and `RLIMIT_DATA` are accepted there, but 2 GB in small pieces went past them (measured on macOS 27). Linux
 //!   (`RLIMIT_AS`) and Windows (a job object) limit the process as well.
 //! - Files and network: on macOS and Linux what the app left open for its children is closed (the system's graphics code does that with its
-//!   caches), and nothing new can be opened (`RLIMIT_NOFILE` 0, checked). Stdin, stdout and stderr stay. On Windows that rests on this program having no
-//!   code for it; there no other process can be started.
+//!   caches), and nothing new can be opened (`RLIMIT_NOFILE` 0, checked). Stdin, stdout and stderr stay. On macOS and Linux a sandbox
+//!   refuses every other use of files, the network and processes too (`sandbox`). On Windows that rests on this program having no code for
+//!   it; there no other process can be started.
 //! - Time: `RLIMIT_CPU` (macOS, Linux) ends a formula that needs too much processor time. The app's clock ends what is left (Windows, a
 //!   process that hangs).
 //! - Traces: on macOS and Linux an abort, also that of a stack overflow, is a plain exit, so macOS writes no crash report; there is no core
@@ -82,34 +83,40 @@ unsafe impl GlobalAlloc for Capped {
 #[cfg(unix)]
 pub fn set() -> Option<()> {
     use rustix::process::{Resource, Rlimit, setrlimit};
-    close_inherited()?;
+    crate::inherited::close()?;
+    #[cfg(target_os = "linux")]
+    crate::sandbox::landlock()?;
+    quiet_abort()?;
     let limit = |what, n: usize| setrlimit(what, Rlimit { current: Some(n as u64), maximum: Some(n as u64) }).ok();
     limit(Resource::Nofile, 0)?;
+    limit(Resource::Fsize, 0)?;
+    #[cfg(target_os = "macos")] // (on Linux threads count too, and `seal` forbids new ones)
+    limit(Resource::Nproc, 0)?;
     limit(Resource::Core, 0)?; // (a core file would hold message text)
-    #[cfg(target_os = "linux")] // (a program that takes core files ignores that limit)
-    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable).ok()?;
     #[cfg(not(target_os = "macos"))]
     limit(Resource::As, PROCESS_MEMORY)?;
     renew_time()?;
     (std::fs::File::open("/dev/null").is_err() && std::net::UdpSocket::bind("127.0.0.1:0").is_err()).then_some(())
 }
 
-/// Closes all but stdin, stdout and stderr, and has an abort end the process without a crash report.
+/// Has an abort end the process without a crash report.
 #[cfg(unix)]
 #[allow(unsafe_code)]
-fn close_inherited() -> Option<()> {
+fn quiet_abort() -> Option<()> {
     extern "C" fn aborted(_: libc::c_int) {
         quit(ABORTED)
     }
-    let open: Vec<i32> = std::fs::read_dir("/dev/fd").ok()?.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect();
-    // SAFETY: called before this program opens anything, so nothing here owns these (the one of the list itself is closed already). The
-    // handler only calls `_exit`.
-    unsafe {
-        open.into_iter().filter(|fd| *fd > 2).for_each(|fd| {
-            libc::close(fd);
-        });
-        (libc::signal(libc::SIGABRT, aborted as *const () as libc::sighandler_t) != libc::SIG_ERR).then_some(())
-    }
+    // SAFETY: the handler only calls `_exit`
+    (unsafe { libc::signal(libc::SIGABRT, aborted as *const () as libc::sighandler_t) } != libc::SIG_ERR).then_some(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use crate::sandbox::seal;
+
+/// There is no sandbox here (docs/decisions.md).
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn seal() -> Option<()> {
+    Some(())
 }
 
 /// From now on, this process may use one to two more seconds of processor time.

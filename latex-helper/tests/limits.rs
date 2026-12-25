@@ -22,9 +22,19 @@ const ID: helper_proto::Id = *b"request1";
 
 struct Helper(Child);
 
+/// As the app starts it: on macOS in the sandbox (`src/video.rs`).
+fn program() -> Command {
+    let helper = std::path::Path::new(env!("CARGO_BIN_EXE_matterless-latex")).canonicalize().unwrap();
+    let mut c = Command::new(if cfg!(target_os = "macos") { "/usr/bin/sandbox-exec".as_ref() } else { helper.as_path() });
+    if cfg!(target_os = "macos") {
+        c.arg("-D").arg(format!("HELPER={}", helper.display())).args(["-f", concat!(env!("CARGO_MANIFEST_DIR"), "/../src/helper.sb")]).arg(&helper);
+    }
+    c
+}
+
 impl Helper {
     fn start(args: &[&str]) -> Helper {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_matterless-latex")).args(args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut child = program().args(args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         assert_eq!(helper_proto::read(child.stdout.as_mut().unwrap(), 0).unwrap(), [], "ready");
         Helper(child)
     }
@@ -128,8 +138,8 @@ fn it_ends_with_the_app_also_in_the_middle_of_a_formula() {
 #[cfg(unix)]
 #[test]
 fn what_the_app_has_open_is_closed() {
-    let script = format!("exec '{}' 7>&2 2>/dev/null", env!("CARGO_BIN_EXE_matterless-latex"));
-    let mut child = Command::new("/bin/sh").args(["-c", &script]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let p = program();
+    let mut child = Command::new("/bin/sh").args(["-c", r#"exec "$@" 7>&2 2>/dev/null"#, "sh"]).arg(p.get_program()).args(p.get_args()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut left = child.stderr.take().unwrap();
     let mut h = Helper(child);
     assert_eq!(helper_proto::read(h.0.stdout.as_mut().unwrap(), 0).unwrap(), []);
@@ -137,5 +147,36 @@ fn what_the_app_has_open_is_closed() {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || tx.send(io::Read::read(&mut left, &mut [0]).unwrap()));
     assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(0));
+    assert!(!h.ask("x").unwrap().is_empty());
+}
+
+/// No sandbox, no formulas.
+#[cfg(target_os = "macos")]
+#[test]
+fn it_does_not_work_without_the_sandbox() {
+    let o = Command::new(env!("CARGO_BIN_EXE_matterless-latex")).stdin(Stdio::null()).output().unwrap();
+    assert_eq!((o.status.code(), o.stdout), (Some(1), vec![]));
+}
+
+/// Every kind of call that could reach the user's files, processes or network. (Opening a file is refused, but does not end it.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_forbidden_system_call_ends_the_process() {
+    for call in ["unlink", "rename", "mkdir", "symlink", "chmod", "truncate", "socket", "kill", "exec", "fork"] {
+        let h = Helper::start(&[&format!("--break-out={call}")]);
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&ended(h)), Some(31), "{call}"); // SIGSYS
+    }
+    assert!(!Helper::start(&["--break-out=open"]).ask("x").unwrap().is_empty());
+}
+
+/// As when the computer sleeps: the kernel may go on with a call of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn it_survives_being_stopped() {
+    let mut h = Helper::start(&[]);
+    for signal in ["-STOP", "-CONT"] {
+        assert!(Command::new("/bin/kill").args([signal, &h.0.id().to_string()]).status().unwrap().success());
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert!(!h.ask("x").unwrap().is_empty());
 }

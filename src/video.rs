@@ -30,11 +30,16 @@ pub struct Poster {
     pub duration_ms: i64,
 }
 
-/// The helper for video and sound, or for PDF pages, next to the app. Both read hostile files with code that is partly unsafe, and only macOS
-/// has a sandbox for them (`sandbox-exec`): elsewhere this is None, so those two never run unsandboxed. (The LaTeX helper needs no
-/// `sandbox-exec`: `helper::beside_app`, docs/decisions.md.) Windows and Linux: mtl-ff4v.1, mtl-zina.
+/// A helper that reads hostile input, next to the app, on the systems where it may run. Video and sound: macOS, which has `sandbox-exec`
+/// (mtl-ff4v.1). PDF pages: also Linux, where that program shuts itself in and proves it before it reads anything. Formulas: everywhere,
+/// though Windows has no sandbox for them (docs/decisions.md).
 pub(crate) fn beside(name: &str) -> Option<PathBuf> {
-    if !cfg!(target_os = "macos") {
+    let allowed = match name {
+        "matterless-latex" => true,
+        "matterless-pdf" => cfg!(any(target_os = "macos", target_os = "linux")),
+        _ => cfg!(target_os = "macos"),
+    };
+    if !allowed {
         return None;
     }
     let p = crate::helper::beside_app(name)?.canonicalize().ok()?;
@@ -57,24 +62,21 @@ fn ffmpeg_dirs(helper: &str) -> String {
     )
 }
 
-/// Deny everything, then allow only what the dynamic loader needs, and `dirs` (sandbox filters), read-only.
-fn profile(helper: &str, dirs: &str) -> String {
-    format!(
-        "(version 1)(deny default)\
-         (allow process-exec (literal \"{helper}\"))\
-         (allow file-read* (subpath \"/usr/lib\") (subpath \"/System/Library\") (subpath \"/System/Volumes/Preboot/Cryptexes\") \
-          (subpath \"/private/var/db/dyld\") {dirs} (literal \"/\") (literal \"/dev/null\"))\
-         (allow file-read-metadata)(allow sysctl-read)\
-         (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))\
-         (allow signal (target self))"
-    )
+/// `src/helper.sb`, and `dirs` (sandbox filters) read-only.
+fn profile(dirs: &str) -> String {
+    // (without a filter that rule would allow every file)
+    let more = if dirs.is_empty() { String::new() } else { format!("(allow file-read* {dirs})") };
+    format!("{}{more}", include_str!("helper.sb"))
 }
 
-/// `helper` under the macOS sandbox, which may also read `dirs`. Nothing of ours reaches it: a clean environment here, and Rust opens its
-/// own descriptors close-on-exec, so only the three pipes pass.
+/// `helper` with a clean environment, on macOS under the sandbox, which may also read `dirs`. (Elsewhere a helper is only started when it
+/// shuts itself in, or needs no sandbox: `beside`.) Files that the app has open can still pass: the helpers close them (`inherited.rs`).
 pub(crate) fn sandboxed(helper: &Path, dirs: &str) -> Process {
-    let mut cmd = Process::new("/usr/bin/sandbox-exec");
-    cmd.env_clear().arg("-p").arg(profile(&helper.to_string_lossy(), dirs)).arg(helper);
+    let mut cmd = Process::new(if cfg!(target_os = "macos") { Path::new("/usr/bin/sandbox-exec") } else { helper });
+    if cfg!(target_os = "macos") {
+        cmd.arg("-D").arg(format!("HELPER={}", helper.display())).arg("-p").arg(profile(dirs)).arg(helper);
+    }
+    cmd.env_clear();
     cmd
 }
 
@@ -501,11 +503,10 @@ mod tests {
         p
     }
 
-    /// The LaTeX helper stands in for the two: it is built next to the app on every system.
     #[test]
-    fn helpers_that_need_the_sandbox_are_found_on_macos_only() {
-        assert!(crate::helper::beside_app("matterless-latex").is_some(), "it is there");
-        assert_eq!(beside("matterless-latex").is_some(), cfg!(target_os = "macos"));
+    fn helpers_are_found_only_where_they_may_run() {
+        assert!(beside("matterless-latex").is_some(), "built with the app on every system");
+        assert!(cfg!(any(target_os = "macos", target_os = "linux")) || beside("matterless-pdf").is_none());
         assert!(cfg!(target_os = "macos") || helper_path().is_none());
     }
 
@@ -571,9 +572,9 @@ mod tests {
     #[cfg(unix)] // the profile is only used on macOS and the test paths are Unix-style
     fn profile_has_no_write_or_network() {
         let helper = "/A.app/Contents/MacOS/video-helper";
-        let p = profile(helper, &ffmpeg_dirs(helper));
-        assert!(p.contains("(subpath \"/A.app/Contents/Frameworks\")") && !profile(helper, "").contains("homebrew"));
-        assert!(p.starts_with("(version 1)(deny default)") && !p.contains("network") && !p.contains("file-write") && !p.contains("process-fork"));
+        let p = profile(&ffmpeg_dirs(helper));
+        assert!(p.contains("(subpath \"/A.app/Contents/Frameworks\")") && profile("") == include_str!("helper.sb") && !profile("").contains("homebrew"));
+        assert!(p.contains("\n(version 1)\n(deny default)\n") && !p.contains("network") && !p.contains("file-write") && !p.contains("process-fork"));
     }
 
     /// Needs `cargo build -p video-helper` (and FFmpeg) first; run with --ignored.

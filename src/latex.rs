@@ -10,7 +10,7 @@
 
 use crate::helper::{self, Answer, Helper};
 use crate::latex_proto::{MAX_PIXELS, MAX_REPLY, MAX_SOURCE, Request, decode_picture};
-use crate::{custom_emoji, markdown, settings};
+use crate::{custom_emoji, markdown, settings, video};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, Vec2};
 use pulldown_cmark::{Event, Parser};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -181,8 +181,15 @@ fn start(s: &mut State, ctx: &egui::Context, all: &Shared) {
     }
 }
 
+/// On macOS always in the sandbox: one that cannot start draws nothing (`trouble`).
 fn command() -> Option<Command> {
-    helper::beside_app("matterless-latex").map(Command::new)
+    video::beside("matterless-latex").map(|program| video::sandboxed(&program, ""))
+}
+
+/// Why no formula is drawn at the moment, for the settings.
+pub fn trouble(ctx: &egui::Context) -> Option<&'static str> {
+    let paused = lock(&shared(ctx)).paused.is_some_and(|t| t.elapsed() < helper::WINDOW);
+    paused.then_some("Formulas stay as typed for now: the program that draws them (matterless-latex) is missing, could not start in its sandbox, or ended too often. It is tried again after a minute.")
 }
 
 fn draw_waiting(ctx: &egui::Context, all: &Shared, helper: &Arc<Helper>) {
@@ -488,6 +495,7 @@ mod tests {
         let mut both = |ui: &mut egui::Ui| (picture(ui, "y^8", true).is_some(), picture(ui, "y^9", true).is_some());
         settle(&ctx, |ui| { both(ui); });
         assert!(lock(&shared(&ctx)).paused.is_some() && !is_bad("y^8"));
+        assert!(trouble(&ctx).is_some());
         frame(&ctx, &mut both);
         assert!(idle(&ctx) && lock(&shared(&ctx)).kept.is_empty(), "nothing is asked while it pauses");
         let s = shared(&ctx);

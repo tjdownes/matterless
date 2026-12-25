@@ -232,6 +232,20 @@ impl Form {
         self.now.trusted && (!self.was.trusted || urls(&self.now.text[CALLBACKS]) != urls(&self.was.text[CALLBACKS]))
     }
 
+    /// What the question lists: the changes, and for a trusted app where access goes, also when that stays as it is.
+    fn question(&self) -> Vec<String> {
+        let mut changes = self.changes();
+        if self.trust_risk() && !changes.iter().any(|(key, _)| *key == "callback_urls") {
+            changes.push(("callback_urls", json!(urls(&self.now.text[CALLBACKS]))));
+        }
+        let mut lines = lines(&changes);
+        if lines.len() > super::confirm::DETAILS_MAX {
+            let more = lines.split_off(super::confirm::DETAILS_MAX - 1).len();
+            lines.push(format!("And {more} more lines: open the app to see every callback URL"));
+        }
+        lines
+    }
+
     /// Why the server would refuse it. It counts bytes, so a name can be too long before its box is full.
     fn problem(&self) -> Option<&'static str> {
         let t = |i: usize| self.now.text[i].trim();
@@ -425,7 +439,7 @@ fn form_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool, i
             Some((id, stamp)) => (Confirm::new(server, "Save changes to", &what, "The fields listed below are changed.").button("Save changes"), (id, *stamp)),
             None => (Confirm::new(server, "Create", &what, "The app can then ask people for access to their account on this server.").button("Create app"), (&String::new(), 0)),
         };
-        let mut c = c.details(lines(&changes));
+        let mut c = c.details(form.question());
         if form.trust_risk() {
             c = c.risk("Trusted: people are not asked before the app gets access to their account.");
         }
@@ -558,7 +572,11 @@ mod tests {
         let mut f = Form::edit(&row(&raw()).unwrap());
         f.was.trusted = true;
         f.now.trusted = true;
-        assert!(!f.trust_risk());
+        assert!(!f.trust_risk() && f.question().is_empty());
+        f.was.trusted = false; // only that changes: the question still says where access goes
+        assert_eq!(f.question()[0], "Trusted: Yes");
+        assert!(f.question().len() > 1 && f.question()[1..].iter().all(|l| l.starts_with("Callback URL: ")));
+        f.was.trusted = true;
         f.now.text[CALLBACKS] = "https://a/cb\nhttps://evil/cb".into();
         assert!(f.trust_risk());
         assert_eq!(lines(&f.changes()), ["Callback URL: https://a/cb", "Callback URL: https://evil/cb"]);

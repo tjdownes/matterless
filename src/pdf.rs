@@ -2,9 +2,9 @@
 // Copyright (C) 2026 TJ Downes
 
 //! PDF pages in the file viewer. A PDF is hostile input, so the app never parses one: when the user presses Preview the file is downloaded
-//! and each page that is looked at is drawn by its own `matterless-pdf` process (`pdf-helper/`) in the macOS sandbox, with a hard memory cap and
-//! a time limit, which answers with pixels. Other systems have no sandbox for it yet (mtl-zina), so no PDF is read there. Whatever goes wrong there, the viewer keeps its plain panel (name,
-//! size, Save, Open). Nothing is downloaded or drawn before the button is pressed.
+//! and each page that is looked at is drawn by its own `matterless-pdf` process (`pdf-helper/`), shut in by the macOS sandbox or on Linux by
+//! itself, with a hard memory cap and a time limit, which answers with pixels. Windows has no sandbox for it yet, so no PDF is read
+//! there. Whatever goes wrong, the viewer keeps its plain panel (name, size, Save, Open). Nothing is downloaded or drawn before the button is pressed.
 
 use super::*;
 use crate::api::Client;
@@ -30,7 +30,7 @@ const LIMITS: Limits = Limits { time: Duration::from_secs(12), rss_kib: 1 << 20 
 const CACHE_BYTES: usize = 64 << 20;
 
 /// Why there is no preview: see `video::beside` (a build from source may also lack the helper).
-const NO_HELPER: &str = if cfg!(target_os = "macos") { "The program that draws PDF pages is not installed next to the app. Use Open or Save." } else { "PDF pages are shown on macOS only for now: this system has no sandbox for the PDF reader yet. Use Open or Save." };
+const NO_HELPER: &str = if cfg!(any(target_os = "macos", target_os = "linux")) { "The program that draws PDF pages is not installed next to the app. Use Open or Save." } else { "PDF pages are shown on macOS and Linux only for now: this system has no sandbox for the PDF reader yet. Use Open or Save." };
 
 fn helper() -> Option<&'static Path> {
     static HELPER: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -442,12 +442,12 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn the_helper_runs_only_in_the_macos_sandbox() {
-        assert!(cfg!(target_os = "macos") || helper().is_none());
         let cmd = command(Path::new("/A.app/Contents/MacOS/matterless-pdf"), 6);
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
-        assert_eq!((cmd.get_program().to_str(), args[0].as_ref(), &args[2..]), (Some("/usr/bin/sandbox-exec"), "-p", &["/A.app/Contents/MacOS/matterless-pdf".into(), "6".into(), "2048".into()][..]));
-        assert!(args[1].starts_with("(version 1)(deny default)") && !args[1].contains("homebrew") && !args[1].contains("Frameworks"));
+        assert_eq!((cmd.get_program().to_str(), args[0].as_ref(), &args[2..]), (Some("/usr/bin/sandbox-exec"), "-D", &["-p".into(), include_str!("helper.sb").into(), "/A.app/Contents/MacOS/matterless-pdf".into(), "6".into(), "2048".into()][..]));
+        assert_eq!(args[1], "HELPER=/A.app/Contents/MacOS/matterless-pdf");
         assert_eq!(cmd.get_envs().map(|(k, _)| k.to_str().unwrap()).collect::<Vec<_>>(), ["MallocLargeCache"]);
     }
 
