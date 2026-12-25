@@ -147,6 +147,8 @@ impl App {
         if let Some(t) = self.team_id().map(String::from) {
             self.cmd(Cmd::Channels(t));
         }
+        // what is held now is older than the pages asked for below: see `reconcile`
+        self.resync_held = self.posts.iter().chain(self.thread.iter().flat_map(|t| &t.posts)).map(|p| p.id.clone()).collect();
         if let Some(ch) = self.current.clone() {
             self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
             self.cmd(Cmd::Posts(ch));

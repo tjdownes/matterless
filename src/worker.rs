@@ -781,7 +781,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::ThreadInfo { team, id } => {
             bg(c, out, fail!(team, id; |_e| Evt::ThreadInfo { team, id, following: Some(false) }) /* a failed marker: not probed again in a loop */, move |c, out| {
                 let following = match c.thread_info(&team, &id) {
-                    Ok(v) => Some(threads::parse_following(&v)),
+                    // the server answers only for a thread I follow (its answer has no flag saying so), else 404
+                    Ok(_) => Some(true),
                     Err(e) if e.to_string().starts_with("404") => Some(false),
                     Err(_) => None,
                 };

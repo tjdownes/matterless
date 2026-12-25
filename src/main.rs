@@ -497,6 +497,8 @@ struct App {
     team_icons: HashMap<String, (i64, PicState)>,
     /// Attached pictures by file id; at most `MAX_PICTURES` kept (webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
     files: HashMap<String, PicState>,
+    /// Pictures that failed for a passing reason: tries so far and when the next is due (`drain_media.rs`).
+    picture_retry: HashMap<Key, (usize, f64)>,
     file_last_drawn: HashMap<String, u64>,
     /// Frame each sidebar avatar was last drawn at (for dropping the least recent textures).
     avatar_drawn: std::cell::RefCell<HashMap<String, u64>>,
@@ -680,6 +682,8 @@ struct App {
     edit_stash: HashMap<String, String>,
     /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
     deleted: std::collections::HashSet<String>,
+    /// Posts held when the last reconnect asked for them again (`reconcile`).
+    resync_held: std::collections::HashSet<String>,
     frame: u64,
     want_avatars: std::cell::RefCell<Vec<String>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
@@ -703,8 +707,9 @@ struct App {
     events: Out,
     /// The update check: the offer on screen, the schedule, the saved time and skipped version (`update.rs`, `update_ui.rs`).
     update: update::State,
-    /// Channel ids seen in live posts that are not in our list (other teams); we reload the list once per id, not on every post.
-    unknown_channels: HashSet<String>,
+    /// Channel ids seen in live posts that are not in our list, with how many more times to ask for one: we reload the list once per id,
+    /// not on every post, and again for a direct message the server has not listed yet (`on_channels`).
+    unknown_channels: HashMap<String, u8>,
     /// Unsent text per channel, so a failed send or a channel switch never moves text to another channel.
     drafts: drafts::DraftMap,
     /// Seconds since start, refreshed each frame (egui clock).
@@ -967,6 +972,7 @@ impl App {
             avatars: HashMap::new(),
             team_icons: HashMap::new(),
             files: HashMap::new(),
+            picture_retry: HashMap::new(),
             file_last_drawn: HashMap::new(),
             avatar_drawn: Default::default(),
             want_files: Default::default(),
@@ -1083,6 +1089,7 @@ impl App {
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
             deleted: Default::default(),
+            resync_held: Default::default(),
             frame: 0,
             want_avatars: Default::default(),
             row_heights: Default::default(),
@@ -1114,7 +1121,7 @@ impl App {
             window_focused: true,
             badge: String::new(), // the window opens as plain "matterless"
             badge_focused: false,
-            unknown_channels: HashSet::new(),
+            unknown_channels: HashMap::new(),
             drafts: Default::default(),
             now: 0.0,
             lookups_blocked_until: 0.0,
@@ -1189,6 +1196,7 @@ impl App {
         self.team_icons.clear();
         self.avatar_drawn.borrow_mut().clear();
         self.files.clear();
+        self.picture_retry.clear();
         self.video_len.clear();
         self.file_last_drawn.clear();
         self.want_files.borrow_mut().clear();
@@ -2635,7 +2643,12 @@ impl App {
                 self.maybe_notify(&p, None, true, v);
             }
             self.team_unread_soon |= !matches!(channel_type.as_deref(), Some("D" | "G")) && p.user_id != self.my_id(); // maybe another team's post
-            self.refresh_channels |= self.unknown_channels.insert(p.channel_id);
+            // a direct message is in every team's list, so one still missing after a reload is worth asking for again
+            let again = if matches!(channel_type.as_deref(), Some("D" | "G")) { drain_posts::UNKNOWN_RETRIES } else { 0 };
+            self.unknown_channels.entry(p.channel_id).or_insert_with(|| {
+                self.refresh_channels = true;
+                again
+            });
             return;
         };
         if p.is_system() {

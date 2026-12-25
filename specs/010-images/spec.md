@@ -14,7 +14,7 @@ An image attached to a post (from the post's file metadata) is shown under the m
 2. **When** the picture is clicked, **Then** a larger view opens (Esc or a click outside closes it) with the file name and size.
 3. **Given** a failed or refused picture, **Then** it falls back to the file line; nothing else changes.
 4. **Given** a non-image attachment, **Then** a "name (size)" line, never a link or a download.
-5. **Given** many pictures, **Then** at most 16 decoded pictures are kept when they are not on screen; ones drawn in the last frames are never evicted, so there is no refetch loop; failed or loading entries are never evicted or retried.
+5. **Given** many pictures, **Then** at most 16 decoded pictures are kept when they are not on screen; ones drawn in the last frames are never evicted, so there is no refetch loop; failed or loading entries are never evicted. A failure that may pass (network, 408, 429, 5xx) is tried again after 30 s, 2 min and 10 min; other failures are not retried.
 6. Only pictures that are visible (inside the scroll area's clip rectangle) request anything, in the channel and in the thread panel.
 7. A broken or malformed attachment entry in the server's data is skipped, never breaking the message list.
 8. A picture is shown at its own aspect ratio inside the reserved slot; the slot width never exceeds the space available.

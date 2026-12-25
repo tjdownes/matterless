@@ -4,6 +4,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: after a reconnect, a message deleted while you were offline could stay if it was the newest one** (bead mtl-ndq). One further back than the newest page still stays until you reopen the channel.
+- **Fixed: a new direct message that the server had not listed yet stayed missing until a reconnect**; the channel list is now asked for twice more (bead mtl-06t).
+- **Pictures that failed because of the network or a busy server are tried again** after 30 seconds, 2 minutes and 10 minutes: attached pictures, profile pictures, team icons and custom emoji (bead mtl-g4e).
+- **The live connection gives up on a host name lookup after 10 seconds** and retries, instead of waiting as long as the system does (bead mtl-ciz).
 - **Keyboard and screen readers in dialogs (bead mtl-3ax)**: a question with a safe answer now opens with the focus on its main button, so Enter answers it (destructive ones, and questions a second Enter could answer by accident, do not); Enter in a one-line box presses the main button; the focus no longer stays behind a dialog, where Tab could not leave it; dialog buttons show a focus ring; message boxes, sign-in fields and other text boxes have names for screen readers, and buttons in a list row are named after the row ("Remove, Ann")
 - **Fixed: third-party notices were missing the Windows libraries' licence texts (bead mtl-53n)**: `THIRD-PARTY-NOTICES.md`, shipped in every installer, now covers the macOS, Linux and Windows builds, says which platform uses each library, and includes the licences of code and data that libraries carry in subfolders. CI fails when it is stale. The MSI already published still has the old file.
 - **Fixed: editing your name in Your profile could strip characters it needs** (the zero-width non-joiner of Persian and Indic names; bead mtl-k2v).
