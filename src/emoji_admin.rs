@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::admin::{Access, Answer, Confirm};
-use crate::custom_emoji::{Emoji, MAX_PAGES, PER_PAGE, parse_one};
+use crate::custom_emoji::{Emoji, parse_one};
 use std::path::{Path, PathBuf};
 
 /// The server refuses a request body over 512 KiB (`MaxEmojiFileSize`); this leaves room for the rest of the form.
@@ -98,11 +98,8 @@ impl App {
 
     /// Somebody added one (mine too: `add` replaces by name and id).
     pub(crate) fn on_emoji_live(&mut self, e: Emoji) {
-        // as many as a full read keeps: a server that keeps announcing emoji cannot grow the list without end
-        if self.custom.all().len() < MAX_PAGES * PER_PAGE {
-            self.custom.add(e);
-            self.prepared.borrow_mut().clear();
-        }
+        self.custom.add_live(e);
+        self.prepared.borrow_mut().clear();
     }
 
     pub(crate) fn on_emoji_added(&mut self, r: Result<serde_json::Value, (String, bool)>) {

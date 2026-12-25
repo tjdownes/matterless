@@ -42,6 +42,9 @@ impl App {
                 Evt::CustomEmoji(r) if self.logged_in => {
                     self.custom.set_list(r);
                     self.prepared.borrow_mut().clear(); // which `:name:`s are pictures has changed
+                    if self.custom.reread_if_stale() {
+                        self.cmd(Cmd::CustomEmoji);
+                    }
                 }
                 Evt::CustomEmoji(_) => {}
                 Evt::VideoLength(id, ms) => { self.video_len.insert(id, ms); }
@@ -142,6 +145,14 @@ mod tests {
 
     fn state(app: &App) -> (usize, Option<String>, String, usize) {
         (app.channels.len(), app.current.clone(), app.status.clone(), app.posts.len())
+    }
+
+    #[test]
+    fn an_unconfirmed_sign_out_keeps_what_sign_out_had_said() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.status = "Unsent drafts could not be removed.".into();
+        app.on_logout_failed("offline");
+        assert!(app.status.starts_with("Signed out here") && app.status.ends_with("(Unsent drafts could not be removed.)"), "{}", app.status);
     }
 
     /// mtl-3pp.3: a late answer of a session that was signed out must not change a later session. Two layers hold it: the worker's channel

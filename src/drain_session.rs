@@ -187,7 +187,9 @@ impl App {
 
     /// Shown on the sign-in screen: the sign-out happened here, but not (for certain) on the server.
     pub(crate) fn on_logout_failed(&mut self, why: &str) {
-        self.status = format!("Signed out here, but the server did not confirm it ({}). That session may stay signed in: end it in Mattermost under Profile > Security > View and Log Out of Active Sessions.", clean_to(why, 120));
+        let note = format!("Signed out here, but the server did not confirm it ({}). That session may stay signed in: end it in Mattermost under Profile > Security > View and Log Out of Active Sessions.", clean_to(why, 120));
+        // what sign-out itself had to say (unsent text left on the disk) stays
+        self.status = if self.status.is_empty() { note } else { format!("{note} ({})", self.status) };
     }
 
     pub(crate) fn on_session_ended(&mut self) {

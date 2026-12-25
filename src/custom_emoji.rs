@@ -96,6 +96,8 @@ enum Pic {
 #[derive(Default)]
 pub struct State {
     loading: bool,
+    /// Additions were announced (or may have been missed) while a read was under way: it may not hold them, so read once more.
+    stale: bool,
     /// Changes with the list, for whoever keeps something derived from it.
     version: u64,
     /// None until the first answer; the error is the server's reason, shown only in the picker.
@@ -124,11 +126,26 @@ impl State {
 
     /// After a reconnect additions may have been missed: true (and marked as under way) when the list should be read again.
     pub fn reread(&mut self) -> bool {
+        self.stale |= self.loading; // asked again once the read under way has landed
         let due = !self.loading && self.list.is_some();
         if due {
             self.started(); // the old list stays meanwhile
         }
         due
+    }
+
+    /// Call after `set_list`: true (and marked as under way) when that read may have missed an addition.
+    pub fn reread_if_stale(&mut self) -> bool {
+        std::mem::take(&mut self.stale) && self.reread()
+    }
+
+    /// One announced by the server (`emoji_added`), up to as many as a full read keeps: a server that keeps announcing emoji cannot grow
+    /// the list without end.
+    pub fn add_live(&mut self, e: Emoji) {
+        self.stale |= self.loading;
+        if self.all().len() < MAX_PAGES * PER_PAGE {
+            self.add(e);
+        }
     }
 
     /// A failed list is asked for again when the picker is opened.
@@ -384,6 +401,23 @@ mod tests {
         assert!(!s.retry() && s.error().is_none());
         s.set_list(Err("timeout".into()));
         assert!(s.error().is_none(), "a failed re-read keeps the list");
+    }
+
+    #[test]
+    fn an_addition_during_a_read_is_read_again() {
+        let e = |n: &str| Emoji { id: n.into(), name: n.into(), creator_id: String::new() };
+        let mut s = State::default();
+        s.started(); // the first read
+        s.add_live(e("new"));
+        s.set_list(Ok(Vec::new())); // asked for before the addition
+        assert!(s.reread_if_stale() && s.loading());
+        s.add_live(e("late")); // during the second read
+        s.set_list(Ok(vec![e("new")]));
+        assert!(s.reread_if_stale());
+        s.set_list(Ok(vec![e("late"), e("new")]));
+        assert!(!s.reread_if_stale());
+        s.add_live(e("last")); // nothing under way: added, no read
+        assert!(s.id("last").is_some() && !s.reread_if_stale());
     }
 
     #[test]
