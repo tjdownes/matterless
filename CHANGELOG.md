@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- Files window: a file without a picture shows a file icon instead of an empty square (bead mtl-yd7v).
 - Radio buttons and check boxes have a ring, so an empty one can be seen, also on white (bead mtl-b20).
 - Messages: the copy button of a one-line code block sits inside its box; the boxes of a task list no longer stop Tab, and a screen reader says "done" or "to do" (bead mtl-8ix).
 - What is selected in a menu or tab list (the Settings sections, for one) is written in the text colour, not in a blue of its own that stood out in the light theme (bead mtl-3ad).

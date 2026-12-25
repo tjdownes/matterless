@@ -796,6 +796,8 @@ impl App {
                                     None => self.want_files.borrow_mut().push((r.id.clone(), Want::Picture)),
                                     _ => {}
                                 }
+                            } else {
+                                icons::paint(ui.painter(), rect.shrink(12.0), Icon::File, pal().muted);
                             }
                             {
                                 ui.vertical(|ui| {
