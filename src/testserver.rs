@@ -774,7 +774,7 @@ fn scheduled_posts_keep_priority_and_burn_on_read() {
     update(of("every week").unwrap(), "every week, edited").unwrap();
     let weekly = of("every week, edited").unwrap();
     assert_eq!((&weekly.raw["repeat_type"], &weekly.raw["repeat_timezone"]), (&json!("weekly"), &json!("Europe/Berlin")));
-    // two devices send now at once: the server takes the second for the same message (one with a priority: see mtl-jhyo)
+    // a second device sends it too, right after: the server takes the second for the same message (one with a priority: see mtl-jhyo)
     let post = || bob.post_raw(scheduled::now_body(&weekly, &format!("{me}:{}", weekly.id))).unwrap()["id"].clone();
     assert_eq!(post(), post());
     // sent or deleted meanwhile: not posted

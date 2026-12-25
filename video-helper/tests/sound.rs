@@ -112,3 +112,18 @@ fn a_poster_opens_only_video_formats() {
         assert!(ty == R_ERROR && why.starts_with(b"not a supported file"), "{}", String::from_utf8_lossy(&why));
     }
 }
+
+/// The system's graphics code leaves files of the app open for every program it starts; the sandbox does not cover those.
+#[test]
+fn what_the_app_has_open_is_closed() {
+    let mut child = Process::new("/bin/sh").args(["-c", r#"exec "$0" play 7>&2 2>/dev/null"#, env!("CARGO_BIN_EXE_video-helper")])
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    // 7 was the only one that wrote to this: it ends, though the helper still waits for its file
+    let mut left = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(std::io::Read::read(&mut left, &mut [0]).unwrap()));
+    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)), Ok(0));
+    assert!(child.try_wait().unwrap().is_none());
+    drop(child.stdin.take());
+    child.wait().unwrap();
+}
