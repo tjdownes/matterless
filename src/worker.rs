@@ -8,6 +8,7 @@ use crate::history;
 use crate::api::*;
 use crate::mediathreads::*;
 use crate::proto::{Cmd, Evt, Key};
+use crate::scheduled::Op;
 use crate::{admin, attach, bookmarks, priority, categories, channels::ChanAct, commands, complete, details, embeds, files, serverprefs, teams::{self, TeamAct}, threads};
 use eframe::egui;
 use std::{
@@ -699,6 +700,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 Ok(()) => out.send(Evt::ReactionDone(reaction)),
                 Err(e) => out.send(Evt::ReactionFailed { reaction, add, error: e.to_string() }),
             }
+        }
+        Cmd::Sched(Op::List { team }) => {
+            bg(c, out, fail!(team; |e| Evt::Sched(Op::List { team }.failed(&e))), move |c, out| out.send(Evt::Sched(crate::scheduled::run(c, Op::List { team }))));
         }
         Cmd::Sched(op) => out.send(Evt::Sched(crate::scheduled::run(c, op))),
         Cmd::Remind { me, post, at } => out.send(Evt::Notice(crate::forward::reminder_status(c.remind(&me, &post, at).map_err(|e| e.to_string())))),
@@ -1539,11 +1543,11 @@ mod tests {
     }
 
     #[test]
-    fn a_hung_page_of_older_messages_or_names_holds_up_no_message() {
+    fn a_hung_page_of_older_messages_names_or_scheduled_list_holds_up_no_message() {
         let ((go, wait), (tx, asked)) = (channel::<()>(), channel());
         let wait = Mutex::new(wait);
         let base = scripted(move |what, body| {
-            if what.contains("before=") || what.ends_with("/users/ids") {
+            if what.contains("before=") || what.ends_with("/users/ids") || what.contains("/posts/scheduled") {
                 tx.send(()).unwrap();
                 let _ = wait.lock().unwrap().recv();
             }
@@ -1552,13 +1556,14 @@ mod tests {
         let (cmds, rx) = on(&base);
         cmds.send(Cmd::Older { channel: "c1".into(), before: "p1".into() }).unwrap();
         cmds.send(Cmd::Users(vec!["u1".into()])).unwrap();
-        (0..2).for_each(|_| asked.recv_timeout(Duration::from_secs(10)).unwrap());
+        cmds.send(Cmd::Sched(Op::List { team: "t1".into() })).unwrap();
+        (0..3).for_each(|_| asked.recv_timeout(Duration::from_secs(10)).unwrap());
         (1..=3).for_each(|n| cmds.send(say(n)).unwrap());
         let sent: Vec<u64> = until(&rx, "messages", |e| matches!(e, Evt::Posted(_, 3))).iter().filter_map(|e| if let Evt::Posted(_, n) = e { Some(*n) } else { None }).collect();
         assert_eq!(sent, [1, 2, 3], "and they stay in order");
         drop(go);
-        let mut left = 2;
-        until(&rx, "page and names", |e| { left -= usize::from(matches!(e, Evt::Older(..) | Evt::OlderFailed(..) | Evt::Names(_) | Evt::NamesFailed(_))); left == 0 });
+        let mut left = 3;
+        until(&rx, "page, names and list", |e| { left -= usize::from(matches!(e, Evt::Sched(_) | Evt::Older(..) | Evt::OlderFailed(..) | Evt::Names(_) | Evt::NamesFailed(_))); left == 0 });
     }
 
     #[test]

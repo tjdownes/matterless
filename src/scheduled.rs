@@ -189,7 +189,8 @@ pub fn demo_list(team: &str) -> Ans {
     Ans::List { team: team.into(), result: Ok(parse(&v)) }
 }
 
-/// Runs on the ordered worker, so answers arrive in the order asked. Errors are answers: none may reach the general error path.
+/// Runs on the ordered worker, so answers arrive in the order asked; `Op::List` alone runs in the pool (a list read before a change that ends
+/// first is read again: every change makes it stale). Errors are answers: none may reach the general error path.
 pub fn run(c: &Client, op: Op) -> Ans {
     let text = |e: Box<dyn std::error::Error>| e.to_string();
     match op {
@@ -276,6 +277,8 @@ pub struct State {
     team: String,
     /// The list must be asked for again.
     pub stale: bool,
+    /// The list of `team` is on its way: what goes stale meanwhile is asked for once it is here.
+    asking: bool,
     /// The sidebar entry is unfolded (this session only).
     open: bool,
     /// A change is on its way: the box it came from ("", "" for one made in the list).
@@ -339,7 +342,7 @@ impl App {
         // nothing is allocated on the frames where nothing changed
         let Some(id) = self.team_id() else { return };
         let switched = id != self.sched.team;
-        if !switched && !self.sched.stale {
+        if !switched && (self.sched.asking || !self.sched.stale) {
             return;
         }
         let team = id.to_string();
@@ -347,16 +350,19 @@ impl App {
             self.sched.list.clear();
             self.sched.team = team.clone();
         }
-        self.sched.stale = false;
+        (self.sched.stale, self.sched.asking) = (false, true);
         self.cmd(Cmd::Sched(Op::List { team }));
     }
 
     pub(crate) fn on_scheduled(&mut self, ans: Ans) {
         match ans {
-            Ans::List { team, result } if team == self.sched.team => match result {
-                Ok(list) => self.sched.list = list,
-                Err(e) => self.status = format!("Could not load your scheduled messages: {e}"),
-            },
+            Ans::List { team, result } if team == self.sched.team => {
+                self.sched.asking = false;
+                match result {
+                    Ok(list) => self.sched.list = list,
+                    Err(e) => self.status = format!("Could not load your scheduled messages: {e}"),
+                }
+            }
             Ans::List { .. } => {}
             Ans::Created { channel, root, msg, uids, at_ms, error, lost } => {
                 (self.sched.busy, self.sched.stale) = (None, true); // after an error too: the request may have arrived
@@ -729,6 +735,36 @@ mod tests {
         app.caps.scheduled = true;
         app.current = Some("c-engineering".into());
         app
+    }
+
+    #[test]
+    fn one_list_request_is_on_its_way_and_a_change_meanwhile_asks_once_more() {
+        let mut app = app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let asked = || rx.try_iter().filter(|c| matches!(c, Cmd::Sched(Op::List { .. }))).count();
+        let team = app.team_id().unwrap().to_string();
+        app.sched_sync();
+        assert_eq!(asked(), 1);
+        for _ in 0..5 {
+            app.sched.stale = true; // what a live event does
+            app.sched_sync();
+        }
+        assert_eq!(asked(), 0);
+        app.on_scheduled(Ans::List { team: "another".into(), result: Ok(vec![]) });
+        app.sched_sync();
+        assert_eq!(asked(), 0, "not the answer it waits for");
+        for (n, answer) in [Err("offline".into()), Ok(vec![])].into_iter().enumerate() {
+            app.on_scheduled(Ans::List { team: team.clone(), result: answer });
+            app.sched_sync();
+            app.sched_sync();
+            assert_eq!(asked(), 1 - n, "the five changes ask once more");
+        }
+        app.sched.asking = true;
+        app.teams.push(serde_json::from_value(json!({"id": "t2", "name": "t2", "display_name": "T2"})).unwrap());
+        app.team = app.teams.len() - 1;
+        app.sched_sync();
+        assert_eq!(asked(), 1, "another team's list does not wait");
     }
 
     #[test]

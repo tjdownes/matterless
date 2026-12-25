@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **The list of scheduled messages is asked for once at a time, and no longer in the queue of your messages** (bead mtl-2yq4): changes that arrive while it is on its way ask once more, not once each.
 - **What you click no longer waits behind background look-ups** (bead mtl-kom4): names, presence and counts have their own queue, and 2 of the 6 background threads are kept for your requests. Behind 250 look-ups of 50 ms a click waited 2.2 seconds; now it starts at once (under 1 ms).
 - **After switching servers, one that hangs no longer delays typing, presence, name completion and other background requests of the next one** (bead mtl-acjl): each session has its own background threads and limits.
 - **A message whose answer was lost is no longer posted twice, and a slow server holds up your messages less** (bead mtl-5de). When the connection fails while a message is on its way, the app first asks the server whether it arrived and sends it again only if not, for up to half a minute; **Retry** asks first too, also much later. **Load earlier messages** and the look-up of names no longer run in the same queue as your messages: with a server that hung on both, a message used to wait up to 60 seconds, now not at all.
