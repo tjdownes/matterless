@@ -204,13 +204,8 @@ impl App {
         if !self.fav.busy.remove(&format!("mute:{id}")) {
             return;
         }
-        if let Some(e) = error {
-            self.away_props(&id, crate::notify::ChannelProps { mark_mentions_only: !on, ..self.props_of(&id) });
-            if on {
-                self.fav.muted.remove(&id);
-            } else {
-                self.fav.muted.insert(id);
-            }
+        let prev = crate::notify::ChannelProps { mark_mentions_only: !on, ..self.props_of(&id) };
+        if self.change_failed(&id, prev, error.is_some(), |p| p.muted() == on) && let Some(e) = error {
             self.status = format!("Could not {} the channel: {}", if on { "mute" } else { "unmute" }, clean_to(&e, 200));
         } else {
             self.fav.settled.insert(id, std::time::Instant::now());

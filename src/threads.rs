@@ -138,7 +138,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    fn of(seq: u64, rows: &[Row]) -> Snapshot {
+    pub(crate) fn of(seq: u64, rows: &[Row]) -> Snapshot {
         Snapshot { seq, newest: rows.iter().map(|r| r.last_reply_at).max().unwrap_or(0), rows: rows.iter().map(|r| (r.id.clone(), (r.unread, r.mentions))).collect() }
     }
 

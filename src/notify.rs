@@ -61,6 +61,8 @@ pub struct ChannelProps {
     pub desktop: Level,
     pub mark_mentions_only: bool,
     pub ignore: Ignore,
+    /// `desktop_threads`: which replies to followed threads notify at the level "mention" (read only).
+    pub threads: Level,
 }
 
 impl ChannelProps {
@@ -69,6 +71,7 @@ impl ChannelProps {
         let Some(p) = p else { return ChannelProps::default() };
         ChannelProps {
             desktop: Level::parse(p.get("desktop")),
+            threads: Level::parse(p.get("desktop_threads")),
             mark_mentions_only: p.get("mark_unread").and_then(Value::as_str) == Some("mention"),
             ignore: match p.get("ignore_channel_mentions").and_then(Value::as_str) {
                 Some("on") => Ignore::On,
@@ -116,14 +119,17 @@ impl ChannelProps {
 #[derive(Clone, Debug)]
 pub struct Prefs {
     desktop: Level,
+    threads: Level,
     channel: bool,
-    /// Lowercase words that mention me: "@username", my first name if enabled, my own keywords.
+    /// My first name if enabled: compared as written, as the server does.
+    first: Option<String>,
+    /// Lowercase words that mention me: "@username", my own keywords.
     keys: HashSet<String>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { desktop: Level::Mention, channel: true, keys: HashSet::new() }
+        Prefs { desktop: Level::Mention, threads: Level::Default, channel: true, first: None, keys: HashSet::new() }
     }
 }
 
@@ -141,10 +147,14 @@ fn is_mark(c: char) -> bool {
         | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
-/// A word as compared: lowercase, no dots or dashes at its ends (so "@tj." at the end of a sentence still matches).
-fn norm(w: &str) -> Option<String> {
+/// A word as compared: no dots or dashes at its ends (so "@tj." at the end of a sentence still matches).
+fn word_of(w: &str) -> Option<&str> {
     let w = w.trim_matches(['.', '-']);
-    (w.chars().any(char::is_alphanumeric) && w.chars().count() <= KEY_LEN && w.chars().all(word_char)).then(|| w.to_lowercase())
+    (w.chars().any(char::is_alphanumeric) && w.chars().count() <= KEY_LEN && w.chars().all(word_char)).then_some(w)
+}
+
+fn norm(w: &str) -> Option<String> {
+    word_of(w).map(str::to_lowercase)
 }
 
 impl Prefs {
@@ -156,9 +166,6 @@ impl Prefs {
         if !me.username.is_empty() {
             keys.extend(norm(&format!("@{}", me.username)));
         }
-        if get("first_name") == "true" {
-            keys.extend(norm(&crate::text::clean_name(&me.first_name))); // `Me` keeps script joiners, which are no word characters
-        }
         for k in get("mention_keys").split(',').take(KEYS_MAX * 2) {
             if keys.len() >= KEYS_MAX {
                 break;
@@ -167,9 +174,12 @@ impl Prefs {
         }
         Prefs {
             desktop: match Level::parse(p.and_then(|p| p.get("desktop"))) {
-                Level::Default => Level::Mention,
+                Level::Default => Level::All, // absent: as in the web app
                 l => l,
             },
+            threads: Level::parse(p.and_then(|p| p.get("desktop_threads"))),
+            // (`Me` keeps script joiners, which are no word characters)
+            first: if get("first_name") == "true" { word_of(&crate::text::clean_name(&me.first_name)).map(String::from) } else { None },
             channel: get("channel") != "false",
             keys,
         }
@@ -186,7 +196,10 @@ impl Prefs {
         let mut word = String::new();
         let mut long = false;
         let hit = |w: &mut String, long: &mut bool| {
-            let found = !*long && norm(w).is_some_and(|w| self.keys.contains(&w) || (channel && matches!(w.as_str(), "@channel" | "@all" | "@here")));
+            let found = !*long && word_of(w).is_some_and(|word| {
+                let w = word.to_lowercase();
+                self.first.as_ref().is_some_and(|f| f == word || *f == w) || self.keys.contains(&w) || (channel && matches!(w.as_str(), "@channel" | "@all" | "@here"))
+            });
             w.clear();
             *long = false;
             found
@@ -218,7 +231,7 @@ pub struct Incoming<'a> {
     /// With collapsed reply threads: a reply, and whether I follow its thread.
     pub reply: bool,
     pub follows: bool,
-    /// An integration asked for no notification.
+    /// An integration asked for no notification, or it is the server's own message (an automatic reply too).
     pub silent: bool,
 }
 
@@ -226,7 +239,7 @@ impl Incoming<'_> {
     /// `kind`: the channel's type; `named`, `follows`: whether the event's `mentions` and `followers` have me.
     pub fn of<'a>(p: &'a crate::api::Post, me: &str, kind: &str, crt: bool, named: bool, follows: bool) -> Incoming<'a> {
         let reply = crt && !p.root_id.is_empty();
-        Incoming { message: &p.message, mine: p.user_id == me, direct: matches!(kind, "D" | "G"), group: kind == "G", named, reply, follows: reply && follows, silent: p.props.silent }
+        Incoming { message: &p.message, mine: p.user_id == me, direct: matches!(kind, "D" | "G"), group: kind == "G", named, reply, follows: reply && follows, silent: p.props.silent || p.kind.starts_with("system_") }
     }
 
     fn unfollowed(&self) -> bool {
@@ -293,6 +306,12 @@ pub fn missed(now: (i64, i64, i64), before: (i64, i64), channel: &ChannelProps, 
         Level::Mention | Level::Default => arrived.min(now.2.saturating_sub(before.1)),
     };
     n.max(0)
+}
+
+/// Whether every reply to a thread I follow is worth a notification at the level "mention", or only one that names me. The server applies
+/// this to a live reply itself (`followers`, `addFollowerToNotify`); anything but "all" means mentions, as there.
+pub fn every_reply(channel: &ChannelProps, prefs: &Prefs) -> bool {
+    if channel.desktop == Level::Default { prefs.threads == Level::All } else { channel.threads == Level::All && prefs.threads != Level::Mention }
 }
 
 /// Whether the app may show a notification now: the verdict says yes, alerts are on, I am not looking at that channel, and Do Not Disturb is
@@ -495,7 +514,7 @@ mod tests {
 
     #[test]
     fn the_global_mode_sits_on_top_of_the_channel_rules() {
-        let p = prefs("{}");
+        let p = prefs(r#"{"desktop":"mention"}"#);
         let chat = post("hello");
         let off = decide(&chat, &NONE, &p);
         assert!(!off.desktop);
@@ -514,7 +533,7 @@ mod tests {
         assert!(!silenced.desktop && silenced.mention && silenced.unread); // badges are unaffected
     }
 
-    const NONE: ChannelProps = ChannelProps { desktop: Level::Default, mark_mentions_only: false, ignore: Ignore::Default };
+    const NONE: ChannelProps = ChannelProps { desktop: Level::Default, mark_mentions_only: false, ignore: Ignore::Default, threads: Level::Default };
 
     #[test]
     fn blocked_hint_needs_alerts_on_and_a_failed_delivery() {
@@ -550,7 +569,7 @@ mod tests {
         let off = prefs(r#"{"first_name":"false","mention_keys":""}"#);
         assert!(!off.names_me("Timothy, are you there", false));
         let on = prefs(r#"{"first_name":"true","mention_keys":"deploy, Release-Day ,not a word,,c++"}"#);
-        assert!(on.names_me("timothy, are you there", false));
+        assert!(on.names_me("Timothy, are you there", false) && !on.names_me("timothy, are you there", false), "as written, like the server");
         assert!(on.names_me("the DEPLOY failed", false));
         assert!(on.names_me("it is release-day!", false));
         assert!(!on.names_me("redeploy it", false));
@@ -561,7 +580,7 @@ mod tests {
     #[test]
     fn a_first_name_with_joiners_still_alerts() {
         let p = Prefs::of(&me(r#"{"first_name":"true"}"#, "Ti\u{200C}m\u{200F}"));
-        assert!(p.names_me("tim, look", false));
+        assert!(p.names_me("Tim, look", false));
     }
 
     #[test]
@@ -583,7 +602,7 @@ mod tests {
 
     #[test]
     fn the_servers_word_decides_whether_i_am_named() {
-        let p = prefs("{}");
+        let p = prefs(r#"{"desktop":"mention"}"#);
         for text in ["@channel without the permission", "`@tj` in code", "@tj"] {
             let v = decide(&post(text), &NONE, &p);
             assert!(!v.desktop && !v.mention, "{text}");
@@ -594,6 +613,32 @@ mod tests {
         for props in [NONE, ChannelProps { desktop: Level::All, ..NONE }] {
             assert!(!apply_mode(decide(&silent, &props, &p), NotifyMode::All, &silent, &props).desktop);
         }
+    }
+
+    #[test]
+    fn a_silent_or_automatic_message_is_known_by_its_json() {
+        let p = Prefs::default();
+        let told = |extra: Value| {
+            let mut v = json!({"id": "p", "user_id": "bob", "channel_id": "c", "message": "hi"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let post: crate::api::Post = serde_json::from_value(v).unwrap();
+            let i = Incoming::of(&post, "me", "D", false, true, false);
+            apply_mode(decide(&i, &NONE, &p), NotifyMode::All, &i, &NONE).desktop
+        };
+        assert!(told(json!({})) && told(json!({"props": {"silent_notification": false}})));
+        assert!(!told(json!({"props": {"silent_notification": true}})));
+        assert!(!told(json!({"props": {"silent_notification": true, "force_notification": "x"}})));
+        assert!(!told(json!({"type": "system_auto_responder"})));
+    }
+
+    #[test]
+    fn desktop_threads_is_read_as_the_server_does() {
+        let all = |account: &str, channel: &str| every_reply(&ChannelProps::from_map(serde_json::from_str(channel).ok().as_ref()), &prefs(account));
+        assert!(all(r#"{"desktop_threads":"all"}"#, "{}") && !all(r#"{"desktop_threads":"mention"}"#, "{}") && !all("{}", "{}"));
+        // a channel with a level of its own has its own choice, but the account's "mention" wins
+        let own = r#"{"desktop":"mention","desktop_threads":"all"}"#;
+        assert!(all(r#"{"desktop_threads":"all"}"#, own) && all("{}", own) && !all(r#"{"desktop_threads":"mention"}"#, own));
+        assert!(!all(r#"{"desktop_threads":"all"}"#, r#"{"desktop":"mention"}"#));
     }
 
     #[test]
@@ -613,13 +658,21 @@ mod tests {
     #[test]
     fn collapsed_threads_are_told_to_who_follows_them() {
         let (all, mention) = (ChannelProps { desktop: Level::All, ..NONE }, ChannelProps { desktop: Level::Mention, ..NONE });
-        let p = prefs("{}");
+        let p = prefs(r#"{"desktop":"mention"}"#);
         let told = |r: &Incoming, props: &ChannelProps, mode| apply_mode(decide(r, props, &p), mode, r, props).desktop;
         let other = Incoming { reply: true, ..post("hi") };
         assert!(!told(&other, &all, NotifyMode::Mentions) && !told(&other, &mention, NotifyMode::Mentions) && !told(&other, &NONE, NotifyMode::All));
         let followed = Incoming { follows: true, ..other };
         assert!(told(&followed, &all, NotifyMode::Mentions) && told(&followed, &mention, NotifyMode::Mentions) && told(&followed, &NONE, NotifyMode::Mentions));
         assert!(!told(&followed, &ChannelProps { mark_mentions_only: true, ..all }, NotifyMode::All), "muted");
+        assert!(!told(&Incoming { named: true, ..other }, &all, NotifyMode::Mentions), "named, but not followed: at \"all\" the thread decides");
+        // the server names everyone in a direct or group message, so there following decides as well, except for a direct one at "mention"
+        let direct = |group, follows| Incoming { direct: true, group, named: true, reply: true, follows, ..post("hi") };
+        for (group, follows, at_all, at_default) in [(true, false, false, false), (true, true, true, true), (false, false, false, true), (false, true, true, true)] {
+            let m = direct(group, follows);
+            let global = prefs(r#"{"desktop":"mention"}"#);
+            assert_eq!((decide(&m, &all, &global).desktop, decide(&m, &NONE, &global).desktop), (at_all, at_default), "group: {group}, follows: {follows}");
+        }
     }
 
     #[test]
@@ -708,14 +761,14 @@ mod tests {
         assert!(!decide(&post(&long_key), &NONE, &prefs(&format!(r#"{{"mention_keys":"{long_key}"}}"#))).mention);
         // odd types in the props mean defaults
         let odd = prefs(r#"{"desktop":5,"channel":[],"comments":null,"mention_keys":7,"first_name":true}"#);
-        assert!(odd.desktop() == Level::Mention && odd.names_me("@all", false));
+        assert!(odd.desktop() == Level::All && odd.names_me("@all", false));
     }
 
     #[test]
     fn channel_props_read_and_write_the_servers_names() {
         let m: HashMap<String, Value> = serde_json::from_str(r#"{"desktop":"none","mark_unread":"mention","ignore_channel_mentions":"on","push":"all"}"#).unwrap();
         let c = ChannelProps::from_map(Some(&m));
-        assert_eq!(c, ChannelProps { desktop: Level::Nothing, mark_mentions_only: true, ignore: Ignore::On });
+        assert_eq!(c, ChannelProps { desktop: Level::Nothing, mark_mentions_only: true, ignore: Ignore::On, threads: Level::Default });
         assert_eq!(c.diff(&ChannelProps::default()), Some(json!({"desktop": "none", "mark_unread": "mention", "ignore_channel_mentions": "on"})));
         assert_eq!(c.diff(&ChannelProps { desktop: Level::All, ..c }), Some(json!({"desktop": "none"}))); // untouched keys are not sent
         assert_eq!(c.diff(&c), None);

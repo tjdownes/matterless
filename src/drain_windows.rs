@@ -31,7 +31,7 @@ impl App {
             Evt::ConvShow { name, show, seq, error } => self.on_conv_show(name, show, seq, error),
             Evt::PrefsLive(list, deleted) => self.on_prefs_live(list, deleted),
             Evt::MemberMuted(id, user, p) => self.on_member_props(&id, &user, p),
-            Evt::Away(r) => self.on_away(r),
+            Evt::Away(seq, r) => self.on_away(seq, r),
             Evt::EmojiLive(e) => self.on_emoji_live(e),
             Evt::FavoriteResult { id, on, error } => self.on_favorite_result(id, on, error),
             Evt::MuteResult { id, on, error } => self.on_mute_result(id, on, error),

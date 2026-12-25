@@ -963,8 +963,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 out.send(Evt::UserProps(m.id.clone(), m.custom_status.clone(), Some(Box::new(m))));
             }
         }
-        Cmd::Away => {
-            bg(c, out, fail!(; |_e| Evt::Away(None)), move |c, out| out.send(Evt::Away(c.away().ok())));
+        Cmd::Away(seq) => {
+            bg(c, out, fail!(; |_e| Evt::Away(seq, None)), move |c, out| out.send(Evt::Away(seq, c.away().ok())));
         }
         Cmd::Flags => {
             bg(c, out, fail!(; |e| Evt::Flags(Err(e))), move |c, out| out.send(Evt::Flags(c.flagged_ids().map_err(|e| e.to_string()))));

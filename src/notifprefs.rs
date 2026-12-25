@@ -5,6 +5,7 @@
 //! rules in `notify::decide` to a live post. This module is a child of the crate root, so it can reach `App`'s private fields.
 
 use super::*;
+use std::collections::VecDeque;
 use notify::{ChannelProps, Ignore, Incoming, Level, Prefs, Verdict};
 
 /// The open dialog: the channel and the settings as edited so far.
@@ -43,6 +44,16 @@ pub struct NotifState {
     away_retry: Option<f64>,
     /// ... and I was told so (once is enough).
     away_told: bool,
+    /// The number of the last list asked for, and of the last one taken.
+    away_seq: u64,
+    away_taken: u64,
+    /// Settings heard live while a list was on its way (channel: the list's number then): that list may be older.
+    heard: HashMap<String, (u64, ChannelProps)>,
+    /// What the server said of a channel while a change of mine there was in flight.
+    echoes: HashMap<String, ChannelProps>,
+    /// Messages that wait for my status after a reconnect, and when it was last asked for.
+    held: VecDeque<(Post, String)>,
+    status_asked: f64,
     /// A clicked reply of another team (channel, thread), until that team's channel is open.
     pub(crate) then_thread: Option<(String, String)>,
     dialog: Option<Dialog>,
@@ -72,6 +83,10 @@ struct Missed {
 
 /// The summary waits this long (seconds) for all its answers; a slower one gets a summary of its own.
 const MISSED_WAIT: f64 = 5.0;
+/// While something waits for my status, it is asked for this often (seconds).
+const STATUS_AGAIN: f64 = 10.0;
+/// Messages held back meanwhile; the oldest go first.
+const HELD_MAX: usize = 50;
 
 /// One text for all of it, and what a click opens: the channel with the most messages, or without any the thread with the most replies.
 fn missed_text(mut found: Vec<Missed>) -> Option<(String, Missed)> {
@@ -151,13 +166,27 @@ impl App {
     pub(crate) fn ask_away(&mut self) {
         if self.teams.len() > 1 {
             (self.notif.away_asked, self.notif.away_retry) = (Some(self.now), None);
-            self.cmd(Cmd::Away);
+            self.notif.away_seq += 1;
+            self.cmd(Cmd::Away(self.notif.away_seq));
         }
     }
 
-    pub(crate) fn on_away(&mut self, r: Option<HashMap<String, Away>>) {
+    pub(crate) fn on_away(&mut self, seq: u64, r: Option<HashMap<String, Away>>) {
+        if seq <= self.notif.away_taken {
+            return; // an older list than the one shown
+        }
+        self.notif.away_taken = seq;
+        self.notif.heard.retain(|_, h| h.0 >= seq);
         match r {
-            Some(all) => {
+            Some(mut all) => {
+                for (id, a) in &mut all {
+                    if let Some((_, p)) = self.notif.heard.get(id) {
+                        a.props = *p;
+                    }
+                    if self.fav.holds_mute(id) {
+                        a.props = ChannelProps { mark_mentions_only: self.fav.muted.contains(id), ..self.notif.member.get(id).copied().unwrap_or(a.props) };
+                    }
+                }
                 self.notif.away = all;
                 self.notify_missed_away();
             }
@@ -180,7 +209,7 @@ impl App {
         }
         if direct || self.notif.away.contains_key(&p.channel_id) {
             let v = self.verdict(p, kind);
-            self.maybe_notify(p, None, direct, v);
+            self.maybe_notify(p, kind, v);
             // so a reconnect counts only what arrives after this (as for the open team in `on_posted`)
             if let Some(a) = self.notif.away.get_mut(&p.channel_id) {
                 a.total += i64::from(!(self.caps.crt && !p.root_id.is_empty()));
@@ -205,11 +234,25 @@ impl App {
         Some(permalink::Link::Channel { team: team.name.clone(), name: a.name.clone() })
     }
 
-    /// A change of mine was refused: the list of all teams may hold it already (`away_leaves`).
-    pub(crate) fn away_props(&mut self, id: &str, p: ChannelProps) {
+    /// A change of mine for a channel ended. True: it failed. An error may also be an answer that got lost after the server took the
+    /// change, so what the server said meanwhile counts; without a word from it the old settings are back, and it is asked.
+    pub(crate) fn change_failed(&mut self, id: &str, prev: ChannelProps, error: bool, took: impl Fn(&ChannelProps) -> bool) -> bool {
+        let echo = self.notif.echoes.remove(id);
+        if !error {
+            return false;
+        }
+        let p = echo.unwrap_or(prev);
         if let Some(a) = self.notif.away.get_mut(id) {
             a.props = p;
         }
+        self.notif.member.insert(id.to_string(), p);
+        self.set_muted_here(id, p.muted());
+        if echo.is_some_and(|p| took(&p)) {
+            return false;
+        }
+        self.ask_away();
+        self.refresh_channels = true;
+        true
     }
 
     /// My account changed (here or on another device): the names and settings that decide what mentions me.
@@ -227,7 +270,11 @@ impl App {
         if let Some(a) = self.notif.away.get_mut(id) {
             a.props = p; // also while busy: this may be the echo of my own change, and no other word of it reaches this list
         }
+        if self.notif.away_taken < self.notif.away_seq && (self.notif.heard.len() < FLAGS_MAX || self.notif.heard.contains_key(id)) {
+            self.notif.heard.insert(id.to_string(), (self.notif.away_seq, p));
+        }
         if self.fav.is_busy(&format!("mute:{id}")) {
+            self.notif.echoes.insert(id.to_string(), p); // (`change_failed`)
             return;
         }
         if self.notif.known.contains(id) {
@@ -306,9 +353,9 @@ impl App {
             .filter(|r| !(self.window_focused && !self.chat_hidden() && self.thread.as_ref().is_some_and(|t| t.root == r.id)))
             .filter_map(|r| {
                 let c = self.channels.iter().find(|c| c.id == r.channel)?; // an archived one can be neither named nor opened
-                let before = then.before(r)?.0;
-                // at the level "mention" every reply to a thread I follow is worth telling
-                let n = notify::missed((r.unread, 0, r.unread), (before, before), &self.props_of(&r.channel), &self.notif.prefs, self.settings.notify);
+                let (before, props) = (then.before(r)?, self.props_of(&r.channel));
+                let (now, before) = if notify::every_reply(&props, &self.notif.prefs) { (r.unread, (before.0, before.0)) } else { (r.mentions, before) };
+                let n = notify::missed((r.unread, 0, now), before, &props, &self.notif.prefs, self.settings.notify);
                 (n > 0).then(|| Missed { n, channel: r.channel.clone(), root: r.id.clone(), place: clean_name(&self.label(c)) })
             })
             .collect();
@@ -332,9 +379,43 @@ impl App {
         if self.notif.away_retry.is_some_and(|t| self.now >= t) {
             self.ask_away();
         }
+        self.status_wait();
         let Some((body, Missed { channel, root, .. })) = self.missed_due() else { return };
         let (out, user) = (self.events.clone(), self.my_id().to_string());
         notify::show("While you were offline".into(), notify::preview(&body, 160), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel, root }));
+    }
+
+    pub(crate) fn ask_status(&mut self) {
+        self.notif.status_asked = self.now;
+        self.cmd(Cmd::Statuses(vec![self.my_id().to_string()]));
+    }
+
+    /// Notifications wait for my status after a reconnect: ask again while it does not come, then decide about the messages held back.
+    fn status_wait(&mut self) {
+        if self.notif.status_known {
+            for (p, kind) in self.released() {
+                self.show_post(&p, &kind);
+            }
+        } else if self.notif.tell_by.is_some() || !self.notif.held.is_empty() {
+            if self.now - self.notif.status_asked >= STATUS_AGAIN {
+                self.ask_status();
+            }
+            self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(STATUS_AGAIN));
+        }
+    }
+
+    /// The messages held back that still notify, by my status and settings as they are now.
+    fn released(&mut self) -> Vec<(Post, String)> {
+        let held = std::mem::take(&mut self.notif.held);
+        held.into_iter().filter(|(p, kind)| self.alerts && !self.dnd_now() && self.verdict(p, kind).desktop).collect()
+    }
+
+    /// Keep a message that notifies until my status is known.
+    pub(crate) fn hold_post(&mut self, p: &Post, kind: &str) {
+        if self.notif.held.len() >= HELD_MAX {
+            self.notif.held.pop_front();
+        }
+        self.notif.held.push_back((p.clone(), kind.to_string()));
     }
 
     /// The summary's text and what a click opens, once.
@@ -418,10 +499,8 @@ impl App {
         if !self.fav.end(&format!("mute:{id}")) {
             return; // not ours (a session that ended)
         }
-        if let Some(e) = error {
-            self.away_props(&id, prev);
-            self.notif.member.insert(id.clone(), prev);
-            self.set_muted_here(&id, prev.mark_mentions_only);
+        let mine = ChannelProps { mark_mentions_only: self.fav.muted.contains(&id), ..self.notif.member.get(&id).copied().unwrap_or_default() };
+        if self.change_failed(&id, prev, error.is_some(), |p| *p == mine) && let Some(e) = error {
             self.status = format!("Could not save the notification settings: {}", clean_to(&e, 200));
         }
     }
@@ -490,10 +569,12 @@ mod tests {
     /// Signed in to two teams, the first open; "ops-1" is a channel of the other one.
     fn two_teams() -> App {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.drain(); // what the demo itself says first
         (app.teams, app.team, app.me) = (demo::teams(), 0, Some(demo::me()));
         *app.channels = demo::channels();
-        app.notif = NotifState::default();
-        app.on_away(Some(ops(json!({}))));
+        let me = serde_json::from_value(json!({"id": "me", "username": "tj", "notify_props": {"desktop": "mention"}})).unwrap();
+        app.notif = NotifState { status_known: true, prefs: Prefs::of(&me), ..Default::default() };
+        answer(&mut app, Some(ops(json!({}))));
         app
     }
 
@@ -513,6 +594,12 @@ mod tests {
         app.events.send(e);
         app.drain();
         !app.last_notified.is_empty()
+    }
+
+    /// The list of all my channels, as the answer to a request made just now.
+    fn answer(app: &mut App, r: Option<HashMap<String, Away>>) {
+        app.notif.away_seq += 1;
+        app.on_away(app.notif.away_seq, r);
     }
 
     /// What the `posted` event says when it names me.
@@ -549,7 +636,7 @@ mod tests {
         let mut app = two_teams();
         let (tx, rx) = std::sync::mpsc::channel();
         app.tx = tx;
-        let asked = || rx.try_iter().filter(|c| matches!(c, Cmd::Away)).count();
+        let asked = || rx.try_iter().filter(|c| matches!(c, Cmd::Away(_))).count();
         assert!(!told(&mut app, said("new", "@tj", json!({}))) && !told(&mut app, said("new", "@tj", json!({}))));
         assert_eq!(asked(), 1);
         app.now += AWAY_EVERY;
@@ -580,7 +667,7 @@ mod tests {
             (a.total, a.seen, a.mentions) = (total, seen, mentions);
             Some(all)
         };
-        app.on_away(later(16, 10, 3)); // five more, two of them mentions
+        answer(&mut app, later(16, 10, 3)); // five more, two of them mentions
         assert_eq!(app.notif.found.iter().map(|m| (m.n, m.place.as_str())).collect::<Vec<_>>(), [(2, "Alarms (Operations)")]);
         app.on_statuses(vec![(app.my_id().to_string(), "online".into(), None)]);
         assert!(app.missed_due().is_none() && app.notif.tell_by.is_some(), "the open team's list is still to come");
@@ -593,7 +680,7 @@ mod tests {
         // read on another device meanwhile: the one mention waiting now is new
         app.now = 300.0;
         app.missed_starts();
-        app.on_away(later(18, 17, 1));
+        answer(&mut app, later(18, 17, 1));
         assert_eq!(app.notif.found.iter().map(|m| m.n).collect::<Vec<_>>(), [1]);
         app.now += MISSED_WAIT;
         app.missed = Some((0.0, HashMap::new())); // that answer never came
@@ -604,19 +691,19 @@ mod tests {
         // a failed list, or alerts off: nothing, also not later
         app.now = 400.0;
         app.missed_starts();
-        app.on_away(None);
-        app.on_away(later(30, 17, 9));
+        answer(&mut app, None);
+        answer(&mut app, later(30, 17, 9));
         assert!(app.notif.found.is_empty());
         for (status, alerts) in [("dnd", true), ("ooo", true), ("online", false)] {
             app.now += 100.0;
             app.missed = None;
             app.missed_starts();
             app.alerts = alerts;
-            app.on_away(later(40, 17, 19));
+            answer(&mut app, later(40, 17, 19));
             assert!(app.missed_due().is_none() && app.notif.tell_by.is_some());
             app.on_statuses(vec![(app.my_id().to_string(), status.into(), None)]);
             assert!(app.missed_due().is_none() && app.notif.tell_by.is_none(), "{status}: not later either");
-            app.on_away(later(30, 17, 9));
+            answer(&mut app, later(30, 17, 9));
         }
     }
 
@@ -636,8 +723,105 @@ mod tests {
             app.select_team(1);
             app.notif_apply_members(&[]); // the other team's list
             assert!(app.props_of(&c.id).muted() && !told(&mut app, said(&c.id, "@tj", for_me.clone())), "echo: {echo}");
-            app.on_mute_result(c.id.clone(), true, Some("no".into()));
-            assert!(!app.props_of(&c.id).muted() && told(&mut app, said(&c.id, "@tj", for_me)), "refused");
+            let (tx, rx) = std::sync::mpsc::channel();
+            (app.tx, app.refresh_channels) = (tx, false);
+            app.status.clear();
+            // refused, or the answer got lost after the server had taken it: then the echo says so
+            app.on_mute_result(c.id.clone(), true, Some("timed out".into()));
+            assert_eq!(app.props_of(&c.id).muted(), echo);
+            assert_eq!(told(&mut app, said(&c.id, "@tj", for_me)), !echo);
+            assert_eq!((app.status.is_empty(), app.refresh_channels, rx.try_iter().any(|c| matches!(c, Cmd::Away(_)))), (echo, !echo, !echo), "the server settles it");
+        }
+    }
+
+    #[test]
+    fn a_change_whose_answer_got_lost_stays_when_the_server_took_it() {
+        let mut app = two_teams();
+        let me = app.my_id().to_string();
+        let id = app.channels.iter().find(|c| c.kind == "O").unwrap().id.clone();
+        app.notif.known.insert(id.clone());
+        app.toggle_mute(id.clone());
+        app.on_member_props(&id, &me, ChannelProps { mark_mentions_only: true, ..Default::default() });
+        app.on_mute_result(id.clone(), true, Some("timed out".into()));
+        assert!(app.props_of(&id).muted() && app.status.is_empty());
+        // the settings dialog, the same way; and a word of the server about something else is no yes, but still the newest known
+        let (before, quiet) = (app.props_of(&id), ChannelProps { desktop: Level::Nothing, ..Default::default() });
+        for (echo, after, said_so) in [(Some(quiet), quiet, false), (Some(ChannelProps::default()), ChannelProps::default(), true), (None, before, true)] {
+            app.status.clear();
+            app.fav.begin(format!("mute:{id}"));
+            app.notif.member.insert(id.clone(), quiet);
+            app.set_muted_here(&id, false);
+            if let Some(p) = echo {
+                app.on_member_props(&id, &me, p);
+            }
+            app.on_notify_result(id.clone(), before, Some("timed out".into()));
+            assert_eq!((app.props_of(&id), !app.status.is_empty()), (after, said_so));
+        }
+        assert!(app.notif.echoes.is_empty());
+    }
+
+    #[test]
+    fn an_older_list_does_not_undo_what_was_heard_since() {
+        let mut app = two_teams();
+        let me = app.my_id().to_string();
+        let muted = ChannelProps { mark_mentions_only: true, ..Default::default() };
+        app.ask_away(); // read by the server before the mute, delivered after its echo
+        let old = app.notif.away_seq;
+        app.on_member_props("ops1", &me, muted);
+        app.ask_away();
+        app.on_away(old, Some(ops(json!({}))));
+        assert!(app.props_of("ops1").muted());
+        // the list asked for after it is the newer word, and nothing older counts after that
+        app.on_away(old + 1, Some(ops(json!({"desktop": "all"}))));
+        assert_eq!(app.props_of("ops1"), ChannelProps { desktop: Level::All, ..Default::default() });
+        app.on_away(old, Some(ops(json!({}))));
+        assert_eq!(app.props_of("ops1").desktop, Level::All);
+        assert!(app.notif.heard.is_empty());
+        // a click of mine that is on its way
+        app.fav.begin("mute:ops1".into());
+        app.set_muted_here("ops1", true);
+        answer(&mut app, Some(ops(json!({}))));
+        assert!(app.props_of("ops1").muted());
+    }
+
+    #[test]
+    fn live_messages_wait_for_my_status_after_a_reconnect() {
+        for (status, shown) in [("online", 1), ("dnd", 0), ("ooo", 0)] {
+            let mut app = two_teams();
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.tx = tx;
+            let (me, for_me) = (app.my_id().to_string(), named(&app));
+            app.now = 100.0;
+            app.on_resync();
+            let asked = || rx.try_iter().filter(|c| matches!(c, Cmd::Statuses(_))).count();
+            assert_eq!(asked(), 1);
+            told(&mut app, said("ops1", "hi", for_me.clone()));
+            assert_eq!((app.notif.held.len(), asked()), (1, 0));
+            app.now += STATUS_AGAIN;
+            app.drain();
+            assert_eq!(asked(), 1, "no answer: asked again");
+            app.on_statuses(vec![(me, status.into(), None)]);
+            assert_eq!(app.released().len(), shown, "{status}");
+            assert_eq!(told(&mut app, said("ops1", "hi", for_me)), shown == 1, "{status}: from now on at once");
+            assert!(app.notif.held.is_empty());
+        }
+        let mut app = two_teams();
+        let p: Post = serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "ops1", "message": "x"})).unwrap();
+        (0..HELD_MAX + 5).for_each(|_| app.hold_post(&p, "O"));
+        assert_eq!(app.notif.held.len(), HELD_MAX);
+    }
+
+    #[test]
+    fn the_summary_of_threads_follows_desktop_threads() {
+        let mut app = two_teams();
+        let channel = app.channels.iter().find(|c| c.kind == "O").unwrap().id.clone();
+        let row = |unread: i64, mentions: i64| crate::threads::Row { id: "root".into(), channel: channel.clone(), unread, mentions, last_reply_at: unread, author: String::new(), text: String::new(), replies: 0 };
+        let then = crate::threads::Snapshot::of(1, &[row(1, 0)]);
+        for (props, n) in [(json!({"desktop": "mention", "desktop_threads": "all"}), 5), (json!({"desktop": "mention", "desktop_threads": "mention"}), 2), (json!({"desktop": "mention"}), 2), (json!({"desktop": "all", "desktop_threads": "mention"}), 5)] {
+            app.notif.prefs = Prefs::of(&serde_json::from_value(json!({"id": "me", "username": "tj", "notify_props": props})).unwrap());
+            app.notif.found.clear();
+            app.notify_missed_threads(&then, &[row(6, 2)]);
+            assert_eq!(app.notif.found.iter().map(|m| m.n).collect::<Vec<_>>(), [n], "{props}");
         }
     }
 
@@ -647,16 +831,16 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         app.tx = tx;
         app.notif.away.clear();
-        app.on_away(None);
+        answer(&mut app, None);
         assert!(app.status.contains("other teams"));
         app.status.clear();
         app.tell_missed();
-        assert_eq!(rx.try_iter().filter(|c| matches!(c, Cmd::Away)).count(), 0);
+        assert_eq!(rx.try_iter().filter(|c| matches!(c, Cmd::Away(_))).count(), 0);
         app.now += AWAY_EVERY;
         app.tell_missed();
         app.tell_missed();
-        assert_eq!(rx.try_iter().filter(|c| matches!(c, Cmd::Away)).count(), 1);
-        app.on_away(None);
+        assert_eq!(rx.try_iter().filter(|c| matches!(c, Cmd::Away(_))).count(), 1);
+        answer(&mut app, None);
         assert!(app.status.is_empty(), "once");
     }
 

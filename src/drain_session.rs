@@ -144,7 +144,7 @@ impl App {
         }
         self.missed_starts();
         self.cmd(Cmd::MyProps); // first: the summary is made by these settings
-        self.cmd(Cmd::Statuses(vec![self.my_id().to_string()]));
+        self.ask_status();
         self.threads_snapshot();
         self.threads_stale();
         self.sched.stale = true;

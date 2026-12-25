@@ -922,7 +922,7 @@ fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut O
     } else if a.saving {
         note(ui, "Saving…");
     }
-    acct_choice(ui, a, "Desktop notifications (\"As my account is set\" above)", "desktop", "mention", &[("all", "All messages"), ("mention", "Mentions, direct messages"), ("none", "Nothing")], o);
+    acct_choice(ui, a, "Desktop notifications (\"As my account is set\" above)", "desktop", "all", &[("all", "All messages"), ("mention", "Mentions, direct messages"), ("none", "Nothing")], o);
     acct_bool(ui, a, "My first name triggers a mention", "first_name", "false", o);
     acct_bool(ui, a, "@channel, @all and @here trigger a mention", "channel", "true", o);
     ui.add_space(4.0);

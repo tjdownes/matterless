@@ -646,6 +646,7 @@ pub(crate) mod tests {
             Case("a muted direct message", message("bob", "muted", "", "hi"), "D", me("mentions"), plain, (true, 1), None),
             Case("my own", message("me", "c", "", "@ann"), "D", me("mentions"), plain, (false, 0), None),
             Case("do not disturb", message("bob", "c", "", "@ann"), "O", me("mentions"), dnd, (true, 1), None),
+            Case("out of office", message("bob", "c", "", "@ann"), "O", me("mentions"), |l| l.on(WsEvent::Status("me".into(), "ooo".into(), None)), (true, 1), None),
             Case("do not disturb that has ended", message("bob", "c", "", "@ann"), "O", me("mentions"), |l| l.dnd = Some((true, Some(1))), (true, 1), Some(true)),
             Case("my status is not known", message("bob", "c", "", "@ann"), "O", me("mentions"), |l| l.dnd = None, (true, 1), None),
             Case("a reply", message("bob", "c", "r", "hi"), "O", none.clone(), plain, (true, 0), Some(false)),

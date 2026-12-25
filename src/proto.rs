@@ -148,8 +148,8 @@ pub(crate) enum Cmd {
     NotifyLoad(String),
     /// Read my own user again (the connection was down): answered like a live change, by `Evt::UserProps`.
     MyProps,
-    /// My channels of all teams, for notifications about the teams not open.
-    Away,
+    /// My channels of all teams, for notifications about the teams not open. The number comes back with the answer.
+    Away(u64),
     /// The ids of my favorite channels.
     Favs,
     /// All my preferences (spec 059).
@@ -420,7 +420,7 @@ pub(crate) enum Evt {
     MemberMuted(String, String, notify::ChannelProps),
     NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },
     /// The answer to `Cmd::Away`; `None`: it failed.
-    Away(Option<HashMap<String, crate::notifprefs::Away>>),
+    Away(u64, Option<HashMap<String, crate::notifprefs::Away>>),
     NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
     Favs(Result<Vec<String>, String>),
     /// My sidebar categories of a team, or why they could not be read (the sidebar then keeps its own grouping).

@@ -2461,15 +2461,23 @@ impl App {
     }
 
     /// Raise a desktop notification for `p` if the rules say so (see `notify::decide`), at most once per channel every 3 s.
-    fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, v: notify::Verdict) {
+    fn maybe_notify(&mut self, p: &Post, kind: &str, v: notify::Verdict) {
         // collapsed reply threads: a reply is only on screen if its thread is
         let hidden = self.caps.crt && !p.root_id.is_empty() && self.thread.as_ref().is_none_or(|t| t.root != p.root_id);
         let open = !hidden && !self.chat_hidden() && self.current.as_deref() == Some(&p.channel_id);
-        if !notify::should_show(v, self.alerts, open, self.window_focused, self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
+        if !notify::should_show(v, self.alerts, open, self.window_focused, self.notif.status_known && self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }
         self.last_notified.insert(p.channel_id.clone(), self.now);
         self.threads_told(&p.root_id, v.mention);
+        if self.notif.status_known {
+            self.show_post(p, kind);
+        } else {
+            self.hold_post(p, kind); // the connection just came back: Do Not Disturb may have been switched on meanwhile
+        }
+    }
+
+    fn show_post(&mut self, p: &Post, kind: &str) {
         let who = match self.names.get(&p.user_id) {
             Some(n) => n.clone(),
             None => {
@@ -2477,8 +2485,8 @@ impl App {
                 "Someone".to_string()
             }
         };
-        let title = match channel {
-            Some(c) if !is_dm => format!("{who} in # {}", self.label(c)),
+        let title = match self.channels.iter().find(|c| c.id == p.channel_id) {
+            Some(c) if !matches!(kind, "D" | "G") => format!("{who} in # {}", self.label(c)),
             _ => self.away_title(&p.channel_id).map_or(who.clone(), |place| format!("{who} in # {place}")),
         };
         let (out, channel, user, root) = (self.events.clone(), p.channel_id.clone(), self.my_id().to_string(), p.root_id.clone());
@@ -2760,7 +2768,7 @@ impl App {
             self.reopen_conversation(&p.channel_id); // a message shows a closed conversation again, as on the web (the write happens once)
         }
         let v = self.verdict(&p, &channel.kind); // the channel's settings, then mine (spec 043)
-        self.maybe_notify(&p, Some(&channel), is_dm, v);
+        self.maybe_notify(&p, &channel.kind, v);
         // with collapsed reply threads a reply is no channel message: not listed there, not counted, not a reason to mark the channel read
         let threaded = self.caps.crt && !p.root_id.is_empty();
         if !p.root_id.is_empty() {
