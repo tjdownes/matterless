@@ -1636,9 +1636,14 @@ impl Client {
         Ok(())
     }
 
-    /// When they were last active (milliseconds; 0 when the server does not say).
+    /// When they were last active (milliseconds; 0 when the server does not say, or when they chose not to show it: the server tells it
+    /// all the same and leaves it to the app).
     pub fn last_activity(&self, id: &str) -> R<i64> {
-        Ok(self.call("GET", &format!("/users/{}/status", safe_id(id)?), None)?["last_activity_at"].as_i64().unwrap_or(0))
+        let id = safe_id(id)?;
+        if self.get_value(&format!("/users/{id}"))?["props"]["show_last_active"] == "false" {
+            return Ok(0);
+        }
+        Ok(self.call("GET", &format!("/users/{id}/status"), None)?["last_activity_at"].as_i64().unwrap_or(0))
     }
 
     /// One user's full profile (what the server's privacy settings allow me to see).

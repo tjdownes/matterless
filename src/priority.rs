@@ -124,6 +124,8 @@ pub struct Caps {
     /// LaTeX is drawn as formulas: in `latex` code blocks, and (only with the first) also between `$` signs in text.
     pub latex: bool,
     pub inline_latex: bool,
+    /// The server shows nobody when people were last active.
+    pub hide_last_active: bool,
 }
 
 impl Caps {
@@ -146,6 +148,7 @@ impl Caps {
             confirm_mentions: on("EnableConfirmNotificationsToChannel"),
             public_link: on("EnablePublicLink"),
             scheduled: on("ScheduledPosts"),
+            hide_last_active: v["EnableLastActiveTime"] == "false",
             crt: false,
             crt_default: None,
             sync_drafts: on("AllowSyncedDrafts"),

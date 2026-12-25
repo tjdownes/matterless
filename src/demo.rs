@@ -365,7 +365,10 @@ impl crate::App {
             ("details", false) => self.open_details(),
             ("details", true) => self.demo_details(vec![ann, person("bob", "Bob", "Baker"), person("cy", "Cy", "Cole"), person("dee", "Dee", "Dalton")]),
             ("card", false) => self.open_profile(uid("ann")),
-            ("card", true) => self.on_profile(uid("ann"), Ok(ann)),
+            ("card", true) => {
+                self.on_profile(uid("ann"), Ok(ann));
+                self.on_may_add_to(&team, Ok(self.channels.iter().map(|c| (c.id.clone(), (true, true))).collect()));
+            }
             ("myprofile", false) => self.open_my_profile(),
             ("security", false) => self.open_security(),
             ("status", false) => self.open_cstat_dialog(),

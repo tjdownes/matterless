@@ -985,6 +985,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
                 }
             });
         }
+        Cmd::MayAddTo(team) => {
+            bg(c, out, fail!(team; |e| Evt::MayAddTo(team, Err(e))), move |c, out| {
+                let result = crate::profile::load_may_add(c, &team);
+                out.send(Evt::MayAddTo(team, result));
+            });
+        }
         Cmd::Direct(id) => {
             bg(c, out, fail!(id; |e| Evt::ProfileDmFailed { id, error: e }), move |c, out| match c.direct(&id) {
                 Ok(ch) => out.send(Evt::Dm(ch)),

@@ -145,7 +145,7 @@ Seen for another user: role badge (System admin), picture with status dot, "Last
 | Open from a sidebar DM row, the member list, the switcher, the DM header picture or name | built (DM header: mtl-yab0.17) | | | P1 | `.3`, `.17` |
 | Message (creates or opens the DM) | have | `POST /channels/direct` | | | 034 |
 | Message myself (own popover) | have (**Message yourself** in Your profile, `(you)` in the Direct Messages window) | `POST /channels/direct` | | | `.19` |
-| Add to channel | have | `POST /channels/{c}/members` | manage members | P2 | `.3` |
+| Add to channel | have (offered only where my roles allow it) | `POST /channels/{c}/members` | manage_public_channel_members, manage_private_channel_members | P2 | `.3` |
 | Local time, custom status, last online, role badge, email (if shown) | have | `GET /users/{id}`, `/users/{id}/status` | | P2 | `.3` |
 | Mention / Copy @username (matterless extras) | have | | | | 034 |
 | Call | out | | | | |

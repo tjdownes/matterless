@@ -58,6 +58,7 @@ impl App {
             Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
             Evt::Profile { id, result } => self.on_profile(id, result),
             Evt::ProfileSeen { id, at } => self.on_profile_seen(id, at),
+            Evt::MayAddTo(team, result) => self.on_may_add_to(&team, result),
             Evt::ProfileDmFailed { id, error } => self.on_profile_dm_failed(id, error),
             Evt::MyProfile(r) => self.on_my_profile(r),
             Evt::Security(seq, reply) => self.on_security(seq, reply),

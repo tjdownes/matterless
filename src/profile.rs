@@ -14,6 +14,8 @@ const POSITION_MAX: usize = 128;
 const PICTURE_MAX: u64 = 10 << 20;
 /// Channels listed under "Add to channel".
 const ADDABLE_MAX: usize = 50;
+/// How long the answer about where I may add members is good for (seconds).
+const MAY_ADD_FRESH: f64 = 300.0;
 
 /// Most pixels of a picture I upload: what a server takes unless it was set up otherwise (`MaxImageResolution`, 7680 x 4320).
 const PIXELS_MAX: u64 = 7680 * 4320;
@@ -87,10 +89,43 @@ fn last_online(p: Option<Presence>, seen_ms: i64, now_s: i64) -> Option<String> 
     (matches!(p, Some(Presence::Offline | Presence::Away)) && seen_ms > 0).then(|| crate::update::age(seen_ms / 1000, now_s))
 }
 
-/// The channels a person can be added to, as (id, label): open and private ones that are not archived, by name, at most `max`, and how many
+/// May I add members to a channel while it is public, and while it is private: each has its own permission.
+pub type MayAdd = (bool, bool);
+
+/// For each of my channels in a team, on a worker thread: what my system, team and channel roles allow. Three to five requests.
+pub fn load_may_add(c: &Client, team: &str) -> Result<HashMap<String, MayAdd>, String> {
+    let (_, base) = crate::history::my_permissions(c, team, &[])?;
+    let mine = c.get_value(&format!("/users/me/teams/{}/channels/members", safe_id(team).map_err(|e| e.to_string())?)).map_err(|e| e.to_string())?;
+    let mut names: Vec<String> = mine.as_array().into_iter().flatten().flat_map(channel_roles).collect();
+    names.sort();
+    names.dedup();
+    names.truncate(100); // shortcut: the most one request may name; with more channel schemes than that some channels are not offered here
+    let roles = if names.is_empty() { Value::Null } else { c.post_value("/roles/names", serde_json::json!(names)).map_err(|e| e.to_string())? };
+    Ok(may_add(&base, &roles, &mine))
+}
+
+fn channel_roles(member: &Value) -> Vec<String> {
+    crate::admin::role_names(member["roles"].as_str().unwrap_or(""))
+}
+
+/// `base` and `roles`: the answers of `POST /roles/names` for my system and team roles and for the roles in `mine`, my channel memberships.
+fn may_add(base: &Value, roles: &Value, mine: &Value) -> HashMap<String, MayAdd> {
+    let may = |roles: &Value| (crate::history::allows(roles, "manage_public_channel_members"), crate::history::allows(roles, "manage_private_channel_members"));
+    let base = may(base);
+    let by_role: HashMap<&str, MayAdd> = roles.as_array().into_iter().flatten().filter_map(|r| Some((r["name"].as_str()?, may(&Value::Array(vec![r.clone()]))))).collect();
+    let add = |a: MayAdd, name: &String| by_role.get(name.as_str()).map_or(a, |b| (a.0 || b.0, a.1 || b.1));
+    mine.as_array().into_iter().flatten().filter_map(|m| Some((m["channel_id"].as_str()?.to_string(), channel_roles(m).iter().fold(base, add)))).collect()
+}
+
+/// An open or private channel that is not archived, where `may` says I may add members.
+fn can_add(c: &Channel, may: &HashMap<String, MayAdd>) -> bool {
+    c.delete_at == 0 && safe_id(&c.id).is_ok() && may.get(&c.id).is_some_and(|m| (c.kind == "O" && m.0) || (c.kind == "P" && m.1))
+}
+
+/// The channels a person can be added to (`can_add`), as (id, label), by name, at most `max`, and how many
 /// more there are. shortcut: no filter box, so channels past `max` cannot be picked here (use the channel's Details window).
-fn addable(channels: &[Channel], max: usize) -> (Vec<(String, String)>, usize) {
-    let mut v: Vec<_> = channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P") && c.delete_at == 0 && safe_id(&c.id).is_ok()).map(|c| (c.id.clone(), clean_name(if c.display_name.is_empty() { &c.name } else { &c.display_name }).to_string())).collect();
+fn addable(channels: &[Channel], may: &HashMap<String, MayAdd>, max: usize) -> (Vec<(String, String)>, usize) {
+    let mut v: Vec<_> = channels.iter().filter(|c| can_add(c, may)).map(|c| (c.id.clone(), clean_name(if c.display_name.is_empty() { &c.name } else { &c.display_name }).to_string())).collect();
     v.sort_by_cached_key(|(_, l)| l.to_lowercase());
     let more = v.len().saturating_sub(max);
     v.truncate(max);
@@ -178,6 +213,8 @@ pub struct ProfileState {
     /// A picture is on its way to the server (kept when the window is closed and opened again, so there is only one at a time).
     uploading: bool,
     picture_error: String,
+    /// Where in this team I may add members, and when that was asked.
+    may_add: Option<(f64, HashMap<String, MayAdd>)>,
 }
 
 impl ProfileState {
@@ -203,7 +240,10 @@ impl App {
         self.profile.card = Some(Card { id: id.clone(), shown: None, opening: false, error: String::new(), seen: 0, picking: false });
         self.want_avatars.borrow_mut().push(id.clone());
         self.cmd(Cmd::Profile(id.clone()));
-        self.cmd(Cmd::ProfileSeen(id.clone()));
+        if !self.caps.hide_last_active {
+            self.cmd(Cmd::ProfileSeen(id.clone()));
+        }
+        self.ask_may_add();
         self.cmd(Cmd::Statuses(vec![id])); // fresh presence (the poll only covers my direct-message partners)
     }
 
@@ -232,6 +272,22 @@ impl App {
                 Ok(_) => Err("The server answered for someone else.".to_string()),
                 Err(e) => Err(clean_to(&e, 200)),
             });
+        }
+    }
+
+    /// Asked when a card opens, unless the answer is still good. Until it is there "Add to channel" is not offered.
+    fn ask_may_add(&mut self) {
+        let team = self.team_id().map(String::from);
+        if let Some(team) = team.filter(|_| self.profile.may_add.as_ref().is_none_or(|(at, _)| self.now - at > MAY_ADD_FRESH)) {
+            let last = self.profile.may_add.take().map(|(_, m)| m).unwrap_or_default();
+            self.profile.may_add = Some((self.now, last));
+            self.cmd(Cmd::MayAddTo(team));
+        }
+    }
+
+    pub fn on_may_add_to(&mut self, team: &str, result: Result<HashMap<String, MayAdd>, String>) {
+        if self.team_id() == Some(team) {
+            self.profile.may_add = result.ok().map(|m| (self.now, m)); // not readable: asked again for the next card
         }
     }
 
@@ -334,7 +390,10 @@ impl App {
         let presence = self.presence.get(&card.id).copied();
         let custom = self.custom_of(&card.id).map(custom_status::line).filter(|l| !l.is_empty());
         let (mut message, mut mention, mut copy, mut pick_toggle, mut add_to) = (false, false, false, false, None);
-        let (channels, more) = if card.picking { addable(&self.channels, ADDABLE_MAX) } else { Default::default() };
+        let none = HashMap::new();
+        let may = self.profile.may_add.as_ref().map_or(&none, |(_, m)| m);
+        let offer_add = self.channels.iter().any(|c| can_add(c, may));
+        let (channels, more) = if card.picking { addable(&self.channels, may, ADDABLE_MAX) } else { Default::default() };
         let h12 = self.settings.is_12h(&self.lang);
         let d = card.shown.as_ref().and_then(|r| r.as_ref().ok());
         let name = d.map(|d| d.username.clone()).or(known).unwrap_or_default();
@@ -379,9 +438,6 @@ impl App {
                                 add_to = Some(cid.clone());
                             }
                         }
-                        if channels.is_empty() {
-                            ui.label(crate::kit::muted("No channels."));
-                        }
                         if more > 0 {
                             ui.label(crate::kit::muted(&format!("{more} more not shown")));
                         }
@@ -395,7 +451,7 @@ impl App {
                 message = crate::kit::primary(ui, "Message", !card.opening);
                 mention = crate::kit::secondary(ui, "Mention", can_mention);
                 copy = crate::kit::secondary(ui, "Copy @username", can_mention);
-                pick_toggle = crate::kit::secondary_tip(ui, "Add to channel", true, "Add them to one of your channels (the server decides if you may)");
+                pick_toggle = offer_add && crate::kit::secondary_tip(ui, "Add to channel", true, "Add them to one of your channels");
             });
         });
         let username = card.shown.as_ref().and_then(|r| r.as_ref().ok()).map(|d| d.username.clone()).filter(|u| mentionable(u));
@@ -594,10 +650,39 @@ mod tests {
     #[test]
     fn only_live_channels_can_be_added_to() {
         let ch = |id: &str, kind: &str, name: &str, gone: i64| Channel { id: id.repeat(26), kind: kind.into(), display_name: name.into(), name: name.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: gone };
-        let (v, more) = addable(&[ch("a", "O", "Zed", 0), ch("b", "P", "alpha", 0), ch("c", "D", "dm", 0), ch("d", "O", "old", 5), ch("e", "G", "grp", 0)], 10);
+        let all = |ids: &str, may| ids.chars().map(|c| (c.to_string().repeat(26), may)).collect::<HashMap<_, _>>();
+        let (v, more) = addable(&[ch("a", "O", "Zed", 0), ch("b", "P", "alpha", 0), ch("c", "D", "dm", 0), ch("d", "O", "old", 5), ch("e", "G", "grp", 0), ch("f", "O", "not mine", 0)], &all("abcde", (true, true)), 10);
         assert_eq!(more, 0);
         assert_eq!(v.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), ["alpha", "Zed"]);
-        assert_eq!(addable(&[ch("a", "O", "x", 0), ch("b", "O", "y", 0), ch("c", "O", "z", 0)], 1).1, 2);
+        assert_eq!(addable(&[ch("a", "O", "x", 0), ch("b", "O", "y", 0), ch("c", "O", "z", 0)], &all("abc", (true, false)), 1).1, 2);
+        assert!(addable(&[ch("a", "O", "x", 0), ch("b", "P", "y", 0)], &[("a".repeat(26), (false, true)), ("b".repeat(26), (true, false))].into(), 9).0.is_empty(), "the permission for the other kind");
+    }
+
+    #[test]
+    fn where_i_may_add_members_comes_from_all_my_roles() {
+        let role = |name: &str, p: &[&str]| serde_json::json!({"name": name, "permissions": p});
+        let mine = serde_json::json!([{"channel_id": "c1", "roles": "channel_user"}, {"channel_id": "c2", "roles": "channel_user channel_admin"}, {"channel_id": "c3", "roles": null}, 5]);
+        let roles = Value::Array(vec![role("channel_user", &["manage_public_channel_members"]), role("channel_admin", &["manage_private_channel_members"])]);
+        let got = may_add(&Value::Null, &roles, &mine);
+        assert_eq!((got["c1"], got["c2"], got["c3"], got.len()), ((true, false), (true, true), (false, false), 3));
+        let admin = Value::Array(vec![role("system_admin", &["manage_public_channel_members", "manage_private_channel_members"])]);
+        assert_eq!(may_add(&admin, &Value::Null, &mine)["c3"], (true, true));
+    }
+
+    #[test]
+    fn add_to_channel_is_offered_only_for_an_answer_about_this_team() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        app.teams = vec![Team { id: "t1".into(), name: "t1".into(), display_name: "One".into(), delete_at: 0, last_team_icon_update: 0 }];
+        app.open_profile("a".repeat(26));
+        let known = |app: &App| app.profile.may_add.as_ref().map(|(_, m)| m.len());
+        assert_eq!(known(&app), Some(0), "asked, nothing offered yet");
+        let answer = || Ok(HashMap::from([("x".to_string(), (true, true))]));
+        app.on_may_add_to("t2", answer());
+        assert_eq!(known(&app), Some(0));
+        app.on_may_add_to("t1", answer());
+        assert_eq!(known(&app), Some(1));
+        app.on_may_add_to("t1", Err("500".into()));
+        assert_eq!(known(&app), None, "asked again for the next card");
     }
 
     #[test]
