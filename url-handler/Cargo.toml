@@ -2,7 +2,7 @@
 name = "url-handler"
 version = "0.5.0"
 edition = "2024"
-description = "macOS Apple-event (kAEGetURL) receiver for matterless; one of two crates with unsafe code (with taskbar-badge)"
+description = "macOS Apple-event (kAEGetURL) receiver for matterless; one of three crates with unsafe code (with taskbar-badge and spell-win)"
 license = "GPL-3.0-or-later"
 publish = false
 

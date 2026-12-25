@@ -5,6 +5,12 @@
 
 use super::*;
 
+/// The waits before a picture that failed for a passing reason is asked for again; after the last it stays missing for the session.
+const PICTURE_RETRY: [f64; 3] = [30.0, 120.0, 600.0];
+/// At most this many pictures are remembered for another try.
+/// shortcut: an entry leaves only on success or sign-out, so after this many failing pictures new ones are not retried.
+const PICTURE_RETRIES_MAX: usize = 500;
+
 impl App {
     pub(crate) fn on_emoji_anim(&mut self, id: String, a: media::Animation) {
         let delays: Vec<u32> = a.frames.iter().map(|f| f.1).collect();
@@ -51,7 +57,42 @@ impl App {
         }
     }
 
+    pub(crate) fn on_picture_later(&mut self, key: Key) {
+        if self.picture_retry.len() >= PICTURE_RETRIES_MAX && !self.picture_retry.contains_key(&key) {
+            return;
+        }
+        let (tries, due) = self.picture_retry.entry(key).or_insert((0, f64::INFINITY));
+        if let Some(wait) = PICTURE_RETRY.get(*tries) {
+            (*tries, *due) = (*tries + 1, self.now + wait);
+        }
+    }
+
+    /// Once per frame: forget the failed pictures whose wait is over, so what draws them asks again; wake up for the next one.
+    pub(crate) fn picture_retry_tick(&mut self) {
+        let mut next = f64::INFINITY;
+        for (key, (_, due)) in &mut self.picture_retry {
+            if self.now < *due {
+                next = next.min(*due);
+                continue;
+            }
+            *due = f64::INFINITY;
+            match key {
+                Key::Avatar(id) if matches!(self.avatars.get(id), Some(PicState::Missing)) => _ = self.avatars.remove(id),
+                Key::TeamIcon(id, stamp) if matches!(self.team_icons.get(id), Some((s, PicState::Missing)) if s == stamp) => _ = self.team_icons.remove(id),
+                Key::Emoji(id) => self.custom.forget_missing(id),
+                Key::Picture(id) | Key::Video(id) | Key::Gif(id) if matches!(self.files.get(id), Some(PicState::Missing)) => _ = self.files.remove(id),
+                _ => {} // shown meanwhile, or forgotten already
+            }
+        }
+        if next.is_finite() {
+            self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(next - self.now));
+        }
+    }
+
     pub(crate) fn on_picture(&mut self, key: Key, picture: Option<media::Rgba>) {
+        if picture.is_some() {
+            self.picture_retry.remove(&key);
+        }
         let texture = |name: String, p: media::Rgba, ctx: &egui::Context| ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR);
         match key {
             // a new picture that fails to load leaves the one I have
@@ -109,5 +150,31 @@ impl App {
         if let Some(a) = self.find_att(uid) {
             a.thumb = Some(ctx.load_texture(format!("att-{uid}"), img, egui::TextureOptions::LINEAR));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_failed_for_a_passing_reason_is_forgotten_after_a_wait_a_few_times() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let key = Key::Picture("f".into());
+        for wait in PICTURE_RETRY {
+            app.on_picture(key.clone(), None);
+            app.on_picture_later(key.clone());
+            app.now += wait - 1.0;
+            app.picture_retry_tick();
+            assert!(app.files.contains_key("f"), "too early");
+            app.now += 1.0;
+            app.picture_retry_tick();
+            assert!(!app.files.contains_key("f"), "asked for again when next drawn");
+        }
+        app.on_picture(key.clone(), None);
+        app.on_picture_later(key);
+        app.now += 1e6;
+        app.picture_retry_tick();
+        assert!(app.files.contains_key("f"), "given up");
     }
 }

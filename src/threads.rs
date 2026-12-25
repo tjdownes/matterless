@@ -111,11 +111,6 @@ pub fn unsupported(error: &str) -> bool {
     ["400", "403", "404", "501"].iter().any(|c| error.starts_with(c))
 }
 
-/// `GET .../threads/{id}`: whether I follow it. An answer that does not say means yes.
-pub fn parse_following(v: &Value) -> bool {
-    v["is_following"].as_bool().unwrap_or(true)
-}
-
 /// Up / Down in the Threads window: the row to highlight next. It stops at the ends; with nothing (or a row that left) highlighted, the first.
 pub fn step_row(rows: &[Row], sel: Option<&str>, down: bool) -> Option<String> {
     let at = sel.and_then(|s| rows.iter().position(|r| r.id == s));
@@ -1024,14 +1019,6 @@ mod tests {
         app.fetch_threads(String::new());
         answer(&mut app, Err("500 x".into()));
         assert!(app.threads.missed.is_none(), "no late summary");
-    }
-
-    #[test]
-    fn following_is_read_from_a_thread_answer() {
-        assert!(parse_following(&json!({"id": "t", "is_following": true})));
-        assert!(!parse_following(&json!({"id": "t", "is_following": false})));
-        assert!(parse_following(&json!({"id": "t"})));
-        assert!(parse_following(&json!({"is_following": "no"})));
     }
 
     #[test]

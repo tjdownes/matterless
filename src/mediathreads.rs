@@ -145,6 +145,21 @@ fn fetch_picture(link: bool, closed: impl Fn() -> bool, f: impl Fn() -> Result<V
     if link { f() } else { with_retry(true, closed, f) }
 }
 
+/// Whether a failed fetch may work later: no connection, a failing or busy server. Not a refusal, and not what a decoder rejects.
+fn may_pass(fetched: &Result<Vec<u8>, Box<dyn Error>>) -> bool {
+    let Err(e) = fetched else { return false };
+    e.is::<RateLimited>() || api::is_unreachable(e.as_ref()) || matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(408)))
+}
+
+/// The answer for a picture, and after a failure that may pass, the request to try again later.
+fn answer(out: &Out, key: Key, picture: Option<media::Rgba>, later: bool) {
+    let again = (later && picture.is_none()).then(|| key.clone());
+    out.send(Evt::Picture(key, picture));
+    if let Some(key) = again {
+        out.send(Evt::PictureLater(key));
+    }
+}
+
 /// A decoder panic (a bug in a library) is a failed picture with this reason, not a dead thread.
 fn guarded<T>(crashed: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(crashed.into()))
@@ -162,8 +177,9 @@ pub(crate) fn load_avatar(c: &Client, out: &Out, key: Key) {
         Key::TeamIcon(id, _) => with_retry(true, || out.closed(), || c.team_icon(id)),
         _ => return,
     };
+    let later = may_pass(&fetched);
     let picture = decode_fetched(fetched, media::decode_avatar).ok();
-    out.send(Evt::Picture(key, picture));
+    answer(out, key, picture, later);
 }
 
 /// Attached pictures and link preview pictures (direct loads go to `spawn_direct_pool`), and the original file of an animated GIF.
@@ -176,11 +192,13 @@ pub(crate) fn load_picture(c: &Client, out: &Out, key: Key) {
                 Some(url) => c.proxied_image(url),
                 None => c.file_preview(id),
             };
-            let picture = decode_fetched(fetch_picture(link, || out.closed(), fetch), |b| embeds::decode_for(id, b));
+            let fetched = fetch_picture(link, || out.closed(), fetch);
+            let later = !link && may_pass(&fetched); // a link gets its one try (its card says why it failed)
+            let picture = decode_fetched(fetched, |b| embeds::decode_for(id, b));
             if let (Err(e), true) = (&picture, link) {
                 embeds::note_failure(id, e);
             }
-            out.send(Evt::Picture(key, picture.ok()));
+            answer(out, key, picture.ok(), later);
         }
         Key::Gif(id) => {
             // the original file, all frames; any failure falls back to the still preview (see `Evt::Animation`)
@@ -206,12 +224,14 @@ pub(crate) fn load_poster(c: &Client, out: &Out, cache: &VideoCache, key: Key) {
 /// A custom emoji: still or animated (GIF, WebP); a failure says why (the picker's hover text).
 pub(crate) fn load_emoji(c: &Client, out: &Out, key: Key) {
     let Key::Emoji(id) = &key else { return };
-    match decode_fetched(with_retry(true, || out.closed(), || c.emoji_image(id)), media::decode_emoji) {
+    let fetched = with_retry(true, || out.closed(), || c.emoji_image(id));
+    let later = may_pass(&fetched);
+    match decode_fetched(fetched, media::decode_emoji) {
         Ok(media::EmojiPicture::Still(p)) => out.send(Evt::Picture(key, Some(p))),
         Ok(media::EmojiPicture::Animated(a)) => out.send(Evt::EmojiAnim(id.clone(), a)),
         Err(e) => {
             embeds::note_failure(&format!("emoji:{id}"), &e);
-            out.send(Evt::Picture(key, None));
+            answer(out, key, None, later);
         }
     }
 }
@@ -256,6 +276,14 @@ mod tests {
         });
         assert!(r.is_err());
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn only_a_failure_that_may_pass_is_tried_later() {
+        let status = |s| -> Result<Vec<u8>, Box<dyn Error>> { Err(ureq::Error::StatusCode(s).into()) };
+        assert!(may_pass(&status(503)) && may_pass(&status(408)) && may_pass(&Err(ureq::Error::HostNotFound.into())));
+        assert!(may_pass(&Err(RateLimited(std::time::Duration::from_secs(1)).into())));
+        assert!(!may_pass(&status(404)) && !may_pass(&status(403)) && !may_pass(&Err("not a web address".into())) && !may_pass(&Ok(vec![])));
     }
 
     #[test]

@@ -24,6 +24,6 @@ Status: wired = already honoured, now = implemented here, grey = shown greyed wi
 | Desktop notify level, first name, @channel, mention words, replies | now, account notify_props (read already by `notify::Prefs`) |
 | Push, email | now, account; used by other devices only, labelled |
 | Teammate name display, time zone (bead mtl-vsd), collapsed threads, channel display, language, DM limit, sync drafts, unread scroll position, unread count on tab | grey |
-| Start at login, tray (bead mtl-dm6), Dock bounce, spell check, hardware accel | grey |
+| Dock bounce, hardware accel (spell check is built: a switch in Advanced, mtl-3e54) | grey |
 | Change password, MFA | skipped (web only; text in Security) |
 | Automatic replies, notification sound choice | grey |

@@ -3,7 +3,7 @@
 
 //! Receives the macOS "open this URL" Apple event (`kAEGetURL`) that winit does not expose, and hands each URL string to a callback;
 //! and lets the app veto a quit (`hold_quit`), which winit does not expose either.
-//! This is one of two crates of the project with `unsafe` (the other is `taskbar-badge`); off macOS `install` does nothing.
+//! This is one of three crates of the project with `unsafe` (the others are `taskbar-badge` and `spell-win`); off macOS `install` does nothing.
 
 /// Register `on_url` for every URL the system hands to this process. Call once, on the main thread, before the event loop starts (a
 /// launch by link delivers its event right after start-up). It creates the shared NSApplication first (as winit would), so that
@@ -19,10 +19,16 @@ pub fn hold_quit(hold: impl Fn() -> bool + Send + Sync + 'static) {
     imp::hold_quit(Box::new(hold));
 }
 
+/// Call `reopen` when the Dock icon is clicked while no window is on screen (winit does not expose this either). Call once, after the
+/// event loop's app delegate exists. No-op off macOS.
+pub fn on_reopen(reopen: impl Fn() + Send + Sync + 'static) {
+    imp::on_reopen(Box::new(reopen));
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Imp, NSObject, Sel};
+    use objc2::runtime::{AnyObject, Bool, Imp, NSObject, Sel};
     use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use std::sync::OnceLock;
 
@@ -31,6 +37,7 @@ mod imp {
 
     static CALLBACK: OnceLock<Box<dyn Fn(String) + Send + Sync>> = OnceLock::new();
     static HOLD: OnceLock<Box<dyn Fn() -> bool + Send + Sync>> = OnceLock::new();
+    static REOPEN: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
     /// 'why?': the quit reason, present on the quit event of a logout, restart or shutdown.
     const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
@@ -57,14 +64,42 @@ mod imp {
         if MainThreadMarker::new().is_none() || HOLD.set(hold).is_err() {
             return;
         }
+        // SAFETY: the signature AppKit calls (NSUInteger, self, _cmd, NSApplication), which "Q@:@" describes.
+        unsafe {
+            let imp: Imp = std::mem::transmute(should_terminate as extern "C-unwind" fn(&AnyObject, Sel, &AnyObject) -> usize);
+            add_to_delegate(sel!(applicationShouldTerminate:), imp, c"Q@:@");
+        }
+    }
+
+    /// `applicationShouldHandleReopen:hasVisibleWindows:`; yes lets AppKit do its usual part too.
+    extern "C-unwind" fn should_reopen(_this: &AnyObject, _cmd: Sel, _app: &AnyObject, visible: Bool) -> Bool {
+        if !visible.as_bool() && let Some(reopen) = REOPEN.get() {
+            reopen();
+        }
+        Bool::YES
+    }
+
+    pub fn on_reopen(reopen: Box<dyn Fn() + Send + Sync>) {
+        if MainThreadMarker::new().is_none() || REOPEN.set(reopen).is_err() {
+            return;
+        }
+        // SAFETY: the signature AppKit calls (BOOL, self, _cmd, NSApplication, BOOL).
+        unsafe {
+            let imp: Imp = std::mem::transmute(should_reopen as extern "C-unwind" fn(&AnyObject, Sel, &AnyObject, Bool) -> Bool);
+            add_to_delegate(sel!(applicationShouldHandleReopen:hasVisibleWindows:), imp, c"B@:@B");
+        }
+    }
+
+    /// Give the app delegate a method it does not have (a class that already has it keeps its own).
+    ///
+    /// SAFETY: call on the main thread; `imp` must have the signature AppKit uses for `sel`, described by `types`.
+    unsafe fn add_to_delegate(sel: Sel, imp: Imp, types: &std::ffi::CStr) {
         let Some(app) = shared_application() else { return };
-        // SAFETY: the delegate is an object for as long as the event loop runs; the added method has the signature AppKit calls
-        // (NSUInteger, self, _cmd, NSApplication), which "Q@:@" describes. A class that already has the method keeps its own.
+        // SAFETY: the delegate is an object for as long as the event loop runs; the method is the caller's promise.
         unsafe {
             let delegate: Option<Retained<AnyObject>> = msg_send![&*app, delegate];
             let Some(delegate) = delegate else { return };
-            let imp: Imp = std::mem::transmute(should_terminate as extern "C-unwind" fn(&AnyObject, Sel, &AnyObject) -> usize);
-            objc2::ffi::class_addMethod(std::ptr::from_ref(delegate.class()).cast_mut(), sel!(applicationShouldTerminate:), imp, c"Q@:@".as_ptr());
+            objc2::ffi::class_addMethod(std::ptr::from_ref(delegate.class()).cast_mut(), sel, imp, types.as_ptr());
         }
     }
 
@@ -122,4 +157,5 @@ mod imp {
 mod imp {
     pub fn install(_cb: Box<dyn Fn(String) + Send + Sync>) {}
     pub fn hold_quit(_hold: Box<dyn Fn() -> bool + Send + Sync>) {}
+    pub fn on_reopen(_reopen: Box<dyn Fn() + Send + Sync>) {}
 }
