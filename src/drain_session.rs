@@ -9,9 +9,10 @@ use super::*;
 impl App {
     pub(crate) fn on_session(&mut self, server: String, token: String) {
         let mut problems = vec![];
-        let old = Config::load().server;
-        if !old.is_empty() && old != server {
-            problems.extend(store::token_clear(&old).err()); // do not leave the previous server's token behind
+        let listed: Vec<String> = self.servers.others.iter().map(|p| p.server.clone()).collect();
+        problems.extend(self.settle_server(Config::load(), &server));
+        if self.demo.is_none() && !listed.iter().eq(self.servers.others.iter().map(|p| &p.server)) {
+            self.servers.watch(&self.events);
         }
         problems.extend(self.config(&server).save().err());
         let r = if self.stay { store::token_set(&server, &token, self.token_login) } else { store::token_clear(&server) };

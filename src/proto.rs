@@ -235,6 +235,8 @@ pub(crate) enum Evt {
     /// The download and checks of an update ended; the flag says which request (a cancelled one's answer is dropped).
     UpdateStaged(std::sync::Arc<std::sync::atomic::AtomicBool>, Result<Box<crate::update_install::Staged>, String>),
     Session { server: String, token: String },
+    /// Another server (spec 076): its address, whether something is unread there, and the mentions.
+    ServerUnread(String, (bool, i64)),
     /// The server's address as used, and its browser sign-in services.
     SsoOptions(Result<(String, Vec<crate::sso::Provider>), String>),
     /// What the keychain (or the development session file) holds for the saved server: read off the UI thread at start-up.

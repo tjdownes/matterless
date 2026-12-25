@@ -74,7 +74,7 @@ Companion to `spec.md`. Rule from the owner: **parity except plugins and enterpr
 | Desktop notifications, badge, tray, autostart | have | | | 003, mtl-htv, mtl-grx, mtl-aer |
 | Link previews, YouTube | partial | `GET /posts/{id}/...`, post metadata | | mtl-01s, mtl-7ie, mtl-7w0 |
 | Bot message attachment cards | missing | post props.attachments | | mtl-bje |
-| Multiple servers | missing | | | tracked in help.md "not yet" |
+| Multiple servers | partial | | | switching between servers (spec 076) |
 | Plugin UI: Calls, Boards, Playbooks, Polls (Matterpoll), GitHub, Copilot, Dice Roller | out | `/plugins/...` | | plugins; names only. Calls and Copilot were listed on the server |
 | Channel banner, classification markings, data spillage (content flagging), auto-translation, AI recaps | out | | | enterprise / advanced features, feature-flagged on this server |
 | Guest accounts (invite guests) | out | | | enterprise |
