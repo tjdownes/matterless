@@ -731,6 +731,7 @@ pub fn visuals_of(p: &Palette, light: bool) -> egui::Visuals {
     v.error_fg_color = p.error;
     v.weak_text_color = Some(p.faint); // placeholders (hint text) and weak labels: checked at 4.5:1 in a11y.rs
     v.selection.bg_fill = p.accent.gamma_multiply(0.35);
+    v.selection.stroke.color = p.text; // egui's is a blue of its own
     v.widgets.noninteractive.fg_stroke.color = p.text;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
     // egui grows a hovered or pressed button by a pixel all round: on the small reaction chips that reads as the layout shifting

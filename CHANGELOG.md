@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- What is selected in a menu or tab list (the Settings sections, for one) is written in the text colour, not in a blue of its own that stood out in the light theme (bead mtl-3ad).
 - Custom emoji inside a message are as high as the line, like the standard ones, so the text after one no longer sits lower; and in the **Custom emoji** window a very long name no longer pushes **Delete** out of the window (bead mtl-6vyx).
 - What only you can see (a command's answer, a bot's hint) shows above the **reply box** when it belongs to the open thread, not above the channel's message box (bead mtl-jd4z). While its thread is closed it shows at the channel, so it is not missed.
 - A channel with a very long header no longer pushes its first message far down (the text scrolls in its own box), and a member count that could not be loaded is asked for again after a minute (bead mtl-hf84).
