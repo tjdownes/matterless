@@ -206,7 +206,7 @@ fn theme(ctx: &egui::Context) {
 fn set_visuals(ctx: &egui::Context, s: &Settings) -> [settings::Scheme; 2] {
     [(egui::Theme::Dark, false), (egui::Theme::Light, true)].map(|(slot, light)| {
         let scheme = s.scheme(light);
-        ctx.set_visuals_of(slot, egui::Visuals { hyperlink_color: scheme.link, ..settings::visuals_of(&scheme.main, light) });
+        ctx.set_visuals_of(slot, scheme.visuals(light));
         scheme
     })
 }

@@ -262,7 +262,7 @@ impl Theme {
             Theme::Dark | Theme::Light | Theme::System if light => (LIGHT, LIGHT, true),
             Theme::Dark | Theme::Light | Theme::System | Theme::Custom => (DARK, DARK, false),
         };
-        Scheme { main, side, side_light, link: main.accent }
+        Scheme { main, side, side_light, link: None }
     }
 }
 
@@ -635,8 +635,26 @@ pub struct Scheme {
     pub main: Palette,
     pub side: Palette,
     pub side_light: bool,
-    /// Links in messages: the accent, except in custom colours, which name both.
-    pub link: Color32,
+    /// Custom colours only: the colour of links in messages (elsewhere the accent).
+    pub link: Option<Color32>,
+}
+
+impl Scheme {
+    /// egui's look for the content.
+    pub fn visuals(&self, light: bool) -> egui::Visuals {
+        let mut v = visuals_of(&self.main, light);
+        if let Some(link) = self.link {
+            let p = &self.main;
+            v.hyperlink_color = link;
+            // egui's own greys and blues suit only the built-in backgrounds
+            v.widgets.inactive.fg_stroke.color = p.muted;
+            v.widgets.inactive.bg_fill = p.raised;
+            v.widgets.inactive.weak_bg_fill = p.raised;
+            let selected = [p.ground, p.panel, p.raised].map(|bg| bg.blend(v.selection.bg_fill));
+            v.selection.stroke.color = crate::custom_theme::readable(p.text, &selected, 4.5);
+        }
+        v
+    }
 }
 
 // The UI runs on one thread; the switch keeps `pal()` callable from any drawing helper.
@@ -673,6 +691,9 @@ pub fn sidebar_colors(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui)) {
     let p = s.side;
     let mut v = visuals_of(&p, s.side_light);
     v.selection.bg_fill = p.raised;
+    if s.link.is_some() {
+        v.selection.stroke.color = p.muted; // (checked on `raised`; egui's blue is not)
+    }
     v.widgets.inactive.fg_stroke.color = p.text;
     v.widgets.inactive.weak_bg_fill = p.raised;
     v.widgets.hovered.fg_stroke.color = p.text;
@@ -1262,7 +1283,7 @@ mod tests {
         }
         for (theme, light, p) in [(Theme::Dark, false, DARK), (Theme::Light, true, LIGHT), (Theme::System, false, DARK), (Theme::System, true, LIGHT)] {
             let s = Settings { theme, ..Default::default() }.scheme(light);
-            assert!(s.main == p && s.side == p && s.link == p.accent && s.side_light == light, "{theme:?}");
+            assert!(s.main == p && s.side == p && s.link.is_none() && s.side_light == light, "{theme:?}");
         }
         assert_eq!(visuals(false).panel_fill, DARK.ground);
         assert_eq!(visuals(true).panel_fill, LIGHT.ground);

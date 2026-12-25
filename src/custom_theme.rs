@@ -110,7 +110,13 @@ impl Custom {
     }
 
     pub fn is_dark(&self) -> bool {
-        contrast(self.bg, Color32::WHITE) > contrast(self.bg, Color32::BLACK)
+        is_dark(self.bg)
+    }
+
+    /// The backgrounds of messages (as pasted), dialogs, the rail and raised areas.
+    fn grounds(&self) -> [Color32; 4] {
+        let ink = if self.is_dark() { Color32::WHITE } else { Color32::BLACK };
+        [0.0, 0.04, 0.06, 0.1].map(|t| self.bg.lerp_to_gamma(ink, t))
     }
 
     /// The palettes. Message text, sidebar text, links and the two backgrounds are drawn as pasted (`warnings` says when they are hard to
@@ -118,11 +124,14 @@ impl Custom {
     pub fn scheme(&self) -> Scheme {
         let base = if self.is_dark() { DARK } else { LIGHT };
         let tint = |t| self.bg.lerp_to_gamma(base.strong, t);
-        let (ground, panel, rail, raised) = (self.bg, tint(0.04), tint(0.06), tint(0.1));
-        let all = [ground, panel, rail, raised];
+        let all = self.grounds();
+        let [ground, panel, rail, raised] = all;
         let quiet = |t| readable(ground.lerp_to_gamma(self.text, t), &all, AA);
         let accent = readable(self.button, &all, AA);
-        let warn_bg = readable(self.mention, &[self.link], AA); // links to people sit on it
+        let warn_text = readable(base.warn_text, &all, AA); // names where a disguised link goes: it must show, whatever was pasted
+        let warn_bg = Some(readable(self.mention, &[self.link, warn_text], AA)) // (links to people sit on it)
+            .filter(|bg| contrast(*bg, warn_text) >= 3.0)
+            .unwrap_or_else(|| readable(self.mention, &[warn_text], AA)); // no colour suits both: the warning wins
         let error = readable(self.error, &all, AA);
         let dot = |c| readable(c, &all, 3.0);
         let main = Palette {
@@ -146,14 +155,20 @@ impl Custom {
             busy: dot(self.busy),
             warn_bg,
             warn_border: warn_bg.lerp_to_gamma(self.text, 0.2),
-            warn_text: readable(base.warn_text, &[warn_bg, ground, panel], AA),
+            warn_text,
             ..base
         };
 
-        let side_dark = contrast(self.side, Color32::WHITE) > contrast(self.side, Color32::BLACK);
+        let side_dark = is_dark(self.side);
         let base = if side_dark { DARK } else { LIGHT };
         let tint = |t| self.side.lerp_to_gamma(base.strong, t);
-        let (rail, raised) = (readable(self.rail, &[self.side_text], AA), readable(self.side_hover, &[self.side_text], AA));
+        // as pasted, or as near to it as leaves the sidebar's text as readable there as on the sidebar, and one kind of ink (light or dark) for all
+        let least = contrast(self.side_text, self.side).min(AA);
+        let near = |c: Color32| {
+            let ok = |c: &Color32| is_dark(*c) == side_dark && contrast(self.side_text, *c) >= least;
+            (0..20).map(|i| c.lerp_to_gamma(self.side, i as f32 / 20.0)).find(ok).unwrap_or(self.side)
+        };
+        let (rail, raised) = (near(self.rail), near(self.side_hover));
         let all = [self.side, rail, raised];
         let quiet = |t| readable(self.side.lerp_to_gamma(self.side_text, t), &all, AA);
         let accent = readable(self.badge, &all, 3.0);
@@ -183,14 +198,15 @@ impl Custom {
             busy: dot(self.busy),
             ..base
         };
-        Scheme { main, side, side_light: !side_dark, link: self.link }
+        Scheme { main, side, side_light: !side_dark, link: Some(self.link) }
     }
 
     /// The pairs drawn as pasted that are hard to read, with their contrast.
     fn warnings(&self) -> Vec<String> {
-        [("message text", self.text, self.bg), ("links", self.link, self.bg), ("sidebar text", self.side_text, self.side)]
+        let all = self.grounds();
+        [("message text", self.text, &all[..]), ("links", self.link, &all[..2]), ("sidebar text", self.side_text, &[self.side])]
             .iter()
-            .map(|(what, fg, bg)| (what, contrast(*fg, *bg)))
+            .map(|(what, fg, on)| (what, worst(*fg, on)))
             .filter(|(_, r)| *r < AA)
             .map(|(what, r)| format!("{what} {:.1}:1", (r * 10.0).floor() / 10.0)) // never rounded up to the limit
             .collect()
@@ -228,10 +244,18 @@ fn color(s: &str) -> Option<(Color32, f32)> {
 }
 
 /// `c`, moved towards black or white only as far as it takes to reach `min` contrast against all of `on` (or as near as can be had).
-fn readable(c: Color32, on: &[Color32], min: f32) -> Color32 {
-    let worst = |c| on.iter().map(|b| contrast(c, *b)).fold(f32::MAX, f32::min);
-    let end = if worst(Color32::WHITE) > worst(Color32::BLACK) { Color32::WHITE } else { Color32::BLACK };
-    (0..=20).map(|i| c.lerp_to_gamma(end, i as f32 / 20.0)).find(|c| worst(*c) >= min).unwrap_or(end)
+pub fn readable(c: Color32, on: &[Color32], min: f32) -> Color32 {
+    let end = if worst(Color32::WHITE, on) > worst(Color32::BLACK, on) { Color32::WHITE } else { Color32::BLACK };
+    (0..=20).map(|i| c.lerp_to_gamma(end, i as f32 / 20.0)).find(|c| worst(*c, on) >= min).unwrap_or(end)
+}
+
+fn worst(c: Color32, on: &[Color32]) -> f32 {
+    on.iter().map(|b| contrast(c, *b)).fold(f32::MAX, f32::min)
+}
+
+/// Does white show better on it than black?
+fn is_dark(c: Color32) -> bool {
+    contrast(c, Color32::WHITE) > contrast(c, Color32::BLACK)
 }
 
 /// The pasted text and what was wrong with it, while Settings is open.
@@ -253,6 +277,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut Settings) -> bool {
             Ok((c, bad)) => {
                 changed = s.theme != Theme::Custom || s.custom_theme != Some(c);
                 (s.theme, s.custom_theme) = (Theme::Custom, Some(c));
+                text.clear(); // ready for the next one: a paste goes in at the cursor, not over what is there
                 if bad.is_empty() { String::new() } else { format!("Missing or not a colour, so Denim's is used: {}.", bad.join(", ")) }
             }
         };
@@ -321,7 +346,7 @@ mod tests {
         }
         let (c, _) = Custom::parse(PRESETS[4]).unwrap();
         let s = c.scheme();
-        assert_eq!((s.main.ground, s.main.text, s.link), (hex("#191b1f"), hex("#e3e4e8"), hex("#5d89ea")));
+        assert_eq!((s.main.ground, s.main.text, s.link), (hex("#191b1f"), hex("#e3e4e8"), Some(hex("#5d89ea"))));
         assert_eq!((s.side.panel, s.side.rail, s.side.text), (hex("#202228"), hex("#292c33"), Color32::WHITE));
         assert!(c.is_dark() && !Custom::parse(PRESETS[0]).unwrap().0.is_dark());
         assert_eq!(Custom::parse(PRESETS[0]).unwrap().0, DENIM);
@@ -353,19 +378,65 @@ mod tests {
     #[test]
     fn unreadable_text_is_named_and_the_rest_stays_visible() {
         let (c, _) = Custom::parse(r##"{"centerChannelBg":"#ffffff","centerChannelColor":"#777777","linkColor":"#767676","sidebarBg":"#fff","sidebarText":"#fff"}"##).unwrap();
-        assert_eq!(c.warnings(), ["message text 4.4:1", "sidebar text 1.0:1"]);
-        // every colour the same: nothing pasted can be read, but buttons, errors and focus rings can (on mid-bright red no colour has 4.5:1)
+        assert_eq!(c.warnings(), ["message text 3.5:1", "links 4.1:1", "sidebar text 1.0:1"]);
+    }
+
+    /// What must be seen whatever was pasted: warnings, errors, buttons, badges, focus rings and the labels in Settings.
+    fn check_visible(c: &Custom) {
+        let s = c.scheme();
+        let (m, d) = (s.main, s.side);
+        let v = s.visuals(!c.is_dark());
+        let selected = m.panel.blend(v.selection.bg_fill);
+        let mut pairs = vec![
+            ("button", m.on_accent, m.accent),
+            ("warning on its background", m.warn_text, m.warn_bg),
+            ("sidebar badge", d.on_badge, d.badge_bg),
+            ("selected label", v.selection.stroke.color, selected),
+            ("button label", v.widgets.inactive.fg_stroke.color, v.widgets.inactive.weak_bg_fill),
+        ];
+        for on in c.grounds() {
+            pairs.extend([("warning", m.warn_text, on), ("accent", m.accent, on), ("error", m.error, on), ("muted", m.muted, on), ("busy", m.busy, on), ("label", v.widgets.inactive.fg_stroke.color, on)]);
+        }
+        for on in [d.panel, d.rail, d.raised] {
+            pairs.extend([("sidebar muted", d.muted, on), ("sidebar badge", d.badge_bg, on), ("sidebar error", d.error, on), ("sidebar busy", d.busy, on)]);
+        }
+        for (what, fg, bg) in pairs {
+            assert!(contrast(fg, bg) >= 3.0, "{what}: {fg:?} on {bg:?} is {:.2}:1 in {c:?}", contrast(fg, bg));
+        }
+    }
+
+    #[test]
+    fn whatever_is_pasted_warnings_and_controls_stay_visible() {
+        for t in [
+            r##"{"sidebarBg":"#2f3136","sidebarText":"#ffffff","centerChannelBg":"#36393f","centerChannelColor":"#dcddde"}"##,
+            r##"{"centerChannelBg":"#000","centerChannelColor":"#ddd","linkColor":"#767676","mentionHighlightBg":"#fff"}"##,
+            r##"{"sidebarBg":"#202020","sidebarText":"#6a6a6a","sidebarTeamBarBg":"#151515"}"##,
+            r##"{"sidebarBg":"#000","sidebarText":"#767676","sidebarTeamBarBg":"#fff"}"##,
+        ] {
+            check_visible(&Custom::parse(t).unwrap().0);
+        }
         for one in ["#000000", "#ffffff", "#777777", "#ff0000", "#1c58d9"] {
-            let all: serde_json::Map<_, _> = { DENIM }.fields().into_iter().map(|(k, _)| (k.to_string(), Value::from(one))).collect();
-            let s = Custom::read(&Value::Object(all)).unwrap().0.scheme();
-            for p in [s.main, s.side] {
-                assert!(contrast(p.on_accent, p.accent) >= AA, "{one}: button");
-                for on in [p.ground, p.panel] {
-                    for (what, c) in [("accent", p.accent), ("error", p.error), ("muted", p.muted), ("busy", p.busy)] {
-                        assert!(contrast(c, on) >= 3.0, "{one}: {what} on {on:?} is {:.2}", contrast(c, on));
-                    }
-                }
+            let mut c = DENIM;
+            c.fields().into_iter().for_each(|(_, slot)| *slot = hex(one));
+            check_visible(&c);
+        }
+        // random themes, from a fixed seed: half of the colours are extremes and mid greys, where it is hardest
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..5_000 {
+            let mut c = DENIM;
+            for (_, slot) in c.fields() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let [r, g, b, pick, ..] = seed.to_le_bytes();
+                *slot = match pick % 8 {
+                    0 => Color32::BLACK,
+                    1 => Color32::WHITE,
+                    2 | 3 => Color32::from_gray(0x60 + r % 0x30),
+                    _ => Color32::from_rgb(r, g, b),
+                };
             }
+            check_visible(&c);
         }
     }
 
@@ -423,7 +494,9 @@ mod tests {
         assert!(!frame(&mut s, vec![egui::Event::Paste("nonsense".into())]));
         assert_eq!((s.theme, s.custom_theme), (Theme::Light, None));
         frame(&mut s, vec![egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }]);
-        assert!(frame(&mut s, vec![egui::Event::Paste(PRESETS[4].into())]));
+        assert!(frame(&mut s, vec![egui::Event::Paste(PRESETS[0].into())]));
+        assert_eq!((s.theme, s.custom_theme), (Theme::Custom, Some(DENIM)));
+        assert!(frame(&mut s, vec![egui::Event::Paste(PRESETS[4].into())]), "a second paste, with nothing selected");
         assert_eq!((s.theme, s.custom_theme.unwrap().bg), (Theme::Custom, hex("#191b1f")));
         frame(&mut s, key(egui::Key::Tab)); // to Reset
         frame(&mut s, vec![]);
