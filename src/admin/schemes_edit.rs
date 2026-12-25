@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashSet};
 /// Most changes in one save: the confirmation lists every one.
 pub const CHANGES_MAX: usize = super::confirm::DETAILS_MAX;
 /// The columns that can be edited (the System Administrator's cannot).
-pub const COLUMNS: [&str; 4] = ["Guests", "Members", "Channel admins", "Team admins"];
+pub const COLUMNS: [&str; 5] = ["Guests", "Members", "Channel admins", "Team admins", "Playbook and run admins"];
 
 pub const SYSTEM: usize = 0;
 pub const TEAM: usize = 1;
@@ -95,14 +95,16 @@ pub fn roles(answer: &Value) -> Vec<Role> {
 }
 
 /// The role of a column that a permission of this level is added to. Channel admins only get channel permissions, team admins team and
-/// channel ones; a team override scheme has no system-level role. The Playbooks plugin looks for playbook rights in the playbook's
-/// member role, then in the team's roles, so team admins hold them (and the run ones) there; guests cannot be given any, only lose what they have.
+/// channel ones, playbook and run admins those of the playbook or run; a team override scheme has no system-level role. The Playbooks
+/// plugin looks for playbook rights in the playbook's roles, then in the team's roles, so team admins hold them (and the run ones) there;
+/// guests cannot be given any, only lose what they have.
 pub fn holder(s: &Scheme, column: usize, level: usize) -> Option<&str> {
     let level = match (column, level) {
         (0, PLAYBOOK | RUN) => TEAM,
         (0 | 1, l) => l,
         (2, CHANNEL) => CHANNEL,
         (3, TEAM | CHANNEL | PLAYBOOK | RUN) => TEAM,
+        (4, l @ (PLAYBOOK | RUN)) => l,
         _ => return None,
     };
     Some(s.roles[column][level].as_str()).filter(|n| !n.is_empty())
@@ -139,7 +141,7 @@ pub type Changes = BTreeMap<(usize, &'static str), bool>;
 /// What the roles of a new server have, by column and level, of the permissions in `EDITABLE` (bookmarks: see `is_default`). Facts read in
 /// the server source of 12.2.1: `MakeDefaultRoles` (`model/role.go`, Apache-2.0) and what the permission migrations add to it on the first
 /// start (`app/permissions_migrations.go`, `app/migrations.go`); no code was copied. The web console has its own list, which differs a little.
-const DEFAULTS: [[&[&str]; LEVELS]; 4] = [
+const DEFAULTS: [[&[&str]; LEVELS]; COLUMNS.len()] = [
     [
         &["create_direct_channel", "create_group_channel"],
         &["view_team"],
@@ -188,6 +190,16 @@ const DEFAULTS: [[&[&str]; LEVELS]; 4] = [
         &[],
         &[],
         &[],
+    ],
+    [
+        &[],
+        &[],
+        &[],
+        &[
+            "playbook_public_manage_members", "playbook_public_manage_roles", "playbook_public_manage_properties", "playbook_public_make_private",
+            "playbook_private_manage_members", "playbook_private_manage_roles", "playbook_private_manage_properties",
+        ],
+        &["run_manage_members", "run_manage_properties"],
     ],
 ];
 
@@ -371,7 +383,7 @@ mod tests {
         let short = &have()[..2];
         assert!(!loaded(&s, short, 1));
         assert!(plan(&s, short, &Changes::from([((1, "create_post"), false)])).is_empty());
-        assert!(plan(&s, &have(), &Changes::from([((4, "create_post"), false), ((1, "manage_system"), true)])).is_empty());
+        assert!(plan(&s, &have(), &Changes::from([((5, "manage_team"), false), ((4, "create_post"), false), ((1, "manage_system"), true)])).is_empty());
         assert!(EDITABLE.iter().all(|e| !e.0.starts_with("sysconsole_") && e.0 != "manage_system" && e.0 != "manage_roles"));
         assert_eq!((holder(&s, 2, TEAM), holder(&s, 3, CHANNEL), holder(&s, 1, SYSTEM)), (None, Some("team_admin"), Some("system_user")));
     }
@@ -400,7 +412,7 @@ mod tests {
 
     /// A scheme's roles with exactly the default permissions.
     fn fresh(s: &Scheme) -> Vec<Role> {
-        let roles = (0..4).flat_map(|c| (0..LEVELS).map(move |l| (c, l))).filter(|&(c, l)| !s.roles[c][l].is_empty());
+        let roles = (0..COLUMNS.len()).flat_map(|c| (0..LEVELS).map(move |l| (c, l))).filter(|&(c, l)| !s.roles[c][l].is_empty());
         roles.map(|(c, l)| Role { name: s.roles[c][l].clone(), id: "x".into(), perms: EDITABLE.iter().filter(|e| is_default(c, l, e.0)).map(|e| e.0.to_string()).collect() }).chain([admin(&[])]).collect()
     }
 
@@ -412,7 +424,7 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), EDITABLE.len(), "none is listed twice");
         let s = system_scheme();
-        for c in 0..4 {
+        for c in 0..COLUMNS.len() {
             assert_eq!(reset(&s, &fresh(&s), c), (Changes::new(), Vec::new()));
         }
         assert!(["add_bookmark_public_channel", "order_bookmark_private_channel"].iter().all(|p| (1..4).all(|c| has(&s, &fresh(&s), c, p)) && !has(&s, &fresh(&s), 0, p)));
@@ -494,7 +506,7 @@ mod tests {
         };
         for without in [&["edit_file_attachment"][..], &["edit_file_attachment", "manage_own_agent", "manage_others_agent", "bypass_incoming_webhook_channel_lock"]] {
             let (s, mut have) = old(without); // 11.7 and 10.11 at their defaults
-            for c in 0..4 {
+            for c in 0..COLUMNS.len() {
                 assert_eq!(reset(&s, &have, c), (Changes::new(), Vec::new()));
             }
             assert!(plan(&s, &have, &without.iter().map(|&p| ((1, p), true)).collect()).is_empty());
@@ -580,6 +592,11 @@ mod tests {
         assert_eq!(writes[0].after, ["view_team"]);
         assert_eq!(writes[4].after, ["run_view", "run_manage_members"]);
         assert!(holder(&s, 2, PLAYBOOK).is_none());
+        // the administrators' own column
+        let admins = Changes::from([((4, "run_create"), true), ((4, "run_manage_members"), false), ((4, "create_post"), true), ((4, "manage_team"), true)]);
+        let writes = plan(&s, &have, &admins);
+        assert_eq!(writes.iter().map(|w| (w.name.as_str(), w.label.as_str())).collect::<Vec<_>>(), [("playbook_admin", "Playbook and run admins (playbook)"), ("run_admin", "Playbook and run admins (run)")]);
+        assert!(writes[0].after.iter().any(|p| p == "run_create") && writes[1].after == ["run_manage_properties"]);
         // the whole list goes out, with what the editor does not know
         let kept = roles(&json!([{"id": "r", "name": "run_member", "permissions": ["run_view", "future_thing"]}]));
         let change = Changes::from([((1, "run_manage_members"), true)]);

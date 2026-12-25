@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Admin console: what playbook and run administrators may do** (bead mtl-b37.39): the permission table and editor have a column for them, in the System scheme and in team override schemes, with Reset to defaults. Checked against the server source and with unit tests; not run against a real server.
 - **Admin console: "Restrict plugins available before login"** (bead mtl-b37.41, Mattermost 12.2 and later) is one of the server-wide plugin settings.
 - **Admin console: a bot's access tokens and its owner** (bead mtl-b37.27): an open bot lists its tokens (never the token itself), each can be disabled, enabled or revoked for good (typed word), and the bot can be handed to another person. Nothing is sent if the bot or token changed since it was shown. Checked against the server source and with unit tests; not run against a real server.
 - **Fixed: the two bot settings could not be changed** (bead mtl-b37.40): whether people may create bots, and whether bots are disabled when their owner is deactivated, are now in a folded section above the list on the Bot Accounts page of the Admin console.
