@@ -133,7 +133,7 @@ pub fn ask(server: &str, action: Action, loaded: &Loaded, changes: Vec<Change>) 
         }
         Action::TestEmail => {
             details.extend(["EmailSettings.SMTPServer", "EmailSettings.SMTPPort", "EmailSettings.SMTPUsername"].map(|p| format!("{p}: {}", clean_to(&shown(p), 200))));
-            c("Send", "a test email", "The server emails your address using the values on this page (its saved ones if you are not a system administrator). Nothing is saved.").button("Send test email")
+            c("Send", "a test email", "The server emails your address using the values on this page (its saved ones if you are not a system administrator). Nothing is saved. Some servers, 12.2.1 among them, always test their saved settings instead: save first to be sure.").button("Send test email")
         }
         Action::ReloadConfig => c("Reload", "the configuration", "The server reads its configuration from disk again; it applies to everyone at once.").risk("If the file on disk is wrong or old, settings change for everyone."),
         Action::PurgeCaches => c("Purge", "all caches", "The server drops its in-memory caches (sessions, users, channels and more) on every node.").risk("The server can be slow for everyone until the caches fill again."),

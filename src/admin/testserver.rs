@@ -9,30 +9,33 @@ use super::actions::{self, Act, Secret, Want};
 use super::config::{self, Change, Loaded, PAGES};
 use super::env_actions::{self, Action};
 use super::hooks::{self, Detail as Hook, Kind};
+use super::list::Item;
 use super::schemes::{self, system_scheme};
 use super::schemes_edit::{self as edit, Changes, ModChanges};
+use super::schemes_team::Write as SchemeWrite;
 use super::spaces::{self, Act as SpaceAct, Fresh, Member};
 use super::users::{self, Team};
-use super::{Space, channel_target, channels, team_target, teams};
+use super::{Space, channel_target, channels, crud, oauth_apps, plugins, team_target, teams};
 use crate::api::Client;
-use crate::testserver::{Server, Undo, global, outsider, refused, room, unique};
+use crate::security::{self, Act as MyAct, Done, Reply};
+use crate::testserver::{Server, Undo, global, my, now_ms, outsider, person, refused, room, unique};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 // ---- users and bots
 
-fn new_user(admin: &Client, name: &str, password: &str) -> String {
+pub(crate) fn new_user(admin: &Client, name: &str, password: &str) -> String {
     let w = accounts::Write::CreateUser { email: format!("{name}@example.com"), username: name.into(), first: "In".into(), last: "Test".into(), password: Secret(password.into()) };
     assert!(matches!(accounts::fetch(admin, accounts::Req::Write(Box::new(w))), Ok(accounts::Ans::Wrote { .. })), "the user was not created");
     admin.search_users(name).unwrap().into_iter().find(|u| u.username == name).expect("the new user").id
 }
 
 /// Deactivates a user or a bot (the server has no lasting delete for them by default).
-fn off(admin: &Client, id: &str) -> Result<(), String> {
+pub(crate) fn off(admin: &Client, id: &str) -> Result<(), String> {
     admin.raw("DELETE", &format!("/users/{id}"), None).map(drop).map_err(|e| e.to_string())
 }
 
-fn password() -> String {
+pub(crate) fn password() -> String {
     format!("Aa1!{}", unique())
 }
 
@@ -276,7 +279,7 @@ fn save(admin: &Client, path: &str, text: &str) -> Result<(), String> {
 }
 
 /// Changes one setting; the old value comes back when the result is dropped. Hold `global()`.
-fn set<'a>(admin: &'a Client, path: &'static str, text: &str) -> Undo<impl FnMut() -> Result<(), String> + 'a> {
+pub(crate) fn set<'a>(admin: &'a Client, path: &'static str, text: &str) -> Undo<impl FnMut() -> Result<(), String> + 'a> {
     let was = PAGES.iter().flat_map(|p| p.1).find(|f| f.path == path).and_then(|f| load(admin).text(f)).expect("the setting's value");
     // before the change: one that was made although its answer was lost is put back too
     let undo = Undo(path, move || save(admin, path, &was));
@@ -488,4 +491,292 @@ fn slash_command() {
     assert!(!token.is_empty() && fresh.secret("") != token);
     delete_hook(&admin, &fresh);
     assert!(run().unwrap_err().starts_with("404"), "a deleted command still runs");
+}
+
+// ---- OAuth apps, plugins, access tokens
+
+fn oauth(c: &Client, req: oauth_apps::Req) -> Result<oauth_apps::Ans, String> {
+    oauth_apps::fetch(c, req).map_err(|e| oauth_apps::explain(&e))
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn oauth_app_round_trip() {
+    use oauth_apps::Write::{Create, Delete, Regenerate, Update};
+    const PROVIDER: &str = "ServiceSettings.EnableOAuthServiceProvider";
+    let Some(s) = Server::get() else { return };
+    let (admin, bob) = (s.login("admin"), s.login("bob"));
+    let _one = global();
+    {
+        let _undo = set(&admin, PROVIDER, "false");
+        assert!(refused(oauth(&admin, crud::Req::List(0)).map(drop), "service provider is turned off"));
+    }
+    let _undo = set(&admin, PROVIDER, "true");
+    assert!(refused(oauth(&bob, crud::Req::List(0)).map(drop), "manage OAuth"));
+
+    let write = |w| match oauth(&admin, crud::Req::Write(Box::new(w)))? {
+        crud::Ans::Wrote { row, secret, .. } => Ok::<_, String>((row.map(|r| r.id().to_string()), secret.map(|s| s.0.clone()))),
+        crud::Ans::Unsure(e) => Err(format!("unsure: {e}")),
+        _ => unreachable!(),
+    };
+    let values = |name: &str| vec![("name", json!(name)), ("homepage", json!("https://example.com")), ("callback_urls", json!(["https://example.com/a", "https://example.com/b"])), ("description", json!("About"))];
+    let (id, secret) = write(Create(values("Integration app"))).unwrap();
+    let (id, secret) = (id.unwrap(), secret.expect("the new secret"));
+    let gone = |id: &str| admin.raw("DELETE", &format!("/oauth/apps/{id}"), None).map(drop).or_else(|e| if e.to_string().starts_with("404") { Ok(()) } else { Err(e.to_string()) });
+    let _undo_app = Undo("a test OAuth app's deletion", || gone(&id));
+    let raw = || admin.get_value(&format!("/oauth/apps/{id}")).unwrap();
+    let stamp = |v: &Value| v["update_at"].as_i64().unwrap();
+    let before = raw();
+    assert_eq!(before["client_secret"].as_str(), Some(secret.as_str()));
+    let crud::Ans::List { rows, .. } = oauth(&admin, crud::Req::List(0)).unwrap() else { unreachable!() };
+    assert!(rows.iter().any(|r| r.id() == id));
+
+    let update = |name: &str| Update { id: id.clone(), stamp: stamp(&before), values: vec![("name", json!(name))] };
+    assert!(write(update("Renamed app")).unwrap().1.is_none(), "an edit showed a secret");
+    let (after, mut want) = (raw(), before.clone());
+    (want["name"], want["update_at"]) = (json!("Renamed app"), after["update_at"].clone());
+    assert!(after == want, "the edit changed something else (the secret, a hidden field)");
+    assert!(refused(write(update("from an old copy")), "changed on the server after"));
+
+    let fresh = write(Regenerate { id: id.clone(), stamp: stamp(&after) }).unwrap().1.expect("the new secret");
+    assert!(fresh != secret && raw()["client_secret"] == fresh.as_str());
+    write(Delete { id: id.clone(), stamp: stamp(&raw()) }).unwrap();
+    assert!(refused(oauth(&admin, crud::Req::Detail(id.clone())).map(drop), "404"));
+
+    // a public client gets no secret
+    let mut public = values("Public integration app");
+    public.push(("is_public", json!(true)));
+    let (public_id, none) = write(Create(public)).unwrap();
+    gone(&public_id.unwrap()).unwrap();
+    assert!(none.is_none());
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn plugins_are_off_and_the_page_says_so() {
+    let Some(s) = Server::get() else { return };
+    // tools/testserver/compose.yaml turns them off
+    let answer = plugins::fetch(&s.login("admin"), crud::Req::List(0)).map(drop).map_err(|e| plugins::explain(&e));
+    assert!(refused(answer, "Plugins are turned off on this server"));
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn access_tokens_and_their_longest_life() {
+    let Some(s) = Server::get() else { return };
+    let admin = s.login("admin");
+    let _one = global();
+    let _undo = set(&admin, "ServiceSettings.EnableUserAccessTokens", "true");
+    let _undo_max = set(&admin, "ServiceSettings.MaximumPersonalAccessTokenLifetimeDays", "0");
+    let count = || match config::fetch(&admin, config::Req::CountTokens).unwrap() {
+        config::Ans::Tokens(n) => n,
+        _ => unreachable!(),
+    };
+    assert_eq!(count(), 0, "without a maximum no token breaks it");
+    let create = |expires_at| my(&admin, MyAct::TokenCreate { description: "integration test".into(), expires_at }).map(|d| match d {
+        Done::Token { token, endless } => (Client::from_token(&s.url, &token.0).unwrap(), endless),
+        _ => unreachable!(),
+    });
+    let listed = || match security::perform(&admin, security::Req::Tokens) {
+        Reply::Tokens(r) => r.unwrap(),
+        _ => unreachable!(),
+    };
+    let old: Vec<String> = listed().into_iter().map(|t| t.id).collect();
+    let _undo_tokens = Undo("a test's access tokens", || match security::perform(&admin, security::Req::Tokens) {
+        Reply::Tokens(r) => r?.iter().filter(|t| !old.contains(&t.id)).try_for_each(|t| my(&admin, MyAct::TokenRevoke(t.id.clone())).map(drop)),
+        _ => unreachable!(),
+    });
+
+    let (endless, _) = create(0).unwrap();
+    let id = listed().into_iter().find(|t| !old.contains(&t.id)).expect("the new token").id;
+    assert!(endless.me().is_ok());
+    my(&admin, MyAct::TokenDisable(id.clone())).map(drop).unwrap();
+    assert!(refused(endless.me(), "401") && listed().iter().any(|t| t.id == id && !t.active));
+    my(&admin, MyAct::TokenEnable(id)).map(drop).unwrap();
+    assert!(endless.me().is_ok());
+
+    save(&admin, "ServiceSettings.MaximumPersonalAccessTokenLifetimeDays", "2").unwrap();
+    assert!(refused(create(0).map(drop), "400"), "a token that never expires was made in spite of the maximum");
+    let (short, never) = create(now_ms() + 86_400_000).unwrap();
+    assert!(never.is_none() && short.me().is_ok(), "the server ignored the expiry");
+    // (tokens of bots that other runs left count too)
+    let n = count();
+    assert!(n >= 1);
+    let revoke = |shown| config::fetch(&admin, config::Req::RevokeTokens(shown));
+    assert!(refused(revoke(n - 1).map(drop), "More tokens would be revoked"));
+    assert!(endless.me().is_ok());
+    assert!(matches!(revoke(n), Ok(config::Ans::Revoked(Some(m))) if m == n));
+    assert!(count() == 0 && refused(endless.me(), "401") && short.me().is_ok());
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn multi_factor_sign_in_and_its_removal() {
+    let Some(s) = Server::get() else { return };
+    let admin = s.login("admin");
+    let _one = global();
+    let _undo = set(&admin, "ServiceSettings.EnableMultifactorAuthentication", "true");
+    let me = person(&s);
+    let Ok(Done::Mfa(secret, qr)) = my(&me.c, MyAct::MfaSetup) else { panic!("no secret") };
+    assert!(qr.is_some(), "the QR picture could not be read");
+    let login = |code: &str| Client::login(&s.url, &me.name, &me.password, code);
+    assert!(refused(my(&me.c, MyAct::MfaActivate(Secret("000000".into()))).map(drop), "401"));
+    my(&me.c, MyAct::MfaActivate(Secret(totp(&secret.0)))).map(drop).unwrap();
+    assert!(refused(login(""), "401"));
+    change(&admin, &me.id, Act::RemoveMfa).0.unwrap();
+    assert!(login("").is_ok(), "removing it did not help");
+}
+
+/// The code an authenticator shows now (RFC 6238); python has the HMAC that the app does not need.
+fn totp(secret: &str) -> String {
+    use std::io::Write;
+    const CODE: &str = "import base64,hmac,struct,sys,time
+h=hmac.new(base64.b32decode(sys.stdin.read()),struct.pack('>Q',int(time.time())//30),'sha1').digest()
+o=h[-1]&15
+print('%06d'%((struct.unpack('>I',h[o:o+4])[0]&0x7fffffff)%1000000),end='')";
+    let mut p = std::process::Command::new("python3").args(["-I", "-c", CODE]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    p.stdin.take().unwrap().write_all(secret.as_bytes()).unwrap();
+    String::from_utf8(p.wait_with_output().unwrap().stdout).unwrap()
+}
+
+// ---- more settings and permissions
+
+#[test]
+#[ignore = "needs the local test server"]
+fn every_setting_of_the_pages_exists() {
+    let Some(s) = Server::get() else { return };
+    let now = load(&s.login("admin"));
+    let missing: Vec<&str> = PAGES.iter().flat_map(|p| p.1).filter(|f| now.text(f).is_none()).map(|f| f.path).collect();
+    // of newer servers: the page says "not available"
+    assert_eq!(missing, ["ThemeSettings.DefaultFollowOSAppearance", "ThemeSettings.DefaultLightTheme", "ThemeSettings.DefaultDarkTheme"]);
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn theme_settings() {
+    let Some(s) = Server::get() else { return };
+    let admin = s.login("admin");
+    let _one = global();
+    let text = |path: &str| PAGES.iter().flat_map(|p| p.1).find(|f| f.path == path).and_then(|f| load(&admin).text(f)).unwrap();
+    for (path, to) in [("ThemeSettings.AllowCustomThemes", "false"), ("ThemeSettings.AllowedThemes", "denim\nonyx"), ("ThemeSettings.DefaultTheme", "onyx"), ("ServiceSettings.MinimumDesktopAppVersion", "1.0.0")] {
+        let was = text(path);
+        {
+            let _undo = set(&admin, path, to);
+            assert_eq!(text(path), to, "{path}");
+        }
+        assert_eq!(text(path), was, "{path} was not put back");
+    }
+}
+
+/// The two switches of the Posts page, as the app reads them from the client's configuration.
+#[test]
+#[ignore = "needs the local test server"]
+fn latex_settings_reach_the_app() {
+    let Some(s) = Server::get() else { return };
+    let (admin, bob) = (s.login("admin"), s.login("bob"));
+    let _one = global();
+    let _undo = set(&admin, "ServiceSettings.EnableLatex", "true");
+    let _undo_inline = set(&admin, "ServiceSettings.EnableInlineLatex", "true");
+    let seen = || { let c = bob.caps(); (c.latex, c.inline_latex) };
+    assert_eq!(seen(), (true, true));
+    save(&admin, "ServiceSettings.EnableInlineLatex", "false").unwrap();
+    assert_eq!(seen(), (true, false));
+    save(&admin, "ServiceSettings.EnableInlineLatex", "true").unwrap();
+    save(&admin, "ServiceSettings.EnableLatex", "false").unwrap();
+    assert_eq!(seen(), (false, false), "inline formulas need both");
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn connection_tests_and_database() {
+    let Some(s) = Server::get() else { return };
+    let admin = s.login("admin");
+    let _one = global();
+    let run = |action, typed: &[(&'static str, &str)]| {
+        let now = load(&admin);
+        let find = |path: &str| PAGES.iter().flat_map(|p| p.1).find(|f| f.path == path).expect("a setting on a page");
+        let changes = typed.iter().map(|(path, to)| Change { field: find(path), was: now.text(find(path)).unwrap(), to: Secret(to.to_string()) }).collect();
+        config::fetch(&admin, env_actions::ask("", action, &now, changes)?.1).map(drop)
+    };
+    // nothing listens on these ports of the container
+    const S3: [(&str, &str); 5] = [("FileSettings.DriverName", "amazons3"), ("FileSettings.AmazonS3Endpoint", "127.0.0.1:9"), ("FileSettings.AmazonS3Bucket", "test"), ("FileSettings.AmazonS3AccessKeyId", "key"), ("FileSettings.AmazonS3SSL", "false")];
+    let typed = [&S3[..], &[("FileSettings.AmazonS3SecretAccessKey", "typed")]].concat();
+    let mail = [("EmailSettings.SMTPServer", "127.0.0.1"), ("EmailSettings.SMTPPort", "9")];
+    let before = admin.get_value("/config").unwrap();
+    run(Action::TestFiles, &[]).unwrap(); // its own disk
+    assert!(refused(run(Action::TestFiles, &typed), "Unable to authenticate against the file storage"));
+    // Mattermost 12.2.1 ignores what was typed and tests its saved mail server, port 10025 (newer source does not)
+    assert!(refused(run(Action::TestEmail, &mail), ":10025: connect: connection refused"));
+    run(Action::RecycleDb, &[]).unwrap();
+    assert!(admin.me().is_ok() && admin.get_value("/config").unwrap() == before, "a test was saved");
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn permission_defaults_and_reset() {
+    let Some(s) = Server::get() else { return };
+    let admin = s.login("admin");
+    let _one = global();
+    let scheme = system_scheme();
+    let shown = || match schemes::fetch(&admin, schemes::Req::Roles(Box::new(system_scheme())))? {
+        schemes::Ans::Roles(_, _, roles) => Ok::<_, String>(roles),
+        _ => unreachable!(),
+    };
+    let save = |changes: &Changes| {
+        let plan = edit::plan(&scheme, &shown()?, changes);
+        if plan.is_empty() { Ok(()) } else { schemes::fetch(&admin, schemes::Req::SaveRoles(plan)).map(drop) }
+    };
+    let (before, start) = (roles(&admin), shown().unwrap());
+    for column in 0..edit::COLUMNS.len() {
+        let r = edit::reset(&scheme, &start, column);
+        assert!(r.0.is_empty() && r.1.is_empty(), "the server's defaults for {} differ from the app's: {r:?}", edit::COLUMNS[column]);
+    }
+    // team admins: no other test depends on what they may do beyond members
+    let flip = |column: usize, keep: &dyn Fn(&str) -> bool| -> Changes {
+        edit::EDITABLE.iter().filter(|e| keep(e.0)).map(|e| ((column, e.0), !edit::has(&scheme, &start, column, e.0))).collect()
+    };
+    let mut changes = flip(3, &|p| p.contains("_bookmark_") || ["delete_others_posts", "invite_guest"].contains(&p));
+    assert_eq!(changes.len(), 10);
+    changes.extend(flip(1, &|p| p.ends_with("_custom_group") || p == "manage_custom_group_members"));
+    {
+        let back: Changes = changes.iter().map(|(k, on)| (*k, !on)).collect();
+        let _undo = Undo("the team admins' and members' roles", || save(&back));
+        save(&changes).unwrap();
+        let now = shown().unwrap();
+        assert!(changes.iter().all(|(&(column, perm), &on)| edit::has(&scheme, &now, column, perm) == on), "the server did not take every permission");
+        // each column's reset asks for exactly the way back
+        for column in [1, 3] {
+            let (reset, withheld) = edit::reset(&scheme, &shown().unwrap(), column);
+            assert!(withheld.is_empty() && reset == back.iter().filter(|c| c.0.0 == column).map(|(k, v)| (*k, *v)).collect());
+            save(&reset).unwrap();
+        }
+        assert!(roles(&admin) == before, "the reset did not lead back to the defaults");
+    }
+    assert!(roles(&admin) == before);
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn team_override_schemes() {
+    let Some(s) = Server::get() else { return };
+    let admin = s.login("admin");
+    let _one = global();
+    let write = |w| schemes::fetch(&admin, schemes::Req::Team(w)).map(|a| if let schemes::Ans::Team(id) = a { id } else { unreachable!() });
+    let list = || match schemes::fetch(&admin, schemes::Req::Schemes).unwrap() {
+        schemes::Ans::Schemes(l) => l,
+        _ => unreachable!(),
+    };
+    // should a server allow it after all
+    let _undo = Undo("a test scheme's deletion", || {
+        let v = admin.get_value("/schemes?scope=team&page=0&per_page=60").map_err(|e| e.to_string())?;
+        let made = v.as_array().into_iter().flatten().filter(|s| s["display_name"] == "Integration scheme").filter_map(|s| s["id"].as_str());
+        made.into_iter().try_for_each(|id| admin.raw("DELETE", &format!("/schemes/{id}"), None).map(drop).map_err(|e| e.to_string()))
+    });
+    // the free Entry licence has none: nothing is created, and the page says why
+    let e = write(SchemeWrite::Create(["Integration scheme".into(), "About".into()])).unwrap_err();
+    assert!(e.starts_with("Nothing was changed.") && e.contains("licence that includes them") && e.contains("501 Not Implemented"), "{e}");
+    assert!(list().is_empty());
+    // taking a team off a scheme needs none
+    let team = admin.teams().unwrap().into_iter().find(|t| t.name == "test").expect("team").id;
+    assert_eq!(write(SchemeWrite::Assign { team, from: String::new(), to: String::new(), stamp: 0 }), Ok(String::new()));
 }

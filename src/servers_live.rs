@@ -69,7 +69,7 @@ pub fn connect(server: &str, out: &worker::Out, level: &Arc<AtomicU8>) -> Link {
     connect_with(server, token, out, level)
 }
 
-fn connect_with(server: &str, token: impl FnOnce() -> Result<String, &'static str> + Send + 'static, out: &worker::Out, level: &Arc<AtomicU8>) -> Link {
+pub(crate) fn connect_with(server: &str, token: impl FnOnce() -> Result<String, &'static str> + Send + 'static, out: &worker::Out, level: &Arc<AtomicU8>) -> Link {
     let link = Link::default();
     let (server, stop, socket, out, level) = (server.to_string(), link.stop.clone(), link.socket.clone(), out.gated(&link.stop), level.clone());
     thread::spawn(move || {
@@ -119,7 +119,7 @@ fn recount_due(dirty: bool, since: Option<Duration>) -> bool {
 
 /// (something unread, mentions) from `GET /users/me/teams/unread`. With collapsed reply threads (`crt`) the channel numbers are those
 /// without replies, and the threads I follow are counted beside them.
-fn unread_total(v: &[Value], crt: bool) -> (bool, i64) {
+pub(crate) fn unread_total(v: &[Value], crt: bool) -> (bool, i64) {
     v.iter().take(1000).fold((false, 0), |(unread, mentions), e| {
         let n = |k: &str| e[k].as_i64().map(|n| n.max(0));
         let count = |all: &str, root: &str, threads: &str| if crt { n(root).or(n(all)).unwrap_or(0).saturating_add(n(threads).unwrap_or(0)) } else { n(all).unwrap_or(0) };

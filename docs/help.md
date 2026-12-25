@@ -621,7 +621,7 @@ Nothing is offered on your own account (use your profile), only team memberships
 
 - **Web Server**: **Test live URL** (the server calls the Site URL on the page), **Reload configuration from disk**, **Purge all caches**.
 - **Database**: **Recycle database connections**.
-- **File Storage**: **Test connection**. **SMTP**: **Send test email** (to your own address).
+- **File Storage**: **Test connection**. **SMTP**: **Send test email** (to your own address; Mattermost 12.2.1 tests its saved settings, not what you typed, so save first).
 - **Signup**: **Invalidate pending email invites** (type INVALIDATE; unused invitation links, member and guest, stop working). Like the web console the button needs write access to Signup, but the server decides by write access to Authentication > Email, so a delegated role with only the first is refused.
 - **Public Links**: **Regenerate public link salt** (type REGENERATE; every public file link made before stops working; refused where the server restricts what administrators may change).
 - **Integration Management**: **Revoke non-compliant tokens** (system administrators; Mattermost 12.0 or newer). The server first counts the personal access tokens, of people and their bots, that never expire or expire later than the **saved** maximum token lifetime allows; if there are any, you are told how many and type REVOKE to delete them for good; afterwards the page shows how many the server says it revoked. If you signed in with such a token, the app is signed out too.
