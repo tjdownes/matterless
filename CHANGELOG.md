@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Admin console: test and maintenance actions (spec 060, bead mtl-b37.12)**: **Test live URL**, **Reload configuration from disk** and **Purge all caches** (Web Server), **Recycle database connections** (Database), **Test connection** (File Storage), **Send test email** (SMTP), **Invalidate pending email invites** (Signup) and **Regenerate public link salt** (Public Links). Each asks first; the last two ask you to type a word. Tests use what is on the page, saved or not, and save nothing. Endpoints and request bodies checked against the server source; unit tests; not run against a real server.
 - **Fixed: after a reconnect, a message deleted while you were offline could stay if it was the newest one** (bead mtl-ndq). One further back than the newest page still stays until you reopen the channel.
 - **Fixed: a new direct message that the server had not listed yet stayed missing until a reconnect**; the channel list is now asked for twice more (bead mtl-06t).
 - **Pictures that failed because of the network or a busy server are tried again** after 30 seconds, 2 minutes and 10 minutes: attached pictures, profile pictures, team icons and custom emoji (bead mtl-g4e).

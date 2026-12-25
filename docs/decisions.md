@@ -43,6 +43,11 @@
 - Minimum desktop app version is on the Web Server page, not Customization: the server guards it with the web server permission. Undo: move its line in `src/admin/config_fields.rs`.
 - Brand image upload, salt regeneration and invite invalidation are not part of the settings pages: they are actions, not settings, and stay in mtl-b37.29 and mtl-b37.12. Undo: nothing to undo.
 - The password page shows one plain sentence instead of copying the web console's error message. Undo: remove `password_rule`.
+- Test and maintenance buttons sit under the settings of their page and need write permission for that page; the server makes the final check. Undo: `Action::on_page` in `src/admin/env_actions.rs`.
+- A connection test sends the whole email or file settings section as the server just gave it, with the typed values over it (the server wants every field). Untyped secrets stay the server's mask, which the server replaces or refuses itself. Undo: `test_body`.
+- File storage is tested with `/file/s3_test`, not `/file/test`: the old path also exists on older servers. Undo: one line in `env_actions::run`.
+- The public link salt is made here (32 characters from the system's random numbers) and written with a settings patch, since the server has no endpoint for it. The server never shows it back, so success means the patch was accepted. Undo: remove `Action::NewSalt`.
+- Only email invite invalidation and salt regeneration ask for a typed word (they cannot be undone); reload, purge and recycle ask with a warning. Undo: `.typed(...)` in `env_actions::ask`.
 - **Deleted while offline (mtl-ndq):** the posts held when a reconnect asks for the page again are remembered; one of them newer than the answer is dropped. Deletions further back than one page are left (bead filed): a `?since=` catch-up is a larger change. Undo: pass an empty set to `reconcile`.
 - **New direct message not listed (mtl-06t):** asked for twice more, only for direct and group messages (they are in every team's list; another team's channel never will be). Undo: set `UNKNOWN_RETRIES` to 0.
 - **Failed pictures (mtl-g4e):** retried 3 times (30 s, 2 min, 10 min); not link pictures (a hostile link gets one try) and not video posters (up to 30 MB a try). Undo: empty `PICTURE_RETRY`.

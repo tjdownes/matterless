@@ -253,7 +253,7 @@ const FILES: &[Field] = &[
     f("FileSettings.EnableMobileUpload", "Allow mobile uploads", Flag),
     f("FileSettings.EnableMobileDownload", "Allow mobile downloads", Flag),
 ];
-const PUBLIC_LINKS: &[Field] = &[r("FileSettings.EnablePublicLink", "Enable public file links", Flag, "Anyone who has a link can then read the file without signing in."), f("FileSettings.PublicLinkSalt", "Public link salt (regenerate on the server)", Fixed)];
+const PUBLIC_LINKS: &[Field] = &[r("FileSettings.EnablePublicLink", "Enable public file links", Flag, "Anyone who has a link can then read the file without signing in."), f("FileSettings.PublicLinkSalt", "Public link salt", Fixed)];
 const NOTICES: &[Field] = &[f("AnnouncementSettings.AdminNoticesEnabled", "Notices for administrators", Flag), f("AnnouncementSettings.UserNoticesEnabled", "Notices for users", Flag)];
 const SIGNUP: &[Field] = &[
     r("TeamSettings.EnableUserCreation", "Enable account creation", Flag, SIGN_IN),

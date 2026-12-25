@@ -15,6 +15,7 @@ mod config;
 mod config_fields;
 mod config_ui;
 mod confirm;
+mod env_actions;
 mod hooks;
 mod hooks_ui;
 mod list;
@@ -270,7 +271,7 @@ impl App {
         if self.demo.is_some() {
             let answer = match req {
                 ConfigReq::Load => Ok(ConfigAns::Loaded(Box::new(config::demo()))),
-                ConfigReq::Save(_) => Err("Demo mode: nothing was sent.".into()),
+                ConfigReq::Save(_) | ConfigReq::Run(_) => Err("Demo mode: nothing was sent.".into()),
             };
             self.admin.config.apply(seq, answer);
         } else {
