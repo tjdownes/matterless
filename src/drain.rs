@@ -127,7 +127,7 @@ impl App {
                 Evt::Posted(p, send_id) => self.on_post_sent(p, send_id),
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
                 Evt::People(q, users) => self.on_people(q, users),
-                Evt::Completed { seq, first, second } => self.on_completed(seq, first, second),
+                Evt::Completed { seq, found } => self.on_completed(seq, found),
                 Evt::SuggestedPeople(prefix, users) => self.on_suggested_people(prefix, users),
                 Evt::SearchResults { team, terms, all, page, result } => self.on_search_results(team, terms, all, page, result),
                 Evt::Names(ns) => self.names.extend(ns),
