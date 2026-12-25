@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: Admin console, a user's details always showed "-" for "Email verified" and "Password changed"** (bead mtl-cl0d): the server sends these to nobody but the user, so the two lines are gone, and **Verify email** is now **Mark email as verified**, which says that the address may be verified already.
 - **Admin console: OAuth apps (spec 060, bead mtl-b37.18)**: list, add, edit, regenerate the secret of and delete OAuth 2.0 applications; a new client secret is shown once and never stored. **Revoke non-compliant tokens** on Integration Management counts the personal access tokens past the maximum lifetime, then asks you to type a word (Mattermost 12.0 or newer). Endpoints checked against the server source; unit tests; not run against a real server.
 - **Admin console: plugins (spec 060, bead mtl-b37.21)**: the installed plugins with their status and the server's reason when one failed; enable, disable and remove (type the name). No upload, marketplace or per-plugin settings. Endpoints checked against the server source; unit tests; not run against a real server.
 - **Fixed: after switching servers, a slow answer of the old server could make the new session load link pictures straight from their sites** although its server has an image proxy, so those sites saw your address (security audit 7, bead mtl-krqj).

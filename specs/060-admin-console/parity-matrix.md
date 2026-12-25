@@ -110,7 +110,7 @@ Phase column: P1/P2/P3 = delivery phase (see `spec.md`); L = later; out = out of
 | Change role (Member, System Admin, plus manager roles) | `Manage Roles` | have (mtl-b37.5; one administrator role at a time) | `PUT /users/{id}/roles` body `{roles}` (docs) | manage_roles (+ write_user_management_system_roles for admin roles) | P1 |
 | Reset password (send email or set) | | have (mtl-b37.5) | `PUT /users/{id}/password` (docs); `POST /users/password/reset/send` (docs, emails the user) | sysconsole_write_user_management_users | P1 (prefer send reset email; typed password masked, never stored or logged) |
 | Remove MFA | | have (mtl-b37.5) | `PUT /users/{id}/mfa` body `{activate:false}` (docs) | | P1 |
-| Verify email | | have (mtl-b37.5) | `POST /users/{id}/email/verify/member` (docs) | | P1 |
+| Verify email | | have (mtl-b37.5); whether it is verified, and the last password change, are sent to nobody but the user (mtl-cl0d) | `POST /users/{id}/email/verify/member` (docs) | | P1 |
 | Revoke sessions (one / all) | "Revoke All Sessions" button on the list | have (mtl-b37.5; single and all users' mtl-b37.25; not run on a real server) | `POST /users/{id}/sessions/revoke/all`, `POST /users/sessions/revoke/all` (docs) | sysconsole_write_user_management_users | P1 |
 | Create user | | have, system administrators (mtl-b37.15; not run on a real server) | `POST /users` (docs) | | P2 |
 | Update user fields (name, email, username, position) | | have (mtl-b37.5) | `PUT /users/{id}/patch` (docs) | | P1 |
