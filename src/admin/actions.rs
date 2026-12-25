@@ -362,7 +362,7 @@ fn role_of(d: &Detail) -> &'static str {
 }
 
 /// The confirmation of a change (FR-020) and the change itself.
-fn ask(server: &str, d: &Detail, act: Act) -> (Confirm, Write) {
+pub(super) fn ask(server: &str, d: &Detail, act: Act) -> (Confirm, Write) {
     let user = &d.row.username;
     let object = if d.row.name.is_empty() { format!("user @{user}") } else { format!("user @{user} ({})", d.row.name) };
     let new = |verb: &str, effect: &str| Confirm::new(server, verb, &object, effect);

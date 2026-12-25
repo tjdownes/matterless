@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 TJ Downes
+
+//! The Admin console's requests against the local test server (docs/testing.md): each change goes through the same question and worker
+//! function as in the app. Server-wide changes are made one test at a time and put back. "Revoke everyone" is left out: it would sign the
+//! other tests out.
+use super::accounts::{self, Bot};
+use super::actions::{self, Act, Secret, Want};
+use super::config::{self, Change, Loaded, PAGES};
+use super::env_actions::{self, Action};
+use super::hooks::{self, Detail as Hook, Kind};
+use super::schemes::{self, system_scheme};
+use super::schemes_edit::{self as edit, Changes, ModChanges};
+use super::spaces::{self, Act as SpaceAct, Fresh, Member};
+use super::users::{self, Team};
+use super::{Space, channel_target, channels, team_target, teams};
+use crate::api::Client;
+use crate::testserver::{Server, Undo, global, outsider, refused, room, unique};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+// ---- users and bots
+
+fn new_user(admin: &Client, name: &str, password: &str) -> String {
+    let w = accounts::Write::CreateUser { email: format!("{name}@example.com"), username: name.into(), first: "In".into(), last: "Test".into(), password: Secret(password.into()) };
+    assert!(matches!(accounts::fetch(admin, accounts::Req::Write(Box::new(w))), Ok(accounts::Ans::Wrote { .. })), "the user was not created");
+    admin.search_users(name).unwrap().into_iter().find(|u| u.username == name).expect("the new user").id
+}
+
+/// Deactivates a user or a bot (the server has no lasting delete for them by default).
+fn off(admin: &Client, id: &str) -> Result<(), String> {
+    admin.raw("DELETE", &format!("/users/{id}"), None).map(drop).map_err(|e| e.to_string())
+}
+
+fn password() -> String {
+    format!("Aa1!{}", unique())
+}
+
+/// One confirmed change to a user as they are now, and the user read again.
+fn change(admin: &Client, id: &str, act: Act) -> (Result<String, String>, users::Detail) {
+    let want = Want { me: admin.me().unwrap().id, team_roles: true, all_teams: true, sessions: true };
+    let (_, mut w) = actions::ask("", &users::read(admin, id, &want).unwrap(), act);
+    w.want = want;
+    let (r, d) = actions::write(admin, w);
+    (r, *d.expect("the user read again"))
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn users_teams_and_sessions() {
+    let Some(s) = Server::get() else { return };
+    let admin = s.login("admin");
+    let (name, first, second) = (unique(), password(), password());
+    let id = new_user(&admin, &name, &first);
+    let _undo = Undo("a test user's deactivation", || off(&admin, &id));
+    let login = |password: &str| Client::login(&s.url, &name, password, "");
+    let ok = |act| {
+        let (r, d) = change(&admin, &id, act);
+        r.unwrap();
+        d
+    };
+
+    let seed = admin.teams().unwrap().into_iter().find(|t| t.name == "test").expect("team");
+    let team = || Team { id: seed.id.clone(), name: "Test".into(), admin: None };
+    let d = ok(Act::AddTeam(team()));
+    let teams = d.teams.unwrap();
+    assert_eq!((teams.len(), teams[0].admin), (1, Some(false)));
+    // the server keeps these from an administrator, so the page does not show them (bead mtl-cl0d)
+    let v = admin.get_value(&format!("/users/{id}")).unwrap();
+    assert!(v["email_verified"].is_null() && v["last_password_update"].is_null());
+    assert!(d.all_teams.iter().any(|t| t.0 == seed.id));
+    assert_eq!(ok(Act::TeamAdmin(team(), true)).teams.unwrap()[0].admin, Some(true));
+    assert_eq!(ok(Act::TeamAdmin(team(), false)).teams.unwrap()[0].admin, Some(false));
+    assert!(ok(Act::LeaveTeam(team())).teams.unwrap().is_empty());
+
+    let one = login(&first).unwrap();
+    // people do see their own; `false` is left out
+    let verified = || one.get_value("/users/me").unwrap()["email_verified"] == true;
+    assert!(verified(), "the new account's email is not verified");
+    ok(Act::Patch(vec![("email", format!("{name}@example.org"))]));
+    assert!(!verified());
+    ok(Act::VerifyEmail);
+    assert!(verified());
+    let d = ok(Act::Patch(vec![("nickname", "Nick".into()), ("position", "Tester".into())]));
+    assert_eq!((d.nickname.as_str(), d.position.as_str()), ("Nick", "Tester"));
+    let sessions = d.sessions.unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert!(ok(Act::RevokeSession(sessions[0].id.clone(), String::new())).sessions.unwrap().is_empty());
+    assert!(refused(one.me(), "401"), "a revoked session still works");
+    let (two, three) = (login(&first).unwrap(), login(&first).unwrap());
+    ok(Act::RevokeSessions);
+    assert!(refused(two.me(), "401") && refused(three.me(), "401"), "a revoked session still works");
+
+    ok(Act::SetPassword(Secret(second.clone())));
+    assert!(refused(login(&first), "401") && login(&second).is_ok(), "the password was not changed");
+    assert_eq!(ok(Act::SetRole("system_admin")).row.role, "System admin");
+    assert_eq!(ok(Act::SetRole("")).row.role, "Member");
+    // the other administrator roles need a licence that this server does not have
+    assert!(change(&admin, &id, Act::SetRole("system_read_only_admin")).0.unwrap_err().contains("not supported by current license"));
+    assert!(ok(Act::SetActive(false)).row.off);
+    assert!(refused(login(&second), "401"), "a deactivated user signed in");
+    assert!(!ok(Act::SetActive(true)).row.off);
+    assert!(login(&second).is_ok());
+    ok(Act::SetActive(false));
+
+    // refused before anything is sent: an old copy, and my own account
+    let stale = users::read(&admin, &id, &Want::default()).unwrap();
+    ok(Act::SetActive(true));
+    assert!(refused(actions::write(&admin, actions::ask("", &stale, Act::SetActive(false)).1).0, "changed on the server after"));
+    assert!(refused(change(&admin, &admin.me().unwrap().id, Act::SetActive(false)).0, "your own account"));
+    assert!(!ok(Act::RevokeSessions).row.off);
+}
+
+fn bot(c: &Client, w: accounts::Write) -> Result<(Option<Box<Bot>>, Option<Secret>), String> {
+    match accounts::fetch(c, accounts::Req::Write(Box::new(w)))? {
+        accounts::Ans::Wrote { bot, token, .. } => Ok((bot, token)),
+        accounts::Ans::Unsure(e) => Err(format!("unsure: {e}")),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn bots_and_their_tokens() {
+    use accounts::Write::{CreateBot, NewToken, PatchBot, SetBot};
+    let Some(s) = Server::get() else { return };
+    let admin = s.login("admin");
+    let _one = global();
+    let _undo = set(&admin, "ServiceSettings.EnableBotAccountCreation", "true");
+    let name = unique();
+    let made = bot(&admin, CreateBot(vec![("username", name.clone()), ("display_name", "Robot".into())])).unwrap().0.unwrap();
+    assert_eq!((made.username.as_str(), made.name.as_str(), made.off), (name.as_str(), "Robot", false));
+    let id = || made.id.clone();
+    let _undo = Undo("a test bot's deactivation", || off(&admin, &made.id));
+    let patched = bot(&admin, PatchBot { id: id(), stamp: made.stamp, values: vec![("description", "Beeps".into())] }).unwrap().0.unwrap();
+    assert_eq!((patched.description.as_str(), patched.name.as_str()), ("Beeps", "Robot"));
+    assert!(refused(bot(&admin, SetBot { id: id(), stamp: made.stamp, on: false }), "changed on the server after"), "an old copy was accepted");
+
+    let token = bot(&admin, NewToken { id: id(), description: "test".into() }).unwrap().1.expect("token");
+    let robot = Client::from_token(&s.url, &token.0).unwrap();
+    assert_eq!(robot.me().unwrap().username, name);
+    let off = bot(&admin, SetBot { id: id(), stamp: patched.stamp, on: false }).unwrap().0.unwrap();
+    assert!(off.off && refused(robot.me(), "401"), "a disabled bot's token still works");
+    let listed = (0..100).find_map(|page| match accounts::fetch(&admin, accounts::Req::List(accounts::Query { page, ..Default::default() })) {
+        Ok(accounts::Ans::List { rows, more }) => rows.into_iter().find(|b| b.id == made.id).map(Some).or((!more).then_some(None)),
+        _ => panic!("no list of bots"),
+    });
+    assert!(listed.flatten().is_some_and(|b| b.off), "the disabled bot is not listed");
+    let on = bot(&admin, SetBot { id: id(), stamp: off.stamp, on: true }).unwrap().0.unwrap();
+    assert!(!on.off && robot.me().is_ok(), "the token does not work after enabling the bot again");
+}
+
+// ---- teams and channels
+
+fn on_team(c: &Client, id: &str, act: SpaceAct) -> (Result<String, String>, teams::Detail) {
+    let Ok(teams::Ans::Detail(d)) = teams::fetch(c, teams::Req::Detail(id.into())) else { panic!("no team") };
+    match spaces::write(c, spaces::ask("", &team_target(&d), act).1) {
+        (r, Some(Fresh::Team(d))) => (r, *d),
+        _ => panic!("the team was not read again"),
+    }
+}
+
+fn channel_row(c: &Client, id: &str) -> channels::Row {
+    channels::row(&c.get_value(&format!("/channels/{id}")).unwrap()).unwrap()
+}
+
+fn on_channel(c: &Client, id: &str, act: SpaceAct) -> (Result<String, String>, channels::Row, i64) {
+    match spaces::write(c, spaces::ask("", &channel_target(&channel_row(c, id)), act).1) {
+        (r, Some(Fresh::Channel(row, n))) => (r, *row, n.unwrap()),
+        _ => panic!("the channel was not read again"),
+    }
+}
+
+fn members(c: &Client, space: Space, id: &str) -> Result<Vec<Member>, String> {
+    spaces::fetch(c, spaces::Req { space, id: id.into(), page: 0 }).map(|a| a.rows)
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn team_actions() {
+    let Some(s) = Server::get() else { return };
+    let (admin, bob) = (s.login("admin"), s.login("bob"));
+    let name = unique();
+    let req = crate::teamdlg::TeamReq::Create(json!({"name": name, "display_name": "Integration team", "type": "O"}));
+    let id = crate::teamdlg::run(&admin, "", &req).unwrap()["id"].as_str().unwrap().to_string();
+    let ok = |act| {
+        let (r, d) = on_team(&admin, &id, act);
+        r.unwrap();
+        d
+    };
+    let _undo = Undo("a test team's archiving", || admin.raw("DELETE", &format!("/teams/{id}"), None).map(drop).map_err(|e| e.to_string()));
+    let open = |d: &teams::Detail| (d.row.access, d.joinable);
+    assert_eq!(open(&ok(SpaceAct::Privacy(true))), ("Open", Some(true)));
+    assert_eq!(open(&ok(SpaceAct::Privacy(false))), ("Invite only", Some(false)));
+    assert_eq!(ok(SpaceAct::Domains("example.com".into())).domains, "example.com");
+    assert_eq!(ok(SpaceAct::Domains(String::new())).domains, "");
+
+    ok(SpaceAct::Add("bob".into()));
+    let who = || members(&admin, Space::Team, &id).unwrap().into_iter().find(|m| m.username == "bob");
+    assert!(!who().unwrap().admin && bob.teams().unwrap().iter().any(|t| t.id == id));
+    ok(SpaceAct::Role(who().unwrap(), true));
+    assert!(who().unwrap().admin);
+    ok(SpaceAct::Role(who().unwrap(), false));
+    ok(SpaceAct::Remove(who().unwrap()));
+    assert!(who().is_none() && !bob.teams().unwrap().iter().any(|t| t.id == id));
+    assert!(on_team(&admin, &id, SpaceAct::Add(unique())).0.unwrap_err().contains("There is no user"));
+
+    assert!(ok(SpaceAct::Archive).row.archived);
+    let Ok(teams::Ans::List { rows, .. }) = teams::fetch(&admin, teams::Req::List(teams::Query { term: name.clone(), page: 0 })) else { panic!("no list of teams") };
+    assert!(rows.iter().any(|r| r.id == id && r.archived));
+    assert!(!ok(SpaceAct::Restore).row.archived);
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn channel_actions() {
+    let Some(s) = Server::get() else { return };
+    let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
+    let (_, channel) = room(&alice, &bob);
+    let (id, name) = (channel.id.clone(), channel.name.clone());
+    let ok = |act| {
+        let (r, row, n) = on_channel(&admin, &id, act);
+        r.unwrap();
+        (row, n)
+    };
+    let shown = channel_row(&admin, &id);
+    assert_eq!(ok(SpaceAct::Privacy(false)).0.kind, "Private");
+    assert!(refused(spaces::write(&admin, spaces::ask("", &channel_target(&shown), SpaceAct::Archive).1).0, "changed on the server after"), "an old copy was accepted");
+    // the administrator is not in this private channel: everything below works from outside
+    let who = |name: &str| members(&admin, Space::Channel, &id).unwrap().into_iter().find(|m| m.username == name);
+    assert!(who("alice").unwrap().admin && who("admin").is_none());
+    let bobs = who("bob").unwrap();
+    ok(SpaceAct::Role(bobs, true));
+    assert!(who("bob").unwrap().admin);
+    ok(SpaceAct::Role(who("bob").unwrap(), false));
+    assert_eq!(ok(SpaceAct::Remove(who("bob").unwrap())).1, 1);
+    assert!(refused(bob.channel(&id), "403") && refused(members(&bob, Space::Channel, &id), "do not have permission"), "someone outside can read a private channel");
+    assert_eq!(ok(SpaceAct::Add("bob".into())).1, 2);
+    assert!(bob.channel(&id).is_ok());
+
+    let find = |archived| match channels::fetch(&admin, channels::Req::List(channels::Query { term: name.clone(), archived, ..Default::default() })) {
+        Ok(channels::Ans::List { rows, .. }) => rows.iter().any(|r| r.id == id),
+        _ => panic!("no list of channels"),
+    };
+    assert!(ok(SpaceAct::Archive).0.archived_at > 0);
+    assert!(find(channels::Archived::Only) && !find(channels::Archived::Active));
+    assert_eq!(ok(SpaceAct::Restore).0.archived_at, 0);
+    assert!(find(channels::Archived::Active) && !find(channels::Archived::Only));
+    assert_eq!(ok(SpaceAct::Privacy(true)).0.kind, "Public");
+}
+
+// ---- settings
+
+fn load(admin: &Client) -> Loaded {
+    match config::fetch(admin, config::Req::Load).unwrap() {
+        config::Ans::Loaded(l) => *l,
+        _ => unreachable!(),
+    }
+}
+
+/// What typing `text` into the box of `path` would change, as the settings page works it out.
+fn typed(now: &Loaded, path: &str, text: &str) -> Vec<Change> {
+    let (fields, field) = PAGES.iter().find_map(|p| Some((p.1, p.1.iter().find(|f| f.path == path)?))).expect("a setting on a page");
+    config::changes(now, fields, &HashMap::from([(field.path, Secret(text.into()))])).unwrap()
+}
+
+fn save(admin: &Client, path: &str, text: &str) -> Result<(), String> {
+    let changes = typed(&load(admin), path, text);
+    if changes.is_empty() {
+        return Ok(());
+    }
+    match config::fetch(admin, config::Req::Save(changes))? {
+        config::Ans::Saved(Some(_), ignored) if ignored.is_empty() => Ok(()),
+        _ => Err("not applied".into()),
+    }
+}
+
+/// Changes one setting; the old value comes back when the result is dropped. Hold `global()`.
+fn set<'a>(admin: &'a Client, path: &'static str, text: &str) -> Undo<impl FnMut() -> Result<(), String> + 'a> {
+    let was = PAGES.iter().flat_map(|p| p.1).find(|f| f.path == path).and_then(|f| load(admin).text(f)).expect("the setting's value");
+    // before the change: one that was made although its answer was lost is put back too
+    let undo = Undo(path, move || save(admin, path, &was));
+    save(admin, path, text).unwrap();
+    undo
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn saving_a_setting_changes_only_that_one() {
+    let Some(s) = Server::get() else { return };
+    let admin = s.login("admin");
+    let _one = global();
+    let raw = || admin.get_value("/config").unwrap();
+    let mut before = raw();
+    {
+        let _undo = set(&admin, "TeamSettings.CustomDescriptionText", "changed by a test");
+        let mut now = raw();
+        assert_eq!(now["TeamSettings"]["CustomDescriptionText"].take(), "changed by a test");
+        let mut same = before.clone();
+        same["TeamSettings"]["CustomDescriptionText"].take();
+        assert!(now == same, "another setting changed too");
+        // typed from an old copy
+        let old = Loaded::new(before.clone(), Value::Null);
+        assert!(refused(config::fetch(&admin, config::Req::Save(typed(&old, "TeamSettings.CustomDescriptionText", "from an old copy"))), "changed on the server after"));
+    }
+    assert!(raw() == before.take(), "the setting was not put back");
+
+    // tools/testserver/compose.yaml sets the site URL by an environment variable
+    let now = load(&admin);
+    assert!(now.locked("ServiceSettings.SiteURL") && !now.locked("TeamSettings.SiteName"));
+    assert!(typed(&now, "ServiceSettings.SiteURL", "http://elsewhere.example.com").is_empty());
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn environment_actions() {
+    let Some(s) = Server::get() else { return };
+    let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
+    let _one = global();
+    let run = |action, changes| {
+        let (_, req) = env_actions::ask("", action, &load(&admin), changes)?;
+        config::fetch(&admin, req)
+    };
+    let ran = |action| match run(action, vec![]).unwrap() {
+        config::Ans::Ran(a, now) => assert_eq!((a, now.is_some()), (action, action.changes_config())),
+        _ => unreachable!(),
+    };
+    ran(Action::PurgeCaches);
+    ran(Action::ReloadConfig);
+    ran(Action::InvalidateInvites);
+    assert_eq!(alice.me().unwrap().username, "alice", "purging or reloading ended a session");
+
+    let _undo = set(&admin, "FileSettings.EnablePublicLink", "true");
+    let (_, channel) = room(&alice, &bob);
+    let file = alice.upload(&channel.id, "public.txt", &b"for all"[..], 7).unwrap();
+    alice.send(&channel.id, "", "a file", std::slice::from_ref(&file), &Default::default(), "").unwrap();
+    let old = alice.public_link(&file).unwrap();
+    // someone without an account: the app has no call for that
+    let visit = |link: &str| outsider(link, None);
+    assert_eq!(visit(&old), 200);
+    ran(Action::NewSalt);
+    let new = alice.public_link(&file).unwrap();
+    assert_eq!((visit(&old), visit(&new)), (400, 200));
+
+    // the site URL is how this computer reaches the container; inside it the server listens on another port
+    assert!(run(Action::TestSiteUrl, vec![]).is_err_and(|e| e.contains("not a valid live URL")));
+    let field = PAGES.iter().flat_map(|p| p.1).find(|f| f.path == "ServiceSettings.SiteURL").unwrap();
+    let inside = Change { field, was: String::new(), to: Secret("http://127.0.0.1:8065".into()) };
+    assert!(run(Action::TestSiteUrl, vec![inside]).is_ok());
+}
+
+// ---- permissions
+
+/// The permissions of each role the system scheme shows, by role name.
+fn roles(c: &Client) -> HashMap<String, HashSet<String>> {
+    let names: Vec<String> = system_scheme().roles.into_iter().flatten().filter(|n| !n.is_empty()).collect();
+    let v = c.post_value("/roles/names", json!(names)).unwrap();
+    let perms = |r: &Value| r["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect();
+    v.as_array().unwrap().iter().map(|r| (r["name"].as_str().unwrap().to_string(), perms(r))).collect()
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn permission_editor_round_trip() {
+    let Some(s) = Server::get() else { return };
+    let admin = s.login("admin");
+    let _one = global();
+    let scheme = system_scheme();
+    let shown = || match schemes::fetch(&admin, schemes::Req::Roles(Box::new(system_scheme())))? {
+        schemes::Ans::Roles(_, _, roles) => Ok::<_, String>(roles),
+        _ => unreachable!(),
+    };
+    // one that no other test uses
+    const PERM: &str = "create_custom_group";
+    let save = |on: bool| schemes::fetch(&admin, schemes::Req::SaveRoles(edit::plan(&scheme, &shown()?, &Changes::from([((1, PERM), on)])))).map(drop);
+    let before = roles(&admin);
+    let had = before["system_user"].contains(PERM);
+    let stale = edit::plan(&scheme, &shown().unwrap(), &Changes::from([((1, PERM), !had)]));
+    {
+        let _undo = Undo("the members' role", || save(had));
+        save(!had).unwrap();
+        let mut want = before.clone();
+        let user = want.get_mut("system_user").unwrap();
+        if had { user.remove(PERM) } else { user.insert(PERM.into()) };
+        assert!(roles(&admin) == want, "something else changed too");
+        assert!(refused(schemes::fetch(&admin, schemes::Req::SaveRoles(stale)), "changed on the server after"), "an old copy was accepted");
+    }
+    assert!(roles(&admin) == before, "the role was not put back");
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn channel_moderation_round_trip() {
+    let Some(s) = Server::get() else { return };
+    let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
+    let (_, channel) = room(&alice, &bob);
+    let shown = || match schemes::fetch(&admin, schemes::Req::Moderations(channel.id.clone())).unwrap() {
+        schemes::Ans::Moderations(m) => m,
+        _ => unreachable!(),
+    };
+    let set = |on: bool| {
+        let now = shown();
+        let patch = edit::moderation_patch(&now, &ModChanges::from([(("create_post".to_string(), false), on)]));
+        assert_eq!(patch, json!([{"name": "create_post", "roles": {"members": on}}]));
+        schemes::fetch(&admin, schemes::Req::SaveModerations(channel.id.clone(), now, patch)).map(drop).unwrap();
+    };
+    let may_post = || bob.send(&channel.id, "", "may I?", &[], &Default::default(), "");
+    let before = shown();
+    set(false);
+    assert!(refused(may_post(), "403"), "a member may still post");
+    set(true);
+    assert!(may_post().is_ok() && shown() == before);
+}
+
+// ---- webhooks and slash commands
+
+fn write_hook(c: &Client, w: hooks::Write) -> Result<Option<Box<Hook>>, String> {
+    match hooks::fetch(c, hooks::Req::Write(Box::new(w)))? {
+        hooks::Ans::Wrote { detail, .. } => Ok(detail),
+        hooks::Ans::Unsure(e) => Err(format!("unsure: {e}")),
+        _ => unreachable!(),
+    }
+}
+
+fn listed(c: &Client, kind: Kind, team: &str, id: &str) -> bool {
+    match hooks::fetch(c, hooks::Req::List(hooks::Query { kind, team: team.into(), ..Default::default() })) {
+        Ok(hooks::Ans::List { rows, .. }) => rows.iter().any(|r| r.id == id),
+        _ => panic!("no list"),
+    }
+}
+
+fn delete_hook(c: &Client, d: &Hook) {
+    write_hook(c, hooks::Write::Delete { kind: d.kind, id: d.row.id.clone(), stamp: d.stamp }).unwrap();
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn webhooks() {
+    let Some(s) = Server::get() else { return };
+    let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
+    let (team, channel) = room(&alice, &bob);
+    let create = |kind, values| write_hook(&admin, hooks::Write::Create { kind, team: team.clone(), values }).unwrap().expect("the new webhook");
+    let title = |d: &Hook, t: &str| write_hook(&admin, hooks::Write::Update { kind: d.kind, id: d.row.id.clone(), stamp: d.stamp, values: vec![("display_name", t.into())] });
+
+    let made = create(Kind::Incoming, vec![("display_name", "Builds".into()), ("channel", channel.name.clone())]);
+    assert!(listed(&admin, Kind::Incoming, &team, &made.row.id));
+    let renamed = title(&made, "Nightly builds").unwrap().unwrap();
+    assert_eq!((renamed.row.name.as_str(), &renamed.values[2]), ("Nightly builds", &channel.name));
+    assert!(refused(title(&made, "from an old copy"), "changed on the server after"));
+    // what the other program does with the address the app shows
+    let call = |text: &str| outsider(&renamed.secret(&s.url), Some(json!({"text": text})));
+    assert!(call("the build is green") == 200 && bob.posts(&channel.id).unwrap().iter().any(|p| p.message == "the build is green"));
+    delete_hook(&admin, &renamed);
+    assert_eq!(call("too late"), 400);
+    assert!(!listed(&admin, Kind::Incoming, &team, &made.row.id));
+
+    // nothing in the channel starts with the trigger word, so the address is never called
+    let made = create(Kind::Outgoing, vec![("display_name", "Deploys".into()), ("channel", channel.name.clone()), ("trigger_words", unique()), ("callback_urls", "http://127.0.0.1:9/hook".into())]);
+    let token = made.secret("");
+    let renamed = title(&made, "Releases").unwrap().unwrap();
+    assert!(!token.is_empty() && renamed.secret("") == token, "saving lost the token");
+    let fresh = write_hook(&admin, hooks::Write::Regenerate { kind: Kind::Outgoing, id: renamed.row.id.clone(), stamp: renamed.stamp }).unwrap().unwrap();
+    assert!(!fresh.secret("").is_empty() && fresh.secret("") != token);
+    delete_hook(&admin, &fresh);
+    assert!(!listed(&admin, Kind::Outgoing, &team, &fresh.row.id));
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn slash_command() {
+    let Some(s) = Server::get() else { return };
+    let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
+    let _one = global();
+    let (team, channel) = room(&alice, &bob);
+    // the command calls the server's own robots.txt, a small plain text, from inside the container
+    let word = unique();
+    let values = vec![("trigger", word.clone()), ("url", "http://127.0.0.1:8065/robots.txt".into()), ("method", "G".into()), ("auto_complete", "true".into())];
+    let made = write_hook(&admin, hooks::Write::Create { kind: Kind::Command, team: team.clone(), values }).unwrap().expect("the new command");
+    assert!(listed(&admin, Kind::Command, &team, &made.row.id));
+    assert!(bob.commands(&team).unwrap().to_string().contains(&word));
+    let run = || bob.execute_command(&team, &channel.id, "", &format!("/{word} now")).map_err(|e| e.to_string());
+    {
+        let _undo = set(&admin, "ServiceSettings.AllowedUntrustedInternalConnections", "127.0.0.1");
+        assert!(run().unwrap()["text"].as_str().is_some_and(|t| t.starts_with("User-agent")), "the command's answer did not come back");
+    }
+    let token = made.secret("");
+    let fresh = write_hook(&admin, hooks::Write::Regenerate { kind: Kind::Command, id: made.row.id.clone(), stamp: made.stamp }).unwrap().unwrap();
+    assert!(!token.is_empty() && fresh.secret("") != token);
+    delete_hook(&admin, &fresh);
+    assert!(run().unwrap_err().starts_with("404"), "a deleted command still runs");
+}

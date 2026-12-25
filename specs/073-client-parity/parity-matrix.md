@@ -232,7 +232,8 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Feature | Status | Endpoint(s) | Perm | Phase | Evidence / Bead |
 |---|---|---|---|---|---|
 | Dark, Light, follow system | have | | | | spec 045, 059; `src/settings.rs` (`Theme`) |
-| Mattermost preset themes (Denim, Sapphire, Quartz, Indigo) and custom colours | partial: presets kept locally; no custom colours, the account's theme is not synced | `PUT /users/me/preferences` (theme) | | P3 | `src/settings.rs`; `mtl-v3dq` |
+| Mattermost preset themes (Denim, Sapphire, Quartz, Indigo, Onyx) and custom colours (paste a theme) | have | | | | `src/settings.rs`, `src/custom_theme.rs`; `mtl-v3dq` |
+| Use the theme set in the account | missing | `GET /users/me/preferences` (theme) | | P3 | `mtl-qwzp` |
 | Compact and standard message display | have | preference | | | `specs/059-settings-parity` |
 
 ## 12. Teams and servers
@@ -293,7 +294,7 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
 | 9. Keyboard shortcuts | 12 | 0 | 0 | 1 | 12 | 100% |
 | 10. Accessibility | 7 | 2 | 1 | 0 | 10 | 80% |
-| 11. Themes | 2 | 1 | 0 | 0 | 3 | 83% |
+| 11. Themes | 3 | 0 | 1 | 0 | 4 | 75% |
 | 12. Teams and servers | 4 | 1 | 0 | 0 | 5 | 90% |
 | 13. Deep links | 3 | 0 | 1 | 0 | 4 | 75% |
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
@@ -301,5 +302,8 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | **Total** | 160 | 15 | 3 | 12 | 178 | **94%** |
 
 **Overall: 94%** (160 have + half of 15 partial, over 178 in-scope items).
+| **Total** | 160 | 15 | 4 | 12 | 179 | **94%** |
+
+**Overall: 94%** (160 have + half of 15 partial, over 179 in-scope items).
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

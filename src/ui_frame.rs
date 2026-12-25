@@ -76,6 +76,14 @@ pub(crate) struct FrameActs {
     pub leavable: Option<(String, String, bool)>,
 }
 
+/// A new press of Esc, with the modifiers it was pressed with (a key held after closing a window or menu must not go on to do more).
+pub(crate) fn esc_press(ui: &egui::Ui) -> Option<egui::Modifiers> {
+    ui.input(|i| i.events.iter().find_map(|e| match e {
+        egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, modifiers, .. } => Some(*modifiers),
+        _ => None,
+    }))
+}
+
 impl App {
     /// The start of a frame: events, ticks, window title, theme and zoom, the boot timeout.
     pub(crate) fn frame_start(&mut self, ui: &mut egui::Ui) {
@@ -102,12 +110,16 @@ impl App {
         // Before the login early-return, so signing out resets the title and badge instead of leaking the count.
         self.update_badge(ui.ctx());
         self.sweep_burns(ui.ctx());
-        if self.applied_theme != Some(self.settings.theme) {
-            self.applied_theme = Some(self.settings.theme);
-            ui.ctx().set_theme(self.settings.theme.preference()); // "system" is left to egui, which follows the OS while running
-            set_visuals(ui.ctx(), self.settings.theme);
-        }
-        settings::set_scheme(self.settings.theme, ui.ctx().theme() == egui::Theme::Light);
+        let look = (self.settings.theme, self.settings.custom_theme);
+        let schemes = match self.applied_theme {
+            Some((l, schemes)) if l == look => schemes,
+            _ => {
+                ui.ctx().set_theme(self.settings.theme_preference()); // "system" is left to egui, which follows the OS while running
+                set_visuals(ui.ctx(), &self.settings)
+            }
+        };
+        self.applied_theme = Some((look, schemes));
+        settings::set_scheme(schemes[(ui.ctx().theme() == egui::Theme::Light) as usize]);
         settings::set_still(self.settings.still_images);
         motion::set_reduced(self.settings.reduce_motion);
         motion::apply_style(ui.ctx());
@@ -248,12 +260,7 @@ impl App {
         if taken {
             return;
         }
-        // a new press only (a key held after closing a window must not go on to mark things), with the modifiers it was pressed with
-        let press = ui.input(|i| i.events.iter().find_map(|e| match e {
-            egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, modifiers, .. } => Some(*modifiers),
-            _ => None,
-        }));
-        let Some(m) = press.filter(|m| !m.alt && !m.command && !m.ctrl) else { return };
+        let Some(m) = esc_press(ui).filter(|m| !m.alt && !m.command && !m.ctrl) else { return };
         if m.shift {
             self.ask_read_all();
         } else {

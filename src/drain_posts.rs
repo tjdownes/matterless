@@ -182,6 +182,7 @@ impl App {
         if !self.history_known {
             self.history_known = true;
             self.more_history = p.len() >= PAGE;
+            self.deletes_known = p.iter().map(|x| x.create_at).max().unwrap_or(0);
         }
         // After a long disconnect the newest page can start after everything we hold: the middle is missing and
         // "Load earlier" (which pages back from the oldest loaded post) could never fill it. Start over from the new page.
@@ -195,8 +196,8 @@ impl App {
         // posts deleted meanwhile must not come back from a fetch that started before the delete
         let mut p = p;
         p.retain(|x| !self.deleted.contains(&x.id));
-        // keep live posts that arrived while the list was loading, drop ones deleted while we were disconnected
-        let held = reconcile(std::mem::take(&mut self.posts), &p, &self.resync_held);
+        // keep live posts that arrived while the list was loading, drop ones the page no longer has
+        let held = reconcile(std::mem::take(&mut self.posts), &p);
         self.posts = merge_posts(p, held, self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
         self.more_history |= self.posts.len() >= self.post_cap; // the merge may have trimmed the oldest
         self.unread_posts_in();
@@ -204,6 +205,20 @@ impl App {
         let mine: Vec<String> = self.posts.iter().filter(|p| p.user_id == me && priority::is_burn(p)).map(|p| p.channel_id.clone()).take(1).collect();
         for channel in mine {
             self.want_burn_info(&channel);
+        }
+    }
+
+    /// What was deleted while the live connection was down. Only this answer ends the gap: after a failed request the next reconnect asks
+    /// from the same time again. (A channel opened since then has a page newer than the gap.)
+    pub(crate) fn on_deleted(&mut self, drops: u32, list: Vec<(String, String)>) {
+        if drops == self.drops {
+            self.drops_healed = drops; // an answer for an older drop has nothing to end
+        }
+        for (id, root) in list {
+            // shortcut: the root's count may have been read after this delete, so it is lowered only for a reply known here; for another
+            // one it can stay too high until the root is loaded again
+            let known = self.counted_replies.contains(&id);
+            self.drop_post(id, if known { root } else { String::new() }); // (a held reply knows its root itself)
         }
     }
 
@@ -233,9 +248,7 @@ impl App {
             (th.cut, th.newest_missing) = (fetch.cut, fetch.newest_missing);
             let mut p = fetch.posts;
             p.retain(|x| !self.deleted.contains(&x.id));
-            // a thread cut before its newest replies says nothing about the ones held past it
-            let asked = if fetch.newest_missing { &Default::default() } else { &self.resync_held };
-            let held = reconcile(std::mem::take(&mut th.posts), &p, asked);
+            let held = reconcile(std::mem::take(&mut th.posts), &p);
             th.posts = merge_posts(p, held, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
             self.thread_loaded(&root);
         }
@@ -294,5 +307,65 @@ mod tests {
         assert_eq!(asks, 1 + UNKNOWN_RETRIES);
         app.on_posted(post("new-dm"), Some("D".into()));
         assert!(!app.refresh_channels, "not asked for again on every post");
+    }
+
+    #[test]
+    fn a_reconnect_asks_what_was_deleted_and_a_stale_page_hides_nothing() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            ctx.run_ui(egui::RawInput::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let ch = app.channels.iter().find(|c| Some(&c.id) != app.current.as_ref()).unwrap().id.clone();
+        app.open_channel(ch.clone());
+        let post = |id: &str, at: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "someone", "channel_id": ch, "message": "hi", "create_at": at})).unwrap() };
+        let asked = || sent.try_iter().filter_map(|c| match c { Cmd::Deleted { since, drops, .. } => Some((since, drops)), _ => None }).collect::<Vec<_>>();
+        app.on_resync();
+        assert!(asked().is_empty(), "nothing loaded yet: the page on its way is fresh");
+        app.on_posts(vec![post("b", 20), post("c", 30)]);
+        app.on_older(vec![post("a", 10)]);
+        app.on_posted(post("d", 40), Some("O".into())); // heard live: every delete before it was too
+        app.on_retry(1);
+        app.on_posted(post("mine", 60), None); // sent while the live connection was down
+        app.on_retry(0);
+        app.on_posted(post("e", 70), Some("O".into())); // live again, but the refetch is still owed
+        app.on_resync();
+        assert_eq!(asked(), [(40, 1)]);
+        app.on_posts(vec![post("b", 20), post("c", 30), post("d", 40)]); // an answer from before the last two
+        let ids = |app: &App| app.posts.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&app), ["a", "b", "c", "d", "mine", "e"]);
+        // that request failed: a later live post does not hide what is still unknown
+        app.on_posted(post("f", 80), Some("O".into()));
+        app.on_retry(1);
+        app.on_resync();
+        assert_eq!(asked(), [(40, 2)]);
+        app.on_retry(1); // dropped again before the answer: the answer is not about this drop
+        app.on_deleted(2, vec![("a".into(), String::new())]);
+        assert_eq!(ids(&app), ["b", "c", "d", "mine", "e", "f"]);
+        app.on_posted(post("g", 90), Some("O".into()));
+        app.on_resync();
+        assert_eq!(asked(), [(40, 3)]);
+        app.on_deleted(3, vec![]);
+        app.on_posted(post("h", 100), Some("O".into()));
+        app.on_resync();
+        assert_eq!(asked(), [(100, 3)]);
+        app.on_deleted(3, vec![]);
+        app.on_deleted(2, vec![]); // a late answer for an older drop does not reopen the gap
+        assert_eq!(app.drops_healed, app.drops);
+    }
+
+    #[test]
+    fn a_reply_deleted_while_offline_lowers_the_count_only_when_it_was_known_here() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let post = |id: &str, root: &str, replies: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "someone", "channel_id": "c", "message": "hi", "create_at": 1, "root_id": root, "reply_count": replies})).unwrap() };
+        app.posts = vec![post("root", "", 3), post("held", "root", 0)];
+        app.counted_replies.insert("counted".into());
+        let gone = |id: &str| (id.to_string(), "root".to_string());
+        app.on_deleted(0, vec![gone("unknown")]);
+        assert_eq!(app.posts[0].reply_count, 3, "the count was read without it");
+        app.on_deleted(0, vec![gone("held"), gone("counted")]);
+        assert_eq!((app.posts.len(), app.posts[0].reply_count), (1, 1));
     }
 }

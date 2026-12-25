@@ -25,6 +25,7 @@ mod spell;
 mod signin_window;
 mod sso;
 mod custom_emoji;
+mod custom_theme;
 mod demo;
 mod autostart;
 mod desktop;
@@ -132,7 +133,7 @@ use files::State as FileState;
 use notifprefs::NotifState;
 use pins::PinState;
 use proto::{Cmd, Evt, Key};
-use post_view::{PostAction, PostView, clean_name, clean_to, draw_notice, draw_post};
+use post_view::{PostAction, PostView, clean_name, clean_to, draw_notice, draw_post, row_id, skip_row};
 use posts::{ReactionTracker, apply_delete, apply_edit, apply_reaction, apply_reply, channel_posts, edit_failure_message, gap_survivors, merge_posts, oldest_id, reconcile, set_message};
 use threads::ThreadsState;
 use profile::ProfileState;
@@ -196,15 +197,18 @@ fn theme(ctx: &egui::Context) {
     let _ = egui_commonmark_backend::misc::HIGHLIGHT.set(highlight::job); // (only the first call counts)
     let _ = egui_commonmark_backend::misc::LINK_STYLE.set(markdown::mention_style);
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
-    set_visuals(ctx, settings::Theme::default());
+    set_visuals(ctx, &Settings::default());
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
 }
 
 /// Installs both of egui's looks for a theme; which one is used follows `ctx.theme()` (see `main_ui`).
-fn set_visuals(ctx: &egui::Context, theme: settings::Theme) {
-    for (slot, light) in [(egui::Theme::Dark, false), (egui::Theme::Light, true)] {
-        ctx.set_visuals_of(slot, settings::visuals_of(theme.scheme(light).main, light));
-    }
+/// Returns the palettes for the dark and the light one.
+fn set_visuals(ctx: &egui::Context, s: &Settings) -> [settings::Scheme; 2] {
+    [(egui::Theme::Dark, false), (egui::Theme::Light, true)].map(|(slot, light)| {
+        let scheme = s.scheme(light);
+        ctx.set_visuals_of(slot, scheme.visuals(light));
+        scheme
+    })
 }
 
 /// How the drain loop's gate sees an event.
@@ -462,8 +466,8 @@ struct App {
     /// The Settings window, with the tab it shows; `None` when closed.
     settings_open: Option<settings::Tab>,
     admin: admin::AdminState,
-    /// Which palette egui was last set up for.
-    applied_theme: Option<settings::Theme>,
+    /// Which theme egui was last set up for, and its palettes (dark, light).
+    applied_theme: Option<(settings::Look, [settings::Scheme; 2])>,
     /// The locale as the environment gives it, read once.
     lang: String,
     /// Where I was when the app was last used (see `Config`), and whether the next channel list should reopen it.
@@ -506,6 +510,8 @@ struct App {
     files: HashMap<String, PicState>,
     /// Pictures that failed for a passing reason: tries so far and when the next is due (`drain_media.rs`).
     picture_retry: HashMap<Key, (usize, f64)>,
+    /// GIFs whose animation failed: from then on only their still preview is asked for.
+    still_only: std::collections::HashSet<String>,
     file_last_drawn: HashMap<String, u64>,
     /// Frame each sidebar avatar was last drawn at (for dropping the least recent textures).
     avatar_drawn: std::cell::RefCell<HashMap<String, u64>>,
@@ -689,8 +695,12 @@ struct App {
     edit_stash: HashMap<String, String>,
     /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
     deleted: std::collections::HashSet<String>,
-    /// Posts held when the last reconnect asked for them again (`reconcile`).
-    resync_held: std::collections::HashSet<String>,
+    /// Every delete in the open channel up to this server time is known: the newest post of its first page, or heard live since.
+    deletes_known: i64,
+    /// How often the live connection dropped, and up to which drop the missed deletes are known. While these differ, what is heard live
+    /// says nothing about what was missed.
+    drops: u32,
+    drops_healed: u32,
     frame: u64,
     want_avatars: std::cell::RefCell<Vec<String>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
@@ -926,7 +936,7 @@ impl App {
             thread::spawn(move || worker(cmd_rx, out));
             thread::spawn(files::sweep_stale);
         } // demo: no worker, so every command is dropped (its receiver goes away here)
-        ctx.set_theme(cfg.settings.theme.preference()); // the first frame's background is the saved theme's, not a white flash
+        ctx.set_theme(cfg.settings.theme_preference()); // the first frame's background is the saved theme's, not a white flash
         if cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off {
             // the keychain can take a moment (or ask for a password): never on the thread that paints the first frame
             let (out, server) = (out2.clone(), cfg.server.clone());
@@ -990,6 +1000,7 @@ impl App {
             team_icons: HashMap::new(),
             files: HashMap::new(),
             picture_retry: HashMap::new(),
+            still_only: Default::default(),
             file_last_drawn: HashMap::new(),
             avatar_drawn: Default::default(),
             want_files: Default::default(),
@@ -1106,7 +1117,9 @@ impl App {
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
             deleted: Default::default(),
-            resync_held: Default::default(),
+            deletes_known: 0,
+            drops: 0,
+            drops_healed: 0,
             frame: 0,
             want_avatars: Default::default(),
             row_heights: Default::default(),
@@ -1217,6 +1230,7 @@ impl App {
         self.avatar_drawn.borrow_mut().clear();
         self.files.clear();
         self.picture_retry.clear();
+        self.still_only.clear();
         self.video_len.clear();
         self.file_last_drawn.clear();
         self.want_files.borrow_mut().clear();
@@ -1305,7 +1319,7 @@ impl App {
         self.deleted.clear();
         self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
-        self.ws_fails = 0;
+        (self.ws_fails, self.drops_healed) = (0, self.drops);
         self.lookups_blocked_until = 0.0;
         self.refresh_channels = false;
         self.unknown_channels.clear();
@@ -2643,6 +2657,9 @@ impl App {
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
         self.delivered(&p);
+        if channel_type.is_some() && self.drops == self.drops_healed && self.current.as_deref() == Some(&p.channel_id) {
+            self.deletes_known = self.deletes_known.max(p.create_at);
+        }
         if p.user_id == self.my_id() && priority::is_burn(&p) {
             self.want_burn_info(&p.channel_id.clone());
         }

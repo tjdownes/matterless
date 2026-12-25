@@ -31,7 +31,7 @@ impl App {
                 Evt::DraftsFetched { team, result } => self.on_drafts_fetched(team, result),
                 Evt::DraftSaved { key, sent, error } => self.on_draft_saved(key, sent, error),
                 Evt::DraftLive(deleted, d) => self.on_draft_live(deleted, *d),
-                Evt::Retry(n) => self.ws_fails = n,
+                Evt::Retry(n) => self.on_retry(n),
                 Evt::OpenChannel { user, channel, root } => self.on_open_channel(user, channel, root),
                 Evt::SessionEnded => self.on_session_ended(),
                 Evt::LogoutFailed(e) => self.on_logout_failed(&e),
@@ -53,6 +53,7 @@ impl App {
                 Evt::PostEdited(p) => self.on_edited(p),
                 Evt::Ephemeral(p) => self.on_ephemeral(p),
                 Evt::PostDeleted(id, event_root) => self.drop_post(id, event_root),
+                Evt::Deleted(drops, list) => self.on_deleted(drops, list),
                 Evt::ReactionChanged(add, r) => self.apply_reaction_everywhere(&r, add),
                 Evt::Recent(l) if self.logged_in => self.on_recent(l),
                 Evt::Recent(_) => {}
