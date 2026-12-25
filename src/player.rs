@@ -29,7 +29,7 @@ impl Default for VideoPrefs {
 
 /// While the seek bar is dragged, a keyframe seek is sent at most this often.
 const SCRUB_EVERY: Duration = Duration::from_millis(80);
-/// Playing, but the clock and the picture have not moved for this long: give up with a message.
+/// Playing, but the clock and the picture have not moved for this long, and the helper is not at work: give up with a message.
 const NO_PROGRESS: Duration = Duration::from_secs(20);
 const SKIP_MS: i64 = 5000;
 /// The skip buttons jump this far (the arrow keys use `SKIP_MS`).
@@ -453,7 +453,7 @@ impl Player {
                 if let Some(s) = &self.sess {
                     s.set_idle(true);
                 }
-            } else if clock != self.progress.0 {
+            } else if clock != self.progress.0 || self.sess.as_ref().is_some_and(Session::working) {
                 self.progress = (clock, now);
             } else if now.saturating_duration_since(self.progress.1) > NO_PROGRESS {
                 self.fail("This video stopped moving. Its sound and picture may be stored too far apart to play.".into());

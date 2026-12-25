@@ -12,8 +12,11 @@ use ff::software::resampling;
 use ff::{ChannelLayout, Dictionary, Packet, frame, media::Type};
 use ffmpeg_next as ff;
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 pub enum Item {
+    /// Nothing to show yet, but the file is being worked through: a seek into a long group of pictures can take a minute.
+    Working,
     Video { w: u32, h: u32, pts_ms: i64, rgba: Vec<u8> },
     Audio { pts_ms: i64, samples: Vec<f32> },
 }
@@ -34,8 +37,10 @@ const AUDIO_CHUNK_FRAMES: usize = 8192;
 const MIN_AUDIO_RATE: u32 = 4000;
 /// Most stereo frames one decoder frame may become. The largest FLAC block at the lowest rate, for a 192 kHz device, is 3.1 million.
 const MAX_RESAMPLED: u64 = 1 << 22;
-/// Decoded output may hold off a seek's target for this many more packets than a plain read (a long group of pictures).
-const SEEK_PACKET_FACTOR: u32 = 5;
+/// A seek may read this many times more packets without output: browsers record videos of many minutes with one keyframe.
+const SEEK_PACKET_FACTOR: u32 = 100;
+/// How often `Working` is said, and so the longest a new command waits (unless one packet takes longer).
+const WORKING_EVERY: Duration = Duration::from_millis(500);
 
 pub struct Session {
     ic: Input,
@@ -252,6 +257,7 @@ impl Session {
 
     /// The next decoded item in file order; `None` at the end of the media.
     pub fn next(&mut self) -> Result<Option<Item>, String> {
+        let start = Instant::now();
         loop {
             if let Some(i) = self.pending.pop_front() {
                 self.pkts_since_output = 0;
@@ -259,6 +265,9 @@ impl Session {
             }
             if self.eof_sent {
                 return Ok(None);
+            }
+            if start.elapsed() >= WORKING_EVERY {
+                return Ok(Some(Item::Working));
             }
             let mut pkt = Packet::empty();
             match pkt.read(&mut self.ic) {

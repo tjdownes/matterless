@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: jumping far ahead in a video with few keyframes could stop it with "The video player stopped responding"** (bead mtl-w4k.3). The helper decodes everything before the spot and said nothing meanwhile; now it says twice a second that it works. Measured with a 4 MB 4K video of 170 s with one keyframe: ended after 15.2 s, now the picture is there after 18.6 s. Another jump, or closing, no longer waits for it.
 - **HDR videos look right on an ordinary screen** (bead mtl-w4k.2): HDR10 (PQ) and HLG are tone-mapped from BT.2020 to sRGB in the video helper, in posters and while playing; before, they were washed out. Measured, 1080p HEVC with 30 pictures a second: 12.6 s of processor time for 30 s of video, before 6.3 s; the first picture takes 0.2-0.4 s longer. Posters now also use the colour matrix the file names, as the player does.
 - **Video posters stay when you scroll away** (bead mtl-w4k.1): they shared the 16 places of attached pictures, and a dropped one cost a download of up to 16 MB. They now have 64 places of their own. A downloaded video is also no longer copied in memory before its poster is made.
 - **A helper program from another version is refused, and the app says so** (bead mtl-w4k.1): the video and PDF helpers say their version first, and nothing else they send is read when it is not the version of the app.

@@ -28,7 +28,7 @@ pub const R_FRAME: u8 = 2; // u32 w, u32 h, i64 pts_ms, then w*h*4 bytes RGBA
 pub const R_AUDIO: u8 = 3; // i64 pts_ms, then f32 little-endian interleaved stereo at the rate the app asked for
 pub const R_ERROR: u8 = 4; // utf8 text
 pub const R_EOF: u8 = 5; // the end of the media was reached (a seek starts it again)
-pub const R_DONE: u8 = 6; // empty: a command finished; `b'S'` + u32 seq: the seek with that number is done, everything before is stale
+pub const R_DONE: u8 = 6; // empty: a single-use helper is finished, or a playing one still works on the next picture or sound; `b'S'` + u32 seq: the seek with that number is done, everything before is stale
 pub const R_HELLO: u8 = 7; // `VERSION`, once, first (`read_hello`)
 
 /// Most stereo frames (one sample per channel) in one audio message.

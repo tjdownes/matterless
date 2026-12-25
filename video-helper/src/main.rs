@@ -311,6 +311,11 @@ fn play_main() -> Result<(), String> {
                 Ok(c) => c,
                 Err(TryRecvError::Empty) => {
                     match sess.next() {
+                        Ok(Some(session::Item::Working)) => {
+                            if !send(&mut out, R_DONE, &[]) {
+                                return Ok(());
+                            }
+                        }
                         Ok(Some(session::Item::Video { w, h, pts_ms, rgba })) => {
                             preview = false;
                             if !send(&mut out, R_FRAME, &[&w.to_le_bytes(), &h.to_le_bytes(), &pts_ms.to_le_bytes(), &rgba]) {

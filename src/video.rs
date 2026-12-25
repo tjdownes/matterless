@@ -188,7 +188,8 @@ pub const PLAY_H: u32 = 540;
 /// The video queue holds about this much pixel data: a bit under two seconds, enough for files that store a second of picture before
 /// the matching second of sound.
 const FRAME_QUEUE_BYTES: usize = 96 << 20;
-/// A helper that says nothing for this long, while it owes us something, is killed.
+/// A helper that says nothing for this long, while it owes us something, is killed. At work it says so twice a second, however long the work
+/// takes.
 const STALL: Duration = Duration::from_secs(15);
 
 /// One decoded picture (already validated).
@@ -222,6 +223,13 @@ struct Shared {
     /// Milliseconds since `t0` of the last message (or command) that should make the helper answer.
     last_reply: AtomicU64,
     stop: AtomicBool,
+}
+
+impl Shared {
+    /// The helper has something to do and nothing of ours holds it up.
+    fn owes(&self) -> bool {
+        !self.idle.load(Ordering::Relaxed) && !self.blocked.load(Ordering::Relaxed)
+    }
 }
 
 /// A playing video: the helper process and the threads around it. Dropping it stops everything (the helper is killed and reaped).
@@ -280,7 +288,7 @@ impl Session {
                 }
                 ticks += 1;
                 let quiet = (t0.elapsed().as_millis() as u64).saturating_sub(sh.last_reply.load(Ordering::Relaxed));
-                if !sh.idle.load(Ordering::Relaxed) && !sh.blocked.load(Ordering::Relaxed) && quiet > STALL.as_millis() as u64 {
+                if sh.owes() && quiet > STALL.as_millis() as u64 {
                     break Some("The video player stopped responding.");
                 }
                 if ticks.is_multiple_of(4) && rss_kib(child.id()).is_some_and(|k| k > MAX_RSS_KIB) {
@@ -319,6 +327,11 @@ impl Session {
 
     pub fn seq(&self) -> u32 {
         self.seq
+    }
+
+    /// The helper is still at work on what comes next (a long seek). That it does not hang is seen to here.
+    pub fn working(&self) -> bool {
+        self.shared.owes()
     }
 
     /// Pause or resume decoding. A paused helper is allowed to be silent.
@@ -791,6 +804,9 @@ mod tests {
         assert_eq!(s.shared.want.load(Ordering::SeqCst), 2);
         assert_eq!(cmd_rx.try_recv(), Ok(Command::Seek { ms: 1000, exact: false, seq: 1 }));
         assert_eq!(cmd_rx.try_recv(), Ok(Command::Seek { ms: 2000, exact: true, seq: 2 }));
+        assert!(s.working());
+        s.shared.blocked.store(true, Ordering::Relaxed); // sound or pictures wait for the player: its own clock has to move
+        assert!(!s.working());
         s.set_paused(true);
         assert!(s.shared.idle.load(Ordering::Relaxed));
         assert_eq!(cmd_rx.try_recv(), Ok(Command::Pause));
