@@ -1022,36 +1022,28 @@ impl App {
     pub fn chan_confirm_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut c) = self.confirm_chan.take() else { return };
         let team = self.team_id().map(str::to_string);
-        let mut go = false;
-        let mut cancel = false;
         let title = if c.archive { format!("Archive # {} for everyone?", c.name) } else { format!("Leave {} channel # {}?", if c.private { "private" } else { "public" }, c.name) };
-        let out = crate::dialog::Dialog::new("confirm_chan", &title).keep_on_backdrop().actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                if c.archive {
-                    ui.label(crate::kit::muted("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here."));
-                    let prompt = format!("Type {} to confirm", confirm_word(&c.name));
-                    crate::kit::Field::new(&prompt, &mut c.typed).max(130).show(ui);
-                } else {
-                    let how = if c.private { "It is private: you can only come back if someone adds you again." } else { "You can join it again from Browse channels." };
-                    ui.label(crate::kit::muted(&format!("You stop getting its messages. {how}")));
-                }
-                if !c.error.is_empty() {
-                    crate::kit::banner(ui, crate::kit::Tone::Error, &c.error);
-                }
-            });
-            dlg.footer(ui, |ui| {
-                let ready = !c.busy && (!c.archive || c.typed.trim() == confirm_word(&c.name)); // after the body: it has the text of this frame
-                go = crate::kit::danger(ui, if c.archive { "Archive channel" } else { "Leave channel" }, ready);
-                cancel = crate::kit::secondary(ui, "Cancel", true);
-            });
+        let label = if c.archive { "Archive channel" } else { "Leave channel" };
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_chan", &title).keep_on_backdrop(), label, true, |ui| {
+            if c.archive {
+                ui.label(kit::muted("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here."));
+                let prompt = format!("Type {} to confirm", confirm_word(&c.name));
+                kit::Field::new(&prompt, &mut c.typed).max(130).show(ui);
+            } else {
+                let how = if c.private { "It is private: you can only come back if someone adds you again." } else { "You can join it again from Browse channels." };
+                ui.label(kit::muted(&format!("You stop getting its messages. {how}")));
+            }
+            if !c.error.is_empty() {
+                kit::banner(ui, kit::Tone::Error, &c.error);
+            }
+            !c.busy && (!c.archive || c.typed.trim() == confirm_word(&c.name)) // after the box: it has the text of this frame
         });
-        let go = go && !c.busy && (!c.archive || c.typed.trim() == confirm_word(&c.name));
-        if go && let Some(team) = team {
+        if answer == Some(true) && let Some(team) = team {
             c.busy = true;
             c.error.clear();
             self.cmd(if c.archive { Cmd::Archive { team, id: c.id.clone() } } else { Cmd::Leave { team, id: c.id.clone() } });
         }
-        if !cancel && !out.close {
+        if answer != Some(false) {
             self.confirm_chan = Some(c);
         }
     }

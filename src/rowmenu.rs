@@ -553,20 +553,14 @@ impl App {
 
     fn read_all_confirm_ui(&mut self, ui: &mut egui::Ui) {
         let Some(team) = self.rows.confirm_all.take() else { return };
-        let (mut go, mut cancel) = (false, false);
-        let resp = crate::dialog::Dialog::new("confirm_all", "Mark all messages as read?").no_default().actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                ui.label(crate::kit::muted("Channels, threads and direct messages of this team lose their unread marks."));
-            });
-            dlg.footer(ui, |ui| {
-                go = crate::kit::primary(ui, "Mark all read", true);
-                cancel = crate::kit::secondary(ui, "Cancel", true);
-            });
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_all", "Mark all messages as read?").no_default(), "Mark all read", false, |ui| {
+            ui.label(kit::muted("Channels, threads and direct messages of this team lose their unread marks."));
+            true
         });
-        if go {
-            self.read_all(&team);
-        } else if !cancel && !resp.close {
-            self.rows.confirm_all = Some(team);
+        match answer {
+            Some(true) => self.read_all(&team),
+            Some(false) => {}
+            None => self.rows.confirm_all = Some(team),
         }
     }
 
@@ -574,20 +568,14 @@ impl App {
     pub fn read_confirm_ui(&mut self, ui: &mut egui::Ui) {
         self.read_all_confirm_ui(ui);
         let Some((title, ids, total)) = self.rows.confirm_read.take() else { return };
-        let (mut go, mut cancel) = (false, false);
-        let resp = crate::dialog::Dialog::new("confirm_read", &format!("Mark {} channels as read?", ids.len())).no_default().actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                ui.label(crate::kit::muted(&format!("Every unread channel in {} loses its unread mark. You can mark one unread again from its menu.", clean_to(&title, 40))));
-            });
-            dlg.footer(ui, |ui| {
-                go = crate::kit::primary(ui, "Mark as read", true);
-                cancel = crate::kit::secondary(ui, "Cancel", true);
-            });
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_read", &format!("Mark {} channels as read?", ids.len())).no_default(), "Mark as read", false, |ui| {
+            ui.label(kit::muted(&format!("Every unread channel in {} loses its unread mark. You can mark one unread again from its menu.", clean_to(&title, 40))));
+            true
         });
-        if go {
-            self.mark_all_read(ids, total);
-        } else if !cancel && !resp.close {
-            self.rows.confirm_read = Some((title, ids, total));
+        match answer {
+            Some(true) => self.mark_all_read(ids, total),
+            Some(false) => {}
+            None => self.rows.confirm_read = Some((title, ids, total)),
         }
     }
 }

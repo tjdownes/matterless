@@ -72,6 +72,7 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 ## Parts (`kit.rs`)
 
 - **Buttons**: `primary` (accent, 32 high, min width 72), `secondary` (raised fill), `danger` (`badge_bg`). Disabled while busy.
+- **Confirm** (`kit::confirm`): a question with one action and Cancel; every plain yes/no dialog uses it.
 - **Field**: label above (caption, muted), box 32 high with outline, optional helper line below (caption), or an error line instead of it
   (error colour, with the field outlined in the error colour). Placeholder is a hint, never the label.
 - **Switch row**: label, optional description (caption), a 36 x 20 switch on the right; the whole row is the hit area; role CheckBox.

@@ -155,6 +155,20 @@ pub fn danger(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
     action(ui, label, enabled, pal().badge_bg, pal().on_badge, Stroke::NONE, "").clicked()
 }
 
+/// A question with one action and Cancel, drawn in the dialog `d`: `Some(true)` for the action, `Some(false)` for Cancel, the x, Esc or a
+/// click outside, None while it is open. `body` draws the text and says whether the action may be pressed now.
+pub fn confirm(host: &egui::Ui, d: crate::dialog::Dialog, label: &str, destroys: bool, body: impl FnOnce(&mut egui::Ui) -> bool) -> Option<bool> {
+    let (mut ready, mut go, mut cancel) = (false, false, false);
+    let out = d.actions().show(host, |ui, dlg| {
+        dlg.body(ui, |ui, _| ready = body(ui));
+        dlg.footer(ui, |ui| {
+            go = if destroys { danger(ui, label, ready) } else { primary(ui, label, ready) };
+            cancel = secondary(ui, "Cancel", true);
+        });
+    });
+    if go { Some(true) } else { (cancel || out.close).then_some(false) }
+}
+
 /// A text box with its label above, an optional helper line and an error line (which replaces the helper and outlines the box).
 pub struct Field<'a> {
     label: &'a str,

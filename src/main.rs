@@ -1493,7 +1493,6 @@ impl App {
     /// The question before a message is deleted, or before my edit is saved over someone else's message.
     fn show_post_confirm(&mut self, ui: &mut egui::Ui) {
         let Some((id, save)) = self.confirm_post.clone() else { return };
-        let mut decision = None;
         let me = self.my_id().to_string();
         let post = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id);
         let burn = post.is_some_and(priority::is_burn);
@@ -1508,47 +1507,35 @@ impl App {
             (None, true) => "Delete for everyone?",
             (None, false) => "Delete this message?",
         };
-        let mut d = dialog::Dialog::new("confirm_delete", title).actions();
+        let mut d = dialog::Dialog::new("confirm_delete", title);
         if save.is_some() {
             d = d.no_default(); // asked by the Enter that saved the edit: a second one must not answer
         }
-        let out = d.show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                if let Some(who) = &author {
-                    ui.label(kit::muted(&format!("Written by {who}.")));
-                }
-                if let Some(text) = &preview {
-                    ui.label(RichText::new(format!("“{text}”")).color(pal().body));
-                }
-                ui.label(kit::muted(match (&save, burn) {
-                    (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
-                    (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
-                    (None, false) => "It is removed for everyone and cannot be undone.",
-                }));
-            });
-            dlg.footer(ui, |ui| {
-                if if save.is_some() { kit::primary(ui, "Save", true) } else { kit::danger(ui, "Delete", true) } {
-                    decision = Some(true);
-                }
-                if kit::secondary(ui, "Cancel", true) {
-                    decision = Some(false);
-                }
-            });
-        });
-        match decision {
-            Some(true) => {
-                if let Some(text) = save {
-                    self.finish_edit(id, text);
-                } else if !burn {
-                    self.cmd(Cmd::DeletePost(id));
-                } else if mine && self.begin_act(&id, "burn") {
-                    self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
-                }
-                self.confirm_post = None;
+        let answer = kit::confirm(ui, d, if save.is_some() { "Save" } else { "Delete" }, save.is_none(), |ui| {
+            if let Some(who) = &author {
+                ui.label(kit::muted(&format!("Written by {who}.")));
             }
-            Some(false) => self.confirm_post = None,
-            None if out.close => self.confirm_post = None,
-            None => {}
+            if let Some(text) = &preview {
+                ui.label(RichText::new(format!("“{text}”")).color(pal().body));
+            }
+            ui.label(kit::muted(match (&save, burn) {
+                (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
+                (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
+                (None, false) => "It is removed for everyone and cannot be undone.",
+            }));
+            true
+        });
+        if answer == Some(true) {
+            if let Some(text) = save {
+                self.finish_edit(id, text);
+            } else if !burn {
+                self.cmd(Cmd::DeletePost(id));
+            } else if mine && self.begin_act(&id, "burn") {
+                self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
+            }
+        }
+        if answer.is_some() {
+            self.confirm_post = None;
         }
     }
 
