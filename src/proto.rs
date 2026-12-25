@@ -34,6 +34,8 @@ pub(crate) enum Cmd {
     /// My "collapsed reply threads" choice changed: the client asks for the other counts from now on.
     SetCrt(bool),
     Posts(String),
+    /// What was deleted in a channel after a server time (ms); the answer is `Evt::Deleted` with the same `drops`.
+    Deleted { channel: String, since: i64, drops: u32 },
     /// `files` are all uploaded already (their ids go with the post).
     Send { channel: String, root: String, msg: String, files: Vec<Att>, opts: crate::priority::SendOpts, pending_id: String, send_id: u64 },
     /// Upload one attached file now (spec 062): `uid` names it in the answers.
@@ -130,6 +132,9 @@ pub(crate) enum Cmd {
     AdminHooks { epoch: u64, seq: u64, req: admin::HooksReq },
     /// A read or a confirmed change of bot accounts, or of a new user or everyone's sessions.
     AdminAccounts { epoch: u64, seq: u64, req: admin::AccountsReq },
+    /// A read or a confirmed change of the Admin console's OAuth apps, or of its plugins.
+    AdminOauth { epoch: u64, seq: u64, req: admin::OauthReq },
+    AdminPlugins { epoch: u64, seq: u64, req: admin::PluginsReq },
     /// Favorite or unfavorite a channel (my id, channel id, on).
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
@@ -274,6 +279,8 @@ pub(crate) enum Evt {
     Ephemeral(Post),
     /// (post id, thread root id or "" when not known)
     PostDeleted(String, String),
+    /// The posts deleted while the live connection was down (id, thread root), and the `App::drops` they were asked at.
+    Deleted(u32, Vec<(String, String)>),
     EditFailed { id: String, message: String, error: String },
     /// Someone (maybe me) added (`true`) or removed a reaction.
     ReactionChanged(bool, Reaction),
@@ -350,6 +357,8 @@ pub(crate) enum Evt {
     AdminSpaceWrote { epoch: u64, space: admin::Space, id: String, result: Result<String, String>, fresh: Option<admin::SpaceFresh> },
     AdminHooks { epoch: u64, seq: u64, result: Result<admin::HooksAns, String> },
     AdminAccounts { epoch: u64, seq: u64, result: Result<admin::AccountsAns, String> },
+    AdminOauth { epoch: u64, seq: u64, result: Result<admin::OauthAns, String> },
+    AdminPlugins { epoch: u64, seq: u64, result: Result<admin::PluginsAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     TeamsNow(Vec<Team>, Option<String>),

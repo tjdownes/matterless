@@ -629,8 +629,11 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                     let eid = ui.make_persistent_id(("edit-message", &p.id));
                     let focused = ui.memory(|m| m.has_focus(eid)) && !v.modal_open;
                     let enter = focused && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), text));
-                    let esc = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                    let out = egui::TextEdit::multiline(text).id(eid).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2).show(ui);
+                    // a menu over the box (spelling suggestions) closes first
+                    let esc = focused && !egui::Popup::is_any_open(ui.ctx()) && crate::ui_frame::esc_press(ui).is_some_and(|m| m.is_none());
+                    // `escape`: or egui takes the focus away on Esc before `focused` is read
+                    let keys = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, tab: false };
+                    let out = egui::TextEdit::multiline(text).id(eid).event_filter(keys).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2).show(ui);
                     crate::spell::mark(ui, &out, text);
                     let r = out.response.response;
                     crate::a11y::name(&r, "Edit message");
@@ -1007,6 +1010,28 @@ fn icon_dots(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
 mod tests {
     use super::*;
     use crate::theme;
+
+    #[test]
+    fn esc_cancels_the_edit() {
+        let ctx = egui::Context::default();
+        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        };
+        for _ in 0..8 {
+            frame(&mut app, vec![]);
+        }
+        let me = app.my_id().to_string();
+        let id = app.posts.iter().rev().find(|p| p.user_id == me && !p.is_system()).map(|p| p.id.clone()).expect("a post of mine");
+        app.begin_edit(id, "changed".into());
+        for _ in 0..4 {
+            frame(&mut app, vec![]);
+        }
+        assert!(app.editing.borrow().is_some());
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(app.editing.borrow().is_none());
+    }
 
     #[test]
     fn file_names_are_shown_safely() {

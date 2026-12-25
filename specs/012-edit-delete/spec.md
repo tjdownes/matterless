@@ -22,6 +22,6 @@ Hovering over one of your own messages shows **Edit** and **Delete** next to Rep
 - **FR-001**: Edit uses `PUT /posts/{id}/patch`, delete `DELETE /posts/{id}`; live changes come from the `post_edited` and `post_deleted` WebSocket events.
 - **FR-002**: Applying an edit or delete is idempotent (our own request and the live echo both arrive).
 - **FR-003**: Editor and confirmation are dropped on channel switch, team switch and sign-out.
-7. **Given** a message deleted by someone while I was disconnected, **Then** it is gone after the refresh (a refetch drops held posts inside its time range that the server no longer returns), and a fetch that started before the delete cannot bring it back.
+7. **Given** a message deleted by someone while I was disconnected, **Then** it is gone after the refresh (a refetch drops held posts inside its time range that the server no longer returns, and a reconnect asks `GET /channels/{id}/posts?since=` for the posts deleted meanwhile), and a fetch that started before the delete cannot bring it back.
 8. **Given** a message I am editing is deleted or edited by someone else, **Then** I am told (my text is not silently lost or overwritten).
 9. The delete confirmation shows the start of the message it refers to.

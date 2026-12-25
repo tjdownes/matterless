@@ -591,6 +591,7 @@ mod tests {
         frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
         frame(&mut app, vec![]);
         assert!(!egui::Popup::is_id_open(&ctx, box_id.with("spell")), "Esc closed the menu");
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]); // still held: egui marks it a repeat
         assert!(app.editing.borrow().is_some(), "and the edit goes on");
         set_enabled(false);
         STATE.with_borrow_mut(|s| *s = State::default());
