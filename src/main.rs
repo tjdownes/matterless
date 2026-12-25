@@ -1197,6 +1197,7 @@ impl App {
         self.sync_drafts(); // what is typed now is saved before the boxes are emptied below
         self.flush_remembered(true);
         self.cmd(end);
+        self.gate.next(); // an error of a request queued before this must not show on the login form
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         self.logged_in = false;

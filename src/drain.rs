@@ -196,6 +196,26 @@ mod tests {
     }
 
     #[test]
+    fn a_late_error_of_an_ended_session_is_not_shown_on_the_login_form() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let (tx, rx) = sync_channel(4);
+        app.rx = rx;
+        let n = app.gate.next();
+        tx.send(Evt::Attempt(n)).unwrap();
+        app.drain();
+        app.sign_out_keeping(true, Cmd::Abandon);
+        app.status.clear();
+        tx.send(Evt::Err("a failed send".into())).unwrap();
+        app.drain();
+        assert_eq!(app.status, "");
+        let n = app.gate.next();
+        tx.send(Evt::Attempt(n)).unwrap();
+        tx.send(Evt::Err("wrong password".into())).unwrap();
+        app.drain();
+        assert!(app.status.contains("wrong password"), "{}", app.status);
+    }
+
+    #[test]
     fn the_channel_of_a_stopped_session_goes_silent() {
         let (tx, rx) = sync_channel(4);
         let stop = Arc::new(AtomicBool::new(false));
