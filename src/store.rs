@@ -270,7 +270,8 @@ pub fn demo() -> bool {
 
 impl Config {
     pub fn load() -> Self {
-        if demo() {
+        // (a test run is never the user's app: it neither reads nor writes their settings file; tests use `load_from` and `save_to`)
+        if demo() || cfg!(test) {
             return Self::default();
         }
         if let Some(d) = path().as_deref().and_then(Path::parent) {
@@ -280,7 +281,7 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        if demo() {
+        if demo() || cfg!(test) {
             return Ok(());
         }
         let p = path().ok_or("no config folder on this system")?;
@@ -336,7 +337,8 @@ pub enum Storage {
 }
 
 pub fn storage() -> Storage {
-    if demo() {
+    // A test run is never the user's app: it must not read, change or ask about their saved sign-ins (the integration tests sign in for real).
+    if demo() || cfg!(test) {
         return Storage::Off;
     }
     storage_from(std::env::var_os("MATTERLESS_NO_KEYCHAIN").as_deref(), std::env::var_os("MATTERLESS_TOKEN_FILE").as_deref())
@@ -471,6 +473,16 @@ pub fn token_clear(server: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test run is not the user's app: whatever a test does, the real keychain is out of reach.
+    #[test]
+    fn a_test_run_never_reaches_the_keychain() {
+        assert_eq!(storage(), Storage::Off);
+        // nor their settings file: nothing is read, and a save writes nothing
+        assert_eq!(serde_json::to_value(Config::load()).unwrap(), serde_json::to_value(Config::default()).unwrap());
+        assert_eq!(Config::default().save(), Ok(()));
+        assert_eq!(token_get("https://example.test"), Ok(None));
+    }
 
     #[test]
     fn the_storage_switches_only_count_real_values_and_off_wins() {
