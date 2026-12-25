@@ -12,6 +12,7 @@ use crate::scheduled::Op;
 use crate::{admin, attach, bookmarks, priority, categories, channels::ChanAct, commands, complete, details, embeds, files, serverprefs, teams::{self, TeamAct}, threads};
 use eframe::egui;
 use std::{
+    cell::Cell,
     collections::VecDeque,
     error::Error,
     ops::Deref,
@@ -19,7 +20,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Condvar, Mutex, OnceLock, PoisonError,
-        mpsc::{Receiver, RecvTimeoutError, SendError, Sender, SyncSender, sync_channel},
+        mpsc::{Receiver, RecvTimeoutError, SendError, Sender, SyncSender, TrySendError, sync_channel},
     },
     thread,
     time::{Duration, Instant},
@@ -27,6 +28,12 @@ use std::{
 
 /// Events the user interface may be queued up to: more than a busy session ever has waiting.
 pub(crate) const EVT_QUEUE: usize = 4096;
+
+/// How often a sender looks for room in a full queue.
+const FULL_LOOK: Duration = Duration::from_millis(50);
+/// How long the live connection waits for room. Then it goes on without the event (the server drops a client that does not read), and the
+/// window reads everything again once there is room, as after a lost connection.
+const LIVE_WAIT: Duration = Duration::from_secs(2);
 
 /// Live events that only refresh a hint (who is typing, one person's presence): safe to drop when the queue is full.
 fn low_value(e: &Evt) -> bool {
@@ -37,17 +44,31 @@ fn low_value(e: &Evt) -> bool {
 pub(crate) struct Out(pub(crate) SyncSender<Evt>, pub(crate) egui::Context, pub(crate) Option<Arc<AtomicBool>>);
 
 impl Out {
+    /// With a full queue the sender waits for room, so that a flood of answers slows it down instead of growing memory; typing and presence are
+    /// dropped instead. No other answer is, or a button would stay busy and a message "Sending…": the window has asked for each of them, so
+    /// there are only so many. The wait ends with the session, or when the window is gone.
     pub(crate) fn send(&self, e: Evt) {
-        if self.closed() {
-            return; // the session that asked has ended: a late answer must not reach the next one
-        }
-        self.1.request_repaint(); // first: a full channel must never leave the user interface asleep
-        if low_value(&e) {
-            let _ = self.0.try_send(e); // typing and presence are dropped when the user interface is behind (a hostile server could flood them)
-        } else {
-            let _ = self.0.send(e); // waits for room: a flood of real events slows the sender down instead of growing memory
+        let wait = if low_value(&e) { Duration::ZERO } else { Duration::MAX };
+        self.offer(e, wait);
+    }
+
+    /// `send` that waits at most `wait` for room; `false`: there was none, and the event is lost.
+    fn offer(&self, mut e: Evt, wait: Duration) -> bool {
+        let started = Instant::now();
+        loop {
+            if self.closed() {
+                return true; // the session that asked has ended: a late answer must not reach the next one
+            }
+            self.1.request_repaint(); // first, and again while it waits: a full channel must never leave the user interface asleep
+            match self.0.try_send(e) {
+                Err(TrySendError::Full(_)) if started.elapsed() >= wait => return false,
+                Err(TrySendError::Full(back)) => e = back,
+                Ok(()) | Err(TrySendError::Disconnected(_)) => break,
+            }
+            thread::sleep(FULL_LOOK);
         }
         self.1.request_repaint(); // and after: an event that arrived while the window was drawing must still wake it
+        true
     }
 
     /// The session that owns this channel has been signed out.
@@ -573,9 +594,21 @@ pub(crate) const SESSION_CHECK: [Duration; 3] = [Duration::from_secs(30), Durati
 pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, idle, again]: [Duration; 3]) {
     let gate = stop.clone();
     let mut checked = Instant::now(); // (signing in has just asked)
-    ws_loop(c.clone(), stop, move |e| {
+    // an event was lost: until the window knows, the later ones go too (they would make the gap look closed)
+    let (lost, fails) = (Cell::new(false), Cell::new(0));
+    let live = |e: Evt| {
+        let low = low_value(&e);
+        if !lost.get() && !out.offer(e, if low { Duration::ZERO } else { LIVE_WAIT }) {
+            lost.set(!low);
+        }
+    };
+    ws_loop(c.clone(), stop, |e| {
         if gate.load(Ordering::Relaxed) {
             return; // this session was stopped: its late events must not touch the next one
+        }
+        if lost.get() {
+            let gap = [Evt::Retry(fails.get().max(1)), Evt::Resync, Evt::Retry(fails.get())];
+            lost.set(!gap.into_iter().all(|e| out.offer(e, Duration::ZERO)));
         }
         let hint = match e {
             WsEvent::Retry(_) => Some(true),
@@ -583,35 +616,41 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
             _ => None,
         };
         match e {
-            WsEvent::Post(p, kind, _) => out.send(Evt::PostedLive(*p, kind)),
-            WsEvent::PostEdited(p) => out.send(Evt::PostEdited(*p)),
-            WsEvent::Ephemeral(p) => out.send(Evt::Ephemeral(*p)),
-            WsEvent::PostDeleted(id, root) => out.send(Evt::PostDeleted(id, root)),
-            WsEvent::Reaction(add, r) => out.send(Evt::ReactionChanged(add, r)),
-            WsEvent::Ack(add, a) => out.send(Evt::AckChanged(add, a)),
-            WsEvent::BurnRead(id, who) => out.send(Evt::BurnRead(id, who)),
-            WsEvent::BurnAllRead(id, at) => out.send(Evt::BurnAllRead(id, at)),
-            WsEvent::Status(u, s, e) => out.send(Evt::Statuses(vec![(u, s, e)])),
-            WsEvent::UserProps(u, c) => out.send(Evt::UserProps(u, c)),
-            WsEvent::MemberMuted(c, u, on) => out.send(Evt::MemberMuted(c, u, on)),
-            WsEvent::EmojiAdded(e) => out.send(Evt::EmojiLive(e)),
-            WsEvent::Unread(c, at) => out.send(Evt::UnreadAt(c, at)),
-            WsEvent::Prefs(list, deleted) => out.send(Evt::PrefsLive(list, deleted)),
-            WsEvent::Typing(c, u) => out.send(Evt::Typing(c, u, Instant::now())),
-            WsEvent::Dialog(r) => out.send(Evt::Dialog(r)),
-            WsEvent::Threads => out.send(Evt::ThreadsStale),
-            WsEvent::Scheduled => out.send(Evt::SchedStale),
-            WsEvent::Bookmarks(c) => out.send(Evt::BookmarksStale(c)),
-            WsEvent::Team(t) => out.send(Evt::TeamEvent(t)),
-            WsEvent::ChannelChanged => out.send(Evt::ChannelsStale(None, None)),
-            WsEvent::ChannelMember(u, t) => out.send(Evt::ChannelsStale(u, t)),
-            WsEvent::Categories(t) => out.send(Evt::CatsStale(t)),
-            WsEvent::Reconnected => out.send(Evt::Resync),
-            WsEvent::Draft(deleted, d) => out.send(Evt::DraftLive(deleted, d)),
+            WsEvent::Post(p, kind, _) => live(Evt::PostedLive(*p, kind)),
+            WsEvent::PostEdited(p) => live(Evt::PostEdited(*p)),
+            WsEvent::Ephemeral(p) => live(Evt::Ephemeral(*p)),
+            WsEvent::PostDeleted(id, root) => live(Evt::PostDeleted(id, root)),
+            WsEvent::Reaction(add, r) => live(Evt::ReactionChanged(add, r)),
+            WsEvent::Ack(add, a) => live(Evt::AckChanged(add, a)),
+            WsEvent::BurnRead(id, who) => live(Evt::BurnRead(id, who)),
+            WsEvent::BurnAllRead(id, at) => live(Evt::BurnAllRead(id, at)),
+            WsEvent::Status(u, s, e) => live(Evt::Statuses(vec![(u, s, e)])),
+            WsEvent::UserProps(u, c) => live(Evt::UserProps(u, c)),
+            WsEvent::MemberMuted(c, u, on) => live(Evt::MemberMuted(c, u, on)),
+            WsEvent::EmojiAdded(e) => live(Evt::EmojiLive(e)),
+            WsEvent::Unread(c, at) => live(Evt::UnreadAt(c, at)),
+            WsEvent::Prefs(list, deleted) => live(Evt::PrefsLive(list, deleted)),
+            WsEvent::Typing(c, u) => live(Evt::Typing(c, u, Instant::now())),
+            WsEvent::Dialog(r) => live(Evt::Dialog(r)),
+            WsEvent::Threads => live(Evt::ThreadsStale),
+            WsEvent::Scheduled => live(Evt::SchedStale),
+            WsEvent::Bookmarks(c) => live(Evt::BookmarksStale(c)),
+            WsEvent::Team(t) => live(Evt::TeamEvent(t)),
+            WsEvent::ChannelChanged => live(Evt::ChannelsStale(None, None)),
+            WsEvent::ChannelMember(u, t) => live(Evt::ChannelsStale(u, t)),
+            WsEvent::Categories(t) => live(Evt::CatsStale(t)),
+            WsEvent::Reconnected => live(Evt::Resync),
+            WsEvent::Draft(deleted, d) => live(Evt::DraftLive(deleted, d)),
             WsEvent::AuthFailed => {} // perhaps a gateway's: the `Retry` after it asks
             WsEvent::Viewed | WsEvent::Socket(_) | WsEvent::Tick => {} // for the servers not on screen (`servers_live`)
-            WsEvent::Connected => out.send(Evt::Retry(0)),
-            WsEvent::Retry(n) => out.send(Evt::Retry(n)),
+            WsEvent::Connected => {
+                fails.set(0);
+                live(Evt::Retry(0));
+            }
+            WsEvent::Retry(n) => {
+                fails.set(n);
+                live(Evt::Retry(n));
+            }
         }
         if hint.is_some_and(|h| checked.elapsed() >= if h { hinted } else { idle }) {
             // shortcut: asked on this thread, so live events wait: up to 5 s for a server that hangs, and 30 s more after a first yes. Move it to
@@ -1781,6 +1820,54 @@ mod tests {
         assert!(rx.try_recv().is_err(), "the low-value events were dropped");
         assert!(low_value(&Evt::Typing(String::new(), String::new(), std::time::Instant::now())));
         assert!(!low_value(&Evt::Statuses(vec![])) && !low_value(&Evt::Err(String::new())));
+    }
+
+    #[test]
+    fn a_full_event_queue_holds_an_answer_back_until_there_is_room_or_the_session_ends() {
+        let (tx, rx) = sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let o = Out(tx, egui::Context::default(), None).gated(&stop);
+        let send = |text: &'static str| { let o = o.clone(); thread::spawn(move || o.send(Evt::Err(text.into()))) };
+        send("one").join().unwrap();
+        let two = send("two");
+        thread::sleep(FULL_LOOK * 3);
+        assert!(!two.is_finished(), "nothing is lost");
+        assert!(matches!(rx.recv(), Ok(Evt::Err(e)) if e == "one"));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Evt::Err(e)) if e == "two"));
+        two.join().unwrap();
+        send("three").join().unwrap();
+        let four = send("four");
+        stop.store(true, Ordering::Relaxed);
+        let started = Instant::now();
+        while !four.is_finished() {
+            assert!(started.elapsed() < Duration::from_secs(5), "it waits for ever");
+            thread::sleep(FULL_LOOK);
+        }
+    }
+
+    #[test]
+    fn a_window_that_does_not_listen_loses_live_events_and_is_told_to_read_everything_again() {
+        let (base, conns) = fake(channel().0, |_| None);
+        let (tx, rx) = sync_channel(3);
+        let (c, stop) = (Client::from_token(&base, "t").unwrap(), Arc::new(AtomicBool::new(false)));
+        let live = thread::spawn({ let stop = stop.clone(); move || live_events(c, &Out(tx, egui::Context::default(), None), stop, SESSION_CHECK) });
+        let mut ws = conns.recv_timeout(Duration::from_secs(10)).unwrap();
+        let mut deleted = |n: usize| {
+            let post = serde_json::json!({"id": format!("p{n}"), "user_id": "u", "channel_id": "c", "message": ""}).to_string();
+            ws.send(tungstenite::Message::text(serde_json::json!({"event": "post_deleted", "data": {"post": post}}).to_string())).unwrap();
+        };
+        (0..20).for_each(&mut deleted);
+        thread::sleep(LIVE_WAIT + Duration::from_secs(1)); // (it waits once, not for each)
+        let before = until(&rx, "end of the gap", |e| matches!(e, Evt::Resync));
+        assert!(matches!(&before[..4], [Evt::Retry(0), Evt::PostDeleted(a, _), Evt::PostDeleted(b, _), Evt::Retry(1)] if a == "p0" && b == "p1"));
+        // the gap is told before anything newer; it counts as a drop, so that the deleted posts are asked for until they are known
+        assert!(!before[4..].iter().any(|e| matches!(e, Evt::PostDeleted(..))));
+        deleted(20);
+        let after = until(&rx, "newer event", |e| matches!(e, Evt::PostDeleted(..)));
+        assert!(matches!(after.last(), Some(Evt::PostDeleted(p, _)) if p == "p20"));
+        assert!(matches!(after[after.len() - 2], Evt::Retry(0)), "the banner goes");
+        stop.store(true, Ordering::Relaxed);
+        live.join().unwrap();
     }
 
     #[test]

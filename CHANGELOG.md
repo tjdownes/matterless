@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **A window that the system stops updating can no longer block the live connection** (bead mtl-hxf4): when 4096 events wait, it gives up on one after 2 seconds, keeps the connection alive and has the window read everything again once it listens. Waiting background requests end when you sign out.
 - **Fixed: after a failed look-up, name and channel suggestions for the same word stayed without the server's rows** (bead mtl-zmt.11): a failure is no longer taken for an empty answer. The word is asked for again when you type it again, or after 3 seconds while the cursor is still on it.
 - **The list of scheduled messages is asked for once at a time, and no longer in the queue of your messages** (bead mtl-2yq4): changes that arrive while it is on its way ask once more, not once each.
 - **What you click no longer waits behind background look-ups** (bead mtl-kom4): names, presence and counts have their own queue, and 2 of the 6 background threads are kept for your requests. Behind 250 look-ups of 50 ms a click waited 2.2 seconds; now it starts at once (under 1 ms).
