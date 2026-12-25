@@ -132,7 +132,10 @@ fn build(label: &str) -> Result<TrayIcon, String> {
 
 impl App {
     pub(crate) fn show_window(&mut self, ctx: &egui::Context) {
-        self.tray.hidden = false;
+        // what arrived while it was hidden is read now that it is on screen (not what the Admin console still covers)
+        if std::mem::take(&mut self.tray.hidden) && !self.chat_hidden() {
+            self.read_shown();
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -215,6 +218,50 @@ mod tests {
         assert_eq!(at(31, 48), [0, 0, 0, 0], "left of the badge");
         assert_eq!(at(48, 48), [255, 255, 255, 255], "the dot, RGBA");
         assert_eq!(at(48, 34), [0xDD, 0x33, 0x33, 255], "red, not blue");
+    }
+
+    #[test]
+    fn what_arrives_while_hidden_is_read_only_when_shown() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        for _ in 0..8 {
+            ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        }
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let reads = || sent.try_iter().filter(|c| matches!(c, Cmd::Read(ch) if ch == demo::MAIN)).count();
+        let post = |id: &str| serde_json::from_value::<Post>(serde_json::json!({"id": id, "user_id": "u9", "channel_id": demo::MAIN, "message": "hello", "create_at": i64::MAX})).unwrap();
+        app.unread.remove(demo::MAIN);
+        app.tray.hidden = true;
+        app.on_posted(post("new1"), None);
+        app.auto_read(demo::MAIN);
+        // the window may still be drawn while hidden (Windows)
+        ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        assert_eq!((reads(), app.unread.get(demo::MAIN).map(|u| u.0)), (0, Some(1)));
+        app.show_window(&ctx);
+        assert_eq!((reads(), app.unread.get(demo::MAIN)), (1, None));
+        app.show_window(&ctx);
+        assert_eq!(reads(), 0, "showing a window that was on screen reads nothing");
+        // marked unread by hand: stays unread
+        app.tray.hidden = true;
+        app.unread_state.hold = true;
+        app.on_posted(post("new2"), None);
+        app.show_window(&ctx);
+        assert_eq!((reads(), app.unread.get(demo::MAIN).map(|u| u.0)), (0, Some(1)));
+    }
+
+    #[test]
+    fn a_link_or_a_sign_out_brings_a_hidden_window_up() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let now = std::time::Instant::now();
+        app.focus_for_link(&ctx, now);
+        app.tray.hidden = true;
+        app.focus_for_link(&ctx, now); // within the 5 s of the one before
+        assert!(!app.tray.hidden);
+        app.tray.hidden = true;
+        app.sign_out_keeping(true);
+        assert!(!app.tray.hidden);
     }
 
     fn close(app: &mut App, ctx: &egui::Context) -> Vec<egui::ViewportCommand> {

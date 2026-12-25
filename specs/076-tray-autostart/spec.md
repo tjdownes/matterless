@@ -7,6 +7,7 @@ Bead `mtl-dm6`.
 - Three settings, all off by default: a tray (menu bar) icon; closing the window hides it (needs the icon); start at login.
 - The icon shows the same state as the app badge (mention count, unread dot, nothing) and has Open and Quit.
 - Closing the window hides it only when the second switch is on, an icon exists and the desktop shows it. Every real quit (icon menu, Cmd+Q, Dock, update restart, Admin console "Discard") quits, and still asks about unsaved Admin console input.
+- While hidden, nothing is marked read; showing the window reads the open channel and thread (unless marked unread by hand). A sign-out by the server shows the window.
 - A hidden window is brought back by the icon, a second launch, a Dock click, a `mattermost://` link or a notification click.
 
 ## How

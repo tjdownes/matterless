@@ -26,9 +26,15 @@ pub enum Leave {
 }
 
 impl App {
-    /// The console has taken the chat's place: nothing in the open channel or thread is being read.
-    pub fn chat_hidden(&self) -> bool {
+    /// The console is what the window shows.
+    pub fn admin_open(&self) -> bool {
         self.admin.open.is_some()
+    }
+
+    /// The console has taken the chat's place, or the window is hidden to the tray: nothing in the open channel or thread is being
+    /// read. What to draw goes by `admin.open` alone.
+    pub fn chat_hidden(&self) -> bool {
+        self.admin_open() || self.tray.hidden
     }
 
     /// A dialog, picker or other window is open over the console (its own questions included).

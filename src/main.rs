@@ -1292,6 +1292,10 @@ impl App {
                 self.status = e;
             }
         }
+        // the server can end a session while the window is in the tray: the login form must be seen
+        if self.tray.hidden {
+            self.show_window(&self.ctx.clone());
+        }
     }
 
     fn cmd(&self, c: Cmd) {
@@ -2288,7 +2292,8 @@ impl App {
 
     /// Raise the window for a link from outside, at most every 5 s: a flood of links must not keep stealing focus.
     fn focus_for_link(&mut self, ctx: &egui::Context, now: std::time::Instant) {
-        if self.ext_focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
+        // (a hidden window is always brought up: the link would otherwise be opened where nobody sees it)
+        if self.tray.hidden || self.ext_focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
             self.ext_focus = Some(now);
             self.show_window(ctx);
         }
@@ -3131,7 +3136,7 @@ impl App {
         self.banners(ui);
         let mut fa = FrameActs::default();
         self.rail(ui, &mut fa);
-        if self.chat_hidden() {
+        if self.admin_open() {
             self.admin_frame(ui, &mut fa);
         } else {
             self.chat_frame(ui, &mut fa);
@@ -3160,7 +3165,7 @@ impl App {
         {
             (fa.pick_team, fa.team_menu_act) = (None, None);
         }
-        if self.chat_hidden() {
+        if self.admin_open() {
             self.admin_screen(ui);
         }
     }
