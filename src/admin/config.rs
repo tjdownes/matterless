@@ -402,10 +402,10 @@ pub fn fetch(c: &Client, req: Req) -> Result<Ans, String> {
 /// Demo mode sends nothing: this is its configuration.
 pub fn demo() -> Loaded {
     let cfg = json!({
-        "ServiceSettings": {"SiteURL": "https://chat.example.com", "MaximumLoginAttempts": 10, "EnableMultifactorAuthentication": true, "EnforceMultifactorAuthentication": false},
+        "ServiceSettings": {"SiteURL": "https://chat.example.com", "MaximumLoginAttempts": 10, "EnableMultifactorAuthentication": true, "EnforceMultifactorAuthentication": false, "EnableBotAccountCreation": true, "DisableBotsWhenOwnerIsDeactivated": true},
         "PasswordSettings": {"MinimumLength": 12, "Lowercase": true, "Uppercase": true, "Number": false, "Symbol": false, "EnableForgotLink": true},
         "EmailSettings": {"SMTPServer": "mail.example.com", "SMTPPort": "587", "EnableSMTPAuth": true, "SMTPUsername": "chat", "SMTPPassword": MASK, "ConnectionSecurity": "STARTTLS", "SkipServerCertificateVerification": false, "SMTPServerTimeout": 10},
-        "PluginSettings": {"Enable": true, "EnableUploads": false, "RequirePluginSignature": false, "AutomaticPrepackagedPlugins": true, "EnableMarketplace": true, "EnableRemoteMarketplace": true, "MarketplaceURL": "https://api.integrations.mattermost.com"},
+        "PluginSettings": {"Enable": true, "EnableUploads": false, "RequirePluginSignature": false, "AutomaticPrepackagedPlugins": true, "EnableMarketplace": true, "EnableRemoteMarketplace": true, "RestrictUnauthenticatedWebappPlugins": true, "MarketplaceURL": "https://api.integrations.mattermost.com"},
         "FeatureFlags": {"TestFeature": "off", "BurnOnRead": false},
     });
     Loaded::new(cfg, json!({"EmailSettings": {"SMTPServer": true}}))
@@ -592,7 +592,7 @@ mod tests {
             // the read-only ones are not sent, whatever is typed
             changes(&l, page("plugins"), &edits(&[("PluginSettings.Enable", "false"), ("PluginSettings.EnableUploads", "true"), ("PluginSettings.MarketplaceURL", "https://evil")])).unwrap()
         };
-        assert!(off()[0].field.risk.is_some() && field("PluginSettings.RequirePluginSignature").risk.is_some());
+        assert!(off()[0].field.risk.is_some() && field("PluginSettings.RequirePluginSignature").risk.is_some() && field("PluginSettings.RestrictUnauthenticatedWebappPlugins").risk.is_some() && field("ServiceSettings.DisableBotsWhenOwnerIsDeactivated").risk.is_some());
         let (c, asked) = super::super::crud::serve(vec![(200, BEFORE), (200, "null"), (200, AFTER), (200, AFTER), (200, "null")]);
         assert!(matches!(fetch(&c, Req::Save(off())), Ok(Ans::Saved(Some(_), not)) if not.is_empty()));
         assert_eq!(asked.lock().unwrap()[2], r#"PUT /config/patch {"PluginSettings":{"Enable":false}}"#);
