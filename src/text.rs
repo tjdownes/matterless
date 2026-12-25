@@ -4,7 +4,7 @@
 //! Hostile text (spec 049): names and messages come from other people and may hide characters that change how they read, such as
 //! right-to-left overrides (`report\u{202E}fdp.exe`) or zero-width marks that make two different names look the same.
 //! `clean` removes those, but keeps what real text needs: a zero-width joiner inside an emoji sequence (family, flags, `❤️‍🔥`),
-//! emoji variation selectors, and a zero-width non-joiner between letters of scripts that use it (Persian, Indic).
+//! emoji variation selectors, and in messages the joiners after a letter of a script that is written with them (Arabic, Indic).
 
 use std::borrow::Cow;
 
@@ -40,9 +40,29 @@ fn emoji(c: char) -> bool {
     matches!(c as u32, 0xA9 | 0xAE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2190..=0x21FF | 0x2300..=0x23FF | 0x24C2 | 0x25A0..=0x27BF | 0x2900..=0x297F | 0x2B00..=0x2BFF | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0xFE0E | 0xFE0F | 0x1F000..=0x1FAFF)
 }
 
-/// A letter or combining mark of a script that is not ASCII: where a joiner or non-joiner can be part of a message's spelling.
-fn scripted(c: char) -> bool {
-    !c.is_ascii() && !emoji(c) && (c.is_alphanumeric() || matches!(c as u32, 0x300..=0x36F | 0x900..=0xDFF))
+/// Scripts whose spelling uses joiners and non-joiners: Arabic, Syriac, N'Ko and the like; the Indic ones; Myanmar, Khmer, Mongolian and the
+/// other joined scripts of South and Southeast Asia; Adlam. Not Latin, Greek, Cyrillic, Hebrew, Chinese, Japanese or Korean: there a joiner
+/// only makes two equal looking words different. (Blocks, not a table: what is unassigned in them draws as a box, not as nothing.)
+fn joined_script(c: char) -> bool {
+    matches!(c as u32, 0x600..=0xDFF | 0x1000..=0x109F | 0x1780..=0x18AF | 0x1A20..=0x1AAF | 0x1B00..=0x1C4F | 0xA800..=0xA95F | 0xA980..=0xAADF | 0xABC0..=0xABFF
+        | 0xFB50..=0xFDFF | 0xFE70..=0xFEFE | 0x11000..=0x11FFF | 0x1E900..=0x1E95F)
+}
+
+/// Letters of other alphabets that are drawn like a Latin letter: Cyrillic, Greek, Armenian, Cherokee, and two letters of phonetic script.
+/// shortcut: no accents (`paypaĺ`), no `ı`, which Turkish needs; take Unicode's confusables table if those are ever used against someone
+const LOOKALIKES: &str = "асԁеһіјӏоркԛѕԝхуүѵгпАВЕЅІЈКМНОРСТУХӀԚԜҮѴαικνορτυωγΑΒΕΖΗΙΚΜΝΟΡΤΥΧհոսօցզՕՍԼᎪᏴᏟᎠᎬᎻᎫᏦᏞᎷᏢᏒᏚᎢᏙᎳᏃɑɡ";
+
+/// Does a word of `s` mix Latin letters with such look-alikes (`pаypal` with a Cyrillic `а`)? A word wholly in one alphabet (`Сара`) does not.
+pub fn mixed_letters(s: &str) -> bool {
+    s.split(|c: char| !c.is_alphanumeric()).any(|w| !w.is_ascii() && w.contains(|c: char| c.is_ascii_alphabetic()) && w.contains(|c| LOOKALIKES.contains(c)))
+}
+
+/// Is `host`, as someone wrote it, made to be taken for another one? Besides mixed words: a part wholly of look-alikes (`сосо.com`) under an
+/// ending in Latin letters.
+pub fn lookalike_host(host: &str) -> bool {
+    let latin_ending = host.trim_end_matches('.').rsplit('.').next().is_some_and(|t| t.is_ascii());
+    let alike = |part: &str| part.contains(char::is_alphabetic) && part.chars().filter(|c| c.is_alphabetic()).all(|c| LOOKALIKES.contains(c));
+    mixed_letters(host) || (latin_ending && host.split('.').any(alike))
 }
 
 /// Does `c` need a decision (so the fast path cannot return the text as it is)?
@@ -95,14 +115,13 @@ fn clean_as(s: &str, mode: Mode) -> Cow<'_, str> {
         }
         // what stands next to it in the text as written (the characters being dropped do not count as neighbours); only joiners need it
         let prev = out.chars().next_back();
-        let next = if matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE0E}' | '\u{FE0F}') { chars[i + 1..].iter().copied().find(|n| !always_invisible(*n, mode)) } else { None };
+        let next = if matches!(c, '\u{200D}' | '\u{FE0E}' | '\u{FE0F}') { chars[i + 1..].iter().copied().find(|n| !always_invisible(*n, mode)) } else { None };
         let keep = match c {
             _ if always_invisible(c, mode) => false,
-            '\u{200D}' => match (prev, next) {
-                (Some(a), Some(b)) => (emoji(a) && emoji(b)) || (mode == Mode::Message && scripted(a) && scripted(b)),
-                _ => false,
-            },
-            '\u{200C}' => mode == Mode::Message && matches!((prev, next), (Some(a), Some(b)) if scripted(a) && scripted(b)),
+            // at the end of a word too: Arabic abbreviations and Malayalam's final consonants are written so
+            '\u{200C}' | '\u{200D}' if mode == Mode::Message && prev.is_some_and(joined_script) => true,
+            '\u{200D}' => prev.is_some_and(emoji) && next.is_some_and(emoji),
+            '\u{200C}' => false,
             '\u{FE0E}' | '\u{FE0F}' => prev.is_some_and(emoji) || prev.is_some_and(|p| p.is_ascii_digit() || matches!(p, '#' | '*')) && next == Some('\u{20E3}'),
             '\u{E0020}'..='\u{E007F}' => flag.as_ref().is_some_and(|r| r.contains(&i)),
             '\n' | '\r' | '\t' => true,
@@ -299,5 +318,53 @@ mod tests {
         let t = std::time::Instant::now();
         (0..1000).for_each(|_| assert_eq!(one_line(&huge, 4), "word…"));
         assert!(t.elapsed().as_millis() < 1000, "the cost does not grow with the text");
+    }
+
+    #[test]
+    fn real_text_of_every_script_is_left_alone() {
+        for t in [
+            "مرحبا بالعالم، كيف الحال؟", "صلى الله عليه وسلم ﷺ", "١٤٤٥ ه\u{200D}", "الطبعة ٢ (PDF)\u{200F}", // Arabic; "AH" is written with a joiner at the end
+            "می\u{200C}خواهم کتاب\u{200C}ها را بخوانم", "خانه\u{200C}ای", // Persian
+            "שלום עולם, מה שלומך?", "קובץ \u{200E}report.pdf\u{200E} מצורף", "שָׁלוֹם", // Hebrew, with vowel points
+            "नमस्ते दुनिया", "क्\u{200D}ष और क्\u{200C}ष", "प्रार्थना", // Hindi
+            "അവന്\u{200D} വന്നു", "ශ්\u{200D}රී ලංකා", "র\u{200D}্যাব", "தமிழ்", "ខ្មែរ\u{200B}ភាសា", // Malayalam, Sinhala, Bengali, Tamil, Khmer
+            "👩\u{200D}💻 👨\u{200D}👩\u{200D}👧\u{200D}👦 🏳\u{FE0F}\u{200D}🌈 👩🏽\u{200D}🚀 🧑\u{200D}🤝\u{200D}🧑 ❤\u{FE0F}\u{200D}🔥 🐻\u{200D}❄\u{FE0F} 1\u{FE0F}\u{20E3} 🇸🇦", // emoji
+            "Ελλάδα, Россия, Հայաստան, 日本語, 한국어, Tiếng Việt, Yıldız",
+        ] {
+            assert_eq!(clean(t), t, "{t:?}");
+        }
+        // a name loses the marks that draw nothing, and no letter, vowel point or emoji
+        for (given, name) in [
+            ("می\u{200C}خواهم", "میخواهم"), ("\u{200F}דוד\u{200F}", "דוד"), ("שָׁלוֹם", "שָׁלוֹם"), ("محمد\u{61C}", "محمد"), ("क्\u{200D}ष", "क्ष"), ("प्रार्थना", "प्रार्थना"),
+            ("Ann 👩🏽\u{200D}🚀", "Ann 👩🏽\u{200D}🚀"), ("🏳\u{FE0F}\u{200D}🌈", "🏳\u{FE0F}\u{200D}🌈"),
+        ] {
+            assert_eq!(clean_name(given), name, "{given:?}");
+        }
+    }
+
+    #[test]
+    fn a_joiner_goes_where_the_script_has_none() {
+        for (given, shown) in [
+            ("caf\u{E9}\u{200D}\u{E9}", "caféé"), ("ад\u{200C}мин", "админ"), ("Ω\u{200D}Ω", "ΩΩ"), ("שלו\u{200D}ם", "שלום"), ("日\u{200D}本", "日本"), ("a\u{200D}م", "aم"),
+            ("م\u{200D}\u{200D}\u{200C}", "م\u{200D}"), // one is spelling, a row of them hides something
+        ] {
+            assert_eq!(clean(given), shown, "{given:?}");
+        }
+    }
+
+    #[test]
+    fn letters_that_imitate_latin_ones_are_noticed() {
+        for t in ["pаypal", "Аnn Lee", "Ann Lее", "gοogle", "ɡoogle", "аdmin (bot)", "Օlga"] {
+            assert!(mixed_letters(t), "{t}");
+        }
+        for t in ["", "Ann Lee", "Сара", "Анна Smith", "Ελένη", "Zoë Müller", "Yıldız", "Nguyễn", "ΔT", "東京Tower", "محمد Ali", "Привет, world"] {
+            assert!(!mixed_letters(t), "{t}");
+        }
+        for h in ["pаypal.com", "www.pаypal.com", "сосо.com", "а1.com", "ɡithub.com", "login.аррӏе.com."] {
+            assert!(lookalike_host(h), "{h}");
+        }
+        for h in ["paypal.com", "почта.рф", "яндекс.com", "сосо.рф", "müller.de", "例え.jp", "ελλάδα.gr", "10.0.0.1", "a..b", ""] {
+            assert!(!lookalike_host(h), "{h}");
+        }
     }
 }

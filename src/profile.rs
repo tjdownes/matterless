@@ -348,6 +348,9 @@ impl App {
                     None => drop(ui.label(crate::kit::muted("Loading…"))),
                     Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the profile: {e}")),
                     Some(Ok(d)) => {
+                        if crate::text::mixed_letters(&d.title) || crate::text::mixed_letters(&d.nickname) {
+                            crate::kit::banner(ui, crate::kit::Tone::Warn, "This name mixes letters of two alphabets that look alike. Go by the @username.");
+                        }
                         Self::row(ui, "Nickname", &d.nickname);
                         Self::row(ui, "Position", &d.position);
                         Self::row(ui, "Email", &d.email);
@@ -670,5 +673,33 @@ mod tests {
     fn the_add_note_names_both_and_cleans_the_reason() {
         assert_eq!(add_note("ann", "# town-square", None), "Added ann to # town-square.");
         assert_eq!(add_note("ann", "# dev", Some("no\u{202E}pe")), "Could not add ann to # dev: nope");
+    }
+
+    #[test]
+    fn look_alike_letters_are_pointed_out_on_a_card_and_before_a_link_opens() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let draw = |app: &mut App| {
+            let mut seen = String::new();
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), egui::vec2(1280.0, 800.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+                out.textures_delta.clear();
+                seen = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect::<Vec<_>>().join("|");
+            }
+            seen
+        };
+        draw(&mut app); // the demo sets its scene up first
+        for (first, warned) in [("Аnn", true), ("Анна", false)] {
+            let id = "u".repeat(26);
+            app.open_profile(id.clone());
+            app.on_profile(id.clone(), Ok(Me { id, ..user(first, "Lee", "", "", "") }));
+            let seen = draw(&mut app);
+            assert_eq!(seen.contains("mixes letters of two alphabets"), warned, "{first}: {seen}");
+        }
+        app.profile.close();
+        app.link_ask = Some(("https://pаypal.com".into(), "https://pаypal.com/x".into()));
+        let seen = draw(&mut app);
+        assert!(seen.contains("look-alike letters") && seen.contains("https://xn--pypal-4ve.com/x"), "{seen}");
     }
 }

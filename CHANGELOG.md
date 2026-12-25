@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Look-alike letters are pointed out** (bead mtl-kyf): a link whose address is written with letters of another alphabet (`pаypal.com` with a Cyrillic `а`) asks before it opens and shows the plain spelling, and a person's card says when their name mixes alphabets that way. A direction mark inside a link's text no longer keeps the address from being checked. Invisible joiners stay only after letters of scripts that are written with them, now also at the end of a word (Arabic, Malayalam), and go from Latin, Greek, Cyrillic and Chinese text.
 - **Fixed: a web address with a name in it stays an address** (bead mtl-7pq): the end of `https://example.com/a_@bob` turned into a link to Bob's profile card.
 - **A name padded with invisible characters now ends in "…"** (bead mtl-8hsn), so a file called `a.pdf`, a thousand hidden characters and `.exe` no longer reads `a.pdf`. Long hostile texts are read only at their start, by one helper instead of seven copies.
 - **Loading earlier messages keeps your place** also when a picture just above turns out taller than estimated (bead mtl-hf84): before, what you were reading could move down by the height of a picture and stay there. It can still show in the wrong place for one frame.

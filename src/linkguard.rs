@@ -68,7 +68,13 @@ impl App {
         let Some((shown, dest)) = self.link_ask.clone() else { return };
         let site = url::Url::parse(&dest).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
         let from_command = shown == COMMAND_ASK;
-        let title = if from_command { COMMAND_ASK } else { "This link goes somewhere else than it says" };
+        let imitates = markdown::imitates(&clean_to(&shown, usize::MAX));
+        let title = match (from_command, imitates) {
+            (true, _) => COMMAND_ASK,
+            (_, true) => "This link is written with look-alike letters",
+            _ => "This link goes somewhere else than it says",
+        };
+        let address = markdown::opener_url(&dest).unwrap_or_else(|| dest.clone()); // in the plain letters it is opened with (`xn--…`)
         let answer = kit::confirm(ui, dialog::Dialog::new("confirm_link", title), "Open anyway", true, |ui| {
             if !from_command {
                 ui.label(RichText::new("The link shows:").color(pal().muted));
@@ -77,7 +83,10 @@ impl App {
             }
             ui.label(RichText::new(if from_command { "It would open this site in your browser:" } else { "But it opens this site:" }).color(pal().muted));
             ui.label(RichText::new(kit::middle(&clean_to(&site, 400), 60)).strong().color(pal().warn_text));
-            ui.add(egui::Label::new(RichText::new(clean_to(&dest, 400)).size(12.0).color(pal().faint)).wrap());
+            if imitates {
+                ui.add(egui::Label::new(RichText::new("Some letters in it belong to another alphabet and only look like the usual ones.").color(pal().muted)).wrap());
+            }
+            ui.add(egui::Label::new(RichText::new(clean_to(&address, 400)).size(12.0).color(pal().faint)).wrap());
             true
         });
         if answer.is_some() {

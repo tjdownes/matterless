@@ -586,7 +586,16 @@ pub fn disguises(shown: &str, dest: &str) -> bool {
     if !matches!(to.scheme(), "http" | "https") {
         return false;
     }
-    shows_login(shown) || named_host(shown).is_some_and(|named| to.host_str().is_some_and(|h| h.trim_end_matches('.').trim_start_matches("www.") != named))
+    let shown = &*crate::text::clean_name(shown); // (a direction mark in it would keep the address from being read as one)
+    shows_login(shown) || imitates(shown) || named_host(shown).is_some_and(|named| to.host_str().is_some_and(|h| h.trim_end_matches('.').trim_start_matches("www.") != named))
+}
+
+/// Is the address shown written with letters that only look like the usual ones (`pаypal.com` with a Cyrillic `а`)? Then it is asked about
+/// also when the link goes exactly there: to `xn--pypal-4ve.com`, which nobody would take for the bank.
+pub fn imitates(shown: &str) -> bool {
+    let word = shown.split_whitespace().next().unwrap_or("");
+    let host = word.split_once("://").map_or(word, |(_, rest)| rest).split(['/', '?', '#', ':']).next().unwrap_or("");
+    named_host(shown).is_some() && crate::text::lookalike_host(host)
 }
 
 /// Does the shown address carry a login (`https://paypal.com@evil.example`, also `%40` or a full-width `＠` for the `@`)? Only the part
@@ -1134,6 +1143,17 @@ mod tests {
         assert_eq!(d("[10.0.0.1](https://evil.example)").len(), 1);
         assert_eq!(d("[ref][r]\n\n[r]: https://evil.example").len(), 0);
         assert_eq!(d("[bank.com][r]\n\n[r]: https://evil.example").len(), 1);
+        // an invisible mark does not hide the address from the check
+        for t in ["bank.com\u{200E}", "\u{200F}https://bank.com", "bank\u{200B}.com"] {
+            assert_eq!(d(&format!("[{t}](https://evil.example)")).len(), 1, "{t:?}");
+        }
+        assert_eq!(d("[bank.com\u{200E}](https://bank.com)"), vec![]);
+        // look-alike letters are asked about even when the link goes where it says
+        for t in ["pаypal.com", "https://pаypal.com:443/x", "www.сосо.com"] {
+            assert_eq!(d(&format!("[{t}](https://pаypal.com/x)")).len(), 1, "{t}");
+        }
+        assert_eq!(d("<https://pаypal.com/x>").len(), 1);
+        assert_eq!(d("[https://почта.рф/a](https://почта.рф/a) [pаypal](https://x.example) [https://müller.de](https://müller.de)"), vec![]);
         // an image that was turned into a link is a link like any other
         assert_eq!(d("![bank.com](https://evil.example/x.png)").len(), 1);
     }
