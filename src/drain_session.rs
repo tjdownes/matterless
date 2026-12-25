@@ -8,19 +8,16 @@ use super::*;
 
 impl App {
     /// `set` is `store::token_set`.
-    pub(crate) fn on_session(&mut self, server: String, token: String, set: impl Fn(&str, &str, bool) -> Result<(), String>) {
-        let mut problems = vec![];
-        problems.extend(self.settle_server(Config::load(), &server));
+    pub(crate) fn on_session(&mut self, server: String, token: String, set: impl FnOnce(&str, &str, bool) -> Result<(), String> + Send + 'static) {
+        self.settle_server(Config::load(), &server);
         if self.demo.is_none() {
             self.servers.watch(&self.events);
         }
-        problems.extend(self.config(&server).save().err());
-        let r = if self.stay { set(&server, &token, self.token_login) } else { store::token_clear(&server) };
-        self.servers.saved |= self.stay && r.is_ok(); // a restored token that cannot be written again is still there
-        problems.extend(r.err());
-        if !problems.is_empty() {
-            self.status = problems.join("; ");
+        if let Err(e) = self.config(&server).save() {
+            self.status = e;
         }
+        let (stay, pat, to) = (self.stay, self.token_login, server.clone());
+        self.change_store(stay, move || if stay { set(&to, &token, pat) } else { store::token_clear(&to) });
         self.server = server;
         self.claim_recent_searches();
         self.restore_drafts(); // before the first channel opens: it takes its draft from here
@@ -93,7 +90,8 @@ impl App {
             // Keep it (Mattermost shows a token only once); entering a new one replaces it.
             self.status = "Your personal access token was rejected: it may have been revoked, or your administrator turned tokens off. Enter a new one to sign in.".into();
         } else if expired {
-            self.status = store::token_clear(&url).err().unwrap_or_else(|| "Your session expired. Please log in again.".into());
+            self.status = "Your session expired. Please log in again.".into();
+            self.change_store(false, move || store::token_clear(&url));
         } else {
             // the saved sign-in is kept
             let what = if unreachable { "reach" } else { "sign in to" };
@@ -210,7 +208,7 @@ impl App {
     pub(crate) fn on_session_ended(&mut self) {
         let pat = self.token_login;
         let kept = pat && self.keeps_session(); // is there a saved token that we are keeping?
-        self.sign_out_keeping(pat);
+        self.sign_out_keeping(pat, Cmd::Abandon);
         let note = if kept {
             "The server rejected your personal access token. It is still saved; enter a new one to replace it."
         } else if pat {

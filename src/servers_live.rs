@@ -69,20 +69,20 @@ pub fn connect(server: &str, out: &worker::Out, level: &Arc<AtomicU8>) -> Link {
     connect_with(server, token, out, level)
 }
 
-fn connect_with(server: &str, token: impl FnOnce() -> Result<String, &'static str> + Send + 'static, out: &worker::Out, level: &Arc<AtomicU8>) -> Link {
+pub(crate) fn connect_with(server: &str, token: impl FnOnce() -> Result<String, &'static str> + Send + 'static, out: &worker::Out, level: &Arc<AtomicU8>) -> Link {
     let link = Link::default();
     let (server, stop, socket, out, level) = (server.to_string(), link.stop.clone(), link.socket.clone(), out.gated(&link.stop), level.clone());
     thread::spawn(move || {
         match token().and_then(|t| Client::from_token(&server, &t).map_err(|_| SIGNED_OUT)) {
             Ok(c) => {
                 let mut live = Live::new(server, c.clone(), out, socket, level);
-                loop {
-                    api::ws_loop(c.clone(), stop.clone(), |e| live.on(e));
-                    // it returns when stopped, or after a 401: then once more, later
-                    if !api::pause(live.denied_left(), || stop.load(Ordering::Relaxed)) {
-                        break;
+                api::ws_loop(c, stop.clone(), |e| {
+                    let refused = matches!(e, WsEvent::AuthFailed);
+                    live.on(e);
+                    if refused {
+                        api::pause(live.denied_left(), || stop.load(Ordering::Relaxed)); // then once more
                     }
-                }
+                });
             }
             Err(why) => out.send(Evt::ServerEnded(server, why)),
         }
@@ -119,7 +119,7 @@ fn recount_due(dirty: bool, since: Option<Duration>) -> bool {
 
 /// (something unread, mentions) from `GET /users/me/teams/unread`. With collapsed reply threads (`crt`) the channel numbers are those
 /// without replies, and the threads I follow are counted beside them.
-fn unread_total(v: &[Value], crt: bool) -> (bool, i64) {
+pub(crate) fn unread_total(v: &[Value], crt: bool) -> (bool, i64) {
     v.iter().take(1000).fold((false, 0), |(unread, mentions), e| {
         let n = |k: &str| e[k].as_i64().map(|n| n.max(0));
         let count = |all: &str, root: &str, threads: &str| if crt { n(root).or(n(all)).unwrap_or(0).saturating_add(n(threads).unwrap_or(0)) } else { n(all).unwrap_or(0) };
@@ -195,7 +195,9 @@ impl Live {
             WsEvent::Retry(_) => {
                 self.up = false;
                 hang_up(&self.socket);
-                if self.counted.is_none_or(|t| t.elapsed() >= OFFLINE_GAP) {
+                // after a 401 `counted` is when the second try may be made: no need to wait another minute
+                let gap = if self.denied.is_some() { RECOUNT_GAP } else { OFFLINE_GAP };
+                if self.counted.is_none_or(|t| t.elapsed() >= gap) {
                     self.dirty = true;
                     self.recount();
                 }
@@ -203,7 +205,7 @@ impl Live {
             WsEvent::AuthFailed => {
                 self.up = false;
                 hang_up(&self.socket);
-                self.denied(); // `ws_loop` ends; `connect_with` runs it once more
+                self.denied(); // `connect_with` waits before the next try
             }
             WsEvent::Tick if self.up => {
                 self.recount();
@@ -368,7 +370,7 @@ impl Live {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use std::{io::{Read, Write}, net::TcpListener, sync::mpsc};
@@ -404,7 +406,7 @@ mod tests {
 
     /// A tiny Mattermost on 127.0.0.1: answers the REST calls of `Live` and hands each authenticated live connection to the test.
     /// Every token it is given goes to `tokens`. `special` may answer a path itself, with a whole response.
-    fn fake(tokens: mpsc::Sender<String>, special: impl Fn(&str) -> Option<&'static str> + Send + Sync + 'static) -> (String, mpsc::Receiver<tungstenite::WebSocket<TcpStream>>) {
+    pub(crate) fn fake(tokens: mpsc::Sender<String>, special: impl Fn(&str) -> Option<&'static str> + Send + Sync + 'static) -> (String, mpsc::Receiver<tungstenite::WebSocket<TcpStream>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         let (tx, rx) = mpsc::channel();
@@ -415,7 +417,7 @@ mod tests {
                 thread::spawn(move || {
                     let mut buf = [0u8; 4096];
                     let n = s.peek(&mut buf).unwrap_or(0);
-                    if String::from_utf8_lossy(&buf[..n]).starts_with("GET /api/v4/websocket") {
+                    if String::from_utf8_lossy(&buf[..n]).starts_with("GET /api/v4/websocket") && special("/websocket").is_none() {
                         let Ok(mut ws) = tungstenite::accept(s) else { return };
                         let hello: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
                         let _ = tokens.send(hello["data"]["token"].as_str().unwrap().into());
@@ -762,6 +764,17 @@ mod tests {
         l.counted = Instant::now().checked_sub(RECOUNT_EVERY);
         l.on(WsEvent::Tick);
         assert!(rx.try_recv().is_err(), "a tick before the connection answered asks nothing");
+    }
+
+    #[test]
+    fn without_a_live_connection_the_second_401_is_not_put_off() {
+        let (mut l, rx, count) = refused_at("/users/me/teams/unread", EXPIRED);
+        l.counted = Instant::now().checked_sub(RECOUNT_GAP);
+        l.on(WsEvent::Retry(1));
+        assert_eq!(count.try_iter().count(), 0, "nothing was refused yet");
+        l.denied = Instant::now().checked_sub(DENIED_WAIT + RECOUNT_GAP);
+        l.on(WsEvent::Retry(2));
+        assert!(count.try_iter().count() == 1 && rx.try_iter().any(|e| matches!(e, Evt::ServerEnded(..))));
     }
 
     #[test]

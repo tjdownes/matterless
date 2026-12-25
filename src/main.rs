@@ -1182,20 +1182,21 @@ impl App {
         self.recent_searches.clear();
         self.recent_owner.clear();
         let failed = self.wipe_drafts(); // signing out on purpose leaves no unsent text on the disk (a session that the server ended keeps it)
-        self.sign_out_keeping(false);
+        self.sign_out_keeping(false, Cmd::Logout);
         if failed.is_some() {
             self.status = failed.unwrap_or_default();
         }
     }
 
     /// `keep_saved`: leave the saved sign-in in place (a personal access token that the server rejected may only be a hiccup, and
-    /// Mattermost shows a token only once).
-    fn sign_out_keeping(&mut self, keep_saved: bool) {
+    /// Mattermost shows a token only once). `end`: `Logout`, or `Abandon` when the server says the session is over: nothing is left to revoke
+    /// there, and should it be wrong, a good session is not ended.
+    fn sign_out_keeping(&mut self, keep_saved: bool, end: Cmd) {
         self.flush_prefs(true);
         self.give_up_pending();
         self.sync_drafts(); // what is typed now is saved before the boxes are emptied below
         self.flush_remembered(true);
-        self.cmd(Cmd::Logout);
+        self.cmd(end);
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         self.logged_in = false;
@@ -1334,7 +1335,11 @@ impl App {
         self.refresh_channels = false;
         self.unknown_channels.clear();
         self.server.clear();
-        self.status = if keep_saved { String::new() } else { store::token_clear(&server).err().unwrap_or_default() };
+        self.status.clear();
+        if !keep_saved {
+            let server = server.clone();
+            self.change_store(false, move || store::token_clear(&server));
+        }
         if store::storage() == store::Storage::Off {
             // With the keychain off an old saved sign-in (from a normal run) cannot be cleared here, so make sure a later normal launch
             // does not silently resume it: the settings say "not staying signed in" from now on.
@@ -2919,7 +2924,7 @@ impl App {
 
     fn next_gen(&mut self) -> u64 {
         self.sso = None;
-        self.servers.saved = false;
+        self.servers.new_sign_in();
         let n = self.gate.next();
         worker::set_gen(n);
         n
@@ -3182,6 +3187,7 @@ impl eframe::App for App {
             let me = self.my_id().to_string();
             self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent))); // best effort: the worker may not finish before the process ends
         }
+        self.servers.wait_for_store(std::time::Duration::from_secs(10));
     }
 
     /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says, every frame (the real pointer is ignored). Not in release builds.

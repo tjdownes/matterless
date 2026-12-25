@@ -5,7 +5,7 @@
 //! (as with one server); the others wait in `Config::others`. Switching builds a new `App`, so nothing of one server can reach the next.
 
 use super::*;
-use std::{mem::{replace, take}, sync::{Mutex, PoisonError, atomic::{AtomicU8, Ordering}, mpsc}};
+use std::{collections::VecDeque, mem::{replace, take}, sync::{Mutex, PoisonError, atomic::{AtomicU8, Ordering}, mpsc}, time::Duration};
 use store::{Config, Profile};
 
 /// Seconds between two notifications about one channel of another server.
@@ -67,6 +67,10 @@ pub struct State {
     pub saved: bool,
     /// The server being removed, and where the background thread's answer comes in.
     removing: Option<(String, mpsc::Receiver<Removed>)>,
+    /// The newest thread that uses the store; each waits for the one before it.
+    store: Option<thread::JoinHandle<()>>,
+    /// The changes `change_store` asked for, oldest first: whether it saves the current sign-in, and where the answer comes in.
+    storing: VecDeque<(bool, mpsc::Receiver<Result<(), String>>)>,
     dlg: Option<Dlg>,
     /// A switch asked for while drawing; done before the next frame (it replaces the whole `App`).
     pub act: Option<Act>,
@@ -99,6 +103,21 @@ fn note_failed(failed: &Failed, ctx: &egui::Context, server: &str, why: &str) {
 impl State {
     pub fn new(name: String, others: Vec<Profile>) -> Self {
         Self { name, others, ..Default::default() }
+    }
+
+    /// Another sign-in begins: nothing is saved for it yet, whatever a late answer about an earlier one says.
+    pub fn new_sign_in(&mut self) {
+        self.saved = false;
+        self.storing.iter_mut().for_each(|s| s.0 = false);
+    }
+
+    /// Before the app ends: let the store finish, or a sign-out could leave the token behind.
+    /// shortcut: at most `max`; a system prompt open longer than that leaves the store as it was.
+    pub fn wait_for_store(&self, max: Duration) {
+        let start = std::time::Instant::now();
+        while self.store.as_ref().is_some_and(|t| !t.is_finished()) && start.elapsed() < max {
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Close what is open (sign-out).
@@ -144,6 +163,45 @@ impl State {
 }
 
 impl App {
+    /// Use the store on a thread, because the system may ask for permission first. One at a time, in the order asked: a sign-out's delete
+    /// and the next sign-in's save must not swap.
+    fn with_store(&mut self, job: impl FnOnce() + Send + 'static) {
+        let (before, ctx, demo) = (self.servers.store.take(), self.ctx.clone(), store::demo());
+        self.servers.store = Some(thread::spawn(move || {
+            if let Some(t) = before {
+                let _ = t.join();
+            }
+            if demo {
+                store::set_demo(); // (it is per thread: without it the keychain would be used)
+            }
+            job();
+            ctx.request_repaint();
+        }));
+    }
+
+    /// Save or delete a saved sign-in; `store_answers` hears how it went. `saves`: it is the current sign-in that is saved.
+    pub(crate) fn change_store(&mut self, saves: bool, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        self.servers.storing.push_back((saves, rx));
+        self.with_store(move || {
+            let _ = tx.send(job());
+        });
+    }
+
+    fn store_answers(&mut self) {
+        while let Some((saves, rx)) = self.servers.storing.front() {
+            let r = match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                r => r.unwrap_or_else(|_| Err("the saved sign-in could not be changed".into())),
+            };
+            self.servers.saved |= *saves && r.is_ok(); // a restored token that cannot be written again is still there
+            self.servers.storing.pop_front();
+            if let Err(e) = r {
+                self.status = if self.status.is_empty() { e } else { format!("{} ({e})", self.status) };
+            }
+        }
+    }
+
     /// Before each frame: the switch asked for while drawing, and the answers of background threads: a removal, sign-outs that failed (not during a sign-in, which clears the status line).
     pub(crate) fn servers_tick(&mut self) {
         if let Some(act) = self.servers.act.take() {
@@ -155,6 +213,7 @@ impl App {
             {
                 self.status = e;
             }
+            self.store_answers(); // (after the removal: a save asked for later than that counts)
             let (hosts, whys): (Vec<_>, Vec<_>) = take(&mut *self.servers.failed.lock().unwrap_or_else(|e| e.into_inner())).into_iter().unzip();
             if !hosts.is_empty() {
                 self.on_logout_failed(&format!("{}: {}", hosts.join(", "), whys.join("; "))); // the end may be cut: the reasons, not the servers
@@ -226,11 +285,11 @@ impl App {
 
     /// A session began on `server`; `saved` is the settings file as it was. A different current server is kept in the list when there
     /// are others (with only one, the new address replaces it); an entry for `server` hands over its name, drafts and searches.
-    pub(crate) fn settle_server(&mut self, mut saved: Config, server: &str) -> Option<String> {
-        let mut problem = None;
+    pub(crate) fn settle_server(&mut self, mut saved: Config, server: &str) {
         if !saved.server.is_empty() && saved.server != server {
             if self.servers.others.is_empty() {
-                problem = store::token_clear(&saved.server).err(); // do not leave the previous server's token behind
+                let old = take(&mut saved.server);
+                self.change_store(false, move || store::token_clear(&old)); // do not leave the previous server's token behind
             } else {
                 self.servers.others.push(saved.take_active());
                 self.draft_store = Default::default();
@@ -250,7 +309,6 @@ impl App {
                 }
             }
         }
-        problem
     }
 
     /// Whether the current sign-in can be used again later: "Stay signed in" is on (it never is without a store) and the token was saved.
@@ -263,6 +321,8 @@ impl App {
         let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).any(|t| !t.trim().is_empty());
         if self.servers.removing.is_some() {
             Some("A server is being removed: answer the keychain prompt first, or restart the app.") // also keeps its token from being used, or saved again, meanwhile
+        } else if !self.servers.storing.is_empty() {
+            Some("Your saved sign-in is still being changed: answer the keychain prompt first, or restart the app.") // whether the session can be kept is not known yet
         } else if self.quit_would_drop() {
             Some("Save or discard what you typed in the Admin console first.")
         } else if self.pickers > 0 || self.all_atts().next().is_some() {
@@ -374,14 +434,10 @@ impl App {
         }
         let (tx, rx) = mpsc::channel();
         self.servers.removing = Some((server.to_string(), rx));
-        let (server, ctx, demo) = (server.to_string(), self.ctx.clone(), store::demo());
-        thread::spawn(move || {
-            if demo {
-                store::set_demo(); // (it is per thread: without it the keychain would be used)
-            }
+        let server = server.to_string();
+        self.with_store(move || {
             let session = get(&server); // read before it is deleted; a failed read does not stop the delete
             let _ = tx.send((session, clear(&server)));
-            ctx.request_repaint();
         });
     }
 
@@ -553,7 +609,6 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
     use super::*;
 
     fn draft(owner: &str, text: &str) -> store::Drafts {
@@ -667,6 +722,60 @@ mod tests {
         panic!("no answer");
     }
 
+    /// Wait until the store has answered everything.
+    fn stored(app: &mut App) {
+        app.servers.wait_for_store(Duration::from_secs(5));
+        app.servers_tick();
+        assert!(app.servers.storing.is_empty());
+    }
+
+    #[test]
+    fn signing_in_does_not_wait_for_the_keychain_and_nothing_switches_meanwhile() {
+        let mut app = on_a();
+        app.next_gen();
+        let (answer, asked) = mpsc::channel::<()>();
+        app.on_session("https://a.test".into(), "token".into(), move |_, _, _| asked.recv().map_err(|e| e.to_string()));
+        app.servers_tick();
+        assert!(!app.servers.saved && !app.servers.storing.is_empty(), "the system is still asking for permission");
+        app.switch_server(Act::Switch("https://b.test".into()));
+        assert!(app.server == "https://a.test" && app.status.contains("still being changed"), "{}", app.status);
+        answer.send(()).unwrap();
+        stored(&mut app);
+        assert!(app.servers.saved);
+    }
+
+    #[test]
+    fn the_store_is_changed_in_the_order_asked_and_a_late_answer_is_not_the_next_sign_ins() {
+        let mut app = on_a();
+        app.next_gen();
+        let (answer, asked) = mpsc::channel::<()>();
+        let done = Arc::new(Mutex::new(vec![]));
+        let step = |name: &'static str, r: Result<(), String>| {
+            let done = done.clone();
+            move || {
+                done.lock().unwrap().push(name);
+                r
+            }
+        };
+        let save = step("save", Ok(()));
+        app.change_store(true, move || {
+            let _ = asked.recv();
+            save()
+        });
+        app.change_store(false, step("delete", Err("denied".into())));
+        app.next_gen();
+        app.status = "Your session expired.".into();
+        app.servers.wait_for_store(Duration::from_millis(50));
+        assert!(done.lock().unwrap().is_empty(), "the wait before quitting has an end");
+        answer.send(()).unwrap();
+        stored(&mut app);
+        assert_eq!((app.servers.saved, app.status.as_str()), (false, "Your session expired. (denied)"));
+        app.change_store(true, step("save again", Ok(())));
+        stored(&mut app);
+        assert!(app.servers.saved);
+        assert_eq!(*done.lock().unwrap(), ["save", "delete", "save again"]);
+    }
+
     /// Run frames' worth of `servers_tick` until a background thread's failure is on the status line.
     fn wait_for_failure(app: &mut App) {
         for _ in 0..500 {
@@ -761,7 +870,7 @@ mod tests {
         let mut app = on_a();
         let (tx, rx) = mpsc::channel();
         app.servers.removing = Some(("https://b.test".into(), rx));
-        app.sign_out_keeping(true);
+        app.sign_out_keeping(true, Cmd::Abandon);
         assert!(app.server.is_empty());
         tx.send((Ok(None), Ok(()))).unwrap();
         let cfg = app.finish_remove(two).unwrap();
@@ -823,6 +932,7 @@ mod tests {
                 app.next_gen();
             }
             app.on_session("https://a.test".into(), "token".into(), set);
+            stored(&mut app);
             let (tx, rx) = mpsc::channel();
             app.tx = tx;
             app.switch_server(Act::Switch("https://b.test".into()));
@@ -833,6 +943,16 @@ mod tests {
         assert_eq!(told(false, refuse), [true], "it could never be used again: signed out");
         assert_eq!(told(false, |_, _, _| Ok(())), [false], "kept");
         assert_eq!(told(true, refuse), [false], "the token it was restored from is still saved");
+    }
+
+    #[test]
+    fn a_session_the_server_ended_is_not_revoked() {
+        let mut app = on_a();
+        let (tx, rx) = mpsc::channel();
+        app.tx = tx;
+        app.on_session_ended();
+        let sent: Vec<Cmd> = rx.try_iter().collect();
+        assert!(!app.logged_in && sent.iter().any(|c| matches!(c, Cmd::Abandon)) && !sent.iter().any(|c| matches!(c, Cmd::Logout)));
     }
 
     #[test]
@@ -889,7 +1009,7 @@ mod tests {
         let mut app = on_a();
         let mut saved = two();
         saved.others.clear();
-        assert_eq!(app.settle_server(saved, "https://b.test"), None);
+        app.settle_server(saved, "https://b.test");
         assert_eq!(app.servers.name, "Bee");
         assert_eq!(app.draft_store.items[0].text, "for b");
         assert_eq!(app.last_team, "tb");

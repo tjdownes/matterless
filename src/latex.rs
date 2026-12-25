@@ -529,7 +529,7 @@ mod tests {
             let old = shared(&ctx); // (as the drawing thread holds it)
             match how {
                 "another server" => app.switch_server(crate::servers::Act::Add),
-                "sign-out" => app.sign_out_keeping(true),
+                "sign-out" => app.sign_out_keeping(true, crate::proto::Cmd::Abandon),
                 "switch" => {
                     app.settings.show_latex = false;
                     draw(&mut app, vec![]);
