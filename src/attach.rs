@@ -67,6 +67,12 @@ pub fn ids(list: &[Att]) -> Vec<String> {
     list.iter().filter_map(|a| if let Up::Done(id) = &a.up { Some(id.clone()) } else { None }).collect()
 }
 
+/// A file that is on the server already: another device attached it to the draft. There is no local file, so no thumbnail.
+pub fn on_server(id: &str, name: &str, size: u64, channel: &str) -> Att {
+    let uid = UIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Att { path: PathBuf::new(), name: name.to_string(), size, uid, channel: channel.to_string(), up: Up::Done(id.to_string()), since: None, attempt: 0, thumb: None }
+}
+
 /// Shown when Send is pressed while a file is still on its way (cleared again by the answer).
 pub const STILL: &str = "Still uploading the last files. Wait for it to finish.";
 /// Shown when Send is pressed with a file that did not upload.

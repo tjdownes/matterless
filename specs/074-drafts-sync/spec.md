@@ -13,8 +13,10 @@ Beads `mtl-otu`, `mtl-7ie`. Scheduled messages (the other half of `mtl-otu`) wer
 - Nothing from elsewhere enters an open box within 2 s of the last change to its text; the cursor stays with the words around it.
 - Gone on the server and unchanged here since it was in step: cleared here. `Drafts.server` keeps a hash of each server copy across restarts, and marks deletions not yet confirmed; failed deletes are retried every 30 s.
 - Switching burn-on-read off reads the list again before anything is written.
-- Burn-on-read text is never written; a server copy is deleted when the switch is turned on; burn-on-read drafts from elsewhere are neither shown nor overwritten.
+- Burn-on-read text is never written; a server copy is deleted when the switch is turned on; burn-on-read drafts from elsewhere are neither shown nor overwritten; a line above the box says that one is there.
+- A write that was still out at a quit, or a draft held back, is noted by its hash too: after a restart that text counts as an old one of mine, so it is deleted if the box was emptied or burns.
+- Files travel by id once uploaded, and are merged three-way like the text. Only ids the server describes in `metadata.files` are taken (the others were sent or belong to somebody else).
 - Missed messages: one notification per reconnect, from the member counts (no extra requests).
 
 ## Known limits
-The server does not say which version a device started from, so for two people typing at the same moment that is a guess: a part of the text can come twice (never lost; about 1 in 100 simulated sessions of constant typing on both sides). No attachments; priority-only changes on an empty box are not kept; a write applied by the server but never confirmed before a quit may merge with itself; other teams' and app-not-running messages do not notify.
+The server does not say which version a device started from, so for two people typing at the same moment that is a guess: a part of the text can come twice (never lost; about 1 in 100 simulated sessions of constant typing on both sides). A draft of files alone is not synced (the server deletes a draft without text); files from elsewhere have no thumbnail; priority-only changes on an empty box are not kept; other teams' and app-not-running messages do not notify.

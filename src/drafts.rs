@@ -207,6 +207,12 @@ impl App {
             (&o.channel, o.prio.level.label(), o.prio.ack, o.prio.persistent).hash(&mut h);
             a.wrapping_add(h.finish())
         });
+        let fp = self.all_atts().fold(fp, |a, f| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (f.uid, matches!(f.up, crate::attach::Up::Done(_))).hash(&mut h);
+            a.wrapping_add(h.finish())
+        });
         if self.drafts_fp == Some(fp) {
             return;
         }

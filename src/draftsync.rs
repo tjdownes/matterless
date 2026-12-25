@@ -6,7 +6,7 @@
 //! the other. When both changed, the two are merged (`merge3`): text is never thrown away. Versions are ordered by the server's `update_at`,
 //! never by this computer's clock, and nothing from elsewhere enters a box while its text is being typed.
 //! Burn-on-read text is never sent, and a server copy made before the switch was turned on is deleted.
-//! shortcut: no attachments, they would have to be downloaded and re-uploaded; when someone needs it.
+//! Files go along by their ids, as soon as they are uploaded, but only next to some text: the server deletes a draft without text.
 //! (This module is a child of the crate root, so it can reach `App`'s private fields.)
 
 use super::*;
@@ -18,7 +18,7 @@ use serde_json::Value;
 pub struct Remote {
     pub text: String,
     pub prio: Prio,
-    /// Files another device attached: not shown here, but sent back so that editing the text does not drop them.
+    /// The ids of the attached files that are on the server.
     pub files: Vec<String>,
 }
 
@@ -67,12 +67,19 @@ pub struct ServerDraft {
     /// Empty for the channel's own box.
     pub root: String,
     pub copy: Remote,
+    /// Name and size of its files, by id.
+    pub names: HashMap<String, (String, u64)>,
     /// Written as burn-on-read elsewhere: it must never turn into a plain message here.
     pub burn: bool,
     /// When the server stored this version (its clock, milliseconds).
     pub at: i64,
 }
 
+/// The owner's open question (bead mtl-c0gk): `true` keeps channel drafts on this computer wherever the server offers burn-on-read, so that text
+/// typed before the switch is turned on never left it. Changing this word is all it takes.
+const HOLD_BACK_WHERE_BURN_IS_OFFERED: bool = false;
+/// Most files of one draft (the server's limit).
+const MAX_FILES: usize = 10;
 /// Longest server draft taken (bytes); a longer one is left alone rather than cut.
 const MAX_BYTES: usize = 262_144;
 /// Most drafts read from one answer.
@@ -109,9 +116,15 @@ impl ServerDraft {
             return None;
         }
         let text = v["message"].as_str().filter(|t| !t.trim().is_empty() && t.len() <= MAX_BYTES)?.to_string();
-        let files = v["file_ids"].as_array().into_iter().flatten().filter_map(|f| safe_id(f.as_str()?).ok().map(String::from)).take(10).collect();
+        let names: HashMap<String, (String, u64)> = v["metadata"]["files"].as_array().into_iter().flatten().take(MAX_FILES).filter_map(|f| {
+            let size = f["size"].as_u64().unwrap_or(0).min(MAX_UPLOAD);
+            Some((safe_id(f["id"].as_str()?).ok()?.to_string(), (clean_name(f["name"].as_str().unwrap_or("file")), size)))
+        }).collect();
+        // the server describes the files that can still be sent; without any description it failed to look
+        let there = |id: &str| names.contains_key(id) || !v["metadata"].is_object();
+        let files = v["file_ids"].as_array().into_iter().flatten().filter_map(|f| safe_id(f.as_str()?).ok().map(String::from)).filter(|id| there(id)).take(MAX_FILES).collect();
         let prio = Prio::from_json(&v["priority"]).unwrap_or_default();
-        Some(ServerDraft { channel, root: root.to_string(), copy: Remote { text, prio, files }, burn: v["type"] == "burn_on_read", at: priority::clamp_ms(v["update_at"].as_i64().unwrap_or(0)) })
+        Some(ServerDraft { channel, root: root.to_string(), copy: Remote { text, prio, files }, names, burn: v["type"] == "burn_on_read", at: priority::clamp_ms(v["update_at"].as_i64().unwrap_or(0)) })
     }
 }
 
@@ -130,18 +143,20 @@ pub struct SyncState {
     pub threads: HashMap<String, String>,
     /// Changed and waiting for the pause: what to send and since when.
     waiting: HashMap<String, (Remote, f64)>,
-    /// A write is out (one per key, so two can never overtake each other).
-    busy: HashSet<String>,
-    /// Writes that failed (the text, `None` for a delete) and when to try again (never, for a text).
-    refused: HashMap<String, (Option<String>, f64)>,
+    /// A write is out (one per key, so two can never overtake each other), with the hash of its text (`None` for a delete).
+    busy: HashMap<String, Option<u64>>,
+    /// Writes that failed (`None` for a delete) and when to try again (never, for a text).
+    refused: HashMap<String, (Option<Remote>, f64)>,
+    /// Hashes of what the server may still hold from my last run: such a text is an old one of mine, not news.
+    wrote: HashMap<String, Vec<u64>>,
     /// The connection came back while the list was being read: read it again.
     again: bool,
     /// The channels that had burn-on-read on: when one loses it, the list is read again before anything is written there.
     burning: HashSet<String>,
     pub prefs_retry_at: Option<f64>,
-    /// Keys nothing is written over. `true`: theirs is a plain draft held back here, which turning burn-on-read on still deletes;
-    /// `false`: it is burn-on-read, written elsewhere.
-    foreign: HashMap<String, bool>,
+    /// Keys nothing is written over. A hash: theirs is a plain draft (with that text) held back here, which turning burn-on-read on still
+    /// deletes; `None`: it is burn-on-read, written elsewhere.
+    foreign: HashMap<String, Option<u64>>,
     /// The ones of `foreign` that go into their box later: when nobody types in it, and there is room for theirs and mine.
     later: HashMap<String, ServerDraft>,
     /// When to look at `later` again (the typing may have ended).
@@ -214,11 +229,10 @@ impl App {
 
     /// Whether putting `new` in the box holding `mine` would take the draft text past `MAX_TOTAL`. Then the server's copy stays there and
     /// nothing is written over it.
-    fn over_total(&mut self, key: &str, mine: &str, new: &str) -> bool {
+    fn over_total(&mut self, mine: &str, new: &str) -> bool {
         let held = || self.drafts.values().chain(self.thread_drafts.values()).chain(self.thread.as_ref().map(|t| &t.draft)).chain([&self.draft]).map(String::len).sum::<usize>();
         let over = new.len() > mine.len() && held() + new.len() - mine.len() > MAX_TOTAL;
         if over {
-            self.dsync.foreign.insert(key.to_string(), true);
             self.status = "Too much draft text: some drafts from your other devices are not shown here.".into();
         }
         over
@@ -249,6 +263,54 @@ impl App {
         } else if prio.is_set() || self.send.kept.contains_key(c) {
             self.send.kept.entry(c.to_string()).or_insert_with(|| SendOpts { channel: c.to_string(), ..Default::default() }).prio = prio;
         }
+    }
+
+    /// The files of a box, open or not.
+    fn box_atts(&self, key: &str) -> &[Att] {
+        let (kind, id) = key.split_at(2.min(key.len()));
+        if kind == "c:" {
+            if self.current.as_deref() == Some(id) { &self.attachments } else { self.attach_stash.get(id).map_or(&[], |v| v) }
+        } else {
+            self.thread.as_ref().filter(|t| t.root == id).map(|t| &t.attachments).or_else(|| self.thread_attach.get(id)).map_or(&[], |v| v)
+        }
+    }
+
+    fn box_atts_mut(&mut self, key: &str) -> &mut Vec<Att> {
+        let (kind, id) = key.split_at(2.min(key.len()));
+        if kind == "c:" {
+            return if self.current.as_deref() == Some(id) { &mut self.attachments } else { self.attach_stash.entry(id.to_string()).or_default() };
+        }
+        match &mut self.thread {
+            Some(t) if t.root == id => &mut t.attachments,
+            _ => self.thread_attach.entry(id.to_string()).or_default(),
+        }
+    }
+
+    /// Bring the files of a box in line with a version from elsewhere: what was added or removed there since `start` is added or removed
+    /// here. The files I attached stay.
+    fn merge_files(&mut self, key: &str, start: &[String], theirs: &ServerDraft) {
+        let files = &theirs.copy.files;
+        let list = self.box_atts_mut(key);
+        list.retain(|a| !matches!(&a.up, attach::Up::Done(id) if start.contains(id) && !files.contains(id)));
+        let here = attach::ids(list);
+        for id in files.iter().filter(|id| !start.contains(id) && !here.contains(id)) {
+            if list.len() >= MAX_FILES {
+                self.status = format!("At most {MAX_FILES} files go with one message: a file from your other device was left out.");
+                return;
+            }
+            let (name, size) = theirs.names.get(id).map_or(("file", 0), |(n, s)| (n.as_str(), *s));
+            list.push(attach::on_server(id, name, size, &theirs.channel));
+        }
+    }
+
+    /// Is this file part of a draft the server holds? Then it comes back with it.
+    pub(crate) fn kept_on_server(&self, a: &Att) -> bool {
+        matches!(&a.up, attach::Up::Done(id) if self.dsync.base.iter().any(|(k, b)| b.files.contains(id) && !self.burns(k) && !self.box_text(k).is_empty()))
+    }
+
+    /// Does a draft written as burn-on-read on another device wait for this channel? (Its text is never shown here.)
+    pub(crate) fn burn_draft_elsewhere(&self, channel: &str) -> bool {
+        !self.dsync.foreign.is_empty() && self.dsync.foreign.get(&format!("c:{channel}")) == Some(&None)
     }
 
     /// The keys of the boxes on the screen.
@@ -284,9 +346,16 @@ impl App {
         let mine = self.box_text(key);
         // deleted the moment I wrote: whoever did it had not seen that text (longer would bring back what was sent from the other device)
         let raced = base.mine.is_some_and(|t| self.now - t < DEBOUNCE);
-        if !mine.is_empty() && base.text == hash(mine) && !raced {
+        if raced {
+            return;
+        }
+        if !mine.is_empty() && base.text == hash(mine) {
             self.set_box(key, String::new());
             self.set_prio(key, Prio::default());
+        }
+        if !base.files.is_empty() {
+            // sent with that message, most likely: they cannot go with another one
+            self.box_atts_mut(key).retain(|a| !matches!(&a.up, attach::Up::Done(id) if base.files.contains(id)));
         }
     }
 
@@ -296,7 +365,11 @@ impl App {
             return; // nothing from elsewhere goes into a burn-on-read box, and nothing in it is compared
         }
         let seen = self.dsync.seen.get(&key).copied().unwrap_or(0);
-        let base = self.dsync.base.get(&key).cloned().unwrap_or_default();
+        let words = hash(&theirs.copy.text);
+        let mut base = self.dsync.base.get(&key).cloned().unwrap_or_default();
+        if base.text != words && self.dsync.wrote.get(&key).is_some_and(|w| w.contains(&words)) {
+            base = Base { text: words, ..Default::default() };
+        }
         let known: Vec<&Base> = std::iter::once(&base).chain(&base.past).collect();
         // an old version counts only when a write of mine replaced it unseen
         let late = theirs.at != 0 && theirs.at < seen;
@@ -304,11 +377,10 @@ impl App {
         if late && (theirs.burn || place == 0 || known[place].at == theirs.at) {
             return;
         }
-        let words = hash(&theirs.copy.text);
         if !theirs.burn && self.typing(&key) {
             if self.dsync.later.get(&key).is_none_or(|l| l.at <= theirs.at) {
                 self.dsync.seen.insert(key.clone(), seen.max(theirs.at));
-                self.dsync.foreign.insert(key.clone(), true);
+                self.dsync.foreign.insert(key.clone(), Some(words));
                 self.dsync.later.insert(key, theirs);
                 self.dsync.later_at = Some(self.now);
             }
@@ -318,7 +390,7 @@ impl App {
         self.dsync.seen.insert(key.clone(), seen.max(theirs.at));
         if theirs.burn {
             self.dsync.base.remove(&key);
-            self.dsync.foreign.insert(key, false);
+            self.dsync.foreign.insert(key, None);
             return;
         }
         if !theirs.root.is_empty() {
@@ -348,18 +420,22 @@ impl App {
         if both != mine {
             if both.len() > MAX_BYTES {
                 // mine stays here, theirs stays there: nothing is written over it
-                self.dsync.foreign.insert(key.clone(), true);
+                self.dsync.foreign.insert(key.clone(), Some(words));
                 self.dsync.later.insert(key, theirs);
                 self.status = "A draft was also changed on another device. Both are too long for one box: this one is not synced.".into();
                 return;
             }
-            if self.over_total(&key, &mine, &both) {
+            if self.over_total(&mine, &both) {
+                self.dsync.foreign.insert(key, Some(words));
                 return;
             }
             if !mine.is_empty() && both != c.text {
                 self.status = "A draft was also changed on another device: both texts are in the message box.".into();
             }
             self.set_box(&key, both);
+        }
+        if !self.box_text(&key).is_empty() {
+            self.merge_files(&key, &start.files, &theirs);
         }
         let new = Base { at: theirs.at, ..Base::from(c) };
         if late {
@@ -418,12 +494,15 @@ impl App {
         for key in gone {
             self.remote_gone(&key, 0);
         }
+        // (what my last run left there is dealt with: the same words typed again are news)
+        let old: Vec<String> = self.dsync.wrote.keys().filter(|k| self.key_channel(k).is_some_and(|c| self.channels.iter().any(|x| x.id == c))).cloned().collect();
+        old.iter().for_each(|k| drop(self.dsync.wrote.remove(k)));
         self.dsync.team = Some(team);
         (self.dsync.dirty, self.dsync.all) = (true, true);
     }
 
     pub(crate) fn on_draft_saved(&mut self, key: String, sent: Option<Remote>, error: Option<String>) {
-        if !self.dsync.busy.remove(&key) {
+        if self.dsync.busy.remove(&key).is_none() {
             return; // not ours (a session that ended)
         }
         self.dsync.dirty = true;
@@ -436,7 +515,7 @@ impl App {
                 if sent.is_none() {
                     self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY_DELETE + 0.5));
                 }
-                self.dsync.refused.insert(key, (sent.map(|s| s.text), again));
+                self.dsync.refused.insert(key, (sent, again));
             }
             None => {
                 self.dsync.refused.remove(&key);
@@ -527,6 +606,8 @@ impl App {
         let mut keys = std::mem::take(&mut self.dsync.check);
         keys.extend(std::mem::replace(&mut self.dsync.open, open.clone()));
         keys.extend(open.iter().cloned());
+        keys.extend(self.attach_stash.keys().map(|c| format!("c:{c}")));
+        keys.extend(self.thread_attach.keys().map(|r| format!("t:{r}")));
         keys.extend(self.drafts.take_changed().into_iter().map(|c| format!("c:{c}")));
         keys.extend(self.thread_drafts.take_changed().into_iter().map(|r| format!("t:{r}")));
         if std::mem::take(&mut self.dsync.all) {
@@ -543,15 +624,17 @@ impl App {
             let text = if burn { "" } else { self.box_text(&key) };
             let prio = if text.is_empty() { Prio::default() } else { self.box_prio(&key) };
             // held back here, but on the server: burn-on-read takes it away like any other
-            let kept_back = burn && self.dsync.foreign.get(&key) == Some(&true);
-            let same = !kept_back && base.map_or(text.is_empty(), |b| b.text == hash(text) && b.prio == prio);
+            let kept_back = burn && matches!(self.dsync.foreign.get(&key), Some(Some(_)));
+            let files = if text.is_empty() { Vec::new() } else { attach::ids(self.box_atts(&key)) };
+            let same_files = |b: &Base| b.files.len() == files.len() && files.iter().all(|f| b.files.contains(f)); // (in any order)
+            let same = !kept_back && base.map_or(text.is_empty(), |b| b.text == hash(text) && b.prio == prio && (text.is_empty() || same_files(b)));
+            let offered = HOLD_BACK_WHERE_BURN_IS_OFFERED && self.caps.burn && key.starts_with("c:") && !text.is_empty();
             // turning burn-on-read on takes the server's copy away even before the list is read
-            let held = !(team_read || burn) || self.dsync.busy.contains(&key) || (self.dsync.foreign.contains_key(&key) && !kept_back);
-            let refused = self.dsync.refused.get(&key).is_some_and(|(r, at)| r.as_deref().unwrap_or("") == text && now < *at);
+            let held = offered || !(team_read || burn) || self.dsync.busy.contains_key(&key) || (self.dsync.foreign.contains_key(&key) && !kept_back);
+            let refused = self.dsync.refused.get(&key).is_some_and(|(r, at)| now < *at && r.as_ref().map_or(text.is_empty(), |r| r.text == text && r.prio == prio && r.files == files));
             // the pause counts from the last change: only a new text starts it again, and is copied
-            let files = base.map_or(&[][..], |b| b.files.as_slice());
             let changed = !(same || held || refused) && !self.dsync.waiting.get(&key).is_some_and(|(w, _)| w.text == text && w.prio == prio && w.files == files);
-            let new = changed.then(|| Remote { text: text.to_string(), prio, files: files.to_vec() });
+            let new = changed.then(|| Remote { text: text.to_string(), prio, files });
             if same {
                 self.dsync.refused.remove(&key);
             }
@@ -573,7 +656,7 @@ impl App {
                 continue;
             }
             let Some((want, _)) = self.dsync.waiting.remove(&key) else { continue };
-            self.dsync.busy.insert(key.clone());
+            self.dsync.busy.insert(key.clone(), (!want.text.is_empty()).then(|| hash(&want.text)));
             self.dsync.refused.remove(&key);
             let root = key.strip_prefix("t:").unwrap_or("").to_string();
             let draft = (!want.text.is_empty()).then_some(want);
@@ -589,17 +672,22 @@ impl App {
     /// What to note on disk about the server's copies, so that after a restart an old text here is not mistaken for a new one and a
     /// deletion that was not confirmed is still made. `deleted_only`: drafts are not being saved.
     pub(crate) fn server_copies(&self, deleted_only: bool) -> Vec<store::Synced> {
-        let mut notes: Vec<store::Synced> = self
-            .dsync
-            .base
-            .iter()
-            .map(|(key, b)| {
+        let gone = |key: &str| self.burns(key) || self.box_text(key).is_empty();
+        let known = self.dsync.base.iter().map(|(k, b)| (k, b.text));
+        // a write whose answer is not in yet may have arrived, and a draft held back here goes too when its box burns
+        let maybe = self.dsync.busy.iter().chain(self.dsync.foreign.iter().filter(|(k, _)| self.burns(k))).filter_map(|(k, h)| Some((k, (*h)?)));
+        let left = self.dsync.wrote.iter().flat_map(|(k, w)| w.iter().map(move |h| (k, *h)));
+        let mut notes: Vec<store::Synced> = known
+            .chain(maybe)
+            .chain(left)
+            .map(|(key, hash)| {
                 let channel = key.strip_prefix("t:").and_then(|r| self.dsync.threads.get(r)).cloned().unwrap_or_default();
-                store::Synced { key: key.clone(), channel, hash: b.text, deleted: self.burns(key) || self.box_text(key).is_empty() }
+                store::Synced { key: key.clone(), channel, hash, deleted: gone(key) }
             })
             .filter(|n| n.deleted || !deleted_only)
             .collect();
-        notes.sort_by(|a, b| (!a.deleted, &a.key).cmp(&(!b.deleted, &b.key)));
+        notes.sort_by(|a, b| (!a.deleted, &a.key, a.hash).cmp(&(!b.deleted, &b.key, b.hash)));
+        notes.dedup_by(|a, b| a.key == b.key && a.hash == b.hash);
         notes.truncate(MAX_NOTES);
         notes
     }
@@ -621,6 +709,7 @@ impl App {
                 self.dsync.threads.insert(id.to_string(), n.channel.clone());
             }
             self.dsync.base.insert(n.key.clone(), Base { text: n.hash, ..Default::default() });
+            self.dsync.wrote.entry(n.key.clone()).or_default().push(n.hash);
         }
     }
 }
@@ -731,7 +820,7 @@ mod tests {
 
     /// My write is answered: the server stored `text` at `at`.
     fn stored(app: &mut App, text: &str, at: i64) {
-        app.dsync.busy.insert(format!("c:{C}"));
+        app.dsync.busy.insert(format!("c:{C}"), Some(hash(text)));
         app.dsync.stamps.insert(format!("c:{C}"), at);
         saved(app, Some(text));
     }
@@ -1285,6 +1374,142 @@ mod tests {
         assert_eq!((at(&[f64::NEG_INFINITY], false), at(&[], true)), (None, None));
     }
 
+    fn with_files(text: &str, files: &[&str], t: i64) -> ServerDraft {
+        let mut d = at(text, t);
+        d.copy.files = files.iter().map(|f| f.to_string()).collect();
+        d.names = files.iter().map(|f| (f.to_string(), (format!("{f}.txt"), 5))).collect();
+        d
+    }
+
+    /// The files of a write asked for.
+    fn sent_files(rx: &std::sync::mpsc::Receiver<Cmd>) -> Vec<Vec<String>> {
+        rx.try_iter().filter_map(|c| match c { Cmd::DraftSave { draft, .. } => draft.map(|d| d.files), _ => None }).collect()
+    }
+
+    #[test]
+    fn files_go_with_the_draft_once_they_are_uploaded() {
+        let (mut app, rx) = app();
+        app.draft = "see this".into();
+        let mut up = attach::on_server("mine", "a.txt", 5, C);
+        up.up = attach::Up::Uploading;
+        app.attachments.push(up);
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert_eq!(sent_files(&rx), [Vec::<String>::new()], "text does not wait for the upload");
+        saved(&mut app, Some("see this"));
+        assert!(!app.kept_on_server(&app.attachments[0]), "a server switch would lose it");
+        app.attachments[0].up = attach::Up::Done("mine".into());
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert_eq!(sent_files(&rx), [["mine"]]);
+        let sent = Remote { text: "see this".into(), files: vec!["mine".into()], ..Default::default() };
+        app.on_draft_saved(format!("c:{C}"), Some(sent), None);
+        assert!(app.kept_on_server(&app.attachments[0]));
+        let text = std::mem::take(&mut app.draft);
+        assert!(!app.kept_on_server(&app.attachments[0]), "the draft is about to be deleted there");
+        app.draft = text;
+        // the same files in another order are no change
+        app.on_draft_live(false, with_files("see this", &["theirs", "mine"], 9_000));
+        step(&mut app, 3.0);
+        step(&mut app, 3.0);
+        assert!(app.attachments.len() == 2 && writes(&rx).is_empty());
+        // without text the server cannot hold them: the draft goes, my files stay
+        app.draft.clear();
+        step(&mut app, 0.0);
+        assert_eq!((writes(&rx), app.attachments.len()), (vec![(format!("c:{C}"), None)], 2));
+    }
+
+    #[test]
+    fn files_of_another_device_show_here_and_go_when_they_are_gone_there() {
+        let (mut app, rx) = app();
+        app.attachments.push(attach::on_server("mine", "m.txt", 5, C));
+        app.on_draft_live(false, with_files("text", &["f1", "f2"], 1_000));
+        assert_eq!(attach::ids(&app.attachments), ["mine", "f1", "f2"]);
+        assert_eq!((app.attachments[1].name.as_str(), attach::gate(&app.attachments)), ("f1.txt", attach::Gate::Ready), "it can be sent");
+        app.on_draft_live(false, with_files("text", &["f1", "f2"], 1_000));
+        app.on_draft_live(false, with_files("text", &["f2"], 2_000));
+        assert_eq!(attach::ids(&app.attachments), ["mine", "f2"], "removed there");
+        app.attachments.retain(|a| a.name != "f2.txt");
+        app.on_draft_live(false, with_files("text more", &["f2"], 3_000));
+        assert_eq!(attach::ids(&app.attachments), ["mine"], "removed here, and it stays removed");
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert_eq!(sent_files(&rx), [["mine"]]);
+        // sent there: the files it took along are gone here, also when I typed on
+        app.dsync.busy.clear();
+        app.on_draft_live(false, with_files("text", &["mine", "f3"], 20_000));
+        app.draft.push_str(" and mine");
+        app.on_draft_live(true, with_files("text", &["mine", "f3"], 20_000));
+        assert_eq!((app.draft.as_str(), app.attachments.len()), ("text and mine", 0));
+        // a box that is not open, and a thread
+        app.on_draft_live(false, ServerDraft { root: "root1".into(), ..with_files("reply", &["f4"], 1_000) });
+        assert_eq!((app.thread_drafts.get("root1").map(String::as_str), attach::ids(&app.thread_attach["root1"])), (Some("reply"), vec!["f4".to_string()]));
+    }
+
+    #[test]
+    fn a_burn_draft_from_elsewhere_is_mentioned_but_never_shown() {
+        let (mut app, rx) = app();
+        assert!(!app.burn_draft_elsewhere(C));
+        app.on_draft_live(false, ServerDraft { burn: true, ..with_files("their secret", &["f1"], 1_000) });
+        assert!(app.burn_draft_elsewhere(C) && app.draft.is_empty() && app.attachments.is_empty());
+        app.draft = "mine".into();
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert!(writes(&rx).is_empty(), "nothing is written over it");
+        app.on_draft_live(true, ServerDraft { burn: true, ..at("their secret", 1_000) });
+        assert!(!app.burn_draft_elsewhere(C) && app.draft == "mine");
+        // a plain one that waits for a pause is not called burn-on-read
+        app.dsync.typed = Some(app.now);
+        app.on_draft_live(false, at("plain", 2_000));
+        assert!(!app.burn_draft_elsewhere(C));
+    }
+
+    #[test]
+    fn a_write_that_was_still_out_at_the_quit_is_taken_back_when_its_box_burns() {
+        for burn in [true, false] {
+            let (mut app, rx) = synced_hello();
+            app.draft = "hello secret".into();
+            step(&mut app, 0.0);
+            step(&mut app, 3.0);
+            assert_eq!(writes(&rx).len(), 1); // no answer: the connection is gone
+            if burn { app.send.opts.burn = true } else { app.draft.clear() }
+            app.sync_drafts();
+            assert!(app.draft_store.items.is_empty() && app.draft_store.server.iter().all(|s| s.deleted), "{:?}", app.draft_store.server.len());
+            restart(&mut app);
+            step(&mut app, 0.0);
+            writes(&rx);
+            app.dsync.fetching = false;
+            fetched(&mut app, vec![at("hello secret", 9_000)]);
+            step(&mut app, 0.0);
+            assert_eq!((app.draft.as_str(), writes(&rx)), ("", vec![(format!("c:{C}"), None)]), "burn {burn}");
+            // the same words written later are a new draft
+            saved(&mut app, None);
+            app.on_draft_live(false, at("hello secret", 20_000));
+            assert_eq!(app.draft, "hello secret");
+        }
+        // and one that was merely typed on does not double
+        let (mut app, rx) = synced_hello();
+        app.draft = "hello big world".into();
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        writes(&rx);
+        app.draft = "hello small world".into();
+        app.sync_drafts();
+        restart(&mut app);
+        fetched(&mut app, vec![at("hello big world", 9_000)]);
+        assert_eq!(app.draft, "hello small world");
+    }
+
+    #[test]
+    fn where_burn_is_offered_one_word_holds_the_drafts_back() {
+        let (mut app, rx) = app();
+        app.caps.burn = true;
+        app.draft = "typed before the switch".into();
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert_eq!(writes(&rx).is_empty(), HOLD_BACK_WHERE_BURN_IS_OFFERED);
+    }
+
     #[test]
     fn server_data_is_checked() {
         let ok = serde_json::json!({"channel_id": "abc", "root_id": "", "message": "hi", "file_ids": ["f1", "../x"], "priority": {"priority": "urgent"}, "type": ""});
@@ -1295,6 +1520,12 @@ mod tests {
             bad[k] = v.into();
             assert!(ServerDraft::parse(&bad).is_none(), "{k}");
         }
+        let mut files = ok.clone();
+        files["metadata"] = serde_json::json!({"files": [{"id": "f1", "name": "a\u{202e}b.txt", "size": u64::MAX}, {"id": "../x", "name": 3}, "odd"]});
+        files["file_ids"] = serde_json::json!(["f1", "sent-already"]);
+        let d = ServerDraft::parse(&files).unwrap();
+        assert_eq!((d.copy.files, d.names["f1"].1), (vec!["f1".to_string()], MAX_UPLOAD), "only what can still be sent");
+        assert!(!d.names["f1"].0.contains('\u{202e}'));
         let mut long = ok.clone();
         long["message"] = "x".repeat(MAX_BYTES + 1).into();
         assert!(ServerDraft::parse(&long).is_none());
