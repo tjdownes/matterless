@@ -139,7 +139,7 @@ On a Mac, the first time you may be asked whether matterless can use the keychai
 The server button under the teams on the far left lists your servers, with the current one marked.
 
 - **Add server…** opens the sign-in form. To go back without adding, use **Switch to …** under the form.
-- Choose a server to switch to it. It signs in again with its saved session; without **Stay signed in** you sign in each time, and the session you leave is ended on its server.
+- Choose a server to switch to it. It signs in again with its saved session; without **Stay signed in** you sign in each time, and the session you leave is ended on its server (a personal access token is not revoked).
 - **Rename this server…** changes the name in the list (empty: the address is shown).
 - **Remove …** forgets another server: its saved sign-in and unsent drafts are deleted from this computer and the session is ended on the server (a personal access token is not revoked). If the saved sign-in cannot be deleted, the server stays in the list so that you can try again. Switch away from a server to remove it.
 - If a server does not confirm that the session ended, after a switch or a removal, a line names it once no sign-in is running: the session may still be valid there.

@@ -67,14 +67,14 @@ pub struct State {
     discard_asked: Option<HashMap<String, String>>,
     /// Dropping it ends the thread that asks the other servers.
     watch: Option<mpsc::Sender<()>>,
-    /// Sign-outs of servers left or removed that failed ("host: why"), until `servers_tick` can show them.
+    /// Sign-outs of servers left or removed that failed (host, why), until `servers_tick` can show them.
     failed: Failed,
 }
 
-type Failed = Arc<Mutex<Vec<String>>>;
+type Failed = Arc<Mutex<Vec<(String, String)>>>;
 
 fn note_failed(failed: &Failed, ctx: &egui::Context, server: &str, why: &str) {
-    failed.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{}: {why}", boot_host(server)));
+    failed.lock().unwrap_or_else(|e| e.into_inner()).push((boot_host(server), why.to_string()));
     ctx.request_repaint();
 }
 
@@ -153,9 +153,9 @@ impl App {
             self.switch_server(act);
         }
         if !self.busy && !self.boot.splash() {
-            let failed = take(&mut *self.servers.failed.lock().unwrap_or_else(|e| e.into_inner()));
-            if !failed.is_empty() {
-                self.on_logout_failed(&failed.join("; "));
+            let (hosts, whys): (Vec<_>, Vec<_>) = take(&mut *self.servers.failed.lock().unwrap_or_else(|e| e.into_inner())).into_iter().unzip();
+            if !hosts.is_empty() {
+                self.on_logout_failed(&format!("{}: {}", hosts.join(", "), whys.join("; "))); // the end may be cut: the reasons, not the servers
             }
         }
     }
@@ -274,6 +274,7 @@ impl App {
         next.video_prefs = take(&mut self.video_prefs);
         (next.badge, next.badge_focused) = (take(&mut self.badge), self.badge_focused);
         next.tray = take(&mut self.tray); // the menu, the Dock and the quit hook hold its signals
+        next.tray.back = None; // a channel of the old server
         next.servers.failed = take(&mut self.servers.failed);
         let old = replace(self, next); // its channels close here, except to hear that the sign-out failed
         if !keep {
@@ -289,27 +290,23 @@ impl App {
         self.ctx.request_repaint();
     }
 
-    /// Forget another server: its saved sign-in, its entry and drafts, and (in the background) its session.
-    fn remove_server(&mut self, server: &str) {
-        // read before it is deleted
-        let session = store::token_get(server).and_then(|t| store::token_clear(server).map(|()| t));
-        self.finish_remove(server, session);
-    }
-
-    /// `session`: the sign-in that was saved and is now deleted. If that failed the entry stays, so removing can be tried again.
-    fn finish_remove(&mut self, server: &str, session: Result<Option<(String, bool)>, String>) {
-        let session = match session {
-            Ok(s) => s,
-            Err(e) => {
-                self.status = format!("{} was not removed: {e}", boot_host(server));
-                return;
-            }
-        };
+    /// Forget another server: its saved sign-in, its entry and drafts, and (in the background) its session. `get` and `clear` are
+    /// `store::token_get` and `store::token_clear`. If a saved sign-in cannot be deleted the entry stays, so removing can be tried again.
+    fn remove_server(&mut self, server: &str, get: impl Fn(&str) -> Result<Option<(String, bool)>, String>, clear: impl Fn(&str) -> Result<(), String>) {
+        let Some(saved) = self.servers.others.iter().find(|p| p.server == server).map(|p| p.stay_signed_in) else { return };
+        let session = get(server); // read before it is deleted; a failed read does not stop the delete
+        if let Err(e) = clear(server) && saved {
+            self.status = format!("{} was not removed: {e}", boot_host(server));
+            return;
+        }
+        if let Err(e) = &session && saved {
+            note_failed(&self.servers.failed, &self.ctx, server, e);
+        }
         self.servers.others.retain(|p| p.server != server);
         self.servers.unread.remove(server);
         self.save_settings();
         // a personal access token belongs to the account and is never revoked
-        if let Some((token, false)) = session {
+        if let Ok(Some((token, false))) = session {
             let (server, failed, ctx) = (server.to_string(), self.servers.failed.clone(), self.ctx.clone());
             thread::spawn(move || {
                 let r = api::Client::from_token(&server, &token).and_then(|c| c.logout());
@@ -427,7 +424,7 @@ impl App {
                     self.servers.name = clean_to(name.trim(), NAME_MAX);
                     self.save_settings();
                 }
-                Dlg::Remove(server) => self.remove_server(&server),
+                Dlg::Remove(server) => self.remove_server(&server, store::token_get, store::token_clear),
             }
         } else if !done && !r.should_close() {
             self.servers.dlg = Some(dlg);
@@ -556,8 +553,9 @@ mod tests {
     fn the_tray_menu_and_the_dock_still_reach_the_app_after_a_switch() {
         let mut app = on_a();
         let signals = app.tray.signals.clone();
+        app.tray.back = Some(app.current.clone());
         app.switch_server(Act::Switch("https://b.test".into()));
-        assert!(Arc::ptr_eq(&signals, &app.tray.signals));
+        assert!(Arc::ptr_eq(&signals, &app.tray.signals) && app.tray.back.is_none());
     }
 
     #[test]
@@ -581,17 +579,42 @@ mod tests {
     }
 
     #[test]
-    fn removing_keeps_the_entry_when_the_sign_in_stays_saved_and_tells_a_failed_sign_out() {
+    fn a_failed_delete_keeps_a_saved_server_and_a_failed_read_does_not() {
+        let (no_read, no_delete) = (|_: &str| Err("no read".to_string()), |_: &str| Err("no delete".to_string()));
         let mut app = on_a();
-        app.finish_remove("https://b.test", Err("the keychain said no".into()));
-        assert!(app.servers.others.len() == 1 && app.status.contains("b.test was not removed: the keychain said no"));
+        app.servers.others[0].stay_signed_in = true;
+        app.remove_server("https://b.test", no_read, no_delete);
+        assert!(app.servers.others.len() == 1 && app.status == "b.test was not removed: no delete", "{}", app.status);
+        // the read alone fails: removed, and told that the session may live on
         app.status.clear();
-        // nothing listens on port 1
-        app.servers.others[0].server = "http://127.0.0.1:1".into();
-        app.finish_remove("http://127.0.0.1:1", Ok(Some(("token".into(), false))));
+        app.remove_server("https://b.test", no_read, |_| Ok(()));
+        app.servers_tick();
+        assert!(app.servers.others.is_empty() && app.status.contains("(b.test: no read)"), "{}", app.status);
+        // nothing was saved for it: nothing can block or be left behind
+        let mut app = on_a();
+        app.remove_server("https://b.test", no_read, no_delete);
+        app.servers_tick();
+        assert!(app.servers.others.is_empty() && app.status.is_empty(), "{}", app.status);
+    }
+
+    #[test]
+    fn removing_tells_a_sign_out_that_failed() {
+        let mut app = on_a();
+        app.servers.others[0].server = "http://127.0.0.1:1".into(); // nothing listens there
+        app.remove_server("http://127.0.0.1:1", |_| Ok(Some(("token".into(), false))), |_| Ok(()));
         assert!(app.servers.others.is_empty());
         wait_for_failure(&mut app);
-        assert!(app.status.contains("did not confirm it (127.0.0.1:1:"), "{}", app.status);
+        assert!(app.status.contains("did not confirm it (127.0.0.1:1: "), "{}", app.status);
+    }
+
+    #[test]
+    fn every_server_that_failed_is_named_even_with_long_reasons() {
+        let mut app = on_a();
+        for server in ["https://one.test", "https://two.test", "https://three.test"] {
+            note_failed(&app.servers.failed, &app.ctx, server, &"x".repeat(200));
+        }
+        app.servers_tick();
+        assert!(app.status.contains("one.test, two.test, three.test: x"), "{}", app.status);
     }
 
     #[test]
@@ -686,7 +709,7 @@ mod tests {
         assert_eq!(app.servers.total(), (false, 0));
         app.on_server_unread("https://b.test".into(), (true, 2));
         assert_eq!(app.servers.total(), (true, 2));
-        app.remove_server("https://b.test");
+        app.remove_server("https://b.test", store::token_get, store::token_clear);
         assert!(app.servers.others.is_empty() && app.servers.total() == (false, 0) && app.logged_in);
     }
 

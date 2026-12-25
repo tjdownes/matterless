@@ -77,7 +77,7 @@ cargo build --release        # the program: target/release/matterless
 
 ## Features
 
-This is the `next` branch; what is newer than 0.5.0 is under Unreleased in the changelog. Day-to-day use is described in the [user guide](docs/help.md); the full list of changes is in [CHANGELOG.md](CHANGELOG.md).
+Features newer than the last release are listed under Unreleased in the changelog. Day-to-day use is described in the [user guide](docs/help.md); the full list of changes is in [CHANGELOG.md](CHANGELOG.md).
 
 **Messaging**
 - Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS), taskbar badge (Windows) and launcher count (Linux), and the same count in the window title.

@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 const FORBIDDEN: &str = "You do not have permission to see this. Ask a system administrator for the Permissions read permission.";
 const SCHEMES_MAX: usize = 60;
-/// Most permissions read from one role, to show and to edit.
+/// Most permissions the table lists (all roles of a scheme together; `view` says when it is full), and most in one role to edit.
 pub const PERMS_MAX: usize = 2000;
 
 const HEADS: [&str; 6] = ["Permission", "Guest", "Member", "Channel", "Team", "System"];
@@ -387,6 +387,9 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
                 ui.toggle_value(&mut st.editing, "Edit permissions");
             }
         });
+        if perms.len() >= PERMS_MAX {
+            ui.label(RichText::new(format!("Only {PERMS_MAX} permissions are listed; there may be more.")).color(pal().muted));
+        }
         let want = st.filter.trim().to_lowercase();
         let rows: Vec<&Perm> = perms.iter().filter(|p| want.is_empty() || p.name.to_lowercase().contains(&want)).collect();
         let columns = if st.pick.is_empty() { 5 } else { 4 };
