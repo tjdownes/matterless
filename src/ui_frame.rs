@@ -286,7 +286,7 @@ impl App {
                     });
                 });
         }
-        if !self.chat_hidden() && self.current.as_deref() == Some(self.announce.0.as_str()) {
+        if self.on_screen(&self.announce.0) {
             a11y::announce(ui, &self.announce.1); // (only for the channel that is open: a stale line is never read after a switch)
         }
     }

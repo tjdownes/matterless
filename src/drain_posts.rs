@@ -272,8 +272,10 @@ impl App {
         self.load_favs(); // a retry after a failed first ask
         self.notify_missed(&ms);
         let held = self.unread_state.hold.then(|| self.current.clone()).flatten();
-        let hidden = self.chat_hidden(); // under the Admin console the open channel counts like the others
-        for m in ms.into_iter().filter(|m| self.current.as_deref() != Some(&m.channel_id) || hidden || held.as_deref() == Some(&m.channel_id)) {
+        for m in ms {
+            if self.on_screen(&m.channel_id) && held.as_deref() != Some(&m.channel_id) {
+                continue; // being read (under the Admin console the open channel counts like the others)
+            }
             let chan = self.channels.iter().find(|c| c.id == m.channel_id);
             let total = chan.map_or(0, |c| c.total_msg_count);
             let is_dm = chan.is_some_and(|c| c.kind == "D" || c.kind == "G"); // the server counts every direct message as a mention

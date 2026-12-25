@@ -148,14 +148,18 @@ pub fn add_up_to(max: usize, list: &mut Vec<Att>, path: &Path, channel: &str, ro
     }
 }
 
-/// What a thumbnail may cost: a picture over 24 MB or 8000 px a side (or needing more than 128 MB to decode) gets the plain file card instead;
+/// What a thumbnail may cost: a picture over 24 MB or 8000 px a side (or needing more than 128 MB beside the file to decode) gets the plain file card instead;
 /// the result is 96 px at most.
 const THUMB: media::Limits = media::Limits { max_bytes: 24 << 20, max_side: 8000, max_alloc: 128 << 20, out_side: 96, square: false, gif: true, webp: true };
+
+fn decode_thumb(bytes: &[u8]) -> Result<media::Rgba, String> {
+    media::decode(bytes, &media::Limits { max_alloc: THUMB.max_alloc.saturating_sub(media::progressive_extra(bytes)), ..THUMB })
+}
 
 /// The thumbnail of an image file's bytes (None for anything else or when it does not decode: the card shows a file icon then).
 #[cfg(test)]
 pub fn thumbnail(name: &str, bytes: &[u8]) -> Option<media::Rgba> {
-    is_picture_name(&name.to_ascii_lowercase()).then(|| media::decode(bytes, &THUMB).ok()).flatten()
+    is_picture_name(&name.to_ascii_lowercase()).then(|| decode_thumb(bytes).ok()).flatten()
 }
 
 /// Make the thumbnail of the picture at `path` on its own thread and hand it to `done`; the upload does not wait for it. The file is opened
@@ -177,7 +181,7 @@ pub fn spawn_thumbnail(name: &str, path: &Path, done: impl FnOnce(media::Rgba) +
         let work = move || {
             let mut bytes = Vec::with_capacity(len as usize);
             f.take(THUMB.max_bytes + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            media::decode(&bytes, &THUMB)
+            decode_thumb(&bytes)
         };
         if let Ok(Ok(p)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
             done(p);
