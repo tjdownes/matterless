@@ -236,6 +236,9 @@ pub fn forget(p: &Path) {
 /// At start: pasted images left over from an earlier run (a crash, a failed send) are removed once a day old (another running copy of the
 /// app keeps its fresh ones).
 pub fn clean_stale() {
+    if cfg!(test) {
+        return; // a test run never touches the user's real paste folder
+    }
     let Some(d) = paste_dir().and_then(|d| std::fs::read_dir(d).ok()) else { return };
     let old = std::time::Duration::from_secs(24 * 3600);
     for e in d.flatten() {
