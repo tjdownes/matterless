@@ -256,6 +256,8 @@ pub(crate) enum Evt {
     ThreadFailed(String, String),
     /// A decoded profile picture (None: could not be fetched or decoded).
     Picture(Key, Option<media::Rgba>),
+    /// The picture just answered with `None` failed for a reason that may pass (network, a busy or failing server): ask again later.
+    PictureLater(Key),
     /// An animated GIF decoded (or not: then the still preview is asked for instead).
     Animation(String, Result<media::Animation, String>),
     /// An animated custom emoji (by emoji id).
