@@ -1768,7 +1768,7 @@ pub enum WsEvent {
     Team(crate::teams::TeamEvent),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
-    /// The server rejected the token; retrying would never work.
+    /// The token was rejected, by the server or by a gateway in front of it. `Retry` follows.
     AuthFailed,
     /// The connection is up and answering.
     Connected,

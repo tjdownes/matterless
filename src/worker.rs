@@ -416,11 +416,11 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
             WsEvent::Retry(n) => out.send(Evt::Retry(n)),
         }
         if hint.is_some_and(|h| checked.elapsed() >= if h { hinted } else { idle }) {
-            c.refused.store(false, Ordering::Relaxed); // before asking: a 401 meanwhile counts again
             // shortcut: asked on this thread, so live events wait: up to 5 s for a server that hangs, and 30 s more after a first yes. Move it to
             // a thread of its own if that is ever noticed.
             let over = c.session_refused() && pause(again, || gate.load(Ordering::Relaxed)) && c.session_refused();
             checked = Instant::now();
+            c.refused.store(false, Ordering::Relaxed); // after asking: the answer itself is no hint
             // (the user may have signed out while this was asked)
             if over && !gate.swap(true, Ordering::Relaxed) {
                 out.send(Evt::SessionEnded);
@@ -462,9 +462,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::Resume { url, token, pat, attempt } => {
             out.send(Evt::Attempt(attempt));
-            if let Err(e) = Client::from_token(&url, &token).and_then(|c| start(c, false, pat, attempt, sess, out)) {
-                let expired = is_unauthorized(e.as_ref()) || (pat && e.to_string().starts_with(TOKEN_REJECTED));
-                out.send(Evt::ResumeFailed { url, pat, expired, unreachable: is_unreachable(e.as_ref()), error: e.to_string() });
+            let c = Client::from_token(&url, &token);
+            if let Err(e) = c.as_ref().map_err(|e| e.to_string().into()).and_then(|c| start(c.clone(), false, pat, attempt, sess, out)) {
+                let refused = is_unauthorized(e.as_ref()) || (pat && e.to_string().starts_with(TOKEN_REJECTED));
+                // a gateway's 401 is no reason to forget the saved sign-in
+                let expired = refused && c.is_ok_and(|c| c.session_refused());
+                let error = if refused && !expired { "it, or a gateway in front of it, answered 401 without saying that your session is over".into() } else { e.to_string() };
+                out.send(Evt::ResumeFailed { url, pat, expired, unreachable: is_unreachable(e.as_ref()), error });
             }
             return Ok(());
         }
@@ -1247,33 +1251,58 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::servers_live::tests::fake;
     use std::sync::{atomic::AtomicUsize, mpsc::channel};
+
+    const OVER: &str = "HTTP/1.1 401 Unauthorized\r\nX-Version-Id: 12.2.1\r\nContent-Length: 46\r\nConnection: close\r\n\r\n{\"id\":\"api.context.session_expired.app_error\"}";
+    const GATEWAY: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno";
+    const MFA: &str = "HTTP/1.1 401 Unauthorized\r\nX-Version-Id: 12.2.1\r\nContent-Length: 43\r\nConnection: close\r\n\r\n{\"id\":\"api.context.mfa_required.app_error\"}";
 
     fn task(f: impl FnOnce() + Send + 'static) -> Task {
         Box::new(f)
     }
 
     #[test]
+    fn only_a_session_mattermost_calls_over_is_forgotten() {
+        for (answer, over) in [(OVER, true), (MFA, false), (GATEWAY, false)] {
+            for pat in [false, true] {
+                let (base, _conns) = fake(channel().0, move |p| p.starts_with("/users/me").then_some(answer));
+                let ((tx, cmds), (evts, rx)) = (channel(), sync_channel(64));
+                tx.send(Cmd::Resume { url: base, token: "t".into(), pat, attempt: 0 }).unwrap();
+                drop(tx);
+                worker(cmds, Out(evts, egui::Context::default(), None));
+                let failed = rx.try_iter().find_map(|e| if let Evt::ResumeFailed { expired, error, .. } = e { Some((expired, error)) } else { None });
+                let (expired, error) = failed.expect("an answer");
+                assert_eq!((expired, error.contains("without saying")), (over, !over), "{answer} {pat}");
+            }
+        }
+    }
+
+    #[test]
     fn a_session_ends_only_when_mattermost_says_so_twice() {
-        use crate::servers_live::tests::fake;
-        const OVER: &str = "HTTP/1.1 401 Unauthorized\r\nX-Version-Id: 12.2.1\r\nContent-Length: 46\r\nConnection: close\r\n\r\n{\"id\":\"api.context.session_expired.app_error\"}";
-        const GATEWAY: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno";
-        let [now, soon, never] = [Duration::ZERO, Duration::from_millis(50), Duration::from_secs(1000)];
+        assert!(SESSION_CHECK[2] >= Duration::from_secs(30), "Mattermost says so too while its database fails");
+        let [now, soon, gap, never] = [Duration::ZERO, Duration::from_millis(50), Duration::from_secs(1), Duration::from_secs(1000)];
         type Answers = [Option<&'static str>; 3]; // to the live connection, then the first question and the later ones (None: as usual)
         // `ask`: some request of the app is refused
         thread::scope(|all| for (name, [socket, first, later], ask, times, over) in [
-            ("a request was refused", [None, Some(OVER), Some(OVER)], true, [now, never, soon], true),
-            ("nobody does anything", [None, Some(OVER), Some(OVER)], false, [never, soon, soon], true),
-            ("the connection is refused too", [Some(OVER), Some(OVER), Some(OVER)], false, [now, never, soon], true),
-            ("said once", [None, Some(OVER), None], true, [now, never, soon], false),
-            ("a gateway refuses everything", [Some(GATEWAY); 3], true, [now, soon, soon], false),
-            ("a gateway refuses the connection", [Some(GATEWAY), None, None], false, [now, soon, soon], false),
-        ] as [(&'static str, Answers, bool, [Duration; 3], bool); 6] {
+            ("a request was refused", [None, Some(OVER), Some(OVER)], true, [now, never, gap], true),
+            ("nobody does anything", [None, Some(OVER), Some(OVER)], false, [never, soon, gap], true),
+            ("the connection is refused too", [Some(OVER), Some(OVER), Some(OVER)], false, [now, never, gap], true),
+            ("said once", [None, Some(OVER), None], true, [now, never, gap], false),
+            ("refused for another reason", [None, Some(MFA), Some(MFA)], true, [now, never, gap], false),
+            ("a gateway refuses everything", [Some(GATEWAY); 3], true, [now, soon, gap], false),
+            ("a gateway refuses the connection", [Some(GATEWAY), None, None], false, [now, soon, gap], false),
+        ] as [(&'static str, Answers, bool, [Duration; 3], bool); 7] {
             all.spawn(move || {
-                let asked = AtomicUsize::new(0);
+                let asked = Arc::new(Mutex::new(Vec::new()));
+                let seen = asked.clone();
                 let (base, _conns) = fake(channel().0, move |p| match p {
                     "/websocket" => socket,
-                    "/users/me/status" => if asked.fetch_add(1, Ordering::Relaxed) == 0 { first } else { later },
+                    "/users/me/status" => {
+                        let mut seen = seen.lock().unwrap();
+                        seen.push(Instant::now());
+                        if seen.len() == 1 { first } else { later }
+                    }
                     "/users/status/ids" => Some(first.unwrap_or(OVER)),
                     _ => None,
                 });
@@ -1291,7 +1320,12 @@ mod tests {
                     ended = matches!(e, Evt::SessionEnded);
                 }
                 assert_eq!(ended, over, "{name}");
-                if !over {
+                let asked = asked.lock().unwrap().clone();
+                if over {
+                    assert!(asked.len() == 2 && asked[0].elapsed() >= gap, "{name}: not twice, or too soon");
+                } else {
+                    // its own answer is no reason to ask again
+                    assert!(times[1] != never || asked.len() == if later.is_some() { 1 } else { 2 }, "{name}: asked {} times", asked.len());
                     assert!(!live.is_finished(), "{name}: it goes on");
                     stop.store(true, Ordering::Relaxed);
                 }

@@ -9,7 +9,7 @@ use crate::api::{Channel, Client, THREAD_CAP, WsEvent, ws_loop};
 use crate::bookmarks::{Ans, Req, perform};
 use crate::draftsync::Remote;
 use crate::priority::{Level, Prio, SendOpts};
-use crate::proto::Evt;
+use crate::proto::{Cmd, Evt};
 use crate::security::{self, Act, Done, Reply};
 use crate::teamdlg::TeamReq;
 use crate::servers_live::{Note, SIGNED_OUT, connect_with, unread_total};
@@ -698,6 +698,12 @@ fn a_revoked_session_ends_the_server_on_screen() {
     revoke_sessions(&admin, &carol.id);
     let revoked = Instant::now();
     let new = start(Client::from_token(&s.url, carol.c.token()).unwrap());
+    // the saved sign-in at the next start
+    let ((cmds, todo), (tx, rx)) = (mpsc::channel(), mpsc::sync_channel(64));
+    cmds.send(Cmd::Resume { url: s.url.clone(), token: carol.c.token().into(), pat: false, attempt: 0 }).unwrap();
+    drop(cmds);
+    crate::worker::worker(todo, crate::worker::Out(tx, eframe::egui::Context::default(), None));
+    assert!(rx.try_iter().any(|e| matches!(e, Evt::ResumeFailed { expired: true, .. })), "the saved session was not found to be over");
     // what the app asks every minute, or any other request
     assert!(carol.c.statuses(std::slice::from_ref(&carol.id)).is_empty() && carol.c.refused.load(Ordering::Relaxed));
     assert!(carol.c.session_refused(), "the version header or the error's id is not what the app looks for");
