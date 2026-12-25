@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The in-window video player: a modal with the picture, a seek bar, play/pause, time and volume. The helper process decodes; this module
+//! The in-window player for videos and sound files: a modal with the picture (none for sound), a seek bar, play/pause, time and volume. The helper process decodes; this module
 //! decides which picture is on screen. Sound drives the clock (the position the sound device has reached); a video without sound, or whose
 //! sound ended or failed, runs on the wall clock. Of the pictures that are due the newest is shown and older ones are dropped.
 
@@ -140,6 +140,8 @@ struct Scrub {
 pub struct Player {
     id: String,
     title: String,
+    /// A sound file: no picture, no full screen, and no silent playing when the sound device is missing.
+    sound: bool,
     /// Shape of the picture before the first frame is known.
     hint_aspect: f32,
     state: State,
@@ -190,6 +192,7 @@ impl Player {
         Player {
             id: f.id.clone(),
             title: format!("{} ({})", crate::clean_name(&f.name), media::human_size(f.size)),
+            sound: crate::preview::is_sound(f),
             hint_aspect: aspect,
             state: State::Downloading,
             sess: None,
@@ -216,6 +219,14 @@ impl Player {
         }
     }
 
+    /// Opened and paused with nothing behind it, for the demo.
+    pub fn demo(f: &FileInfo, duration_ms: i64) -> Player {
+        let mut p = Player::new(f);
+        (p.state, p.meta, p.duration_ms) = (State::Open, true, duration_ms);
+        p.wall.seek(duration_ms / 3, Instant::now());
+        p
+    }
+
     pub fn file_id(&self) -> &str {
         &self.id
     }
@@ -227,10 +238,11 @@ impl Player {
         }
         let bytes = match bytes {
             Ok(b) => b,
-            Err(e) => return self.fail(format!("The video could not be downloaded: {e}")),
+            Err(e) => return self.fail(format!("The {} could not be downloaded: {e}", self.noun())),
         };
         match AudioOut::open() {
             Ok(a) => self.audio = Some(a),
+            Err(e) if self.sound => return self.fail(format!("This cannot be played: {e}.")),
             Err(e) => self.note = Some(e),
         }
         let c = ctx.clone();
@@ -249,6 +261,10 @@ impl Player {
         self.audio = None;
         self.playing = false;
         self.state = State::Failed(why);
+    }
+
+    fn noun(&self) -> &'static str {
+        if self.sound { "audio" } else { "video" }
     }
 
     fn can_hear(&self) -> bool {
@@ -325,6 +341,10 @@ impl Player {
                 Event::Meta { duration_ms, has_audio } => {
                     self.meta = true;
                     self.duration_ms = duration_ms;
+                    if self.sound && !has_audio {
+                        self.fail("There is no sound in this file.".into());
+                        return None;
+                    }
                     if has_audio && self.audio.is_some() {
                         self.audio_clock = true;
                     } else if has_audio {
@@ -361,6 +381,10 @@ impl Player {
             let pos = self.clock_ms(now);
             self.audio_clock = false;
             self.wall.seek(pos, now);
+        }
+        // the length of a sound file is often only an estimate from its bit rate: when it plays on past that, the end moves along
+        if self.sound && self.playing && self.audio_clock && let Some(a) = &self.audio {
+            self.duration_ms = self.duration_ms.max(a.position_ms());
         }
         let clock = match &self.scrub {
             Some(s) => s.target_ms,
@@ -490,15 +514,15 @@ impl Player {
     }
 
     fn body(&mut self, ui: &mut egui::Ui, prefs: &mut VideoPrefs, screen: egui::Vec2, now: Instant) {
-        let max = if self.fullscreen { vec2((screen.x - 40.0).max(360.0), (screen.y - 150.0).max(200.0)) } else { vec2((screen.x * 0.82).max(360.0), (screen.y * 0.66).max(200.0)) };
-        let size = fit_box(self.frame_aspect.unwrap_or(self.hint_aspect), max);
+        let max = if self.sound { vec2(460.0, 90.0) } else if self.fullscreen { vec2((screen.x - 40.0).max(360.0), (screen.y - 150.0).max(200.0)) } else { vec2((screen.x * 0.82).max(360.0), (screen.y * 0.66).max(200.0)) };
+        let size = if self.sound { max } else { fit_box(self.frame_aspect.unwrap_or(self.hint_aspect), max) };
         let width = size.x.max(380.0);
         ui.set_width(width);
         let (rect, video) = ui.allocate_exact_size(vec2(width, size.y), Sense::click());
         ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::BLACK);
         if self.meta && matches!(self.state, State::Open) {
             // like every player: a click on the picture plays or pauses, a double click goes full screen
-            if video.double_clicked() {
+            if video.double_clicked() && !self.sound {
                 // the first click of the pair already toggled play: put that back, then go full screen
                 let on = !self.playing;
                 self.set_playing(on, now);
@@ -511,20 +535,26 @@ impl Player {
             }
         }
         let shown = egui::Rect::from_center_size(rect.center(), size);
-        if let Some(t) = &self.tex {
+        if let Some(t) = self.tex.as_ref().filter(|_| !self.sound) {
             ui.painter().image(t.id(), shown, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
         let say = |text: &str, color: Color32| {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), color);
+            let g = ui.painter().layout(text.into(), FontId::proportional(13.0), color, (rect.width() - 80.0).max(100.0)); // clear of the close button
+            ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
         };
+        let loading = format!("Loading {}…", self.noun());
         match &self.state {
-            State::Downloading => say("Loading video…", pal().faint),
+            State::Downloading => say(&loading, pal().faint),
             State::Failed(why) => say(why, Color32::from_rgb(0xff, 0xb0, 0xa8)),
             State::Open if !self.meta => say("Starting…", pal().faint),
             State::Open => {}
         }
-        if self.meta && self.tex.is_none() && !matches!(self.state, State::Failed(_)) {
-            say("Loading video…", pal().faint);
+        if self.meta && !matches!(self.state, State::Failed(_)) {
+            if self.sound {
+                icon_speaker(ui.painter(), rect.center(), Color32::WHITE);
+            } else if self.tex.is_none() {
+                say(&loading, pal().faint);
+            }
         }
         if crate::kit::media_close(ui, rect.right_top() + vec2(-20.0, 20.0)).clicked() {
             self.close_clicked = true;
@@ -566,10 +596,12 @@ impl Player {
             // right side, from the right: full screen, volume slider, speaker
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ctx = ui.ctx().clone();
-                let (hint, icon): (&str, fn(&egui::Painter, egui::Pos2, Color32)) = if self.fullscreen { ("Leave full screen (Esc)", icon_exit_fullscreen) } else { ("Full screen (double-click the picture)", icon_fullscreen) };
-                if icon_button(ui, hint, icon).clicked() {
-                    let on = !self.fullscreen;
-                    self.set_fullscreen(&ctx, on);
+                if !self.sound {
+                    let (hint, icon): (&str, fn(&egui::Painter, egui::Pos2, Color32)) = if self.fullscreen { ("Leave full screen (Esc)", icon_exit_fullscreen) } else { ("Full screen (double-click the picture)", icon_fullscreen) };
+                    if icon_button(ui, hint, icon).clicked() {
+                        let on = !self.fullscreen;
+                        self.set_fullscreen(&ctx, on);
+                    }
                 }
                 if self.can_hear() {
                     ui.spacing_mut().slider_width = 90.0;
@@ -871,9 +903,47 @@ mod tests {
         p.ended = true;
         p.duration_ms = 0; // a zero length must not divide by zero
         assert!(!frame(&mut p, &mut prefs, vec![]));
+        // a sound file: paused, and one that failed
+        let song = FileInfo { id: "s".into(), name: "song.mp3".into(), size: 1 << 20, ..Default::default() };
+        assert!(!frame(&mut Player::demo(&song, 200_000), &mut prefs, vec![]));
+        let mut q = Player::new(&song);
+        q.on_bytes(&ctx, Err("no network".into()));
+        assert!(matches!(&q.state, State::Failed(e) if e.starts_with("The audio")) && !frame(&mut q, &mut prefs, vec![]));
         // the space bar and arrows are taken by the player, Esc closes it
         let key = |k| egui::Event::Key { key: k, physical_key: Some(k), pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
         assert!(!frame(&mut p, &mut prefs, vec![key(egui::Key::Space), key(egui::Key::ArrowLeft), key(egui::Key::ArrowRight)]));
         assert!(frame(&mut p, &mut prefs, vec![key(egui::Key::Escape)]));
+    }
+
+    /// Needs `cargo build -p video-helper` first, a sound device and a short sound file; muted. Run with --ignored.
+    #[test]
+    #[ignore]
+    fn the_real_player_plays_a_sound_file_to_its_end() {
+        let ctx = egui::Context::default();
+        let bytes = std::fs::read(std::env::var("AUDIO_TEST_FILE").expect("set AUDIO_TEST_FILE")).unwrap();
+        let mut p = Player::new(&FileInfo { id: "s".into(), name: "song.mp3".into(), size: bytes.len() as i64, ..Default::default() });
+        let mut prefs = VideoPrefs { volume: 0.0, muted: true };
+        p.on_bytes(&ctx, Ok(Arc::new(bytes)));
+        let mut run = |p: &mut Player, until: &dyn Fn(&Player) -> bool| {
+            let t = Instant::now();
+            while !until(p) {
+                ctx.run_ui(Default::default(), |ui| _ = p.show(ui, &mut prefs)).textures_delta.clear();
+                assert!(t.elapsed() < Duration::from_secs(20) && !matches!(p.state, State::Failed(_)), "stuck at {} ms", p.clock_ms(Instant::now()));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            t.elapsed()
+        };
+        run(&mut p, &|p| p.meta && p.clock_ms(Instant::now()) > 500);
+        // pause, jump, stay there, go on to the end
+        p.set_playing(false, Instant::now());
+        let near_end = p.duration_ms - 1000;
+        p.seek(near_end, true, Instant::now());
+        let t = Instant::now();
+        run(&mut p, &|_| t.elapsed() > Duration::from_millis(500));
+        assert!((p.clock_ms(Instant::now()) - near_end).abs() < 100);
+        p.set_playing(true, Instant::now());
+        let took = run(&mut p, &|p| p.ended);
+        assert!((700..3000).contains(&took.as_millis()), "{took:?}");
+        assert!(!p.playing);
     }
 }

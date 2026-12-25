@@ -44,7 +44,7 @@ pub(crate) enum Cmd {
     Thread(String, usize),
     Older { channel: String, before: String },
     Media(Key),
-    /// Fetch the whole video (or take it from the cache) for the player.
+    /// Fetch the whole video or sound file (or take it from the cache) for the player.
     PlayVideo(String),
     EditPost { id: String, message: String },
     DeletePost(String),
@@ -231,6 +231,8 @@ pub(crate) enum Cmd {
     ChannelFiles { team: String, channel: String, name: String, page: u32, seq: u64 },
     /// The text of a file for the preview, and its public link (`life`, `seq`: see `files::State`).
     FileText { id: String, life: u64 },
+    /// Draw a page of the PDF in the viewer; `None`: the viewer closed.
+    Pdf(Option<crate::pdf::Job>),
     PublicLink { id: String, life: u64, seq: u64 },
 }
 
@@ -396,6 +398,7 @@ pub(crate) enum Evt {
     Saved { id: String, life: u64, name: String, open: bool, result: Result<(std::path::PathBuf, bool), String> },
     ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
     FileText { id: String, life: u64, result: Result<Vec<String>, String> },
+    PdfPage { id: String, life: u64, page: usize, result: Result<crate::pdf::Drawn, String> },
     PublicLink { life: u64, seq: u64, result: Result<String, String> },
     SavedList { team: String, page: u32, result: Result<Vec<Post>, String> },
     Flags(Result<Vec<String>, String>),

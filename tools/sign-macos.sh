@@ -5,7 +5,7 @@
 # Build the macOS release: target/release-macos/matterless-<version>-arm64.dmg and SHA256SUMS (spec 072, phase 1a).
 #   1. tools/bundle-macos.sh builds the app with the FFmpeg libraries inside it (ad hoc signed). SKIP_BUNDLE=1 reuses target/bundle.
 #   2. If the Developer ID identity is in the keychain search list, the app is re-signed with the hardened runtime and a secure
-#      timestamp: the FFmpeg libraries first, then video-helper, then matterless, then the app (never only `--deep`).
+#      timestamp: the FFmpeg libraries first, then video-helper and matterless-pdf, then matterless, then the app (never only `--deep`).
 #   3. A .dmg (volume "matterless <version>", an /Applications link, and a Licenses folder with the source offer and notices, checked) is made and, when signed, signed too.
 #   4. If NOTARY_KEY_PATH (a .p8 file), NOTARY_KEY_ID and NOTARY_ISSUER_ID are set, the dmg is notarized with notarytool and stapled.
 #   5. Everything is verified (codesign, spctl, stapler) and a smoke test starts the signed helper (library validation).
@@ -48,12 +48,15 @@ if security find-identity -v -p codesigning | grep -qF "\"$IDENTITY\""; then
   else
     sign "$APP/Contents/MacOS/video-helper"
   fi
+  sign "$APP/Contents/MacOS/matterless-pdf"
   sign "$APP/Contents/MacOS/matterless"
   sign "$APP"
   codesign --verify --deep --strict --verbose=2 "$APP"
   # Library validation: the hardened helper only loads libraries from the same team. Exit 2 means it reached main(); a dyld refusal aborts (134).
   rc=0; "$APP/Contents/MacOS/video-helper" >/dev/null 2>&1 || rc=$?
   [ "$rc" = 2 ] || { echo "the signed video-helper does not start (exit $rc): a library was refused" >&2; exit 1; }
+  rc=0; "$APP/Contents/MacOS/matterless-pdf" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || { echo "the signed matterless-pdf does not start (exit $rc)" >&2; exit 1; }
 else
   skip "no code signing identity \"$IDENTITY\" in the keychain: the app stays ad hoc signed (set SIGN_IDENTITY)"
 fi

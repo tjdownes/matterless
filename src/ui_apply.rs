@@ -204,15 +204,20 @@ impl App {
             ui.ctx().request_repaint(); // the viewer asks for what it shows when it is drawn
         }
         if let Some(f) = fa.play_video.take() {
-            self.viewer = None;
-            ui.ctx().memory_mut(|m| {
-                if let Some(id) = m.focused() {
-                    m.surrender_focus(id); // the message box must not take the space bar meant for the player
-                }
-            });
-            self.player = Some(player::Player::new(&f));
-            self.cmd(Cmd::PlayVideo(f.id));
+            self.play_media(ui.ctx(), &f);
         }
+    }
+
+    /// Open the player on a video or a sound file.
+    pub(crate) fn play_media(&mut self, ctx: &egui::Context, f: &FileInfo) {
+        self.viewer = None;
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id); // the message box must not take the space bar meant for the player
+            }
+        });
+        self.player = Some(player::Player::new(f));
+        self.cmd(Cmd::PlayVideo(f.id.clone()));
     }
 
     /// What the panels asked for, applied in the order of `main_ui`. False after a sign-out: nothing else is drawn this frame.
