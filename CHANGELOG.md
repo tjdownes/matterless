@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- Custom emoji inside a message are as high as the line, like the standard ones, so the text after one no longer sits lower; and in the **Custom emoji** window a very long name no longer pushes **Delete** out of the window (bead mtl-6vyx).
 - What only you can see (a command's answer, a bot's hint) shows above the **reply box** when it belongs to the open thread, not above the channel's message box (bead mtl-jd4z). While its thread is closed it shows at the channel, so it is not missed.
 - A channel with a very long header no longer pushes its first message far down (the text scrolls in its own box), and a member count that could not be loaded is asked for again after a minute (bead mtl-hf84).
 - Attached files, and the **Pinned** and **Saved** marks under a message, have a small icon in front (bead mtl-zkur).
