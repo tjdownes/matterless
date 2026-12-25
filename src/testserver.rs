@@ -175,7 +175,7 @@ fn config_roles_and_moderation() {
     let read = description();
     patch(&before).unwrap();
     assert_eq!(read, after);
-    assert!(alice.get_value("/config/environment").is_err() || alice.get_value("/config").unwrap()["SqlSettings"].is_null(), "a plain user read server settings");
+    assert!(alice.get_value("/config").is_err(), "a plain user read the server settings");
 
     let roles = admin.post_value("/roles/names", json!(["system_user", "channel_user"])).unwrap();
     assert_eq!(roles.as_array().map(Vec::len), Some(2));

@@ -43,7 +43,10 @@ case "${1:-}" in
     [ -f .env ] || printf 'MMT_DB_PASSWORD=%s\n' "$(random)" > .env
     dc up -d --pull never --wait --wait-timeout 900 || { echo "server.sh: did not start. 'server.sh pull' downloads missing images; 'docker compose -p matterless-testserver logs' says more; 'server.sh wipe' starts over." >&2; exit 1; }
     if [ ! -f .seed.json ]; then
-      seed || { echo "server.sh: seeding failed; run 'server.sh wipe' and then 'up' again" >&2; exit 1; }
+      # not `seed || ...`: that would switch `set -e` off inside it
+      trap 'echo "server.sh: seeding failed; run server.sh wipe and then up again" >&2' EXIT
+      seed
+      trap - EXIT
     fi
     echo "server.sh: up at $URL (users admin, alice, bob; passwords in $PWD/.seed.json)"
     ;;
