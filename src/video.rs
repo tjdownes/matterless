@@ -595,12 +595,11 @@ mod tests {
     #[test]
     #[cfg(unix)] // (the player runs nowhere else)
     fn a_media_file_can_only_be_read_and_has_no_name() {
-        let left = || std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("matterless-play-")).count();
         let Ok(Media::File(mut f)) = spool(|w| w.write_all(b"some media").map_err(|e| e.to_string())) else { panic!("no file") };
         let mut text = String::new();
         assert!(f.write_all(b"x").is_err() && f.read_to_string(&mut text).is_ok() && text == "some media");
         assert!(spool(|_| Err("the download failed".into())).is_err_and(|e| e == "the download failed"));
-        assert_eq!(left(), 0);
+        assert_eq!(std::os::unix::fs::MetadataExt::nlink(&f.metadata().unwrap()), 0);
     }
 
     #[test]
