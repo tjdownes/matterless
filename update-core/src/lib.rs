@@ -28,7 +28,7 @@ const ASSETS_MAX: usize = 32;
 const SCHEMA: u32 = 1;
 const OSES: [&str; 3] = ["macos", "windows", "linux"];
 const ARCHES: [&str; 2] = ["aarch64", "x86_64"];
-const KINDS: [&str; 5] = ["dmg", "msi", "appimage", "deb", "zip"];
+const KINDS: [&str; 4] = ["dmg", "msi", "appimage", "deb"];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Asset {
@@ -36,7 +36,7 @@ pub struct Asset {
     pub os: String,
     /// `std::env::consts::ARCH` names: aarch64, x86_64.
     pub arch: String,
-    /// dmg, msi, appimage, deb or zip.
+    /// dmg, msi, appimage or deb.
     pub kind: String,
     pub url: String,
     /// 64 lowercase hex digits.
@@ -51,9 +51,6 @@ pub struct Manifest {
     pub version: String,
     /// `YYYY-MM-DDTHH:MM:SSZ`.
     pub published_at: String,
-    /// Informational: the oldest version this manifest is meant for. No client acts on it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_version: Option<String>,
     /// Markdown, at most `NOTES_MAX` characters. Shown as plain text.
     pub release_notes: String,
     pub assets: Vec<Asset>,
@@ -168,7 +165,7 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
     }
     let m: Manifest = serde_json::from_slice(bytes).map_err(|e| format!("the update information cannot be read: {e}"))?;
     parse_version(&m.version)?;
-    if m.schema != SCHEMA || !shape(&m.published_at, b"dddd-dd-ddTdd:dd:ddZ") || m.min_version.as_deref().is_some_and(|v| parse_version(v).is_err()) {
+    if m.schema != SCHEMA || !shape(&m.published_at, b"dddd-dd-ddTdd:dd:ddZ") {
         return Err("the update information is not in a form this version understands".into());
     }
     if m.release_notes.chars().count() > NOTES_MAX || m.assets.is_empty() || m.assets.len() > ASSETS_MAX {
@@ -186,7 +183,7 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
 /// The download for this system, the first kind in the order a user of that system expects.
 pub fn select<'a>(m: &'a Manifest, os: &str, arch: &str) -> Option<&'a Asset> {
     let kinds: &[&str] = match os {
-        "macos" => &["dmg", "zip"],
+        "macos" => &["dmg"],
         "windows" => &["msi"],
         "linux" => &["appimage", "deb"],
         _ => &[],
@@ -219,7 +216,7 @@ mod tests {
     }
 
     fn manifest(v: &str) -> Manifest {
-        Manifest { schema: 1, version: v.into(), published_at: "2026-12-21T10:00:00Z".into(), min_version: None, release_notes: "Fixes.".into(), assets: vec![asset(v, "macos", "aarch64", "dmg"), asset(v, "linux", "x86_64", "appimage")] }
+        Manifest { schema: 1, version: v.into(), published_at: "2026-12-21T10:00:00Z".into(), release_notes: "Fixes.".into(), assets: vec![asset(v, "macos", "aarch64", "dmg"), asset(v, "linux", "x86_64", "appimage")] }
     }
 
     fn bytes(m: &Manifest) -> Vec<u8> {
@@ -410,9 +407,8 @@ mod tests {
             ("version", edit(&|m| m.version = "5".into())),
             ("version url", edit(&|m| m.version = "0.5.1".into())), // assets still name 0.5.0
             ("date", edit(&|m| m.published_at = "yesterday".into())),
-            ("min version", edit(&|m| m.min_version = Some("x".into()))),
             ("no assets", edit(&|m| m.assets.clear())),
-            ("too many assets", edit(&|m| m.assets = (0..40).map(|i| Asset { kind: "zip".into(), url: format!("https://github.com/tjdownes/matterless/releases/download/v0.5.0/f{i}.zip"), ..asset("0.5.0", "linux", "x86_64", "zip") }).collect())),
+            ("too many assets", edit(&|m| m.assets = (0..40).map(|i| Asset { url: format!("https://github.com/tjdownes/matterless/releases/download/v0.5.0/f{i}.deb"), ..asset("0.5.0", "linux", "x86_64", "deb") }).collect())),
             ("duplicate", edit(&|m| m.assets.push(m.assets[0].clone()))),
             ("os", edit(&|m| m.assets[0].os = "plan9".into())),
             ("arch", edit(&|m| m.assets[0].arch = "arm64".into())),
@@ -438,8 +434,8 @@ mod tests {
         for (name, b) in cases {
             assert!(parse_manifest(&b).is_err(), "{name} was accepted");
         }
-        // a newer schema's extra fields are fine for the same schema (signed data), unknown ones are ignored
-        let with_extra = String::from_utf8(bytes(&good)).unwrap().replacen('{', "{\"note\": \"hi\",", 1);
+        // extra fields are ignored (signed data): one of a newer tool, or the `min_version` older tools could write
+        let with_extra = String::from_utf8(bytes(&good)).unwrap().replacen('{', "{\"note\": \"hi\", \"min_version\": \"0.4.0\",", 1);
         assert!(parse_manifest(with_extra.as_bytes()).is_ok());
     }
 

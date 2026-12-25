@@ -104,7 +104,6 @@ fn save(from: impl Read, asset: &Asset, parent: &Path, cancel: &AtomicBool) -> R
         "msi" => "update.msi",
         "appimage" => "update.AppImage",
         "deb" => "update.deb",
-        "zip" => "update.zip",
         _ => return Err("this kind of update is not known".into()),
     };
     if asset.size == 0 || asset.size > ASSET_MAX_BYTES {
