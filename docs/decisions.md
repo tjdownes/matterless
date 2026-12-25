@@ -143,3 +143,5 @@
 - **A second Preview button for PDFs:** the button on the message opens the viewer, which asks once more before it downloads or reads anything. Undo: start `View` with `wanted: true`.
 - **Sound files reuse the video helper and player:** so they work on macOS only and up to 16 MB, like videos; there is no second audio stack. The helper's lists of allowed formats and codecs grew by MP3, AAC, Ogg, WAV, FLAC, ALAC and plain PCM. Cover pictures are never decoded. Undo: `preview::is_sound` returning false, and `FOR_PLAY` in `video-helper/src/main.rs`.
 - **Licence text of `alloc-stdlib`:** the crate ships none, so the notices use the text of `alloc-no-stdlib`, from the same repository under the same licence. Undo: the fallback in `tools/third-party-notices.sh`.
+- **Audit 8, PDF supervision stays as it is** (recommends closing mtl-un0m). Why: `src/pdf.rs` already shares `video::run_once` with video posters; the formula helper is a long-lived process with other needs. Undo: keep the bead open.
+- **Audit 8 counts only what is on `next`.** Why: `feat/server-tests-3` (18 of the 38 server tests) was not merged. Undo: read that branch in audit 9.
