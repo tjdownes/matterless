@@ -3059,8 +3059,11 @@ pub(crate) mod tests {
             let base = scripted(move |_, _| Some(reply(status, 0, "{}")));
             assert!(say(&super::Client::from_token(&base, "t").unwrap(), "hi", 0).unwrap_err().to_string().starts_with(&status[..3]));
         }
-        assert!(say(&super::Client::from_token("http://127.0.0.1:1", "t").unwrap(), "hi", 0).is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(1), "no waiting");
+        // (Windows takes about 2 s to say that a closed local port refuses: the system retries the connection itself)
+        let started = std::time::Instant::now();
+        assert!(say(&super::Client::from_token("http://127.0.0.1:1", "t").unwrap(), "hi", 0).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "one try, no look, no second send");
         // but once an answer was lost, "I am still at it" and no connection settle nothing
         for (said, first, later) in [("500 Internal Server Error: x", false, true), ("502 Bad Gateway: x", true, true), ("403 Forbidden: x", false, false)] {
             let e: Box<dyn std::error::Error> = said.into();
