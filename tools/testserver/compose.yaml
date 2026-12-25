@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 TJ Downes
+#
+# A throwaway Mattermost server on this computer for src/testserver.rs (docs/testing.md). Use server.sh, not `docker compose` directly.
+name: matterless-testserver
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: mmuser
+      POSTGRES_PASSWORD: ${MMT_DB_PASSWORD:?use tools/testserver/server.sh}
+      POSTGRES_DB: mattermost
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "mmuser", "-d", "mattermost"]
+      interval: 5s
+      retries: 30
+
+  mattermost:
+    # Unlicensed: the server gives itself the free Entry licence. Published for amd64 only.
+    image: mattermost/mattermost-enterprise-edition:12.2.1
+    platform: linux/amd64
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18065:8065" # this computer only
+    environment:
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+      MM_SQLSETTINGS_DATASOURCE: postgres://mmuser:${MMT_DB_PASSWORD}@postgres:5432/mattermost?sslmode=disable&connect_timeout=10
+      MM_SERVICESETTINGS_SITEURL: http://127.0.0.1:18065
+      MM_SERVICESETTINGS_ENABLELOCALMODE: "true" # mmctl --local, for seeding and the health check
+      MM_SERVICESETTINGS_ENABLESECURITYFIXALERT: "false"
+      MM_LOGSETTINGS_ENABLEDIAGNOSTICS: "false"
+      MM_PLUGINSETTINGS_ENABLE: "false"
+    # the image is distroless (no shell, no curl). The long start period is for amd64 emulation on an arm64 Mac.
+    healthcheck:
+      test: ["CMD", "/mattermost/bin/mmctl", "system", "status", "--local"]
+      interval: 10s
+      timeout: 30s
+      retries: 6
+      start_period: 600s
+    volumes:
+      - config:/mattermost/config
+      - data:/mattermost/data
+      - logs:/mattermost/logs
+      - plugins:/mattermost/plugins
+      - client-plugins:/mattermost/client/plugins
+
+volumes:
+  db:
+  config:
+  data:
+  logs:
+  plugins:
+  client-plugins:

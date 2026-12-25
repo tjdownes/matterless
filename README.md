@@ -172,6 +172,7 @@ Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-20 at commit `0a6b9da`
 ```bash
 cargo run                      # start the app
 cargo test --workspace         # unit tests
+tools/testserver/server.sh up  # local Mattermost for the ignored integration tests (docs/testing.md)
 cargo clippy --all-targets --workspace -- -D warnings
 tools/audit.sh                 # cargo audit and deny, notices up to date (needs: cargo install cargo-audit cargo-deny)
 tools/stats.sh                 # the numbers above

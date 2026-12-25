@@ -117,6 +117,8 @@ mod wsproxy;
 use ui_frame::FrameActs;
 #[cfg(test)]
 mod perfbench;
+#[cfg(test)]
+mod testserver;
 mod rowcache;
 mod youtube;
 use api::*;

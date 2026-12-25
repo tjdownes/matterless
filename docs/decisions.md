@@ -43,3 +43,10 @@
 - Minimum desktop app version is on the Web Server page, not Customization: the server guards it with the web server permission. Undo: move its line in `src/admin/config_fields.rs`.
 - Brand image upload, salt regeneration and invite invalidation are not part of the settings pages: they are actions, not settings, and stay in mtl-b37.29 and mtl-b37.12. Undo: nothing to undo.
 - The password page shows one plain sentence instead of copying the web console's error message. Undo: remove `password_rule`.
+
+# Local test server (mtl-d32q)
+
+- **Server 12.2.1, unlicensed enterprise image.** Why: newest release at the time; without a licence it takes the Entry licence, as the owner's server has. Undo: the tag in `tools/testserver/compose.yaml`.
+- **`server.sh up` never downloads; `server.sh pull` does.** Why: a download needs the owner's permission. Undo: drop `--pull never`.
+- **The tests live in `src/testserver.rs`, not `tests/`.** Why: the app is a binary crate. `scheduled::new_body` became `pub(crate)` for them. Undo: delete the file and its `mod` line.
+- **Not in CI yet.** Why: it has not run once, and it needs a 1 GB image. Undo: add a job that runs `server.sh pull`, `up`, `test`.

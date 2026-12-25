@@ -104,7 +104,7 @@ fn parse(v: &Value) -> Vec<Item> {
 }
 
 /// The body of `POST /posts/schedule`. The server reads `priority` when it sends and `metadata.priority` when it checks permission.
-fn new_body(channel: &str, root: &str, msg: &str, file_ids: &[String], opts: &priority::SendOpts, at_ms: i64) -> Value {
+pub(crate) fn new_body(channel: &str, root: &str, msg: &str, file_ids: &[String], opts: &priority::SendOpts, at_ms: i64) -> Value {
     let mut body = json!({"channel_id": channel, "root_id": root, "message": msg, "file_ids": file_ids, "scheduled_at": at_ms});
     opts.add_to(&mut body);
     if let Some(p) = body["metadata"].get("priority").cloned() {
