@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! What the OAuth apps and Plugins pages share: a list with one open entry, one confirmed change at a time, and what its answer does to the
-//! page. Also the box that shows a new secret once (the Bot Accounts page uses it too).
+//! What the OAuth apps, Plugins, Bot Accounts, webhook and slash command pages share: a list with one open entry, one confirmed change at a
+//! time, and what its answer does to the page. Also the box that shows a new secret once.
 use super::actions::Secret;
 use super::confirm::{Answer, Confirm};
 use super::list::{Ask, Item, Paged, Pager};
@@ -16,7 +16,7 @@ const WRITES: u64 = 1 << 62;
 #[derive(Clone, Default)]
 pub struct Query {
     /// Unused (the server has no search for these): the shared pager wants a term.
-    term: String,
+    pub term: String,
     pub page: u32,
 }
 
@@ -26,18 +26,28 @@ impl Paged for Query {
     }
 }
 
+/// What a detail request answers; most pages use the list row itself.
+pub(super) trait Entry<R> {
+    fn row(&self) -> R;
+}
+
+impl<R: Item> Entry<R> for R {
+    fn row(&self) -> R {
+        self.clone()
+    }
+}
+
 pub enum Req<W> {
-    /// This page of the list.
-    List(u32),
+    List(Query),
     Detail(String),
     Write(Box<W>),
 }
 
-pub enum Ans<R> {
+pub enum Ans<R, D = R> {
     List { rows: Vec<R>, more: bool },
-    Detail(Box<R>),
+    Detail(Box<D>),
     /// A change the server accepted: what was done, the entry as it is now (none: it is gone or could not be read) and a new secret (this once).
-    Wrote { done: &'static str, row: Option<Box<R>>, secret: Option<Secret> },
+    Wrote { done: &'static str, row: Option<Box<D>>, secret: Option<Secret> },
     /// Sent, but no usable answer: it may or may not have been done.
     Unsure(String),
 }
@@ -112,8 +122,8 @@ pub struct Settled {
     pub refused: bool,
 }
 
-pub struct Page<R, W> {
-    pub(super) pager: Pager<Query, R, R>,
+pub struct Page<R, W, D = R> {
+    pub(super) pager: Pager<Query, R, D>,
     /// The open question and the change it would send.
     ask: Option<(Confirm, W, Sent)>,
     /// The change on its way: no second one until it is answered.
@@ -123,13 +133,13 @@ pub struct Page<R, W> {
     pub(super) once: Once,
 }
 
-impl<R, W> Default for Page<R, W> {
+impl<R, W, D> Default for Page<R, W, D> {
     fn default() -> Self {
         Page { pager: Pager::default(), ask: None, sent: None, count: 0, notice: None, once: Once::default() }
     }
 }
 
-impl<R: Item, W> Page<R, W> {
+impl<R: Item, W, D: Entry<R>> Page<R, W, D> {
     /// The console closed: everything is dropped but a change on its way and a secret nobody has seen yet (it cannot be fetched again).
     pub fn reset(&mut self) {
         let old = std::mem::take(self);
@@ -142,12 +152,18 @@ impl<R: Item, W> Page<R, W> {
         self.sent.is_none()
     }
 
+    /// Something else is shown: the last outcome and an open question do not belong to it.
     pub fn quiet(&mut self) {
-        self.notice = None;
+        (self.notice, self.ask) = (None, None);
     }
 
     pub fn confirm_open(&self) -> bool {
         self.ask.is_some()
+    }
+
+    /// The change the open question is about.
+    pub fn asked(&self) -> Option<&W> {
+        self.ask.as_ref().map(|a| &a.1)
     }
 
     /// Ask about change `w` to entry `id` (empty: a new one), `what` in words.
@@ -175,15 +191,14 @@ impl<R: Item, W> Page<R, W> {
     }
 
     /// An answer from the worker; `Some` when it answered a change. `form` is the entry the open form edits (empty: a new one).
-    pub fn apply(&mut self, seq: u64, r: Result<Ans<R>, String>, form: Option<&str>, explain: fn(&str) -> String) -> Option<Settled> {
+    pub fn apply(&mut self, seq: u64, r: Result<Ans<R, D>, String>, form: Option<&str>, explain: fn(&str) -> String) -> Option<Settled> {
         if let Some(sent) = self.sent.take_if(|s| s.seq == seq) {
             return Some(self.settle(sent, r, form, explain));
         }
         match r {
             Ok(Ans::List { rows, more }) => self.pager.listed(seq, rows, more, false),
             Ok(Ans::Detail(d)) => {
-                let id = d.id().to_string();
-                self.pager.found(seq, &id, Ok(*d));
+                self.pager.found(seq, d.row().id(), Ok(*d));
             }
             Ok(Ans::Wrote { .. } | Ans::Unsure(_)) => {}
             Err(e) => self.pager.failed(seq, explain(&e)),
@@ -192,7 +207,7 @@ impl<R: Item, W> Page<R, W> {
     }
 
     /// The answer only touches what it belongs to: something else may be open by now.
-    fn settle(&mut self, sent: Sent, r: Result<Ans<R>, String>, form: Option<&str>, explain: fn(&str) -> String) -> Settled {
+    fn settle(&mut self, sent: Sent, r: Result<Ans<R, D>, String>, form: Option<&str>, explain: fn(&str) -> String) -> Settled {
         let what = sent.what;
         let own_form = form == Some(sent.id.as_str());
         let own_open = self.pager.open.as_ref().is_some_and(|o| o.id() == sent.id);
@@ -204,7 +219,7 @@ impl<R: Item, W> Page<R, W> {
                     self.once.set(what, s);
                 }
                 match row {
-                    Some(d) if own_open || (own_form && self.pager.open.is_none()) => self.pager.show(Some(((*d).clone(), *d))),
+                    Some(d) if own_open || (own_form && self.pager.open.is_none()) => self.pager.show(Some((d.row(), *d))),
                     None if own_open => self.pager.show(None),
                     _ => {}
                 }
@@ -243,9 +258,9 @@ impl<R: Item, W> Page<R, W> {
     /// The request a list or a clicked row is due.
     pub fn request(&mut self, (seq, ask): (u64, Ask<Query>)) -> (u64, Req<W>) {
         match ask {
-            Ask::List(q) => (seq, Req::List(q.page)),
+            Ask::List(q) => (seq, Req::List(q)),
             Ask::Detail(id) => {
-                self.notice = None;
+                self.quiet();
                 (seq, Req::Detail(id))
             }
         }
@@ -258,10 +273,10 @@ impl<R: Item, W> Page<R, W> {
     }
 
     /// Screenshot scenes and tests: the list, its first entry open.
-    pub fn demo(&mut self, answer: impl Fn(&Req<W>) -> Result<Ans<R>, String>) {
+    pub fn demo(&mut self, answer: impl Fn(&Req<W>) -> Result<Ans<R, D>, String>) {
         let same = |e: &str| e.to_string();
         let (seq, _) = self.pager.ask_list();
-        self.apply(seq, answer(&Req::List(0)), None, same);
+        self.apply(seq, answer(&Req::List(Query::default())), None, same);
         if let Some(r) = self.pager.rows.first().cloned() {
             let id = r.id().to_string();
             let (seq, _) = self.pager.ask_detail(r);
@@ -272,7 +287,17 @@ impl<R: Item, W> Page<R, W> {
     /// Tests: `w` was confirmed.
     #[cfg(test)]
     pub fn sent(&mut self, w: W, id: &str) -> u64 {
-        self.send(w, Sent { seq: 0, id: id.into(), what: "it".into() }).0
+        self.sent_as(w, id, "it")
+    }
+
+    #[cfg(test)]
+    pub fn sent_as(&mut self, w: W, id: &str, what: &str) -> u64 {
+        self.send(w, Sent { seq: 0, id: id.into(), what: what.into() }).0
+    }
+
+    #[cfg(test)]
+    pub fn notice(&self) -> Option<&Result<String, String>> {
+        self.notice.as_ref()
     }
 }
 

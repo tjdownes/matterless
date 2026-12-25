@@ -303,6 +303,16 @@ const CORS: &[Field] = &[
     f("ServiceSettings.CorsDebug", "CORS debug", Flag),
     r("ServiceSettings.FrameAncestors", "Frame ancestors", Line, "Other websites can then show this server inside their pages."),
 ];
+/// Shown on the Plugin Management page. The server never lets uploads be changed over its API; the marketplace address is left to the web console.
+const PLUGINS: &[Field] = &[
+    r("PluginSettings.Enable", "Enable plugins", Flag, "Turning plugins off stops every one at once, for everyone; turning them on starts the enabled ones."),
+    r("PluginSettings.RequirePluginSignature", "Require plugin signature", Flag, "On: plugins without a valid signature are refused, at the latest when the server restarts. Off: plugins nobody signed are accepted too."),
+    f("PluginSettings.AutomaticPrepackagedPlugins", "Install enabled prepackaged plugins automatically", Flag),
+    f("PluginSettings.EnableMarketplace", "Enable the marketplace", Flag),
+    r("PluginSettings.EnableRemoteMarketplace", "Enable the remote marketplace", Flag, "On: the server lists and installs plugins from the outside service at the marketplace address."),
+    f("PluginSettings.MarketplaceURL", "Marketplace URL", Fixed),
+    f("PluginSettings.EnableUploads", "Plugin uploads (set on the server)", Fixed),
+];
 const EXPERIMENTAL: &[Field] = &[
     r("ServiceSettings.ExperimentalEnableAuthenticationTransfer", "Allow authentication transfer", Flag, SIGN_IN),
     f("ExperimentalSettings.LinkMetadataTimeoutMilliseconds", "Link metadata timeout (ms)", Int),
@@ -349,5 +359,6 @@ pub const PAGES: &[(&str, &[Field])] = &[
     ("bots", BOTS),
     ("gif", GIF),
     ("cors", CORS),
+    ("plugins", PLUGINS),
     ("experimental", EXPERIMENTAL),
 ];
