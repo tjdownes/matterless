@@ -23,11 +23,20 @@ tool_sha256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 # the tool lives outside target/linux so no output glob (CI artifacts, release upload) can pick it up
 mkdir -p "$out" target/linux-tools
 tool=target/linux-tools/appimagetool-1.9.1-x86_64.AppImage
-if [ ! -f "$tool" ]; then
-  curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error -o "$tool.part" "$tool_url"
-  mv "$tool.part" "$tool"
-fi
-echo "$tool_sha256  $tool" | sha256sum -c - || { rm -f "$tool"; exit 1; }
+# the program at the start of every AppImage, which unpacks and starts it. Without --runtime-file the tool downloads the newest one, unchecked.
+# Release 20251108; the sha256 is the asset's `digest` in `gh api repos/AppImage/type2-runtime/releases`, read on 2026-12-25
+runtime_url=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+runtime_sha256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+runtime=target/linux-tools/runtime-20251108-x86_64
+fetch() { # fetch <url> <sha256> <file>
+  if [ ! -f "$3" ]; then
+    curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error -o "$3.part" "$1"
+    mv "$3.part" "$3"
+  fi
+  echo "$2  $3" | sha256sum -c - || { rm -f "$3"; exit 1; }
+}
+fetch "$tool_url" "$tool_sha256" "$tool"
+fetch "$runtime_url" "$runtime_sha256" "$runtime"
 chmod +x "$tool"
 dir=$out/AppDir
 rm -rf "$dir"
@@ -49,6 +58,6 @@ RUN
 chmod 0755 "$dir/AppRun"
 appimage="$out/matterless-$version-x86_64.AppImage"
 # The tool is itself an AppImage: run it extracted so the build needs no FUSE (CI runners have none)
-SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)} ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream "$dir" "$appimage"
+SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)} ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tool" --no-appstream --runtime-file "$runtime" "$dir" "$appimage"
 rm -rf "$dir"
 echo "$appimage"

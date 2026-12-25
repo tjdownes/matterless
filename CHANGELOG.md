@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Release tools are pinned** (bead mtl-a5du, developers): WiX by its hash, the start program of the AppImage by release and sha256 (it was whatever was newest), and a macOS release stops when Homebrew's FFmpeg is not the version in `THIRD-PARTY-FFMPEG.md`. [docs/releasing.md](docs/releasing.md) lists what is still not pinned.
 - **Release packages are always built from scratch** (bead mtl-arjc, developers): the packaging workflows no longer restore a build cache, as `ci.yml` never did.
 - **Release workflows share their tag check and draft upload** (bead mtl-utjb, developers): `tools/check-tag.sh` and `tools/attach-release.sh`, tested by `tools/test-release.sh`. All three uploads now also check the tag's form, and the checksums before a draft is created.
 - **Small safeguards from the first security audit** (bead mtl-d8x): a test keeps the release build from ending the whole app on an error in a decoder, the macOS link handler accepts an empty event, the help says who can receive `mattermost://` links, and the rules for changes in the Admin console are written down in `src/admin/mod.rs`.

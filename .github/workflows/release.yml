@@ -39,6 +39,11 @@ jobs:
         run: tools/check-tag.sh
       - name: FFmpeg for the video helper
         run: brew install ffmpeg pkgconf
+      - name: FFmpeg is the version in THIRD-PARTY-FFMPEG.md (Homebrew only installs its newest; docs/releasing.md, "Pinned tools")
+        run: |
+          want=$(sed -n 's/^| ffmpeg | \([^ ]*\) |.*/\1/p' THIRD-PARTY-FFMPEG.md)
+          have=$(brew list --versions ffmpeg | awk '{print $2}')
+          [ -n "$want" ] && [ "$have" = "$want" ] || { echo "Homebrew installed FFmpeg $have, the repository was reviewed with '$want'"; exit 1; }
       - name: Build the app (no secret exists yet, dependency build scripts run here)
         run: tools/bundle-macos.sh
       - name: Fetch the corresponding source of the bundled libraries (GPL source offer, no secret exists yet)

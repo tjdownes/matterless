@@ -23,7 +23,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      WIX_VERSION: 4.0.6 # last WiX v4 on NuGet (2024-10-05); v5 and later ask for a maintenance-fee EULA. Change it here only.
+      WIX_VERSION: 4.0.6 # last WiX v4 on NuGet (2024-10-05); v5 and later ask for a maintenance-fee EULA. Change it here only, with its hash.
+      WIX_SHA512: 9wTcXMuWRtWEj2ccCVJn6vkLXnjTJWTJ+d3uIpzFYuYjPsyEbN9sBQLwzOSRszQ5IVK4wdBDoh0MhCcdYJ61yw== # packageHash in NuGet's catalogue, read 2026-12-25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -40,7 +41,16 @@ jobs:
         run: cargo build --release -p matterless -p latex-helper --locked
       - name: Install WiX
         run: |
-          dotnet tool install --global wix --version $env:WIX_VERSION
+          # download, check, and install from that folder only: `dotnet tool install` by itself takes what nuget.org serves
+          $ErrorActionPreference = 'Stop'
+          $dir = New-Item -ItemType Directory "$env:RUNNER_TEMP\wix"
+          $pkg = "$dir\wix.$env:WIX_VERSION.nupkg"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/wix/$env:WIX_VERSION/wix.$env:WIX_VERSION.nupkg" -OutFile $pkg
+          $hash = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash $pkg -Algorithm SHA512).Hash))
+          if ($hash -cne $env:WIX_SHA512) { throw "wix $env:WIX_VERSION has the hash $hash, not the pinned one" }
+          Set-Content "$dir\nuget.config" "<configuration><packageSources><clear /><add key=`"checked`" value=`"$dir`" /></packageSources></configuration>"
+          dotnet tool install --global wix --version $env:WIX_VERSION --configfile "$dir\nuget.config"
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet tool install failed' }
           Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.dotnet\tools" # for the later steps
           & "$env:USERPROFILE\.dotnet\tools\wix.exe" --version
       # SIGN_WINDOWS (repository variable) is the switch for signing. Signing is not written yet, so setting it fails the build instead of
