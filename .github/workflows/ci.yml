@@ -22,12 +22,12 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            # video-helper needs FFmpeg and only has a sandbox on macOS: Windows and Linux build the app without it (video is off there)
+            # video-helper needs FFmpeg, and like pdf-helper it only has a sandbox on macOS: Windows and Linux build the app without them (video, sound and PDF pages are off there)
             ws: --workspace
           - os: windows-latest
-            ws: --workspace --exclude video-helper
+            ws: --workspace --exclude video-helper --exclude pdf-helper
           - os: ubuntu-latest
-            ws: --workspace --exclude video-helper
+            ws: --workspace --exclude video-helper --exclude pdf-helper
     defaults:
       run:
         shell: bash
