@@ -38,9 +38,11 @@ pub fn rule(ui: &mut egui::Ui, width: f32) {
 }
 
 /// What the footer being drawn knows about its buttons (`dialog::Parts::footer` sets it up and reads it back).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Foot {
     pub primary: Option<egui::Id>,
+    /// Its enabled buttons in draw order: from the right to the left.
+    pub ids: Vec<egui::Id>,
     /// Enter was pressed in a one-line `Field` this frame: the primary button counts as clicked.
     pub submit: bool,
 }
@@ -53,11 +55,15 @@ fn submitted_id() -> egui::Id {
     egui::Id::NULL.with("dialog-submit")
 }
 
+/// Was a one-line text box just left with Enter? A held key is not a second decision: repeats do not count.
+fn entered(ui: &egui::Ui, r: &Response) -> bool {
+    let enter = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
+    r.lost_focus() && ui.input(|i| i.events.iter().any(enter))
+}
+
 /// Call after drawing a one-line text box: Enter in it presses the dialog's primary button.
 fn submits(ui: &egui::Ui, r: &Response) {
-    // a held key is not a second decision: repeats do not count
-    let enter = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
-    if r.lost_focus() && ui.input(|i| i.events.iter().any(enter)) {
+    if entered(ui, r) {
         let pass = ui.ctx().cumulative_pass_nr();
         ui.ctx().data_mut(|d| d.insert_temp(submitted_id(), pass));
     }
@@ -99,6 +105,13 @@ fn action(ui: &mut egui::Ui, label: &str, enabled: bool, fill: Color32, text: Co
         r.scroll_to_me(None); // Tab into a button inside a scroll area brings it into view
     }
     focus_ring(ui, &r);
+    if enabled {
+        ui.ctx().data_mut(|d| {
+            if let Some(f) = d.get_temp_mut_or_default::<Option<Foot>>(foot_id()) {
+                f.ids.push(r.id);
+            }
+        });
+    }
     if let Some(row) = ui.ctx().data(|d| d.get_temp::<String>(row_id())) {
         ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(format!("{label}, {row}")));
     }
@@ -511,9 +524,9 @@ pub fn focus_open(ui: &egui::Ui, r: &Response, first: bool) {
 
 /// Enter in a box that is not the dialog's first: the focus stays there, or `focus_open` of the first would take it next frame.
 pub fn entered_keep(ui: &egui::Ui, r: &Response) -> bool {
-    let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    if entered {
-        r.request_focus();
+    let entered = entered(ui, r);
+    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        r.request_focus(); // a held Enter too
     }
     entered
 }

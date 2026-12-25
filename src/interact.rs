@@ -23,6 +23,8 @@ const OPTIONS_TOTAL: usize = 1000;
 /// A form that comes this long after the click does not take the keyboard: by then the user may be typing something else.
 /// shortcut: time stands in for "is typing"; track key presses if this proves wrong.
 const LATE: std::time::Duration = std::time::Duration::from_secs(3);
+/// Enter in a box does not send a form that has been open for less than this: it may have been meant for the message box behind it.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 /// Submits still on their way when their form was closed, remembered to report how they went.
 const LEFT_MAX: usize = 8;
 /// A dialog event longer than this is ignored.
@@ -328,6 +330,7 @@ pub struct Open {
     sending: Option<u64>,
     /// It came late: it does not take the keyboard.
     late: bool,
+    opened: std::time::Instant,
     /// The text boxes drawn, whose egui state (undo history) is removed with the form.
     boxes: HashSet<egui::Id>,
 }
@@ -335,7 +338,7 @@ pub struct Open {
 impl Open {
     fn new(req: Request, late: bool) -> Self {
         let start = req.form.fields.iter().map(|f| f.value.clone()).collect();
-        Open { req, start, error: String::new(), errors: HashMap::new(), sending: None, late, boxes: HashSet::new() }
+        Open { req, start, error: String::new(), errors: HashMap::new(), sending: None, late, opened: std::time::Instant::now(), boxes: HashSet::new() }
     }
 
     fn body(&self, submission: Map<String, Value>, cancelled: bool) -> Value {
@@ -548,7 +551,7 @@ impl App {
     pub fn interact_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut d) = self.interact.open.take() else { return };
         let dirty = d.req.form.fields.iter().map(|f| &f.value).ne(d.start.iter());
-        let (mut submit, mut cancel) = (false, false);
+        let (mut submit, mut cancel, mut enter) = (false, false, false);
         let title = d.req.form.title.clone();
         let out = crate::dialog::Dialog::new("interactive", &title)
             .subtitle("Sent by an integration. Never enter your Mattermost password here.")
@@ -586,6 +589,7 @@ impl App {
                                 if !d.late {
                                     crate::kit::focus_open(ui, &r, std::mem::take(&mut focus));
                                 }
+                                enter |= !*area && crate::kit::entered_keep(ui, &r) && d.opened.elapsed() >= SETTLE;
                                 // egui's undo history would keep what was typed: it is emptied in every frame
                                 if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
                                     state.clear_undoer();
@@ -631,7 +635,7 @@ impl App {
                 });
                 dlg.footer(ui, |ui| {
                     let ready = d.sending.is_none() && d.req.form.blocked.is_none();
-                    submit = crate::kit::primary(ui, if d.sending.is_some() { "Sending…" } else { &d.req.form.submit_label }, ready);
+                    submit = crate::kit::primary(ui, if d.sending.is_some() { "Sending…" } else { &d.req.form.submit_label }, ready) || (enter && ready);
                     cancel = crate::kit::secondary(ui, "Cancel", true);
                 });
             });
@@ -835,6 +839,32 @@ mod tests {
         (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
         frame(&ctx, &mut app, vec![egui::Event::Text("x".into())]);
         assert_eq!(app.interact.open.as_ref().unwrap().req.form.fields[0].value, Entry::Text(String::new()));
+    }
+
+    #[test]
+    fn enter_in_a_one_line_box_sends_the_form_once_it_has_been_open_a_moment() {
+        let enter = || vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
+        for (settled, area, held, sends) in [(true, false, false, true), (false, false, false, false), (true, true, false, false), (true, false, true, false)] {
+            let (ctx, mut app) = demo_app();
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            app.interact.asked("t".into(), "c".into(), "team".into());
+            let mut r = password_event();
+            r.form.fields[0].kind = Kind::Text { area, number: false, password: false };
+            app.interact.arrived(r);
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            frame(&ctx, &mut app, vec![egui::Event::Text("x".into())]);
+            if held {
+                frame(&ctx, &mut app, enter()); // too early, and never released: the next one is the system's key repeat
+            }
+            if settled {
+                app.interact.open.as_mut().unwrap().opened -= SETTLE;
+            }
+            frame(&ctx, &mut app, enter());
+            frame(&ctx, &mut app, vec![]);
+            let d = app.interact.open.as_ref().unwrap();
+            assert_eq!(d.sending.is_some(), sends, "settled {settled}, area {area}, held {held}");
+            assert!(ctx.memory(|m| m.focused()).is_some_and(|f| d.boxes.contains(&f)), "the box keeps the focus");
+        }
     }
 
     #[test]
