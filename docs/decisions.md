@@ -22,3 +22,7 @@
 - Minimum desktop app version is on the Web Server page, not Customization: the server guards it with the web server permission. Undo: move its line in `src/admin/config_fields.rs`.
 - Brand image upload, salt regeneration and invite invalidation are not part of the settings pages: they are actions, not settings, and stay in mtl-b37.29 and mtl-b37.12. Undo: nothing to undo.
 - The password page shows one plain sentence instead of copying the web console's error message. Undo: remove `password_rule`.
+- **Permission editor (mtl-b37.14):** only a curated list of permissions (`EDITABLE`, levels from the server's `permission.go`) can be ticked; the System Administrator role, `manage_system`, `manage_roles` and System Console permissions are never changed. Why: a tick at the wrong level would hand every member a server-wide right, and an untouched administrator can always undo. Undo: extend `EDITABLE` in `src/admin/schemes_edit.rs`.
+- **Typed REMOVE only when guests or members lose rights**, and at most 40 changes per save (the dialog lists each one). Undo: `role_question` and `CHANGES_MAX`.
+- **Ticks are dropped after every save, refused or not**, and the server's values are read again. Why: after a partial or uncertain save old ticks could mislead. Undo: clear them only on `Ok` in `schemes::State::apply`.
+- **Creating, assigning and deleting team override schemes left out** (licence-gated, not testable on the owner's server); filed as a bead. Undo: nothing to undo.
