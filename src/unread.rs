@@ -191,9 +191,15 @@ impl App {
         }
     }
 
-    /// Mark the channel read, unless I marked it unread and have not left it.
+    /// The channel's latest messages are shown: what arrives there is seen (not under the console or in the tray, and not while the list
+    /// is a window on the past, see `around`).
+    pub(crate) fn on_screen(&self, channel: &str) -> bool {
+        !self.chat_hidden() && self.window.is_none() && self.current.as_deref() == Some(channel)
+    }
+
+    /// Mark the channel read, unless I marked it unread and have not left it, or its latest messages are not shown.
     pub fn auto_read(&mut self, channel: &str) {
-        if self.chat_hidden() || self.unread_state.hold && self.current.as_deref() == Some(channel) {
+        if self.chat_hidden() || (self.unread_state.hold || self.window.is_some()) && self.current.as_deref() == Some(channel) {
             return;
         }
         self.cmd(Cmd::Read(channel.to_string()));

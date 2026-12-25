@@ -117,7 +117,7 @@ fn hard_breaks(text: &str) -> String {
 /// read a file or call a URL. Done on what the parser actually sees as an image (not by looking for "!["), repeated because
 /// removing one `!` can expose another image (`!![a](u)`). An empty alt text would give an invisible link, so it becomes "image".
 /// The link goes to the image's own address, not to the server's image proxy (see `unproxied`).
-fn images_to_links(text: &str) -> String {
+fn images_to_links(text: &str, server: &str) -> String {
     let mut current = text.to_string();
     for _ in 0..4 {
         let mut edits: Vec<(Range<usize>, String)> = vec![];
@@ -129,7 +129,7 @@ fn images_to_links(text: &str) -> String {
             }
             let src = &current[r.clone()];
             let lead = if current[..r.start].ends_with('!') { " " } else { "" }; // "!" + "[a](u)" would be an image again
-            if let Some(Some(to)) = unproxied(&dest_url) {
+            if let Some(Some(to)) = unproxied(&dest_url, server) {
                 let mut alt = String::new();
                 let inside = events.by_ref().take_while(|(_, e)| e.end < r.end); // (its own end event spans all of it)
                 inside.for_each(|(ev, _)| match ev {
@@ -169,9 +169,13 @@ fn images_to_links(text: &str) -> String {
 }
 
 /// The original address in an image proxy address (`…/api/v4/image?url=…`), which a server with an image proxy writes in place of every
-/// image's own (`Some(None)`: it is no web address). None for any other address.
-fn unproxied(dest: &str) -> Option<Option<String>> {
-    let u = url::Url::parse(dest).ok().filter(|u| u.path().ends_with("/api/v4/image"))?;
+/// image's own (`Some(None)`: it is no web address). None for any other address, one of the same shape on another site included.
+/// shortcut: a server that calls itself by another address than the one I use is not recognised; ask it for its `SiteURL` if that is met
+fn unproxied(dest: &str, server: &str) -> Option<Option<String>> {
+    let (u, s) = (url::Url::parse(dest).ok()?, url::Url::parse(server).ok()?);
+    if u.origin() != s.origin() || u.path().strip_prefix(s.path().trim_end_matches('/')) != Some("/api/v4/image") {
+        return None;
+    }
     let (_, original) = u.query_pairs().find(|(k, _)| k == "url")?;
     Some(crate::embeds::web(&original))
 }
@@ -181,7 +185,7 @@ const MAX_IMAGES: usize = 5;
 
 /// The web addresses of the images written in a message, for the click-to-load pictures under it (the text itself only gets links, see
 /// `images_to_links`), never the server's image proxy address (see `unproxied`).
-pub fn image_urls(text: &str) -> Vec<String> {
+pub fn image_urls(text: &str, server: &str) -> Vec<String> {
     let mut found: Vec<String> = vec![];
     let text = crate::text::clean(text);
     if !text.contains('!') || text.chars().count() > MAX_RICH || too_complex(&text) {
@@ -189,7 +193,7 @@ pub fn image_urls(text: &str) -> Vec<String> {
     }
     for ev in Parser::new_ext(&text, opts()) {
         let Event::Start(Tag::Image { dest_url, .. }) = ev else { continue };
-        if let Some(u) = unproxied(&dest_url).unwrap_or_else(|| crate::embeds::web(&dest_url))
+        if let Some(u) = unproxied(&dest_url, server).unwrap_or_else(|| crate::embeds::web(&dest_url))
             && !found.contains(&u)
         {
             found.push(u);
@@ -390,7 +394,7 @@ pub fn prepare(text: &str, known: &Known) -> String {
     // Names are rewritten before the image pass, which is LAST on purpose: any later change to the text (an emoji replacing `:name:`, a
     // mention becoming a link: `!@bob` would become the image `![@bob](..)`) could change how it parses and bring an image back
     // (`[ref]:pizza:![a](u)` is a reference definition until the emoji breaks it).
-    images_to_links(&styled_names(&emoji_outside_code(&hard_breaks(&text)), known))
+    images_to_links(&styled_names(&emoji_outside_code(&hard_breaks(&text)), known), &known.server)
 }
 
 /// True where `pos` is just after the start of the text, whitespace, or an opening `(`, `"`, `'`, `*`, `_`: a name stands alone there
@@ -829,20 +833,25 @@ mod tests {
 
     #[test]
     fn image_addresses_are_found_for_click_to_load() {
-        assert_eq!(image_urls("![a](https://x.example/a.png) [![b](https://y.example/b.png)](https://y.example)"), ["https://x.example/a.png", "https://y.example/b.png"]);
-        assert_eq!(image_urls("![r][i]\n\n[i]: https://x.example/r.png"), ["https://x.example/r.png"]);
+        assert_eq!(image_urls("![a](https://x.example/a.png) [![b](https://y.example/b.png)](https://y.example)", "https://chat.example.com/sub"), ["https://x.example/a.png", "https://y.example/b.png"]);
+        assert_eq!(image_urls("![r][i]\n\n[i]: https://x.example/r.png", "https://chat.example.com/sub"), ["https://x.example/r.png"]);
         // as a server with an image proxy rewrites it
-        assert_eq!(image_urls("![a](https://chat.example.com/sub/api/v4/image?url=https%3A%2F%2Fx.example%2Fa.png%3Fs%3D1)"), ["https://x.example/a.png?s=1"]);
-        for t in ["`![a](https://x.example/a.png)`", "```\n![a](https://x.example/a.png)\n```", "[a](https://x.example/a.png)", "![a](file:///etc/passwd)", "![a](data:image/png;base64,AA==)", "![a](/api/v4/files/x)", "![a](https://u@x.example/a.png)", "![a](https://c.example/api/v4/image?url=file%3A%2F%2F%2Fx)"] {
-            assert!(image_urls(t).is_empty(), "{t:?}");
+        assert_eq!(image_urls("![a](https://chat.example.com/sub/api/v4/image?url=https%3A%2F%2Fx.example%2Fa.png%3Fs%3D1)", "https://chat.example.com/sub"), ["https://x.example/a.png?s=1"]);
+        for t in ["`![a](https://x.example/a.png)`", "```\n![a](https://x.example/a.png)\n```", "[a](https://x.example/a.png)", "![a](file:///etc/passwd)", "![a](data:image/png;base64,AA==)", "![a](/api/v4/files/x)", "![a](https://u@x.example/a.png)", "![a](https://chat.example.com/sub/api/v4/image?url=file%3A%2F%2F%2Fx)"] {
+            assert!(image_urls(t, "https://chat.example.com/sub").is_empty(), "{t:?}");
         }
         let many: String = (0..20).map(|i| format!("![a](https://x.example/{i}.png) ![a](https://x.example/{i}.png)")).collect();
-        assert_eq!(image_urls(&many).len(), MAX_IMAGES);
+        assert_eq!(image_urls(&many, "").len(), MAX_IMAGES);
     }
 
     #[test]
     fn an_image_link_goes_to_the_image_and_not_to_the_servers_proxy() {
+        let prep = |t: &str| prepare(t, &Known { server: "https://chat.example.com/sub/".into(), ..Default::default() });
         let links = |t: &str| targets(&prep(t)).0;
+        // the same shape on another site, or elsewhere on this one, is a link like any other
+        for u in ["https://evil.example/sub/api/v4/image?url=https%3A%2F%2Fx.example%2F", "https://chat.example.com/x/sub/api/v4/image?url=https%3A%2F%2Fx.example%2F", "http://chat.example.com/sub/api/v4/image?url=https%3A%2F%2Fx.example%2F"] {
+            assert_eq!(links(&format!("![a]({u})")), [u]);
+        }
         let proxied = |u: &str| format!("https://chat.example.com/sub/api/v4/image?url={}", url::form_urlencoded::byte_serialize(u.as_bytes()).collect::<String>());
         for u in ["https://x.example/a.png", "https://x.example/a.png?s=1&lt=2&amp;b=3", "https://x.example/a_b_c*d*.png"] {
             let m = proxied(u);

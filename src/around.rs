@@ -3,7 +3,8 @@
 
 //! The messages around a linked one (bead mtl-07j). A message far back is not reached by paging: the server is asked for the page before it
 //! and the page after it. When those do not touch what the list holds they replace it, and the list is a window on the past (`App::window`):
-//! messages that arrive are not added to it, "Load newer messages" extends it, and it ends where the channel's latest page begins.
+//! messages that arrive are not added to it but counted as unread (`App::on_screen`), "Load newer messages" extends it, and it ends, and
+//! the channel is read, when nothing newer is left.
 
 use super::*;
 
@@ -12,6 +13,8 @@ use super::*;
 pub struct Window {
     /// The newest post held when the page after it was asked for: the answer is matched to it.
     pub asked: Option<String>,
+    /// Messages of others that arrived meanwhile.
+    pub missed: usize,
 }
 
 impl App {
@@ -32,7 +35,26 @@ impl App {
     pub fn show_latest(&mut self) {
         let Some(channel) = self.current.clone().filter(|_| self.window.is_some()) else { return };
         self.forget_history();
+        self.end_window(channel);
+    }
+
+    /// The latest messages are shown again: the channel is read, and they are asked for.
+    fn end_window(&mut self, channel: String) {
+        self.window = None;
+        if !self.chat_hidden() {
+            self.read_shown();
+        }
         self.cmd(Cmd::Posts(channel));
+    }
+
+    /// The way back to the latest messages, with how many are waiting there.
+    pub fn latest_label(&self) -> String {
+        let unread = self.current.as_ref().and_then(|c| self.unread.get(c)).map_or(0, |u| u.0);
+        match self.window.as_ref().map_or(0, |w| (w.missed as i64).max(unread)) {
+            0 => "Jump to latest".into(),
+            1 => "1 new message: Jump to latest".into(),
+            n => format!("{n} new messages: Jump to latest"),
+        }
     }
 
     /// The answer to `Cmd::Around`: `more` when there are messages before `page`.
@@ -93,17 +115,17 @@ impl App {
                 return;
             }
         };
-        let last = page.len() < PAGE;
+        let short = page.len() < PAGE;
         page.retain(|p| !self.deleted.contains(&p.id));
         self.counted_replies.extend(page.iter().filter(|p| !p.root_id.is_empty()).map(|p| p.id.clone()));
         self.row_heights.remove(after);
         self.add_page(page);
-        if last {
-            // The channel's end, but for what arrives right now: messages are added live again, and the latest page fills what came between.
-            // shortcut: an old server can shorten a page by burn-on-read messages it hides; that page then does not touch the end, and
-            // `on_posts` starts over from the latest.
-            self.window = None;
-            self.cmd(Cmd::Posts(channel.to_string()));
+        if self.posts.last().is_none_or(|p| p.id == after) {
+            // Nothing newer: the channel's end, but for what arrives right now. Messages are added live again, and the latest page fills
+            // what came between.
+            self.end_window(channel.to_string());
+        } else if short {
+            self.load_newer(); // probably the end, but an old server also shortens a page by the burn-on-read messages it hides
         }
     }
 }
@@ -162,11 +184,87 @@ mod tests {
         app.on_newer(&ch, "p159", Ok(posts(&ch, 160..160 + PAGE as i64)));
         assert!(app.window.is_some() && app.posts.len() == 120 + PAGE);
         app.load_newer();
-        let last = app.posts.last().unwrap().id.clone();
-        app.on_newer(&ch, &last, Ok(posts(&ch, 220..250)));
-        assert!(app.window.is_none() && sent.try_iter().any(|c| matches!(c, Cmd::Posts(_))), "a short page is the end: the latest page is read");
+        app.on_newer(&ch, "p219", Ok(posts(&ch, 220..250)));
+        assert!(app.window.is_some() && sent.try_iter().any(|c| matches!(c, Cmd::Newer { after, .. } if after == "p249")), "a short page may not be the end");
+        app.on_newer(&ch, "p249", Ok(vec![]));
+        assert!(app.window.is_none());
+        assert!(matches!(&sent.try_iter().collect::<Vec<_>>()[..], [Cmd::Read(_), Cmd::Posts(_)]), "read, and the latest page is asked for");
+        // one arrives before that page: no hole
+        app.on_posted(posts(&ch, 254..255).remove(0), Some("O".into()));
         app.on_posts(posts(&ch, 195..255));
         assert_eq!(ids(&app), ("p40".into(), "p254".into(), 215));
+    }
+
+    #[test]
+    fn a_page_shortened_by_hidden_messages_leaves_no_hole() {
+        let (mut app, ch, _sent) = app();
+        let id = seek(&mut app, &ch, 100);
+        app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
+        app.load_newer();
+        app.on_newer(&ch, "p159", Ok(posts(&ch, 160..200))); // not the end: 200..960 exist
+        app.on_posted(posts(&ch, 960..961).remove(0), Some("O".into()));
+        assert_eq!(ids(&app), ("p40".into(), "p199".into(), 160), "still a window");
+        app.on_newer(&ch, "p199", Ok(posts(&ch, 200..260)));
+        assert_eq!(ids(&app).1, "p259");
+    }
+
+    #[test]
+    fn what_arrives_beside_a_window_is_unread_and_notified_until_the_latest_is_shown() {
+        for how in ["button", "end"] {
+            let (mut app, ch, sent) = app();
+            (app.alerts, app.window_focused) = (true, true);
+            app.unread.remove(&ch);
+            let id = seek(&mut app, &ch, 100);
+            app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
+            let reads = || sent.try_iter().filter(|c| matches!(c, Cmd::Read(_))).count();
+            reads();
+            let mut p = posts(&ch, 960..961).remove(0);
+            p.message = format!("@{} look", app.me.as_ref().unwrap().username);
+            app.on_posted(p, Some("O".into()));
+            let mut notice = posts(&ch, 961..962).remove(0);
+            notice.kind = "system_header_change".into();
+            app.on_posted(notice, Some("O".into()));
+            app.auto_read(&ch); // a reconnect
+            app.read_shown(); // back from the tray
+            assert_eq!((reads(), app.unread.get(&ch).copied()), (0, Some((1, 1))));
+            assert!(app.last_notified.contains_key(&ch));
+            assert_eq!(app.latest_label(), "1 new message: Jump to latest");
+            let mut other = posts(&ch, 962..963).remove(0);
+            other.user_id = app.my_id().to_string();
+            app.on_posted(other, Some("O".into()));
+            assert!(app.window.is_some() && reads() == 0, "sent from another device");
+            if how == "button" {
+                app.show_latest();
+            } else {
+                app.load_newer();
+                app.on_newer(&ch, "p159", Ok(vec![]));
+            }
+            assert_eq!((reads(), app.unread.get(&ch)), (1, None), "{how}");
+            app.on_posted(posts(&ch, 963..964).remove(0), Some("O".into()));
+            assert_eq!(reads(), 1, "on screen again");
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_notification_leads_to_the_latest() {
+        let (mut app, ch, _sent) = app();
+        let id = seek(&mut app, &ch, 100);
+        app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
+        app.on_open_channel(app.my_id().to_string(), ch, String::new());
+        assert!(app.window.is_none());
+    }
+
+    #[test]
+    fn a_message_deleted_inside_a_window_goes_and_does_not_come_back() {
+        let (mut app, ch, _sent) = app();
+        let id = seek(&mut app, &ch, 100);
+        app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
+        app.load_newer();
+        app.drop_post("p159".into(), String::new()); // the one the page was asked after
+        app.drop_post("p160".into(), String::new()); // one in the page on its way
+        app.on_newer(&ch, "p159", Ok(posts(&ch, 160..220)));
+        assert!(app.window.is_some());
+        assert_eq!(ids(&app), ("p40".into(), "p219".into(), 178));
     }
 
     #[test]

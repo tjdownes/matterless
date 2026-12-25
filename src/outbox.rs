@@ -114,10 +114,12 @@ impl App {
     }
 
     /// The server has this post (the answer to the send, or the live event, whichever is first): its pending row goes.
-    pub(crate) fn delivered(&mut self, p: &Post) {
+    pub(crate) fn delivered(&mut self, p: &Post) -> bool {
+        let before = self.send.unsent.len();
         if !p.pending_post_id.is_empty() && p.user_id == self.my_id() {
             self.send.unsent.retain(|u| u.pending_id != p.pending_post_id);
         }
+        self.send.unsent.len() < before
     }
 }
 

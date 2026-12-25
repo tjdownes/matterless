@@ -434,7 +434,7 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
 }
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
-/// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Deleted`, `Posts`, `Older`, `Around`, `Newer`, `Thread`, `Read`,
+/// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Deleted`, `Posts`, `Older`, `Around`, `Newer`, `Thread`, `ThreadPage`, `Read`,
 /// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Users`, `Resolve`, `Locate`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
 /// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`).
@@ -1228,6 +1228,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         },
         Cmd::Around { channel, post } => out.send(Evt::Around { result: c.posts_around(&channel, &post).map_err(|e| e.to_string()), channel, post }),
         Cmd::Newer { channel, after } => out.send(Evt::Newer { result: c.posts_after(&channel, &after).map_err(|e| e.to_string()), channel, after }),
+        Cmd::ThreadPage { root, from } => out.send(Evt::ThreadPage { result: c.thread_page(&root, from.as_ref().map(|(id, at)| (id.as_str(), *at))).map_err(|e| e.to_string()), root, from }),
         Cmd::Thread(root, cap) => match c.thread(&root, cap) {
             Ok(f) => out.send(Evt::ThreadPosts(root, cap, f)),
             Err(e) => out.send(Evt::ThreadFailed(root, e.to_string())),

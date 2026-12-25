@@ -1156,7 +1156,7 @@ impl Client {
     /// what follows the last post before it, it answers with the post itself and all that share its millisecond.
     pub fn posts_around(&self, channel: &str, id: &str) -> R<(Vec<Post>, bool)> {
         let mut posts = self.posts_before(channel, id)?;
-        let more = posts.len() >= PAGE;
+        let more = !posts.is_empty(); // (a short page is not the beginning: an old server hides burn-on-read messages after counting)
         let from = match posts.last().map(|p| p.id.clone()) {
             Some(last) => last,
             None => {
@@ -1344,15 +1344,17 @@ impl Client {
 
     /// The root post and its replies, oldest first, read `THREAD_PAGE` at a time (see `page_thread`).
     pub fn thread(&self, root: &str, cap: usize) -> R<ThreadFetch> {
-        let root = safe_id(root)?;
-        page_thread(cap, THREAD_MAX_PAGES, |from| {
-            let mut path = format!("{}/api/v4/posts/{root}/thread?perPage={THREAD_PAGE}&direction=down", self.base);
-            if let Some((id, at)) = from {
-                path += &format!("&fromPost={}&fromCreateAt={at}", safe_id(id)?);
-            }
-            let mut r = self.fetch(path, 30)?;
-            oldest_first(&r.body_mut().read_to_string()?)
-        })
+        page_thread(cap, THREAD_MAX_PAGES, |from| self.thread_page(root, from))
+    }
+
+    /// One page of a thread, after the post `from` (id and time).
+    pub fn thread_page(&self, root: &str, from: Option<(&str, i64)>) -> R<Vec<Post>> {
+        let mut path = format!("{}/api/v4/posts/{}/thread?perPage={THREAD_PAGE}&direction=down", self.base, safe_id(root)?);
+        if let Some((id, at)) = from {
+            path += &format!("&fromPost={}&fromCreateAt={at}", safe_id(id)?);
+        }
+        let mut r = self.fetch(path, 30)?;
+        oldest_first(&r.body_mut().read_to_string()?)
     }
 
     /// A user's profile picture, as the server stores it (at most `MAX_AVATAR_BYTES`); the caller decodes it with strict limits.
@@ -2854,7 +2856,7 @@ pub(crate) mod tests {
             })
         });
         let ids = |id: &str| c.posts_around("c1", id).map(|(p, more)| (p.into_iter().map(|p| p.id).collect::<Vec<_>>().join(" "), more)).unwrap();
-        assert_eq!(ids("p3"), ("p1 p2 p3 p4".into(), false));
+        assert_eq!(ids("p3"), ("p1 p2 p3 p4".into(), true));
         assert_eq!(ids("p1"), ("p1 p2 p3".into(), false));
         assert!(c.posts_around("c1", "../x").is_err());
     }

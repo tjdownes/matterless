@@ -118,6 +118,7 @@ impl App {
                 Evt::OlderFailed(ch, before, error) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => self.on_older_failed(error),
                 Evt::Around { channel, post, result } => self.on_around(&channel, &post, result),
                 Evt::Newer { channel, after, result } => self.on_newer(&channel, &after, result),
+                Evt::ThreadPage { root, from, result } => self.on_thread_page(&root, from, result),
                 Evt::ThreadPosts(root, cap, fetch) => self.on_thread_posts(root, cap, fetch),
                 Evt::ThreadFailed(root, error) => self.on_thread_failed(root, error),
                 Evt::Members(team, ms) if self.team_id() == Some(team.as_str()) => self.on_members(ms),

@@ -42,6 +42,8 @@ pub(crate) enum Cmd {
     Upload { uid: u64, attempt: u32, channel: String, path: std::path::PathBuf, name: String },
     /// A thread: the root id and how many posts to keep (root included, newest replies win).
     Thread(String, usize),
+    /// One page of a thread, after the post `from` (id, time).
+    ThreadPage { root: String, from: Option<(String, i64)> },
     Older { channel: String, before: String },
     /// The messages around `post` (it included): `around`.
     Around { channel: String, post: String },
@@ -336,6 +338,7 @@ pub(crate) enum Evt {
     /// (channel, the post id the page was requested before, posts)
     Older(String, String, Vec<Post>),
     OlderFailed(String, String, String),
+    ThreadPage { root: String, from: Option<(String, i64)>, result: Result<Vec<Post>, String> },
     /// The posts, and whether there are older ones.
     Around { channel: String, post: String, result: Result<(Vec<Post>, bool), String> },
     Newer { channel: String, after: String, result: Result<Vec<Post>, String> },

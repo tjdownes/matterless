@@ -256,7 +256,8 @@ pub enum Jump {
     /// The channel is open; once its first page is here without the message, the messages around it are asked for (`asked`).
     Seeking { channel: String, post: String, asked: bool, started: f64 },
     /// The message is a reply: its thread panel is open and the reply not in it yet. The channel shows the root meanwhile.
-    InThread { root: String, post: String, started: f64 },
+    /// `pages`: the thread from its start, while it is read page by page.
+    InThread { root: String, post: String, pages: Option<Vec<Post>>, started: f64 },
     /// The message is held: the channel scrolls to `scroll` (the thread's root for a reply), the thread panel to `post`. Both are marked.
     Reveal { post: String, scroll: String, started: f64 },
 }
@@ -270,7 +271,7 @@ impl Jump {
     /// The ids to mark while a jump has just arrived.
     pub fn mark(&self, now: f64) -> Option<(&str, &str)> {
         match self {
-            Jump::Reveal { post, scroll: root, started } | Jump::InThread { post, root, started } if now - started < MARK_SECS => Some((post, root)),
+            Jump::Reveal { post, scroll: root, started } | Jump::InThread { post, root, started, .. } if now - started < MARK_SECS => Some((post, root)),
             _ => None,
         }
     }
@@ -296,6 +297,7 @@ impl Jump {
 const THREAD_ALL: usize = THREAD_MAX_PAGES * THREAD_PAGE;
 const LOADING: &str = "Opening the message…";
 const HIDDEN: &str = "it is a join or leave notice, and those are hidden (Settings > Display > Show join and leave messages)";
+const NOT_IN_THREAD: &str = "it is not in its thread (it may have been deleted)";
 const NOT_LISTED: &str = "it is in a channel that is not in your list";
 const NOT_MEMBER: &str = "That link is for a team you are not a member of.";
 /// One link moves me to another team once at most, whatever the server says next.
@@ -473,6 +475,9 @@ impl App {
         });
         if go {
             self.jump = Some(Jump::Leaving(e));
+            if self.servers.settling() {
+                self.status = "The link opens when your saved sign-ins have been changed: answer the keychain prompt first.".into();
+            }
             ui.ctx().request_repaint();
         } else if browser {
             self.jump = None;
@@ -486,6 +491,9 @@ impl App {
     /// Switch to the server of a link I chose to open there, and leave the link for its session, like one from outside: it waits for the
     /// sign-in and the channel list. Only the link goes along; that server is asked with its own token. A refused switch says why.
     pub fn leave_for_link(&mut self) {
+        if self.busy || self.servers.settling() {
+            return; // refused now: the link waits (`elsewhere_ui` said so)
+        }
         let Some(Jump::Leaving(e)) = self.jump.take_if(|j| matches!(j, Jump::Leaving(_))) else { return };
         self.switch_server(servers::Act::Switch(e.server.clone()));
         if self.server.is_empty() && self.url == e.server {
@@ -578,12 +586,13 @@ impl App {
                 self.thread_jump = true;
             }
             Some(t) if !t.posts.iter().any(|p| p.id == post) => {
-                (t.cap, t.error) = (THREAD_ALL, String::new());
-                self.cmd(Cmd::Thread(root.clone(), THREAD_ALL));
+                t.error.clear();
+                let cap = t.cap;
+                self.cmd(Cmd::Thread(root.clone(), cap));
             }
             Some(_) => {}
         }
-        self.jump = Some(Jump::InThread { root, post, started: self.now });
+        self.jump = Some(Jump::InThread { root, post, pages: None, started: self.now });
         self.thread_step();
     }
 
@@ -598,19 +607,48 @@ impl App {
         }
     }
 
-    /// The server's answer for the open thread `root` is in it (`cut`: without its older replies). A jump to a reply that is not there asks
-    /// once more, for the whole thread.
+    /// The server's answer for the open thread `root` is in it (`cut`: without its older replies). For a jump to a reply that is not there the
+    /// thread is read from its start, one request at a time: a message I send goes in between, and leaving the thread ends it.
     pub fn thread_arrived(&mut self, root: &str, cut: bool) {
         self.thread_step();
-        if !matches!(&self.jump, Some(Jump::InThread { root: r, .. }) if r == root) {
+        match &mut self.jump {
+            Some(Jump::InThread { root: r, pages: pages @ None, .. }) if r == root && cut => *pages = Some(vec![]),
+            Some(Jump::InThread { root: r, pages: None, .. }) if r == root => return self.fail(NOT_IN_THREAD),
+            _ => return,
+        }
+        self.cmd(Cmd::ThreadPage { root: root.to_string(), from: None });
+    }
+
+    /// The next page from the start of the thread. Shown once it reaches the replies held: no hole between the two.
+    pub fn on_thread_page(&mut self, root: &str, from: Option<(String, i64)>, result: Result<Vec<Post>, String>) {
+        let Some(Jump::InThread { root: r, pages: Some(pages), .. }) = &mut self.jump else { return };
+        let Some(th) = self.thread.as_mut().filter(|t| t.root == root && r == root) else { return };
+        let end = |pages: &[Post]| pages.last().map(|p| (p.id.clone(), p.create_at));
+        if end(pages) != from {
             return;
         }
-        match self.thread.as_mut().filter(|t| t.root == root && cut && t.cap < THREAD_ALL) {
-            Some(t) => {
-                t.cap = THREAD_ALL;
-                self.cmd(Cmd::Thread(root.to_string(), THREAD_ALL));
-            }
-            None => self.fail("it is not in its thread (it may have been deleted)"),
+        let mut page = match result {
+            Ok(p) => p,
+            Err(e) => return self.fail(&e),
+        };
+        page.sort_by_key(|p| p.create_at);
+        let have: HashSet<&str> = pages.iter().map(|p| p.id.as_str()).collect();
+        page.retain(|p| !have.contains(p.id.as_str()));
+        let held: HashSet<&str> = th.posts.iter().filter(|p| p.id != root).map(|p| p.id.as_str()).collect();
+        // (nothing new: the end, or a server that ignores the paging)
+        let done = page.is_empty() || page.iter().any(|p| held.contains(p.id.as_str())) || pages.len() >= THREAD_ALL;
+        pages.extend(page);
+        if !done {
+            let from = end(pages);
+            return self.cmd(Cmd::ThreadPage { root: root.to_string(), from });
+        }
+        let mut all = std::mem::take(pages);
+        all.retain(|p| !self.deleted.contains(&p.id));
+        th.posts = merge_posts(all, std::mem::take(&mut th.posts), usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
+        th.cut = false;
+        self.thread_step();
+        if matches!(self.jump, Some(Jump::InThread { .. })) {
+            self.fail(NOT_IN_THREAD);
         }
     }
 
@@ -708,7 +746,7 @@ fn is_app_link(url: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const S: &str = "https://chat.example.com";
@@ -929,6 +967,11 @@ mod tests {
         assert!(app.jump.is_none());
     }
 
+    /// I said yes to opening `url` on its server.
+    pub fn agreed(app: &mut App, url: &str) {
+        app.jump = elsewhere(&app.servers.others, url).map(Jump::Leaving);
+    }
+
     fn others() -> Vec<store::Profile> {
         ["https://b.test", "https://c.test:8443/chat"].map(|s| store::Profile { server: s.into(), ..Default::default() }).into()
     }
@@ -978,6 +1021,7 @@ mod tests {
         clicked(&mut app, url);
         let Some(Jump::Elsewhere(e)) = app.jump.take() else { panic!() };
         app.jump = Some(Jump::Leaving(e));
+
         app.leave_for_link();
         assert!(app.server.is_empty() && app.url == "https://b.test" && app.jump.is_none());
         assert_eq!(app.ext_pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
@@ -1045,19 +1089,24 @@ mod tests {
         assert!(app.thread.as_ref().is_some_and(|t| t.root == "root1") && app.thread_jump);
         app.jump_tick();
         assert!(matches!(app.jump, Some(Jump::InThread { .. })), "waits for the replies");
-        // the newest replies of a long thread, without it: the whole thread is asked for, once
+        // the newest replies of a long thread, without it: read from the start, a page at a time
         let newest = Post { id: "reply9".into(), create_at: 9, ..reply.clone() };
         let fetch = |posts: &[&Post], cut| crate::api::ThreadFetch { posts: posts.iter().map(|p| (*p).clone()).collect(), cut, newest_missing: false };
         app.on_thread_posts("root1".into(), THREAD_CAP, fetch(&[&newest], true));
-        assert!(matches!(app.jump, Some(Jump::InThread { .. })) && app.thread.as_ref().unwrap().cap == THREAD_ALL);
-        app.on_thread_posts("root1".into(), THREAD_ALL, fetch(&[&reply, &newest], false));
+        let root = Post { id: "root1".into(), root_id: String::new(), create_at: 1, ..reply.clone() };
+        let middle = Post { id: "reply5".into(), create_at: 5, ..reply.clone() };
+        app.on_thread_page("root1", Some(("x".into(), 1)), Ok(vec![])); // not the page asked for
+        app.on_thread_page("root1", None, Ok(vec![root, reply.clone()]));
+        assert!(matches!(app.jump, Some(Jump::InThread { .. })), "a hole before the replies held");
+        app.on_thread_page("root1", Some(("reply1".into(), reply.create_at)), Ok(vec![middle, newest.clone()]));
+        assert_eq!(app.thread.as_ref().unwrap().posts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["root1", "reply1", "reply5", "reply9"]);
         assert_eq!(app.jump.as_ref().and_then(|j| j.thread_scroll(app.now)), Some("reply1"));
         assert_eq!(app.jump.as_ref().and_then(|j| j.mark(app.now)), Some(("reply1", "root1")));
         assert!(app.status.is_empty(), "{}", app.status);
 
         app.open_link(Link::Post("gone".into()));
         app.on_resolved("gone".into(), Ok(Post { id: "gone".into(), ..reply.clone() }));
-        app.on_thread_posts("root1".into(), THREAD_ALL, fetch(&[&reply, &newest], false));
+        app.on_thread_posts("root1".into(), THREAD_CAP, fetch(&[&reply, &newest], false));
         assert!(app.jump.is_none() && app.status.contains("not in its thread"), "{}", app.status);
     }
 

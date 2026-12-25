@@ -159,7 +159,7 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, named: &[(
         let mut spots = if plain { Vec::new() } else { markdown::emoji_spots(&prepared, |n| v.custom.id(n).is_some()) };
         spots.extend(formulas);
         spots.sort_by_key(|(r, _)| r.start);
-        let images = if plain { Vec::new() } else { markdown::image_urls(text) };
+        let images = if plain { Vec::new() } else { markdown::image_urls(text, &v.known.server) };
         cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images });
     }
     drop(guard);

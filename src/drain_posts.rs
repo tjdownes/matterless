@@ -275,7 +275,7 @@ impl App {
         self.load_favs(); // a retry after a failed first ask
         self.notify_missed(&ms);
         let held = self.unread_state.hold.then(|| self.current.clone()).flatten();
-        let hidden = self.chat_hidden(); // under the Admin console the open channel counts like the others
+        let hidden = self.chat_hidden() || self.window.is_some(); // the open channel's latest are not shown: it counts like the others
         for m in ms.into_iter().filter(|m| self.current.as_deref() != Some(&m.channel_id) || hidden || held.as_deref() == Some(&m.channel_id)) {
             let chan = self.channels.iter().find(|c| c.id == m.channel_id);
             let total = chan.map_or(0, |c| c.total_msg_count);

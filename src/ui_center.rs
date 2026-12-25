@@ -454,9 +454,10 @@ impl App {
                 ui.ctx().request_repaint();
             }
             if line_at.is_some() && !at_bottom || !latest {
-                let size = vec2(120.0, 28.0);
+                let label = self.latest_label();
+                let size = vec2(if label.len() > 14 { 240.0 } else { 120.0 }, 28.0);
                 let rect = egui::Rect::from_min_size(egui::pos2(scroll.inner_rect.center().x - size.x / 2.0, scroll.inner_rect.bottom() - size.y - 10.0), size);
-                let btn = egui::Button::new(RichText::new("Jump to latest").color(pal().on_accent).strong().size(12.5)).fill(pal().accent).corner_radius(14);
+                let btn = egui::Button::new(RichText::new(label).color(pal().on_accent).strong().size(12.5)).fill(pal().accent).corner_radius(14);
                 if ui.put(rect, btn).clicked() {
                     (self.unread_state.jump, fa.to_latest) = (latest, !latest);
                     ui.ctx().request_repaint();
