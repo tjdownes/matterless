@@ -18,6 +18,25 @@ use ureq::{Proxy, ProxyProtocol};
 pub trait Duplex: Read + Write {}
 impl<T: Read + Write> Duplex for T {}
 
+/// The one socket of a connection, read here while others hold it to change its timeouts or close it. Shared, never `try_clone`d: on
+/// Windows a timeout set on one copy may not reach the other.
+struct Shared(Arc<TcpStream>);
+
+impl Read for Shared {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl Write for Shared {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
 /// The most a proxy may answer before its blank line.
 const REPLY_MAX: usize = 8 << 10;
 // shortcut: the 30 s is per read, so a TLS handshake trickled byte by byte (proxy or server) has no overall deadline; it only holds up
@@ -31,9 +50,10 @@ pub fn for_url<'a>(url: &str, proxy: Option<&'a Proxy>) -> Option<&'a Proxy> {
     proxy.filter(|p| uri.scheme_str() == Some("wss") && matches!(p.protocol(), ProxyProtocol::Http | ProxyProtocol::Https) && !p.is_no_proxy(&uri))
 }
 
-/// How long the address lookup may take, and how many lookups that were given up on may still be running.
+/// How long the address lookup may take, and how many may run at once, those given up on included. Every server has a connection
+/// (`servers_live`) and they all start together, so this leaves room for a dozen servers beside a few stuck lookups.
 const LOOKUP: Duration = Duration::from_secs(10);
-const LOOKUPS_MAX: usize = 4;
+const LOOKUPS_MAX: usize = 16;
 
 /// std has no timeout for a DNS lookup, so it runs on a thread of its own, which is left behind when it takes longer than `wait`.
 fn within<T: Send + 'static>(wait: Duration, lookup: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {
@@ -74,19 +94,19 @@ fn tcp(host: &str, port: u16) -> io::Result<TcpStream> {
     Err(last)
 }
 
-/// A stream that reaches `host:port`, and a handle on its socket (to change the timeouts later). `tls` is for an `https://` proxy.
-pub fn open(host: &str, port: u16, proxy: Option<&Proxy>, tls: impl FnOnce() -> crate::api::R<Arc<rustls::ClientConfig>>) -> crate::api::R<(Box<dyn Duplex>, TcpStream)> {
+/// A stream that reaches `host:port`, and its socket (to change the timeouts later, or close it). `tls` is for an `https://` proxy.
+pub fn open(host: &str, port: u16, proxy: Option<&Proxy>, tls: impl FnOnce() -> crate::api::R<Arc<rustls::ClientConfig>>) -> crate::api::R<(Box<dyn Duplex>, Arc<TcpStream>)> {
     let Some(p) = proxy else {
-        let s = tcp(host, port)?;
-        return Ok((Box::new(s.try_clone()?), s));
+        let s = Arc::new(tcp(host, port)?);
+        return Ok((Box::new(Shared(s.clone())), s));
     };
     // Every failure here starts "web proxy:" (`ws_loop` prints those). None carries the credentials; a TLS error can name the proxy's host.
     through(host, port, p, tls).map_err(|e| format!("web proxy: {e}").into())
 }
 
-fn through(host: &str, port: u16, p: &Proxy, tls: impl FnOnce() -> crate::api::R<Arc<rustls::ClientConfig>>) -> crate::api::R<(Box<dyn Duplex>, TcpStream)> {
-    let s = tcp(p.host(), p.port())?;
-    let handle = s.try_clone()?;
+fn through(host: &str, port: u16, p: &Proxy, tls: impl FnOnce() -> crate::api::R<Arc<rustls::ClientConfig>>) -> crate::api::R<(Box<dyn Duplex>, Arc<TcpStream>)> {
+    let handle = Arc::new(tcp(p.host(), p.port())?);
+    let s = Shared(handle.clone());
     let mut stream: Box<dyn Duplex> = if p.protocol() == ProxyProtocol::Https {
         let name = rustls::pki_types::ServerName::try_from(p.host().trim_matches(['[', ']']).to_string())?;
         Box::new(rustls::StreamOwned::new(rustls::ClientConnection::new(tls()?, name)?, s))

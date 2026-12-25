@@ -1040,8 +1040,9 @@ impl Client {
 
     /// `team_unread` with direct and group messages too: they have no team, and the server leaves out only the team named in
     /// `exclude_team` (unnamed: the empty one, theirs).
-    pub fn server_unread(&self) -> R<Value> {
-        self.call("GET", "/users/me/teams/unread?exclude_team=none", None)
+    /// An answer that is no list (a hotel's sign-in page) is an error, not "nothing unread".
+    pub fn server_unread(&self, crt: bool) -> R<Vec<Value>> {
+        self.get(&format!("/users/me/teams/unread?exclude_team=none&include_collapsed_threads={crt}"))
     }
 
     /// The pages of `GET /teams` (the teams I could join), at most `MAX_TEAMS` teams.
@@ -1137,11 +1138,38 @@ impl Client {
         let Ok(v) = self.get::<Value>("/config/client?format=old") else { return Default::default() };
         let mut caps = crate::priority::Caps::parse(&v);
         let server = v["CollapsedThreads"].as_str().unwrap_or("");
-        // my own choice only matters where the server leaves it to me; unset (404) means the server's default
-        let mine = server.starts_with("default_").then(|| self.get::<Value>("/users/me/preferences/display_settings/name/collapsed_reply_threads").ok()).flatten();
-        caps.crt = crate::threads::crt_on(server, mine.as_ref().and_then(|p| p["value"].as_str()));
+        caps.crt = self.crt_for(server).unwrap_or_else(|_| crate::threads::crt_on(server, None));
         caps.crt_default = server.starts_with("default_").then(|| server == "default_on");
         caps
+    }
+
+    /// Whether collapsed reply threads are on for me, for the server's `CollapsedThreads` setting.
+    fn crt_for(&self, server: &str) -> R<bool> {
+        // my own choice only matters where the server leaves it to me; unset means the server's default (it answers 400 then, not 404)
+        let mine = if server.starts_with("default_") {
+            match self.get::<Value>("/users/me/preferences/display_settings/name/collapsed_reply_threads") {
+                Err(e) if !matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(400 | 404))) => return Err(e),
+                r => r.ok(),
+            }
+        } else {
+            None
+        };
+        Ok(crate::threads::crt_on(server, mine.as_ref().and_then(|p| p["value"].as_str())))
+    }
+
+    /// `caps().crt`, but not being able to tell is an error.
+    pub fn my_crt(&self) -> R<bool> {
+        self.crt_for(self.get::<Value>("/config/client?format=old")?["CollapsedThreads"].as_str().unwrap_or(""))
+    }
+
+    /// My presence ("dnd", ...; "" when the server has statuses switched off, a 404) and when Do Not Disturb ends (unix seconds). Unlike
+    /// `statuses`, a failure is an error.
+    pub fn my_status(&self, me: &str) -> R<(String, Option<i64>)> {
+        let v: Value = match self.get(&format!("/users/{}/status", safe_id(me)?)) {
+            Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => return Ok(Default::default()),
+            r => r?,
+        };
+        Ok((v["status"].as_str().ok_or("no status in the answer")?.to_string(), v["dnd_end_time"].as_i64()))
     }
 
     /// My drafts in a team (and in direct and group messages). Entries that do not check out are left out.
@@ -1653,7 +1681,8 @@ impl Client {
 
 pub enum WsEvent {
     /// A new post, with the channel type ("D", "G", "O", "P") the server reports, which is known even for channels we have not loaded.
-    Post(Box<Post>, String),
+    /// Last, the event's own data (names, who is mentioned), used for servers that are not on screen.
+    Post(Box<Post>, String, Value),
     /// A post was edited (by anyone).
     PostEdited(Box<Post>),
     /// A post only I can see (`ephemeral_message`).
@@ -1703,6 +1732,12 @@ pub enum WsEvent {
     AuthFailed,
     /// The connection is up and answering.
     Connected,
+    /// I read channels, here or on another device (`multiple_channels_viewed`).
+    Viewed,
+    /// A connection was made: its socket, so that it can be closed from outside.
+    Socket(Arc<TcpStream>),
+    /// The connection's thread is awake: at least every `WS_TICK`.
+    Tick,
     /// A draft was written (`false`) or deleted (`true`) on another device.
     Draft(bool, Box<ServerDraft>),
     /// The connection failed, dropped or went silent; we will retry. The number of attempts in a row that failed so far (1 for a link
@@ -1860,6 +1895,9 @@ fn post_change_event(v: &Value) -> Option<WsEvent> {
     if v["event"] == "channel_deleted" {
         return Some(WsEvent::ChannelChanged);
     }
+    if v["event"] == "multiple_channels_viewed" {
+        return Some(WsEvent::Viewed);
+    }
     if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
         let r: Reaction = serde_json::from_str(v["data"]["reaction"].as_str()?).ok()?;
         return (!r.post_id.is_empty() && valid_emoji_name(&r.emoji_name)).then_some(WsEvent::Reaction(v["event"] == "reaction_added", r));
@@ -1941,8 +1979,8 @@ fn ws_config() -> tungstenite::protocol::WebSocketConfig {
 }
 
 /// Connect with timeouts at every stage (TCP connect to each resolved address, TLS and HTTP upgrade, then reads), through `proxy`
-/// when there is one (`wsproxy`). Also returns a handle on the socket, to change the read timeout.
-pub(crate) fn ws_connect(url: &str, proxy: Option<&ureq::Proxy>) -> R<(Ws, TcpStream)> {
+/// when there is one (`wsproxy`). Also returns the socket, to change the read timeout.
+pub(crate) fn ws_connect(url: &str, proxy: Option<&ureq::Proxy>) -> R<(Ws, Arc<TcpStream>)> {
     let u = url::Url::parse(url)?;
     let host = u.host_str().ok_or("no host")?;
     let port = u.port_or_known_default().ok_or("no port")?;
@@ -1971,6 +2009,7 @@ pub(crate) type Ws = tungstenite::WebSocket<MaybeTlsStream<Box<dyn crate::wsprox
 
 fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Link, on: &mut impl FnMut(WsEvent)) -> R<()> {
     let (mut ws, socket) = ws_connect(url, crate::wsproxy::for_url(url, c.agent.config().proxy()))?;
+    on(WsEvent::Socket(socket.clone()));
     if stop.load(Ordering::Relaxed) {
         return Ok(()); // signed out while connecting
     }
@@ -1994,6 +2033,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
             link.owed_refetch = false;
             on(WsEvent::Reconnected);
         }
+        on(WsEvent::Tick); // after the read, not at once after a frame: the server's totals may lag the event (replica)
         match frame {
             Ok(Message::Text(t)) => {
                 heard = std::time::Instant::now();
@@ -2011,6 +2051,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                     announced = true;
                     link.announced = true;
                     on(WsEvent::Connected);
+                    on(WsEvent::Tick); // the first counts are asked for now, not a read later
                     match refetch_policy(later, link.previous_uptime) {
                         Refetch::Now => on(WsEvent::Reconnected),
                         Refetch::Later => link.owed_refetch = true,
@@ -2034,7 +2075,7 @@ fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Lin
                     && let Some(s) = v["data"]["post"].as_str()
                     && let Ok(p) = serde_json::from_str::<Post>(s)
                 {
-                    on(WsEvent::Post(Box::new(p), v["data"]["channel_type"].as_str().unwrap_or("").to_string()));
+                    on(WsEvent::Post(Box::new(p), v["data"]["channel_type"].as_str().unwrap_or("").to_string(), v["data"].take()));
                 }
             }
             Ok(_) => heard = std::time::Instant::now(),
@@ -2682,6 +2723,31 @@ mod tests {
             }
         });
         url
+    }
+
+    #[test]
+    fn a_quiet_connection_ticks_after_connecting_and_then_every_few_seconds() {
+        use super::WsEvent;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+            ws.send(super::Message::text(r#"{"event":"hello","data":{}}"#)).unwrap();
+            while ws.read().is_ok() {} // says nothing more
+        });
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (mut connected, mut ticks) = (None, Vec::new());
+        super::ws_loop(super::Client::from_token(&url, "t").unwrap(), stop.clone(), |e| match e {
+            WsEvent::Connected => connected = Some(std::time::Instant::now()),
+            WsEvent::Tick => {
+                ticks.extend(connected.map(|t| t.elapsed()));
+                stop.store(ticks.len() == 3, std::sync::atomic::Ordering::Relaxed);
+            }
+            _ => {}
+        });
+        assert!(ticks[0] < std::time::Duration::from_secs(1), "{ticks:?}");
+        // each read ends after WS_TICK, not after the 30 s of the handshake (as it did on Windows)
+        assert!(ticks[2] < std::time::Duration::from_secs(15), "{ticks:?}");
     }
 
     #[test]

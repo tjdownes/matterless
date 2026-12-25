@@ -192,7 +192,7 @@ pub fn allowed(access: &Access, me: &str, d: &Detail) -> Vec<Kind> {
     add(edit_others, Kind::Revoke);
     add(edit_others, Kind::Edit);
     add(access.may("manage_roles") && !guest, Kind::Role);
-    add(access.is_admin() && has_email && d.verified != Some(true), Kind::VerifyEmail); // the server leaves `false` out
+    add(access.is_admin() && has_email, Kind::VerifyEmail); // the server tells nobody else whether it is verified already
     out.extend(teams);
     out
 }
@@ -234,7 +234,7 @@ fn done(act: &Act) -> &'static str {
         Act::ResetEmail => "The server accepted the password reset request.",
         Act::SetPassword(_) => "Password set.",
         Act::RemoveMfa => "Multi-factor authentication removed.",
-        Act::VerifyEmail => "Email verified.",
+        Act::VerifyEmail => "Email marked as verified.",
         Act::RevokeSessions => "Sessions revoked.",
         Act::SetRole(_) => "Role changed.",
         Act::Patch(_) => "Saved.",
@@ -372,7 +372,7 @@ pub(super) fn ask(server: &str, d: &Detail, act: Act) -> (Confirm, Write) {
         Act::ResetEmail => new("Send password reset to", &format!("The server emails a password reset link to {}.", d.stamp[EMAIL])).button("Send email"),
         Act::SetPassword(_) => new("Set the password of", "Their password is replaced by the one you typed. You must give it to them safely.").button("Set password").typed(&d.stamp[USERNAME]),
         Act::RemoveMfa => new("Remove multi-factor from", "Multi-factor authentication is switched off for them.").button("Remove").risk("Until they set it up again, the password alone signs in."),
-        Act::VerifyEmail => new("Verify the email of", &format!("{} is marked as verified without any proof from them.", d.stamp[EMAIL])).button("Verify email"),
+        Act::VerifyEmail => new("Verify the email of", &format!("{} counts as verified without any proof from them. The server does not say whether it already is.", d.stamp[EMAIL])).button("Mark as verified"),
         Act::RevokeSessions => new("Revoke all sessions of", "They are signed out on every device and must sign in again.").button("Revoke sessions"),
         Act::SetRole(r) => {
             let label = |k: &str| ROLES.iter().find(|x| x.0 == k).map_or("Member", |x| x.1);
@@ -431,7 +431,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
             (Kind::ResetEmail, "Send password reset email…", || Act::ResetEmail),
             (Kind::Revoke, "Revoke all sessions…", || Act::RevokeSessions),
             (Kind::RemoveMfa, "Remove multi-factor…", || Act::RemoveMfa),
-            (Kind::VerifyEmail, "Verify email…", || Act::VerifyEmail),
+            (Kind::VerifyEmail, "Mark email as verified…", || Act::VerifyEmail),
         ] {
             if has(kind) && button(ui, label) {
                 act = Some(make());
@@ -559,7 +559,6 @@ mod tests {
         assert!(allowed(&manager(&[WRITE, "manage_roles"]), "me", &d).contains(&Role));
         assert!(!allowed(&manager(&[WRITE]), "me", &d).contains(&VerifyEmail));
         assert!(allowed(&admin_access(), "me", &d).contains(&VerifyEmail));
-        assert!(!allowed(&admin_access(), "me", &det(json!({"email_verified": true}))).contains(&VerifyEmail));
         assert_eq!(allowed(&admin_access(), "me", &det(json!({"delete_at": 5}))), [Activate]);
         let ldap = allowed(&admin_access(), "me", &det(json!({"auth_service": "ldap"})));
         assert!(!ldap.contains(&Deactivate) && !ldap.contains(&SetPassword) && !ldap.contains(&ResetEmail));
@@ -633,6 +632,9 @@ mod tests {
         let (c, _) = ask("s", &d, Act::Patch(vec![("email", "new@x.io".into())]));
         assert!(c.title().starts_with("Save changes to user @bob"));
         assert_eq!(c.details, ["Email: bob@x.io → new@x.io"]);
+        // the server never says whether the address is verified already, so the question must not claim that it is not
+        let (c, _) = ask("s", &d, Act::VerifyEmail);
+        assert!(c.lines().concat().contains("does not say whether it already is"));
     }
 
     #[test]

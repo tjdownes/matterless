@@ -64,11 +64,9 @@ pub struct Detail {
     pub position: String,
     pub roles: Vec<String>,
     pub sign_in: String,
-    pub verified: Option<bool>,
     pub mfa: Option<bool>,
     pub created: i64,
     pub deactivated: i64,
-    pub password_at: i64,
     /// `Err`: why the server's team list could not be read (short, cleaned).
     pub teams: Result<Vec<Team>, String>,
     /// Teams that can be joined to (id, name); empty when they could not be read.
@@ -124,11 +122,9 @@ pub(super) fn detail(v: &Value, teams: Result<&Value, String>) -> Option<Detail>
         position: cl(&v["position"], 64),
         roles: perms::role_names(v["roles"].as_str().unwrap_or("")),
         sign_in,
-        verified: v["email_verified"].as_bool(),
         mfa: v["mfa_active"].as_bool(),
         created: ms(&v["create_at"]),
         deactivated: ms(&v["delete_at"]),
-        password_at: ms(&v["last_password_update"]),
         teams,
         all_teams: Vec::new(),
         sessions: Ok(Vec::new()),
@@ -355,7 +351,6 @@ fn detail_view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool, below: impl
     };
     let lines = [
         ("Email", dash(&r.email).to_string()),
-        ("Email verified", yes_no(d.verified).into()),
         ("Nickname", dash(&d.nickname).to_string()),
         ("Position", dash(&d.position).to_string()),
         ("Roles", roles),
@@ -364,7 +359,6 @@ fn detail_view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool, below: impl
         ("Teams", teams),
         ("Created", when(d.created, twelve)),
         ("Last activity", when(r.active_at, twelve)),
-        ("Password changed", when(d.password_at, twelve)),
     ];
     list::sheet(ui, "admin_user_detail", &heading, gone, lines);
     below(ui, d);
