@@ -2636,8 +2636,18 @@ impl App {
     /// the picture viewer and video player when they show one of its files.
     fn scrub_burn(&mut self, p: &Post) {
         *self.md.borrow_mut() = Default::default();
-        self.prepared.borrow_mut().clear();
-        self.guard.borrow_mut().clear();
+        self.prepared.borrow_mut().remove(&p.id);
+        let mut guard = self.guard.borrow_mut();
+        if !guard.is_empty() {
+            // the guard does not know whose links it holds: it goes, and the prepared messages with it, so that theirs are watched again
+            guard.clear();
+            self.prepared.borrow_mut().clear();
+        }
+        drop(guard);
+        // coloured code blocks. shortcut: egui offers no way to empty its cache of laid-out text, which forgets what is not drawn in the next
+        // frame (requested here)
+        self.ctx.memory_mut(|m| m.caches = Default::default());
+        self.ctx.request_repaint();
         for f in &p.metadata.files {
             self.files.remove(&f.id);
             self.file_last_drawn.remove(&f.id);
@@ -3722,6 +3732,42 @@ mod tests {
         app.announce = Default::default();
         app.drop_post("a".into(), String::new());
         assert!(app.announce.1.is_empty());
+    }
+
+    /// After a real frame drew it: nothing of a burned message is left in any cache, and what other messages keep stays (unless a disguised
+    /// link is watched, whose owner is not known).
+    #[test]
+    fn nothing_of_a_burned_message_is_left_in_the_caches() {
+        for disguised in [false, true] {
+            let mut app = burn_app();
+            let ctx = app.ctx.clone();
+            let link = if disguised { "[bank-sesame.com](https://evil-sesame.test)" } else { "" };
+            app.burn.burns.insert("a".into(), priority::Deadline::after_ms(60_000));
+            app.posts = vec![burn_post("a", "u-ann", &format!("**sesame** {link}\n```rust\nlet sesame = 1;\n```")), burn_post("b", "u-ann", "**other**")];
+            app.posts[1].kind = String::new();
+            let frame = |app: &mut App| {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 700.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let posts = app.posts.clone();
+                    let v = view_of!(app, false, true, None);
+                    for p in &posts {
+                        post_view::markdown_body(ui, &p.id, &p.message, &v);
+                    }
+                });
+                out.textures_delta.clear();
+                format!("{:?}", out.shapes).contains("sesame")
+            };
+            assert!(frame(&mut app));
+            let coloured = |ctx: &egui::Context| ctx.memory(|m| format!("{:?}", m.caches));
+            assert_eq!((app.prepared.borrow().len(), app.guard.borrow().len()), (2, usize::from(disguised)));
+            assert_ne!(coloured(&ctx), format!("{:?}", egui::cache::CacheStorage::default()), "the code block is cached");
+            app.drop_post("a".into(), String::new());
+            assert!(app.posts.iter().all(|p| p.id == "b") && app.guard.borrow().is_empty());
+            assert!(app.prepared.borrow().iter().all(|(k, p)| k != "a" && !p.text.contains("sesame") && !p.out.contains("sesame")));
+            assert_eq!(app.prepared.borrow().contains_key("b"), !disguised);
+            assert_eq!(coloured(&ctx), format!("{:?}", egui::cache::CacheStorage::default()));
+            assert!(!frame(&mut app) && ctx.has_requested_repaint(), "the next frame comes at once and does not hold it");
+        }
     }
 
     /// Files of a burn-on-read post are view only: Save and Open are refused (nothing reaches Downloads or the open folder).
