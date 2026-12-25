@@ -500,19 +500,13 @@ fn invite_ui(ui: &egui::Ui, d: &mut Invite, team: &str, server: &str, copy: &mut
         }
     }
     if d.confirm {
-        let (mut yes, mut no) = (false, false);
         let n = parsed.ok.len();
-        let o = Dialog::new("confirm_invite", &format!("Send {n} invitations to {team}?")).no_default().actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| drop(ui.label(kit::muted("Each address gets an email with a link to join. You cannot call them back."))));
-            dlg.footer(ui, |ui| {
-                yes = kit::primary(ui, &format!("Send {n} invitations"), true);
-                no = kit::secondary(ui, "Cancel", true);
-            });
+        let answer = kit::confirm(ui, Dialog::new("confirm_invite", &format!("Send {n} invitations to {team}?")).no_default(), &format!("Send {n} invitations"), false, |ui| {
+            ui.label(kit::muted("Each address gets an email with a link to join. You cannot call them back."));
+            true
         });
-        if yes || no || o.close {
-            d.confirm = false;
-        }
-        if yes {
+        d.confirm = answer.is_none();
+        if answer == Some(true) {
             return (Inv::Send(parsed.ok), close.rect);
         }
     }
@@ -593,18 +587,12 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, icon: Option<&egui::
         d.regen = true;
     }
     if d.regen {
-        let (mut yes, mut no) = (false, false);
-        let c = Dialog::new("confirm_regen", &format!("Regenerate the invite link for {team}?")).actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| drop(ui.label(kit::muted("The current invite link stops working at once. Anyone who has only that link can no longer join. Share the new link with the people you still want."))));
-            dlg.footer(ui, |ui| {
-                yes = kit::danger(ui, "Regenerate", true);
-                no = kit::secondary(ui, "Cancel", true);
-            });
+        let answer = kit::confirm(ui, Dialog::new("confirm_regen", &format!("Regenerate the invite link for {team}?")), "Regenerate", true, |ui| {
+            ui.label(kit::muted("The current invite link stops working at once. Anyone who has only that link can no longer join. Share the new link with the people you still want."));
+            true
         });
-        if yes || no || c.close {
-            d.regen = false;
-        }
-        out.regen = yes;
+        d.regen = answer.is_none();
+        out.regen = answer == Some(true);
     }
     out
 }
@@ -690,7 +678,6 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
     out.rect = o.rect;
     d.confirm = ask.or(d.confirm.take());
     if let Some((act, row)) = d.confirm.clone() {
-        let (mut yes, mut no) = (false, false);
         let who = &row.user;
         let (title, body, label) = match act {
             MemAct::Remove => (format!("Remove {who} from {team}?"), "They lose access to the team's channels and leave every channel in it. Their messages stay. They can come back only if the team is open or someone invites them again.", "Remove from team"),
@@ -698,25 +685,19 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
             MemAct::DropAdmin => (format!("Remove {who} as admin of {team}?"), "They stay in the team as an ordinary member and can no longer manage it.", "Remove admin"),
         };
         let guard = last_admin(&d.rows, &row, act, !d.more && d.want.1.is_empty());
-        let c = Dialog::new("confirm_member", &title).no_default().actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                ui.label(kit::muted(body));
-                match guard {
-                    Guard::Refuse => kit::banner(ui, Tone::Error, "This is the team's only admin. Make someone else an admin first."),
-                    Guard::Warn => kit::banner(ui, Tone::Warn, "Only part of the member list is loaded, so this may be the team's last admin. The team would be left with no admin."),
-                    Guard::Ok => {}
-                }
-            });
-            dlg.footer(ui, |ui| {
-                let on = !d.busy && guard != Guard::Refuse && !me.is_empty();
-                yes = if act == MemAct::Remove { kit::danger(ui, label, on) } else { kit::primary(ui, label, on) };
-                no = kit::secondary(ui, "Cancel", true);
-            });
+        let answer = kit::confirm(ui, Dialog::new("confirm_member", &title).no_default(), label, act == MemAct::Remove, |ui| {
+            ui.label(kit::muted(body));
+            match guard {
+                Guard::Refuse => kit::banner(ui, Tone::Error, "This is the team's only admin. Make someone else an admin first."),
+                Guard::Warn => kit::banner(ui, Tone::Warn, "Only part of the member list is loaded, so this may be the team's last admin. The team would be left with no admin."),
+                Guard::Ok => {}
+            }
+            !d.busy && guard != Guard::Refuse && !me.is_empty()
         });
-        if yes {
+        if answer == Some(true) {
             out.act = Some((act, row));
         }
-        if yes || no || c.close {
+        if answer.is_some() {
             d.confirm = None;
         }
     }

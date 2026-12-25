@@ -2,7 +2,8 @@
 # Copyright (C) 2026 TJ Downes
 #
 # Package the release build for Windows (spec 072 phase 1b): dist/matterless-<version>-windows-x86_64.msi, the portable .zip and SHA256SUMS-windows,
-# plus dist/test/ with a copy of the msi one patch version higher (only used by test-install.ps1 to prove the major upgrade; never published).
+# plus dist/test/ with two copies of the msi one patch version higher, one of which always fails (only used by test-install.ps1 to prove the
+# major upgrade and its rollback; never published).
 # Run from the repository root after `cargo build --release -p matterless -p latex-helper --locked`, with the WiX CLI (`wix`) on the PATH.
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
@@ -22,8 +23,12 @@ $name = "matterless-$version-windows-x86_64"
 Remove-Item dist -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory dist\test, "dist\$name" | Out-Null
 
-foreach ($v in @(@{ Version = $msiVersion; Out = "dist\$name.msi" }, @{ Version = $newer; Out = "dist\test\matterless-newer.msi" })) {
-    wix build packaging\windows\matterless.wxs -arch x64 -d "Version=$($v.Version)" -d "Root=$root" -o $v.Out
+foreach ($v in @(
+        @{ Version = $msiVersion; Out = "dist\$name.msi"; More = @() }
+        @{ Version = $newer; Out = "dist\test\matterless-newer.msi"; More = @() }
+        @{ Version = $newer; Out = "dist\test\matterless-failing.msi"; More = @('-d', 'FailForTest=1') })) {
+    $more = $v.More
+    wix build packaging\windows\matterless.wxs -arch x64 -d "Version=$($v.Version)" -d "Root=$root" @more -o $v.Out
     if ($LASTEXITCODE -ne 0) { throw "wix build failed for $($v.Out)" }
 }
 

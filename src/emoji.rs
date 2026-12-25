@@ -80,6 +80,12 @@ pub fn offered(e: &Emoji) -> bool {
     e.own > 0 || e.send.ends_with("_skin_tone")
 }
 
+/// A name to send without its skin tone.
+pub fn untoned(send: &str) -> &str {
+    // (`_light_skin_tone` also ends `_medium_light_skin_tone`: the longest suffix that fits)
+    TONES.iter().filter_map(|(suffix, _)| send.strip_suffix(suffix)).min_by_key(|base| base.len()).unwrap_or(send)
+}
+
 /// `e` in my skin tone (1 lightest to 5 darkest); `e` itself for 0, anything else, or an emoji without tones.
 pub fn toned(e: &'static Emoji, tone: u8) -> &'static Emoji {
     let i = usize::from(tone).checked_sub(1).and_then(|t| e.tones.and_then(|v| v.get(t).copied()));
@@ -326,6 +332,16 @@ mod tests {
                 assert_eq!(lookup(&v.send).map(|x| x.glyph.as_str()), Some(v.glyph.as_str()), "{}", v.send);
             }
         }
+    }
+
+    /// The toned names this app sends, against the server's list (`emoji_data.go`, master of 2026-12-25): every one was in it and stood for the
+    /// same emoji. The sum pins them: when it changes, compare again before writing the new one.
+    #[test]
+    fn the_toned_names_are_the_ones_checked_against_the_server() {
+        use sha2::Digest;
+        let mut names: Vec<String> = table().all.iter().filter(|e| e.send.ends_with("_skin_tone")).map(|e| format!("{} {}\n", e.send, key(&e.glyph).chars().map(|c| format!("{:x}", c as u32)).collect::<Vec<_>>().join("-"))).collect();
+        names.sort();
+        assert_eq!((names.len(), &sha2::Sha256::digest(names.concat())[..8]), (1405, &[70, 119, 129, 114, 230, 71, 91, 28][..]));
     }
 
     #[test]

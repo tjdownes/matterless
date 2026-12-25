@@ -43,16 +43,18 @@ pub fn top(list: &[(String, u32)], n: usize) -> Vec<String> {
     let mut v: Vec<&(String, u32)> = list.iter().collect();
     v.sort_by_key(|(_, c)| std::cmp::Reverse(*c)); // stable: equal counts keep the recency order
     let mut out: Vec<String> = Vec::new();
-    let mut glyphs: Vec<&str> = Vec::new();
-    // only emoji this app can draw and the server knows, and each emoji once (`+1` and `thumbsup` are the same one)
+    let mut seen: Vec<&str> = Vec::new();
+    // only emoji this app can draw and the server knows, and each emoji once: `+1` and `thumbsup` are the same one, and of its skin tones the
+    // most used stands for all
     for name in v.into_iter().map(|(name, _)| name.as_str()).chain(DEFAULTS) {
         if out.len() >= n {
             break;
         }
         if let Some(e) = crate::emoji::lookup(name).filter(|e| crate::emoji::offered(e))
-            && !glyphs.contains(&e.glyph.as_str())
+            && let base = crate::emoji::untoned(&e.send)
+            && !seen.contains(&base)
         {
-            glyphs.push(e.glyph.as_str());
+            seen.push(base);
             out.push(e.send.clone());
         }
     }
@@ -87,6 +89,8 @@ mod tests {
         let l = vec![("some_custom_emoji".to_string(), 9), ("thumbsup".to_string(), 5), ("+1".to_string(), 4), ("tada".to_string(), 1), ("melting_face".to_string(), 8)];
         assert_eq!(top(&l, 3), ["+1", "tada", "grinning"]);
         assert_eq!(top(&[("+1_dark_skin_tone".to_string(), 2)], 1), ["+1_dark_skin_tone"]); // a toned one is offered
+        let l = [("tada", 1), ("+1", 3), ("+1_dark_skin_tone", 5), ("wave_light_skin_tone", 2), ("wave_medium_light_skin_tone", 2)].map(|(n, c)| (n.to_string(), c));
+        assert_eq!(top(&l, 3), ["+1_dark_skin_tone", "wave_light_skin_tone", "tada"], "one tone of each");
     }
 
     #[test]

@@ -118,11 +118,12 @@ impl App {
         self.reveal(post.to_string());
     }
 
-    /// Put a page into the held messages. What the user asked for is never trimmed away.
+    /// Put a page into the held messages. What the user asked for is never trimmed away. A message held already stays as it is: live events keep
+    /// it right, and the page may have been read before my last edit or reaction (it comes from the pool).
     fn add_page(&mut self, page: Vec<Post>) {
         self.post_cap = usize::MAX;
         let held = reconcile(std::mem::take(&mut self.posts), &page);
-        self.posts = merge_posts(page, held, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
+        self.posts = merge_posts(held, page, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
     }
 
     pub fn load_newer(&mut self) {
@@ -380,7 +381,9 @@ mod tests {
     fn a_window_that_touches_the_held_messages_joins_them() {
         let (mut app, ch, _sent) = app();
         let id = seek(&mut app, &ch, 870);
+        app.posts[0].message = "edited while the page was on its way".into();
         app.on_around(&ch, &id, Ok((posts(&ch, 810..930), false)));
+        assert!(app.posts[90].id == "p900" && app.posts[90].message.starts_with("edited"));
         assert!(app.window.is_none() && !app.more_history);
         assert_eq!(ids(&app), ("p810".into(), "p959".into(), 150));
     }

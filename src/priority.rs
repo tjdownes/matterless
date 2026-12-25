@@ -561,12 +561,12 @@ fn popover(ui: &mut egui::Ui, caps: &Caps, p: &mut Prio) {
     }
     ui.separator();
     if caps.ack {
-        ui.checkbox(&mut p.ack, "Request acknowledgement");
+        crate::kit::outlined(ui, |ui| ui.checkbox(&mut p.ack, "Request acknowledgement"));
         ui.label(egui::RichText::new("An acknowledgement button will appear with your message").size(11.5).color(pal().muted));
     }
     if p.level == Level::Urgent && caps.persistent {
         ui.add_space(4.0);
-        ui.checkbox(&mut p.persistent, "Send persistent notifications");
+        crate::kit::outlined(ui, |ui| ui.checkbox(&mut p.persistent, "Send persistent notifications"));
         ui.label(egui::RichText::new(format!("Recipients will be notified every {} minutes until they acknowledge or reply", caps.interval_min)).size(11.5).color(pal().muted));
     }
 }
@@ -654,14 +654,19 @@ pub struct BurnState {
 
 /// Channels whose size is remembered for the author's view.
 const MEMBERS_MAX: usize = 200;
-/// A channel's size is asked again after this long.
+/// A channel's size is asked again after this long, and one that never came (the request failed) after `MEMBERS_RETRY`.
 const MEMBERS_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+const MEMBERS_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl BurnState {
-    /// True when the member count of `channel` should be asked now (once per `MEMBERS_TTL`); marks it asked.
+    /// True when the member count of `channel` should be asked now (see `MEMBERS_TTL`); marks it asked.
     pub fn ask_members(&mut self, channel: &str) -> bool {
-        let now = std::time::Instant::now();
-        if self.asked.get(channel).is_some_and(|t| now.duration_since(*t) < MEMBERS_TTL) {
+        self.ask_members_at(channel, std::time::Instant::now())
+    }
+
+    fn ask_members_at(&mut self, channel: &str, now: std::time::Instant) -> bool {
+        let wait = if self.members.contains_key(channel) { MEMBERS_TTL } else { MEMBERS_RETRY };
+        if self.asked.get(channel).is_some_and(|t| now.duration_since(*t) < wait) {
             return false;
         }
         if self.asked.len() >= MEMBERS_MAX {
@@ -964,6 +969,18 @@ mod tests {
             st.ask_members(&format!("c{i}"));
         }
         assert!(st.asked.len() <= MEMBERS_MAX);
+    }
+
+    #[test]
+    fn a_member_count_that_failed_is_asked_again_sooner_than_one_that_came() {
+        let (mut st, start) = (BurnState::default(), std::time::Instant::now());
+        assert!(st.ask_members_at("c", start));
+        st.set_info("c".into(), 0, None); // failed
+        assert!(!st.ask_members_at("c", start + MEMBERS_RETRY / 2));
+        assert!(st.ask_members_at("c", start + MEMBERS_RETRY));
+        st.set_info("c".into(), 7, None);
+        assert!(!st.ask_members_at("c", start + MEMBERS_RETRY * 3));
+        assert!(st.ask_members_at("c", start + MEMBERS_RETRY + MEMBERS_TTL));
     }
 
     #[test]

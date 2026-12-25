@@ -61,6 +61,19 @@ pub(crate) fn opts() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES | Options::ENABLE_DEFINITION_LIST
 }
 
+/// The text of a Markdown message without its marks: "Build" of "[**Build**](https://...)".
+pub fn text_of(text: &str) -> String {
+    let mut out = String::new();
+    for e in Parser::new_ext(text, opts()) {
+        match e {
+            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => out.push_str(&t),
+            Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell) => out.push(' '),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// True when `text` should be drawn as a plain label: nothing in it could be markdown or an emoji shortcode, or it is too long.
 pub fn is_plain(text: &str) -> bool {
     if text.chars().count() > MAX_RICH {
@@ -713,6 +726,12 @@ mod tests {
         assert_eq!(opener_url("HTTPS://EXAMPLE.com").as_deref(), Some("https://example.com/"));
         assert_eq!(opener_url("javascript:alert(1)"), None);
         assert_eq!(opener_url("https://a@evil.example/"), None);
+    }
+
+    #[test]
+    fn a_header_is_reduced_to_its_text() {
+        assert_eq!(text_of("Status: [**Build** ok](https://ci.example/a_b) | `v1.2`\n- one\n- two").split_whitespace().collect::<Vec<_>>().join(" "), "Status: Build ok | v1.2 one two");
+        assert_eq!(text_of("a_b <b> 5 < 6 https://x.example/a_b").trim(), "a_b <b> 5 < 6 https://x.example/a_b", "nothing typed is lost");
     }
 
     #[test]
