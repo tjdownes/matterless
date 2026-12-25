@@ -36,6 +36,8 @@ pub struct State {
     confirm: Option<(Confirm, Req)>,
     /// The settings on their way, and whether they need a server restart.
     sent: (Vec<&'static str>, bool),
+    /// Tokens that break the maximum lifetime, just counted: the question about revoking them is due.
+    tokens: Option<u64>,
 }
 
 /// The pages this module draws.
@@ -63,7 +65,7 @@ impl State {
     pub fn shown_page(&mut self, page: &'static str) {
         if page != self.page {
             self.edits.retain(|path, _| !PAGES.iter().flat_map(|p| p.1).any(|f| f.path == *path && matches!(f.input, Input::Secret)));
-            (self.page, self.notice, self.confirm) = (page, None, None);
+            (self.page, self.notice, self.confirm, self.tokens) = (page, None, None, None);
         }
     }
 
@@ -101,7 +103,7 @@ impl State {
         self.seq += 1;
         self.error = None;
         match req {
-            Req::Load => self.loading = true,
+            Req::Load | Req::CountTokens => self.loading = true,
             Req::Save(_) => self.saving = true,
             // counts as a write on its way: nothing else is sent meanwhile, and its outcome is still told after closing
             Req::Run(_) => (self.saving, self.sent, self.notice) = (true, Default::default(), None),
@@ -118,6 +120,8 @@ impl State {
         self.loading = false;
         match r {
             Ok(Ans::Loaded(l)) => self.loaded = Some(*l),
+            Ok(Ans::Tokens(0)) => self.notice = Some("No personal access token breaks the saved maximum lifetime (or none is set): nothing to revoke.".into()),
+            Ok(Ans::Tokens(n)) => self.tokens = Some(n),
             Ok(Ans::Ran(action, after)) => {
                 self.notice = Some(action.done().into());
                 // read again on the next frame when it could not be read here
@@ -262,6 +266,9 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
     if reload {
         return Some(st.request(Req::Load));
     }
+    if let Some(n) = st.tokens.take().filter(|_| can_write) {
+        st.confirm = Some(env_actions::ask_revoke(server, n));
+    }
     if let Some(n) = &st.notice {
         ui.add(egui::Label::new(RichText::new(n).color(pal().body)).wrap());
     }
@@ -321,6 +328,10 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
                 }
             });
         }
+        if pressed == Some(Action::RevokeTokens) {
+            st.notice = None;
+            return Some(st.request(Req::CountTokens));
+        }
         if let Some(a) = pressed {
             match changes(loaded, fields, edits).and_then(|c| env_actions::ask(server, a, loaded, c)) {
                 Ok(q) => *confirm = Some(q),
@@ -359,6 +370,22 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, page: &'static str, title: &str, 
 mod tests {
     use super::super::config::{demo, fetch};
     use super::*;
+
+    #[test]
+    fn tokens_are_counted_before_the_question_about_revoking_them() {
+        let ctx = egui::Context::default();
+        for (count, asks) in [(0, false), (2, true)] {
+            let mut st = State { loaded: Some(demo()), page: "integrations", ..Default::default() };
+            let (seq, _) = st.request(Req::CountTokens);
+            assert!(!st.apply(seq, Ok(Ans::Tokens(count))) && !st.loading);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| assert!(view(ui, &mut st, "integrations", "t", "s", true).is_none()));
+            out.textures_delta.clear();
+            assert_eq!((st.confirm_open(), st.notice.is_some()), (asks, !asks));
+        }
+        let mut st = State { loaded: Some(demo()), page: "integrations", tokens: Some(2), ..Default::default() };
+        st.shown_page("users");
+        assert!(st.tokens.is_none(), "not asked after leaving the page");
+    }
 
     #[test]
     fn late_answers_are_ignored_and_a_refusal_asks_for_permissions() {

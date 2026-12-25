@@ -3,7 +3,7 @@
 
 //! The actions of the Environment (and two other) settings pages (spec 060, FR-040; bead mtl-b37.12): connection tests, caches, reload,
 //! database connections, e-mail invites and the public link salt. Each is asked in a confirmation and sent once, never retried.
-//! Endpoints, bodies and permissions were read in the server source (`channels/api4/system.go`, `config.go`, `team.go`); the salt has no
+//! Endpoints, bodies and permissions were read in the server source (`channels/api4/system.go`, `config.go`, `team.go`, `user.go`); the salt has no
 //! endpoint of its own, the web console also just writes a new one with `PUT /config/patch`.
 //! A test sends the whole settings section as the server gave it, with what was typed laid over it. A secret nobody typed is still the
 //! server's mask there: the server puts its saved one back (`config.Desanitize` for file storage; `TestEmail` only when server, port, user
@@ -25,6 +25,7 @@ pub enum Action {
     TestEmail,
     InvalidateInvites,
     NewSalt,
+    RevokeTokens,
 }
 
 /// A confirmed action: for the tests also what was typed on the page (and for the site URL, the address shown in the question).
@@ -32,6 +33,8 @@ pub struct Run {
     pub action: Action,
     changes: Vec<Change>,
     url: String,
+    /// How many tokens the question said would be revoked.
+    tokens: u64,
 }
 
 impl Action {
@@ -43,6 +46,7 @@ impl Action {
             "smtp" => &[Action::TestEmail],
             "signup" => &[Action::InvalidateInvites],
             "public_links" => &[Action::NewSalt],
+            "integrations" => &[Action::RevokeTokens],
             _ => &[],
         }
     }
@@ -57,6 +61,7 @@ impl Action {
             Action::TestEmail => "Send test email...",
             Action::InvalidateInvites => "Invalidate pending email invites...",
             Action::NewSalt => "Regenerate public link salt...",
+            Action::RevokeTokens => "Revoke non-compliant tokens...",
         }
     }
 
@@ -75,8 +80,28 @@ impl Action {
             Action::TestEmail => "The server sent a test email to your address. Check that it arrives.",
             Action::InvalidateInvites => "All pending email invites were invalidated.",
             Action::NewSalt => "The server accepted the request for a new public link salt. It never shows the salt, so check that an old public link no longer opens.",
+            Action::RevokeTokens => "The personal access tokens that broke the maximum lifetime were revoked.",
         }
     }
+}
+
+/// How many personal access tokens break the saved maximum lifetime (0 when none is set). Needs `manage_system`.
+pub fn count_tokens(c: &Client) -> Result<u64, String> {
+    let v = c.get_value("/users/tokens/non_compliant/count").map_err(|e| {
+        let e = e.to_string();
+        if e.starts_with("404") { "This server cannot do this: it needs Mattermost 12.0 or newer.".into() } else { e }
+    })?;
+    v["count"].as_u64().ok_or_else(|| "The server did not say how many tokens there are.".into())
+}
+
+/// The question before revoking the `tokens` just counted.
+pub fn ask_revoke(server: &str, tokens: u64) -> (Confirm, Req) {
+    let object = format!("{tokens} personal access token{}", if tokens == 1 { "" } else { "s" });
+    let c = Confirm::new(server, "Revoke", &object, "Every token of a person or their bot that never expires, or expires later than the saved maximum lifetime allows, is deleted with its sessions. This cannot be undone.")
+        .risk("Whatever uses such a token stops working, this app included if you signed in with one.")
+        .button("Revoke tokens")
+        .typed("REVOKE");
+    (c, Req::Run(Run { action: Action::RevokeTokens, changes: vec![], url: String::new(), tokens }))
 }
 
 /// The question before `action`, and the request it confirms. `Err`: why it cannot be asked.
@@ -110,12 +135,13 @@ pub fn ask(server: &str, action: Action, loaded: &Loaded, changes: Vec<Change>) 
         Action::PurgeCaches => c("Purge", "all caches", "The server drops its in-memory caches (sessions, users, channels and more) on every node.").risk("The server can be slow for everyone until the caches fill again."),
         Action::RecycleDb => c("Recycle", "database connections", "The server closes its database connections over the next seconds and opens new ones.").risk("Requests can be slow or fail while this happens."),
         Action::InvalidateInvites => c("Invalidate", "all pending email invites", "Every invitation link sent by email and not yet used stops working, for members and guests. This cannot be undone.").typed("INVALIDATE"),
+        Action::RevokeTokens => return Err("Count the tokens first.".into()), // asked by `ask_revoke`
         Action::NewSalt => c("Regenerate", "the public link salt", "The server's public file link salt is replaced with a new random one. This cannot be undone.").risk("Every public file link made before stops working.").typed("REGENERATE"),
     };
     if matches!(action, Action::TestFiles | Action::TestEmail) {
         details.extend(changes.iter().map(config::diff_line));
     }
-    Ok((question.details(details), Req::Run(Run { action, changes, url })))
+    Ok((question.details(details), Req::Run(Run { action, changes, url, tokens: 0 })))
 }
 
 /// The request of an action that needs nothing read first.
@@ -126,6 +152,7 @@ fn call(action: Action, url: &str) -> Option<(&'static str, &'static str, Option
         Action::PurgeCaches => ("POST", "/caches/invalidate", None),
         Action::RecycleDb => ("POST", "/database/recycle", None),
         Action::InvalidateInvites => ("DELETE", "/teams/invites/email", None),
+        Action::RevokeTokens => ("POST", "/users/tokens/non_compliant/revoke", None),
         Action::TestFiles | Action::TestEmail | Action::NewSalt => return None,
     })
 }
@@ -167,6 +194,9 @@ fn salt_patch(fresh: &Value, salt: &str) -> Value {
 /// Runs on a worker thread.
 pub fn run(c: &Client, r: Run) -> Result<Ans, String> {
     let send = |method: &str, path: &str, body: Option<Value>| c.raw(method, path, body).map(drop).map_err(|e| clean_to(&e.to_string(), 500));
+    if r.action == Action::RevokeTokens && count_tokens(c)? > r.tokens {
+        return Err("More tokens would be revoked now than you were shown. Nothing was changed: try again.".into());
+    }
     if let Some((method, path, body)) = call(r.action, &r.url) {
         // a failed test changed nothing; anything else may have happened although the answer was lost
         send(method, path, body).map_err(|e| if r.action == Action::TestSiteUrl { e } else { uncertain(e) })?;
@@ -233,7 +263,7 @@ mod tests {
         assert_eq!(call(Action::TestSiteUrl, "https://a"), Some(("POST", "/site_url/test", Some(json!({"site_url": "https://a"})))));
         assert_eq!(call(Action::InvalidateInvites, ""), Some(("DELETE", "/teams/invites/email", None)));
         for page in PAGES.iter().map(|p| p.0) {
-            for &a in Action::on_page(page) {
+            for &a in Action::on_page(page).iter().filter(|a| **a != Action::RevokeTokens) {
                 let (q, _) = ask("chat", a, &demo(), Vec::new()).unwrap();
                 assert_eq!(q.ready(), !matches!(a, Action::InvalidateInvites | Action::NewSalt), "{a:?} typed word");
             }
@@ -242,6 +272,16 @@ mod tests {
         let c = typed("smtp", &[("EmailSettings.SMTPPassword", "hunter2")]);
         let (q, _) = ask("chat", Action::TestEmail, &demo(), c).unwrap();
         assert!(q.details.iter().all(|d| !d.contains("hunter2")), "{:?}", q.details);
+    }
+
+    #[test]
+    fn revoking_tokens_names_the_count_and_asks_for_a_word() {
+        assert_eq!(Action::on_page("integrations"), [Action::RevokeTokens]);
+        assert_eq!(call(Action::RevokeTokens, ""), Some(("POST", "/users/tokens/non_compliant/revoke", None)));
+        let (q, req) = ask_revoke("chat", 3);
+        assert_eq!((q.title().as_str(), q.prompt().as_deref()), ("Revoke 3 personal access tokens?", Some("Type REVOKE to confirm")));
+        assert!(matches!(req, Req::Run(r) if r.tokens == 3 && r.action == Action::RevokeTokens));
+        assert!(ask("chat", Action::RevokeTokens, &demo(), Vec::new()).is_err(), "never without a count");
     }
 
     #[test]

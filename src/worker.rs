@@ -615,6 +615,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::AdminAccounts { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminAccounts { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminAccounts { epoch, seq, result: admin::fetch_accounts(c, req) }));
         }
+        Cmd::AdminOauth { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminOauth { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminOauth { epoch, seq, result: admin::fetch_oauth(c, req) }));
+        }
+        Cmd::AdminPlugins { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminPlugins { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminPlugins { epoch, seq, result: admin::fetch_plugins(c, req) }));
+        }
         Cmd::AdminConfig { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminConfig { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminConfig { epoch, seq, result: admin::fetch_config(c, req) }));
         }
