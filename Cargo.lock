@@ -5981,7 +5981,6 @@ name = "video-helper"
 version = "0.5.0"
 dependencies = [
  "ffmpeg-next",
- "ffmpeg-sys-next",
 ]
 
 [[package]]

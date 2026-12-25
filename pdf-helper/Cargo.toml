@@ -6,6 +6,9 @@ description = "Draws one page of an untrusted PDF for matterless (macOS only: a 
 license = "GPL-3.0-or-later"
 publish = false
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "matterless-pdf"
 path = "src/main.rs"

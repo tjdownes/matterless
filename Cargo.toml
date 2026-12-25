@@ -14,6 +14,16 @@ members = ["video-helper", "url-handler", "update-core", "update-tool", "taskbar
 # `cargo build` and `cargo test` also build the program that draws formulas; the app looks for it next to itself (`cargo run` does not build it)
 default-members = [".", "latex-helper"]
 
+# Warnings are errors, in every crate and every build, not only in CI. An exception is an `#[allow]` on the item, with its reason.
+[workspace.lints.rust]
+unused = "deny" # the group: dead code, imports, variables, results nobody looked at, ...
+
+[workspace.lints.clippy]
+all = "deny"
+
+[lints]
+workspace = true
+
 [features]
 # The offline demo and the screenshot harness (MATTERLESS_DEMO, MATTERLESS_SCREENSHOT*, see docs/dev-screenshots.md). Off in release and bundle builds:
 # without it those variables do nothing. Always on in tests.
