@@ -20,6 +20,14 @@ function Uninstall-Entries { foreach ($root in $arpRoots) { Get-ChildItem $root 
     $p = Get-ItemProperty $_.PSPath; if ($p.DisplayName -eq 'matterless') { $p | Add-Member -NotePropertyName Root -NotePropertyValue $root -PassThru } } } }
 function Show-Entries($entries) { foreach ($e in $entries) { "  entry: $($e.Root)\$($e.PSChildName) DisplayName=$($e.DisplayName) DisplayVersion=$($e.DisplayVersion)" } }
 function Assert($ok, $what) { if (-not $ok) { throw "FAILED: $what" } ; "ok: $what" }
+# Windows reports every start of matterless.exe, also of one that ends at once (a runner has no real screen); needs an administrator. The msi
+# log cannot tell: for an action that is not waited for it says "Return value 0" (seen on 2026-12-25), its word for "not executed".
+Register-CimIndicationEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName LIKE 'matterless.%'" -SourceIdentifier app
+function App-Started($seconds) {
+    $e = Wait-Event -SourceIdentifier app -Timeout $seconds
+    Get-Event -SourceIdentifier app -ErrorAction SilentlyContinue | Remove-Event
+    $null -ne $e
+}
 
 Invoke-Msi '/i' $Msi 'install.log'
 Assert (Test-Path "$dir\matterless.exe") 'matterless.exe is in %LOCALAPPDATA%\Programs\matterless'
@@ -29,8 +37,10 @@ Assert (-not (Test-Path "$dir\video-helper.exe")) 'no video helper'
 Assert (Test-Path $link) 'Start-menu shortcut'
 Assert ((Get-ItemProperty 'HKCU:\Software\Classes\mattermost\shell\open\command').'(default)' -eq "`"$dir\matterless.exe`" `"%1`"") 'mattermost:// is registered for this user'
 Assert ($null -ne (Get-ItemProperty 'HKCU:\Software\Classes\mattermost').'URL Protocol') 'mattermost:// has the URL Protocol value'
-$started = 'Action ended .*: StartApp\. Return value 1\.'
-Assert (-not (Select-String -Path (Join-Path $logs 'install.log') -Pattern $started -Quiet)) 'an install by hand does not start the app'
+Assert (-not (App-Started 10)) 'an install by hand does not start the app'
+$p = Start-Process "$dir\matterless.exe" '--self-check' -Wait -PassThru
+Assert ($p.ExitCode -eq 0) 'the installed app runs (--self-check)'
+Assert (App-Started 30) 'and its start is noticed, so the checks around this one mean something'
 $old = @(Uninstall-Entries)
 Show-Entries $old
 Assert ($old.Count -eq 1) 'one uninstall entry'
@@ -42,7 +52,7 @@ $exe = (Get-FileHash "$dir\matterless.exe").Hash
 Invoke-Msi '/i' $FailingMsi 'failed-upgrade.log' 'MATTERLESS_START=1' 1603
 $log = Join-Path $logs 'failed-upgrade.log'
 Assert (Select-String -Path $log -Pattern 'CustomAction FailForTest returned actual error code 1' -Quiet) 'the update got as far as its last step, which failed'
-Assert (-not (Select-String -Path $log -Pattern $started -Quiet)) 'a failed update starts nothing'
+Assert (-not (App-Started 10)) 'a failed update starts nothing'
 Assert ((Test-Path "$dir\matterless.exe") -and (Get-FileHash "$dir\matterless.exe").Hash -eq $exe) 'matterless.exe is still there after a failed update'
 Assert (Test-Path "$dir\matterless-latex.exe") 'and the formula helper'
 Assert ((Test-Path $link) -and (Test-Path 'HKCU:\Software\Classes\mattermost\shell\open\command')) 'and the shortcut and the mattermost:// registration'
@@ -52,8 +62,7 @@ Assert ($kept.Count -eq 1 -and $kept[0].PSChildName -eq $old[0].PSChildName) 'th
 
 # As the app's updater does it (msi_args in src/update_install.rs, with /qb): the new version is started
 Invoke-Msi '/i' $NewerMsi 'upgrade.log' 'MATTERLESS_START=1'
-$log = Join-Path $logs 'upgrade.log'
-Assert ((Select-String -Path $log -Pattern $started -Quiet) -and -not (Select-String -Path $log -Pattern '(Error|Info) 172[0-9]' -Quiet)) 'an update starts the app'
+Assert (App-Started 60) 'an update starts the app'
 Get-Process matterless -ErrorAction SilentlyContinue | ForEach-Object { $_.Kill(); [void]$_.WaitForExit(30000) } # it may have ended by itself: a runner has no real screen
 $new = @(Uninstall-Entries)
 Show-Entries $new

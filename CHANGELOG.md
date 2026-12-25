@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Tests that failed on slow or Windows CI machines** (developers): the installer test asks Windows whether matterless was started instead of reading the installer's log, the test server reads a request to its end before it closes the connection, and the test of a helper ended by its sandbox no longer has a limit of half a second.
 - **Release tools are pinned** (bead mtl-a5du, developers): WiX by its hash, the start program of the AppImage by release and sha256 (it was whatever was newest), and a macOS release stops when Homebrew's FFmpeg is not the version in `THIRD-PARTY-FFMPEG.md`. [docs/releasing.md](docs/releasing.md) lists what is still not pinned.
 - **Release packages are always built from scratch** (bead mtl-arjc, developers): the packaging workflows no longer restore a build cache, as `ci.yml` never did.
 - **Release workflows share their tag check and draft upload** (bead mtl-utjb, developers): `tools/check-tag.sh` and `tools/attach-release.sh`, tested by `tools/test-release.sh`. All three uploads now also check the tag's form, and the checksums before a draft is created.
