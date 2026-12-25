@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **The macOS bundle script stops when a library cannot be copied or read** (bead mtl-dcfl), instead of going on to a later, unclear error; `tools/stats.sh` stops when the tests fail instead of printing a wrong count.
 - **In-app updates on Windows and for the `.deb`** (bead mtl-ff4v.8). A copy installed with the Windows MSI now has **Install update** and **Restart to update**: matterless checks the downloaded MSI against the signed size and checksum, closes, and Windows Installer replaces it for your user (no administrator prompt) and starts the new version; if that fails, Windows puts the old files back. A copy installed from the `.deb` downloads and checks the new `.deb`, saves it in your Downloads folder and opens it in your system's installer, which asks for the password; matterless itself never runs as administrator. Not yet run on a real Windows or Linux desktop.
 - **Update check: an old update file served again is refused** (bead mtl-6s1f). matterless remembers the signing date of the newest update file that offered it something and believes no older one, nor one dated more than a day ahead of this computer's clock. **Check for updates** in About says why.
 - **Update manifest: the unused `min_version` field and `zip` download kind are gone** (bead mtl-xzje). A manifest that still has the field is read as before; no tool ever wrote a `zip` entry.

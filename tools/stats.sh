@@ -3,15 +3,15 @@
 # Copyright (C) 2026 TJ Downes
 # Prints the project statistics of the README as a markdown table. Run from anywhere: tools/stats.sh [--no-build]
 # It runs the tests and a release build (a few minutes) unless --no-build; needs FFmpeg for the video helper (see README).
-set -eu
+set -euo pipefail
 cd "$(dirname "$0")/.."
 export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/opt/homebrew/opt/ffmpeg/lib/pkgconfig}"
 src() { find src video-helper/src pdf-helper/src latex-helper/src url-handler/src taskbar-badge/src spell-win/src signin-helper/src update-core/src update-tool/src -name '*.rs'; }
 loc=$(src | xargs cat | wc -l | tr -d ' ')
 files=$(src | wc -l | tr -d ' ')
 commits=$(git rev-list --count HEAD)
-specs=$(ls specs | wc -l | tr -d ' ')
-shots=$(ls docs/screenshots/*.png | wc -l | tr -d ' ')
+specs=$(find specs -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')
+shots=$(find docs/screenshots -name '*.png' | wc -l | tr -d ' ')
 deps=$(grep -c '^name = ' Cargo.lock)
 if [ "${1:-}" = "--no-build" ]; then tests="n/a"; size="n/a"; else
   tests=$(cargo test --workspace 2>&1 | awk '/^test result:/ {n+=$4} END {print n}')
