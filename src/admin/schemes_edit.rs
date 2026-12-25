@@ -10,12 +10,11 @@
 //! shortcut: a change made by someone else between that read and the write is overwritten (the server has no conditional write); so is one
 //! that the read missed because the server answered from a database replica that lags behind.
 use super::list;
-use super::schemes::{Moderation, Scheme, moderations, words};
+use super::schemes::{Moderation, PERMS_MAX, Scheme, change, moderations, words};
 use crate::api::{Client, safe_id};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
-const PERMS_MAX: usize = 2000;
 /// Most changes in one save: the confirmation lists every one.
 pub const CHANGES_MAX: usize = super::confirm::DETAILS_MAX;
 /// The columns that can be edited (the System Administrator's cannot).
@@ -272,7 +271,7 @@ pub fn moderation_patch(shown: &[Moderation], changes: &ModChanges) -> Value {
 /// The lines of the confirmation for a moderation change.
 pub fn moderation_lines(patch: &Value) -> Vec<String> {
     let rows = patch.as_array().into_iter().flatten();
-    rows.flat_map(|m| m["roles"].as_object().into_iter().flatten().map(move |(who, v)| format!("{}: {who} {}", words(m["name"].as_str().unwrap_or("")), if v == &json!(true) { "No -> Yes" } else { "Yes -> No" }))).collect()
+    rows.flat_map(|m| m["roles"].as_object().into_iter().flatten().map(move |(who, v)| format!("{}: {who} {}", words(m["name"].as_str().unwrap_or("")), change(v == &json!(true))))).collect()
 }
 
 /// Runs on a worker thread.

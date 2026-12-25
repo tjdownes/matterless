@@ -21,7 +21,8 @@ use std::collections::BTreeMap;
 
 const FORBIDDEN: &str = "You do not have permission to see this. Ask a system administrator for the Permissions read permission.";
 const SCHEMES_MAX: usize = 60;
-const PERMS_MAX: usize = 1000;
+/// Most permissions the table lists (all roles of a scheme together; `view` says when it is full), and most in one role to edit.
+pub const PERMS_MAX: usize = 2000;
 
 const HEADS: [&str; 6] = ["Permission", "Guest", "Member", "Channel", "Team", "System"];
 /// The same columns in full, for hover text and screen readers.
@@ -417,6 +418,9 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
                 ui.toggle_value(&mut st.editing, "Edit permissions");
             }
         });
+        if perms.len() >= PERMS_MAX {
+            ui.label(RichText::new(format!("Only {PERMS_MAX} permissions are listed; there may be more.")).color(pal().muted));
+        }
         let want = st.filter.trim().to_lowercase();
         ui.label(RichText::new("Channel, Team and System are those administrators.").color(pal().muted));
         if can.edit && !can_edit {
@@ -533,11 +537,16 @@ fn editor(ui: &mut egui::Ui, s: &Scheme, roles: &[Role], column: &mut usize, cha
     });
 }
 
+/// How a confirmation words a switched right.
+pub fn change(on: bool) -> &'static str {
+    if on { "No -> Yes" } else { "Yes -> No" }
+}
+
 /// The confirmation of a role change: every difference, and what taking rights away means.
 fn role_question(server: &str, s: &Scheme, changes: &Changes) -> Confirm {
     let effect = if s.id.is_empty() { "Takes effect at once on the whole server, wherever no override scheme applies." } else { "Takes effect at once in every team that uses this scheme." };
     // what is given first: it must not be lost among a reset's many lines
-    let lines = [true, false].iter().flat_map(|want| changes.iter().filter(move |c| c.1 == want)).map(|(&(c, perm), &on)| format!("{}: {} {}", edit::COLUMNS[c], words(perm), if on { "No -> Yes" } else { "Yes -> No" })).collect();
+    let lines = [true, false].iter().flat_map(|want| changes.iter().filter(move |c| c.1 == want)).map(|(&(c, perm), &on)| format!("{}: {} {}", edit::COLUMNS[c], words(perm), change(on))).collect();
     let c = Confirm::new(server, "Change", &format!("permissions of the {}", s.title), effect).button("Change permissions").details(lines);
     let grants_roles = changes.iter().any(|(&(column, perm), &on)| on && column == 1 && edit::ROLE_GRANTS.contains(&perm));
     let (gives, takes) = (changes.values().any(|&on| on), changes.values().any(|&on| !on));

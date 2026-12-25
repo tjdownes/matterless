@@ -452,6 +452,12 @@ pub fn oldest_first(body: &str) -> R<Vec<Post>> {
     Ok(l.order.iter().rev().filter_map(|id| l.posts.remove(id)).collect())
 }
 
+/// The deleted posts of a `since` answer. An edit keeps the old text as a deleted copy with an `original_id`: not a delete.
+fn deleted_in(v: &Value) -> Vec<(String, String)> {
+    let gone = |p: &&Value| p["delete_at"].as_i64().unwrap_or(0) > 0 && p["original_id"].as_str().unwrap_or("").is_empty();
+    v["posts"].as_object().into_iter().flat_map(|m| m.values()).filter(gone).filter_map(|p| Some((p["id"].as_str()?.to_string(), p["root_id"].as_str().unwrap_or("").to_string()))).collect()
+}
+
 #[derive(Clone)]
 pub struct Client {
     base: String,
@@ -981,12 +987,6 @@ impl Client {
         self.channel_of(self.post("/channels/direct", json!([self.me()?.id, other]))?)
     }
 
-    /// Does the server say it has no image proxy? Then its own web app loads link pictures straight from the sites, and so do we.
-    /// Any trouble reading the answer counts as "has one" (the safe side: nothing is loaded directly).
-    pub fn no_image_proxy(&self) -> bool {
-        self.get::<Value>("/config/client?format=old").is_ok_and(|v| v["HasImageProxy"].as_str() == Some("false"))
-    }
-
     pub fn me(&self) -> R<Me> {
         self.get_within("/users/me", SIGN_IN_SECS)
     }
@@ -1080,6 +1080,13 @@ impl Client {
 
     pub fn posts(&self, channel: &str) -> R<Vec<Post>> {
         self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}{}", safe_id(channel)?, self.roots_only()))
+    }
+
+    /// The posts of a channel, replies too, deleted after `since`: (id, its thread's root or "").
+    /// shortcut: the server answers with at most 1000 changed posts, so after more changes than that some deletes are missed until the
+    /// channel is reopened; so are posts erased from its database, which no answer lists.
+    pub fn deleted_since(&self, channel: &str, since: i64) -> R<Vec<(String, String)>> {
+        Ok(deleted_in(&self.get(&format!("/channels/{}/posts?since={since}", safe_id(channel)?))?))
     }
 
     /// One post by id (the server refuses with its own reason when I may not read its channel).
@@ -2604,6 +2611,19 @@ mod tests {
         for bad in ["", "Online", "busy", "online\n", "dnd; drop"] {
             assert_eq!(c.set_status("abc123", bad).unwrap_err().to_string(), "unknown status", "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_since_answer_tells_what_was_deleted_but_not_the_old_texts_of_edits() {
+        let v = serde_json::json!({"order": ["new", "gone", "reply", "copy"], "posts": {
+            "new": {"id": "new", "root_id": "", "delete_at": 0, "original_id": ""},
+            "gone": {"id": "gone", "root_id": "", "delete_at": 9, "original_id": ""},
+            "reply": {"id": "reply", "root_id": "new", "delete_at": 9},
+            "copy": {"id": "copy", "root_id": "new", "delete_at": 9, "original_id": "new"}}});
+        let mut gone = super::deleted_in(&v);
+        gone.sort();
+        assert_eq!(gone, [("gone", ""), ("reply", "new")].map(|(a, b)| (a.to_string(), b.to_string())));
+        assert!(super::deleted_in(&serde_json::json!({"order": null, "posts": null})).is_empty());
     }
 
     #[test]

@@ -99,6 +99,11 @@ impl State {
     }
 }
 
+/// Nothing typed may outlive the sign-in: the boxes' texts and the checked words go (the words the user chose to ignore stay until quit).
+pub fn forget() {
+    STATE.with_borrow_mut(State::forget_marks);
+}
+
 /// Why spell check cannot work here (the setting is greyed with it).
 pub fn unavailable() -> Option<&'static str> {
     STATE.with_borrow_mut(|s| s.checker()).is_none().then_some(if cfg!(target_os = "linux") {
@@ -534,6 +539,7 @@ mod tests {
         frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
         frame(&mut app, vec![]);
         assert!(!egui::Popup::is_id_open(&ctx, box_id.with("spell")), "Esc closed the menu");
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]); // still held: egui marks it a repeat
         assert!(app.editing.borrow().is_some(), "and the edit goes on");
         set_enabled(false);
         STATE.with_borrow_mut(|s| *s = State::default());
@@ -604,6 +610,32 @@ mod tests {
         STATE.with_borrow(|s| assert!(s.boxes[&id.get()].pending));
         frame(&mut text);
         STATE.with_borrow(|s| assert!(!s.boxes[&id.get()].pending));
+        set_enabled(false);
+        STATE.with_borrow_mut(|s| *s = State::default());
+    }
+
+    #[test]
+    fn nothing_typed_is_kept_after_a_sign_out_or_a_server_switch() {
+        for switch in [false, true] {
+            STATE.with_borrow_mut(|s| *s = State { checker: Some(Some(Rc::new(Fake(Cell::new(0))))), ..Default::default() });
+            set_enabled(true);
+            let mut app = crate::App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+            app.drain();
+            app.ctx.run_ui(Default::default(), |ui| {
+                let mut text = "secret wrold".to_string();
+                let out = egui::TextEdit::multiline(&mut text).show(ui);
+                mark(ui, &out, &mut text);
+            }).textures_delta.clear();
+            STATE.with_borrow(|s| assert!(!s.boxes.is_empty() && s.words.contains_key("secret")));
+            if switch {
+                (app.logged_in, app.stay, app.server) = (true, true, "https://a.test".into());
+                app.switch_server(crate::servers::Act::Add);
+                assert!(!app.logged_in, "{}", app.status);
+            } else {
+                app.sign_out();
+            }
+            STATE.with_borrow(|s| assert!(s.boxes.is_empty() && s.words.is_empty() && s.target.is_none(), "switch: {switch}"));
+        }
         set_enabled(false);
         STATE.with_borrow_mut(|s| *s = State::default());
     }

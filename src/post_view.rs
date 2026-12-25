@@ -576,8 +576,11 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                     let eid = ui.make_persistent_id(("edit-message", &p.id));
                     let focused = ui.memory(|m| m.has_focus(eid)) && !v.modal_open;
                     let enter = focused && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), text));
-                    let esc = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                    let out = egui::TextEdit::multiline(text).id(eid).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2).show(ui);
+                    // a menu over the box (spelling suggestions) closes first
+                    let esc = focused && !egui::Popup::is_any_open(ui.ctx()) && crate::ui_frame::esc_press(ui).is_some_and(|m| m.is_none());
+                    // `escape`: or egui takes the focus away on Esc before `focused` is read
+                    let keys = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, tab: false };
+                    let out = egui::TextEdit::multiline(text).id(eid).event_filter(keys).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2).show(ui);
                     crate::spell::mark(ui, &out, text);
                     let r = out.response.response;
                     crate::a11y::name(&r, "Edit message");
@@ -961,6 +964,28 @@ mod tests {
     use crate::theme;
 
     #[test]
+    fn esc_cancels_the_edit() {
+        let ctx = egui::Context::default();
+        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        };
+        for _ in 0..8 {
+            frame(&mut app, vec![]);
+        }
+        let me = app.my_id().to_string();
+        let id = app.posts.iter().rev().find(|p| p.user_id == me && !p.is_system()).map(|p| p.id.clone()).expect("a post of mine");
+        app.begin_edit(id, "changed".into());
+        for _ in 0..4 {
+            frame(&mut app, vec![]);
+        }
+        assert!(app.editing.borrow().is_some());
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(app.editing.borrow().is_none());
+    }
+
+    #[test]
     fn file_names_are_shown_safely() {
         assert_eq!(clean_name("report.pdf"), "report.pdf");
         assert_eq!(clean_name("a\nb\tc\u{0}d"), "abcd");
@@ -1040,7 +1065,7 @@ mod tests {
     /// The sender picks these addresses: opening a burn-on-read post must not tell them.
     #[test]
     fn a_burn_post_asks_for_no_picture_from_elsewhere() {
-        let asked = |kind: &str| {
+        let asked = |kind: &str, no_image_proxy: bool| {
             let post: Post = serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "me", "channel_id": "c1", "message": "x", "type": kind, "create_at": 1,
                 "props": {"from_webhook": "true", "override_icon_url": "https://evil.example/i.png", "attachments": [{"text": "t", "image_url": "https://evil.example/c.png"}]},
                 "metadata": {"embeds": [{"type": "image", "url": "https://evil.example/e.png"}, {"type": "opengraph", "url": "https://evil.example/", "data": {"title": "T", "images": [{"secure_url": "https://evil.example/o.png"}]}}]}}))
@@ -1053,7 +1078,7 @@ mod tests {
             let (avatars, files): (HashMap<String, PicState>, HashMap<String, PicState>) = Default::default();
             let (known, guard): (markdown::Known, std::cell::RefCell<HashMap<String, String>>) = Default::default();
             let (video_len, flags, recent, custom) = (Default::default(), Default::default(), Vec::new(), custom_emoji::State::default());
-            let caps = crate::priority::Caps { override_name: true, override_icon: true, ..Default::default() };
+            let caps = crate::priority::Caps { override_name: true, override_icon: true, no_image_proxy, ..Default::default() };
             let view = PostView { twelve: true, always_time: false, names: &names, me: "me", md: &md, prepared: &prepared, known: &known, known_gen: 0, guard: &guard, avatars: &avatars, want_avatars: &want_avatars, files: &files, want_files: &want_files, now: 0.0, video_len: &video_len, video_ok: false, seen_files: &seen, previews: &previews, editing: &editing, flags: &flags, recent: &recent, modal_open: false, rights: &Default::default(), permalink: None, reveal: None, custom: &custom, status: &Default::default(), my_status: None, inline_ok: false, inline: None, lean: false, burn: &Default::default(), caps: &caps, busy: &Default::default(), channels: &[] };
             let ctx = egui::Context::default();
             theme(&ctx);
@@ -1063,11 +1088,12 @@ mod tests {
             })
             .textures_delta
             .clear();
-            want_files.take().len()
+            want_files.take().into_iter().map(|w| w.0).collect::<Vec<_>>()
         };
-        let plain = asked("");
-        assert!(plain >= 4, "an ordinary post loads them: {plain}");
-        assert_eq!(asked("burn_on_read"), 0);
+        let (plain, direct) = (asked("", false), asked("", true));
+        assert!(plain.len() >= 4 && plain.iter().all(|k| embeds::direct_target(k).is_none()), "through this server's proxy: {plain:?}");
+        assert!(!direct.is_empty() && direct.iter().all(|k| embeds::direct_target(k).is_some()), "this server has none: {direct:?}");
+        assert!(asked("burn_on_read", false).is_empty() && asked("burn_on_read", true).is_empty());
     }
 
     fn hover_check(light: bool, grouped: bool, always_time: bool) {

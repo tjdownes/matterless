@@ -150,11 +150,10 @@ fn pool() -> &'static Pool {
 }
 
 /// The update check (spec 072) on the same pool. It needs no `Client`, so it has no session token and is not dropped at sign-out; `out`
-/// must be the app's own (ungated) channel. Dropped while one is already queued or running.
+/// must be the app's own (ungated) channel. While one is already queued or running (started before a server switch) the answer is an error.
 pub(crate) fn check_for_updates(out: &Out, manual: bool) {
-    static RUNNING: AtomicBool = AtomicBool::new(false);
     let o = out.clone();
-    let run = once(&RUNNING, Box::new(move || {
+    let run = once(&UPDATE_CHECK, Box::new(move || {
         let result = crate::update::check();
         if matches!(result, Ok(Some(_))) {
             crate::update_install::probe(); // the banner asks whether this copy can install it
@@ -163,8 +162,11 @@ pub(crate) fn check_for_updates(out: &Out, manual: bool) {
     }));
     if let Some(run) = run {
         submit(pool(), out, fail!(; |e| Evt::Update { manual, result: Err(e) }), run);
+    } else {
+        out.send(Evt::Update { manual, result: Err("a check is already running".into()) });
     }
 }
+static UPDATE_CHECK: AtomicBool = AtomicBool::new(false);
 
 /// Download and check an update on the pool; the answer carries `job`, which also cancels it.
 pub(crate) fn install_update(out: &Out, offer: update_core::Offer, job: Arc<AtomicBool>) {
@@ -328,7 +330,6 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
     let order = c.teams_order().ok();
     out.send(Evt::Teams(teams::order(t, order.as_deref().unwrap_or_default())));
     out.send(Evt::TeamsOrderRead(order));
-    embeds::set_no_proxy(c.no_image_proxy());
     let caps = c.caps();
     c.crt.store(caps.crt, Ordering::Relaxed); // before any channel request
     out.send(Evt::Caps(caps));
@@ -387,7 +388,7 @@ fn start_inner(c: Client, pat: bool, attempt: u64, sess: &mut Option<Session>, o
 }
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
-/// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Posts`, `Older`, `Thread`, `Read`,
+/// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Deleted`, `Posts`, `Older`, `Thread`, `Read`,
 /// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Users`, `Resolve`, `Locate`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
 /// those and goes through `bg` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`).
@@ -614,6 +615,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         }
         Cmd::AdminAccounts { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminAccounts { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminAccounts { epoch, seq, result: admin::fetch_accounts(c, req) }));
+        }
+        Cmd::AdminOauth { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminOauth { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminOauth { epoch, seq, result: admin::fetch_oauth(c, req) }));
+        }
+        Cmd::AdminPlugins { epoch, seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminPlugins { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminPlugins { epoch, seq, result: admin::fetch_plugins(c, req) }));
         }
         Cmd::AdminConfig { epoch, seq, req } => {
             bg(c, out, fail!(; |e| Evt::AdminConfig { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminConfig { epoch, seq, result: admin::fetch_config(c, req) }));
@@ -1020,7 +1027,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
             // one request per job, in the pool (not on the worker, which keeps serving everything else); a job still queued when a newer
             // request (new filter, reopened window) arrives is skipped
             static LATEST: AtomicU64 = AtomicU64::new(0);
-            LATEST.store(seq, Ordering::SeqCst);
+            LATEST.fetch_max(seq, Ordering::SeqCst); // (after a server switch the old worker may still come by with a lower number)
             bg(c, out, fail!(team, term; |e| Evt::Browse { team, term, page, seq, result: Err(e) }), move |c, out| {
                 if LATEST.load(Ordering::SeqCst) != seq {
                     return;
@@ -1131,6 +1138,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out) -> Result<(), Box<dyn
         Cmd::DialogSubmit { seq, body } => {
             bg(c, out, fail!(; |e| Evt::DialogAnswer(seq, Err(e))), move |c, out| out.send(Evt::DialogAnswer(seq, c.submit_dialog(body).map_err(|e| e.to_string()))));
         }
+        Cmd::Deleted { channel, since, drops } => out.send(Evt::Deleted(drops, c.deleted_since(&channel, since)?)),
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
         Cmd::Send { channel, root, msg, files, opts, pending_id, send_id } => match c.send(&channel, &root, &msg, &attach::ids(&files), &opts, &pending_id) {
             Ok(p) => out.send(Evt::Posted(p, send_id)),
@@ -1249,6 +1257,15 @@ mod tests {
     fn out() -> (Out, Receiver<Evt>) {
         let (tx, rx) = sync_channel(EVT_QUEUE);
         (Out(tx, egui::Context::default(), None), rx)
+    }
+
+    #[test]
+    fn an_update_check_while_one_runs_is_answered() {
+        let (o, rx) = out();
+        UPDATE_CHECK.store(true, Ordering::SeqCst); // one started before a server switch
+        check_for_updates(&o, true);
+        UPDATE_CHECK.store(false, Ordering::SeqCst);
+        assert!(matches!(rx.try_recv(), Ok(Evt::Update { manual: true, result: Err(_) })));
     }
 
     #[test]

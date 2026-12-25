@@ -6,11 +6,11 @@
 use super::accounts::{Ans, Bot, Query, Req, Write, demo_answer, refusal};
 use super::actions::Secret;
 use super::confirm::{Answer, Confirm};
+use super::crud::Once;
 use super::list::{self, Ask, Item, Line, Pager, dash, table, col};
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
 
-const MASK: &str = "••••••••••••";
 /// Write requests are numbered apart from the pager's reads.
 const WRITES: u64 = 1 << 62;
 /// (server name, label, the server's longest).
@@ -72,11 +72,8 @@ pub struct State {
     form: Option<BotForm>,
     user: Option<UserForm>,
     token_name: String,
-    /// (whose, the token): shown until "Done".
-    token: Option<(String, Secret)>,
-    reveal: bool,
-    /// The token has been on screen, so leaving the page drops it.
-    seen: bool,
+    /// A new token, shown until "Done".
+    token: Once,
     confirm: Option<(Confirm, Write)>,
     /// The change on its way: no second one until it is answered.
     writing: Option<Sent>,
@@ -90,7 +87,8 @@ impl State {
     pub fn reset(&mut self) {
         let mut pager = std::mem::take(&mut self.pager);
         pager.reset();
-        let token = self.token.take().filter(|_| !self.seen);
+        let mut token = std::mem::take(&mut self.token);
+        token.drop_seen();
         *self = State { pager, token, writing: self.writing.take(), writes: self.writes, ..Default::default() };
     }
 
@@ -101,9 +99,7 @@ impl State {
         }
         if id != "bots" {
             self.form = None;
-            if std::mem::take(&mut self.seen) {
-                (self.token, self.reveal) = (None, false);
-            }
+            self.token.drop_seen();
         }
     }
 
@@ -119,7 +115,7 @@ impl State {
 
     /// A new token is on screen: it cannot be shown again.
     pub fn token_shown(&self) -> bool {
-        self.token.is_some() && self.seen
+        self.token.shown()
     }
 
     pub fn drafts(&self) -> bool {
@@ -139,16 +135,10 @@ impl State {
         self.pager.open.take().is_some()
     }
 
-    pub fn discard_token(&mut self) {
-        if self.seen {
-            (self.token, self.reveal, self.seen) = (None, false, false);
-        }
-    }
-
     /// Drop what was typed, and the token that was seen.
     pub fn discard(&mut self) {
         (self.user, self.form) = (None, None);
-        self.discard_token();
+        self.token.drop_seen();
     }
 
     /// The new-user form is open: it takes the Users page's place.
@@ -187,7 +177,7 @@ impl State {
                     self.user = None;
                 }
                 if let Some(t) = token {
-                    (self.token, self.reveal, self.seen) = (Some((what, t)), false, false);
+                    self.token.set(what, t);
                     self.token_name.clear();
                 }
                 // show the bot as read back, if it is the open one or the new one still waited for
@@ -333,7 +323,7 @@ pub fn bots(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) ->
         ui.label(RichText::new("Read-only: you may view this but not change it.").color(pal().muted));
     }
     st.status(ui);
-    token_box(ui, st);
+    st.token.show(ui, "token");
     if st.form.is_some() || st.pager.open.is_some() {
         ui.set_max_width(ui.available_width().min(list::FORM_W));
     }
@@ -368,28 +358,6 @@ fn rows_table(ui: &mut egui::Ui, rows: &[Bot]) -> Option<usize> {
     table(ui, "admin_bots_rows", &[col("Username", 180.0, 1.0, 0), col("Display name", 180.0, 1.3, 2), col("Status", 90.0, 0.3, 1)], rows, line, None)
 }
 
-fn token_box(ui: &mut egui::Ui, st: &mut State) {
-    let Some((whose, token)) = &st.token else { return };
-    st.seen = true;
-    let mut done = false;
-    ui.add_space(6.0);
-    ui.label(RichText::new(format!("New token for {whose}. Copy it now: it is not shown again.")).color(pal().warn_text).strong());
-    ui.horizontal_wrapped(|ui| {
-        ui.add(egui::Label::new(if st.reveal { token.0.as_str() } else { MASK }).wrap());
-        if ui.button(if st.reveal { "Hide" } else { "Show" }).clicked() {
-            st.reveal = !st.reveal;
-        }
-        if ui.button("Copy").clicked() {
-            ui.ctx().copy_text(token.0.clone());
-        }
-        done = ui.button("Done").clicked();
-    });
-    ui.add_space(6.0);
-    if done {
-        (st.token, st.reveal, st.seen) = (None, false, false);
-    }
-}
-
 fn bot_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
     if list::back(ui, &mut st.pager, "bots") {
         st.notice = None;
@@ -412,7 +380,7 @@ fn bot_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
     if !b.off {
         ui.add_space(8.0);
         crate::kit::Field::new("New access token: what is it for?", &mut st.token_name).max(255).show(ui);
-        make = crate::kit::secondary(ui, "Create token…", idle && !st.token_name.trim().is_empty() && st.token.is_none());
+        make = crate::kit::secondary(ui, "Create token…", idle && !st.token_name.trim().is_empty() && !st.token.held());
     }
     let (object, id, stamp, on) = (format!("bot @{}", b.username), b.id.clone(), b.stamp, b.off);
     if edit {
@@ -454,6 +422,7 @@ fn bot_form(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::crud::MASK;
     use super::*;
 
     fn frame(ctx: &egui::Context, st: &mut State) -> String {
@@ -472,22 +441,23 @@ mod tests {
         assert!(st.writing.is_some(), "closing the console allows no second write");
         assert_eq!(st.apply(seq, Ok(Ans::Wrote { done: "Token created.", bot: None, token: Some(Secret("tokensecret1".into())) })), Some(false));
         st.shown_page("users");
-        assert!(st.token.is_some(), "not seen yet: kept, or it would be lost");
+        assert!(st.token.held(), "not seen yet: kept, or it would be lost");
         frame(&ctx, &mut st);
         let text = frame(&ctx, &mut st);
         assert!(text.contains(MASK) && !text.contains("tokensecret1"), "{text}");
         st.shown_page("users");
-        assert!(st.token.is_none());
+        assert!(!st.token.held());
     }
 
     #[test]
     fn an_unseen_token_survives_a_reset() {
-        let mut st = State { token: Some(("bot @b".into(), Secret("t".into()))), ..Default::default() };
+        let mut st = State::default();
+        st.token.set("bot @b".into(), Secret("t".into()));
         st.reset();
-        assert!(st.token.is_some());
-        st.seen = true;
+        assert!(st.token.held());
+        frame(&egui::Context::default(), &mut st);
         st.reset();
-        assert!(st.token.is_none());
+        assert!(!st.token.held());
     }
 
     #[test]

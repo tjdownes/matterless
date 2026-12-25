@@ -52,6 +52,7 @@ impl App {
                 let why = other.err().unwrap_or_else(|| "no frames".into());
                 self.status = format!("An animated picture could not be shown ({}), showing the still one instead.", clean_to(&why, 120));
                 self.files.insert(id.clone(), PicState::Loading);
+                self.still_only.insert(id.clone()); // a retry must not download the original (and say this) again
                 self.cmd(Cmd::Media(Key::Picture(id)));
             }
         }
@@ -80,8 +81,8 @@ impl App {
                 Key::Avatar(id) if matches!(self.avatars.get(id), Some(PicState::Missing)) => _ = self.avatars.remove(id),
                 Key::TeamIcon(id, stamp) if matches!(self.team_icons.get(id), Some((s, PicState::Missing)) if s == stamp) => _ = self.team_icons.remove(id),
                 Key::Emoji(id) => self.custom.forget_missing(id),
-                Key::Picture(id) | Key::Video(id) | Key::Gif(id) if matches!(self.files.get(id), Some(PicState::Missing)) => _ = self.files.remove(id),
-                _ => {} // shown meanwhile, or forgotten already
+                Key::Picture(id) if matches!(self.files.get(id), Some(PicState::Missing)) => _ = self.files.remove(id),
+                _ => {} // shown meanwhile, or forgotten already (videos and animations are never tried again)
             }
         }
         if next.is_finite() {
@@ -89,10 +90,14 @@ impl App {
         }
     }
 
-    pub(crate) fn on_picture(&mut self, key: Key, picture: Option<media::Rgba>) {
-        if picture.is_some() {
-            self.picture_retry.remove(&key);
+    pub(crate) fn on_picture(&mut self, key: Key, picture: Result<media::Rgba, String>) {
+        match (&picture, &key) {
+            (Ok(_), _) => _ = self.picture_retry.remove(&key),
+            (Err(why), Key::Picture(id)) if embeds::is_link_key(id) => embeds::note_failure(id, why), // shown on the link's card
+            (Err(why), Key::Emoji(id)) => embeds::note_failure(&format!("emoji:{id}"), why),
+            _ => {}
         }
+        let picture = picture.ok();
         let texture = |name: String, p: media::Rgba, ctx: &egui::Context| ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR);
         match key {
             // a new picture that fails to load leaves the one I have
@@ -162,7 +167,7 @@ mod tests {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
         let key = Key::Picture("f".into());
         for wait in PICTURE_RETRY {
-            app.on_picture(key.clone(), None);
+            app.on_picture(key.clone(), Err("offline".into()));
             app.on_picture_later(key.clone());
             app.now += wait - 1.0;
             app.picture_retry_tick();
@@ -171,10 +176,32 @@ mod tests {
             app.picture_retry_tick();
             assert!(!app.files.contains_key("f"), "asked for again when next drawn");
         }
-        app.on_picture(key.clone(), None);
+        app.on_picture(key.clone(), Err("offline".into()));
         app.on_picture_later(key);
         app.now += 1e6;
         app.picture_retry_tick();
         assert!(app.files.contains_key("f"), "given up");
+    }
+
+    #[test]
+    fn a_failed_animation_is_downloaded_once_and_only_its_still_is_tried_again() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let draw = |app: &mut App| {
+            app.want_files.borrow_mut().push(("g".into(), Want::Gif));
+            ctx.run_ui(egui::RawInput::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+            sent.try_iter().filter_map(|c| match c { Cmd::Media(k @ (Key::Gif(_) | Key::Picture(_))) if matches!(&k, Key::Gif(id) | Key::Picture(id) if id == "g") => Some(k), _ => None }).collect::<Vec<_>>()
+        };
+        assert!(draw(&mut app) == [Key::Gif("g".into())]);
+        app.on_animation("g".into(), Err("too big".into()));
+        assert!(app.status.contains("too big"));
+        app.on_picture(Key::Picture("g".into()), Err(String::new()));
+        app.on_picture_later(Key::Picture("g".into()));
+        assert!(draw(&mut app) == [Key::Picture("g".into())], "the still, asked for by the failure");
+        app.now += PICTURE_RETRY[0];
+        app.picture_retry_tick();
+        assert!(draw(&mut app) == [Key::Picture("g".into())], "the still again, not the original");
     }
 }
