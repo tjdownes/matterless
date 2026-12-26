@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Links in the channel header open from the bar above the messages** (bead mtl-ohsc), with the same protections as in a message. Before, the bar showed only their text.
 - **Tables in messages follow their column alignment** (bead mtl-ffbr): `:-:` centers a column and `--:` puts it to the right, as in the web app. The Markdown viewer is now a changed copy in `vendor/egui_commonmark`.
 - **The PDF helper's 768 MB limit also counts what the system adds to each small block** (bead mtl-6s69), so a hostile PDF of millions of tiny parts cannot take more.
 - **Faster first look at messages that name channels you are not in** (bead mtl-hmae): the names the app knows are shared, not copied for each such message.

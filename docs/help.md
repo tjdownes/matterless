@@ -454,7 +454,7 @@ Press **Ctrl+Shift+L** (**Cmd+Shift+L** on a Mac) or click the compass at the to
 
 ## Channel details and members
 
-**The top bar** shows, after the channel name, a **member count** button (a people icon and the number; click it to open the window below; not in direct messages, and left out when there is too little room, for example beside an open thread) and the channel's header, or its purpose if there is no header, on one line cut to the room there is. Click that text to see the whole header and purpose with their formatting; click outside or press **Esc** to close. The count is read from the server when you open a channel and at most every five minutes, and again when the window below loads.
+**The top bar** shows, after the channel name, a **member count** button (a people icon and the number; click it to open the window below; not in direct messages, and left out when there is too little room, for example beside an open thread) and the channel's header, or its purpose if there is no header, on one line cut to the room there is. Links in it work as in a message; click the text beside them to see the whole header and purpose with their formatting; click outside or press **Esc** to close. The count is read from the server when you open a channel and at most every five minutes, and again when the window below loads.
 
 **Where a channel begins:** once the oldest message is loaded, an introduction sits above it: the channel's name, its header and purpose with their formatting and, in a public or private channel, an **Add people** button (it opens the window below; the box for adding is at the bottom).
 

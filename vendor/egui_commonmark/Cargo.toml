@@ -115,3 +115,7 @@ default-features = false
 version = "0.25"
 features = ["png"]
 default-features = false
+
+# matterless: the search code is unused without the `regex` feature
+[lints.rust]
+unused_variables = "allow"

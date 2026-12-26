@@ -75,6 +75,40 @@ pub fn text_of(text: &str) -> String {
     out
 }
 
+/// The text of a prepared message on one line, in pieces: (text, where it links to, "" for none). Runs of spaces and line breaks are one space.
+pub fn pieces(prepared: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    let (mut dest, mut spaced) = (String::new(), true);
+    for e in Parser::new_ext(prepared, opts()) {
+        let text = match e {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                dest = dest_url.into_string();
+                continue;
+            }
+            Event::End(TagEnd::Link) => {
+                dest.clear();
+                continue;
+            }
+            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => t,
+            Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell) => " ".into(),
+            _ => continue,
+        };
+        if out.last().is_none_or(|p| p.1 != dest) {
+            out.push((String::new(), dest.clone()));
+        }
+        let Some((line, _)) = out.last_mut() else { continue };
+        for c in text.chars() {
+            let space = c.is_whitespace();
+            if !(space && spaced) {
+                line.push(if space { ' ' } else { c });
+            }
+            spaced = space;
+        }
+    }
+    out.retain(|p| !p.0.is_empty());
+    out
+}
+
 /// True when `text` should be drawn as a plain label: nothing in it could be markdown or an emoji shortcode, or it is too long.
 pub fn is_plain(text: &str) -> bool {
     if text.chars().count() > MAX_RICH {
@@ -1312,5 +1346,12 @@ mod tests {
             assert!(near(cell("r").right(), head("r").right()), "{at:?}");
             assert!(head("n").left() - head("r").right() < 30.0, "a column stayed wide: {at:?}");
         }
+    }
+
+    #[test]
+    fn pieces_are_one_line_with_their_links() {
+        let all = |t: &str| pieces(t).into_iter().map(|(t, d)| if d.is_empty() { t } else { format!("<{t}|{d}>") }).collect::<Vec<_>>().concat();
+        assert_eq!(all("# Build  [**all** `ok`](https://a.example/)\n\n- one\n- [two](https://b.example/)[three](https://c.example/)"), "Build <all ok|https://a.example/> one <two|https://b.example/><three|https://c.example/> ");
+        assert_eq!(all("[](https://a.example/) \n\n"), "");
     }
 }
