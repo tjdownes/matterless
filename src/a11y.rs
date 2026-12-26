@@ -13,7 +13,12 @@ pub fn live(r: &egui::Response, ctx: &egui::Context, mode: egui::accesskit::Live
 
 /// The screen-reader name of a widget that has no visible label of its own (a text box with only a placeholder).
 pub fn name(r: &egui::Response, name: &str) {
-    r.ctx.accesskit_node_builder(r.id, |n| n.set_label(crate::text::flat(name, 200)));
+    name_with(r, || name.to_string());
+}
+
+/// The same for a name that has to be put together: only done while a screen reader is connected. `name` must not ask egui anything (its lock is held).
+pub fn name_with(r: &egui::Response, name: impl FnOnce() -> String) {
+    r.ctx.accesskit_node_builder(r.id, |n| n.set_label(crate::text::flat(&name(), 200)));
 }
 
 /// Names the window that `ui` is in, once for all it holds: a screen reader says it when the focus moves in.
@@ -91,11 +96,12 @@ pub fn follow(ui: &egui::Ui, r: &egui::Response) {
 }
 
 /// Call at the end of what a scroll area holds: the control in it that just got the focus comes into view (egui leaves it where it is).
-/// Its top edge when the view moves for it.
+/// Not for a press of the mouse: what is under the pointer must not move (a click in a cut-off code block starts a selection). Its top edge when the view moves for it.
 pub fn reveal(ui: &egui::Ui) -> Option<f32> {
     let r = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id))?;
     let (view, mine) = (ui.clip_rect().y_range(), r.layer_id == ui.layer_id() && ui.min_rect().expand(1.0).contains_rect(r.rect));
     let mine = mine && r.sense.senses_click(); // (a message row: `follow` did it)
+    let mine = mine && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
     let hidden = mine && r.gained_focus() && !(view.contains(r.rect.top()) && view.contains(r.rect.bottom()));
     if hidden {
         ui.scroll_to_rect_animation(r.rect.expand2(egui::vec2(0.0, 8.0)), None, egui::style::ScrollAnimation::none());
@@ -209,8 +215,9 @@ pub mod tests {
         v.push(("text on selection (panel)".into(), p.text, sel, 4.5));
         v.push(("text on selection (raised)".into(), p.text, blend(p.accent, 0.35, p.raised), 4.5));
         for (gn, g) in [("ground", p.ground), ("panel", p.panel)] {
-            // a choice that is on (`kit::segmented`), my reaction and my acknowledgement
+            // a choice that is on (`kit::segmented`) and my reaction
             v.push((format!("text on a chip that is on ({gn})"), p.text, blend(p.accent, 0.22, g), 4.5));
+            v.push((format!("\"Acknowledged\" on its tint ({gn})"), p.accent, blend(p.accent, 0.12, g), 4.5)); // (`draw_acks`)
             v.push((format!("warn_text on {gn}"), p.warn_text, g, 4.5));
             // a chosen row (`kit::list_row`) and the one under the pointer, with what is written in them and the focus ring
             for (rn, r) in [("chosen", blend(p.accent, 0.08, g)), ("hovered", blend(p.strong, 0.06, g))] {
@@ -545,6 +552,34 @@ pub mod tests {
             app.burn.burns.insert("q-3".into(), Deadline::after_ms(0));
             assert!(!said(&mut app), "burned");
         }
+    }
+
+    /// A press in a code block that is cut off by the view starts a selection: the list must not move under the pointer.
+    #[test]
+    fn a_press_in_a_cut_off_code_block_does_not_move_the_messages() {
+        let (ctx, mut app, _) = scene("main");
+        let mut i = 40;
+        let mut go = |events: Vec<egui::Event>| {
+            i += 1;
+            step(&ctx, &mut app, i, events)
+        };
+        let find = |nodes: &Nodes, label: &str| nodes.iter().filter(|(_, n)| n.label().is_some_and(|l| l.starts_with(label))).filter_map(|(id, n)| n.bounds().map(|b| (*id, b))).collect::<Vec<_>>();
+        go(vec![egui::Event::PointerMoved(egui::pos2(700.0, 400.0))]);
+        let cut = (0..400).find_map(|_| {
+            go(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 25.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: egui::Modifiers::NONE }]);
+            let nodes = (0..8).map(|_| go(vec![])).last().expect("eight frames");
+            let bottom = find(&nodes, "Message # Engineering").first().expect("the message box").1.y0 - 65.0; // (its frame and the typing line are between)
+            find(&nodes, "Code").into_iter().find(|(_, b)| b.y0 + 20.0 < bottom && b.y1 > bottom + 20.0)
+        });
+        let (id, was) = cut.expect("a code block cut off by the bottom of the view");
+        let at = egui::pos2(was.x0 as f32 + 20.0, was.y0 as f32 + 10.0);
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![], vec![], vec![button(false)], vec![], vec![]] {
+            let nodes = go(events);
+            let now = find(&nodes, "Code").into_iter().find(|(n, _)| *n == id).expect("still drawn").1;
+            assert!((now.y0 - was.y0).abs() < 1.0, "moved from {} to {}", was.y0, now.y0);
+        }
+        assert_eq!(ctx.memory(|m| m.focused()).map(|f| f.accesskit_id()), Some(id), "the press did focus the block");
     }
 
     /// Names, titles and texts of a hostile server: no control has a control or direction character, or a line break, in what is read out.

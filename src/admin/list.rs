@@ -521,9 +521,11 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
                 }
                 for (i, c) in l.cells.into_iter().enumerate() {
                     if widths[i] > 0.0 {
-                        let said = format!("{}: {}", cols[i].head, crate::text::flat(&c, 200)); // (a cell on its own says its column)
+                        let said = crate::a11y::tree_on(ui.ctx()).then(|| format!("{}: {}", cols[i].head, crate::text::flat(&c, 200))); // (a cell on its own says its column)
                         let r = cell(ui, xs[i], i, rect, if l.dim { RichText::new(c).color(pal().muted).into() } else { c.into() });
-                        ui.ctx().accesskit_node_builder(r.id, |n| n.set_value(said));
+                        if let Some(said) = said {
+                            ui.ctx().accesskit_node_builder(r.id, |n| n.set_value(said));
+                        }
                     }
                 }
                 if r.on_hover_text(format!("{}{missing}", l.hover)).clicked() {

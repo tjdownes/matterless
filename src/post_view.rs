@@ -525,7 +525,7 @@ fn file_buttons(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
 /// One of them: its name says which file, since every file has the same buttons.
 fn file_button(ui: &mut egui::Ui, label: &str, f: &FileInfo, tip: &str) -> bool {
     let r = ui.small_button(label).on_hover_text(tip);
-    crate::a11y::name(&r, &format!("{label}, {}", clean_name(&f.name)));
+    crate::a11y::name_with(&r, || format!("{label}, {}", clean_name(&f.name)));
     r.clicked()
 }
 

@@ -112,7 +112,7 @@ impl Chart {
                 }
             });
         });
-        crate::a11y::name(&r.header_response, &format!("Numbers, {}", self.title));
+        crate::a11y::name_with(&r.header_response, || format!("Numbers, {}", self.title));
     }
 }
 

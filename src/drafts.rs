@@ -137,7 +137,7 @@ impl App {
                     let failed = self.send.unsent.iter().any(|u| u.channel == id && u.root.is_empty() && u.error.is_some() && !u.opts.burn);
                     let tip = if failed { "Delete this draft. This also discards the message that failed to send, and its files" } else { "Delete this draft" };
                     let x = ui.small_button("x").on_hover_text(tip);
-                    crate::a11y::name(&x, &format!("Delete the draft in {title}"));
+                    crate::a11y::name_with(&x, || format!("Delete the draft in {title}"));
                     if x.clicked() {
                         fa.delete_draft = Some(id.to_string());
                     }

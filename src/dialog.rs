@@ -193,8 +193,14 @@ impl<'a> Dialog<'a> {
             return Outcome { close, rect: got };
         }
         let resp = modal.frame(frame).show(ctx, draw);
-        // a screen reader says the title when the focus moves in; a question that focuses nothing says it by itself
-        if let Some(id) = title.filter(|_| ctx.memory(|m| m.focused().is_none())) {
+        // a screen reader says the title when the focus moves in; a question that focuses nothing says it by itself. Decided as it opens:
+        // Tab leaves nothing focused for a moment on each round, and a title that turns live again is said again
+        let key = egui::Id::NULL.with(("dialog-title-live", self.id));
+        if first_frame {
+            let none = ctx.memory(|m| m.focused().is_none());
+            ctx.data_mut(|d| d.insert_temp(key, none));
+        }
+        if let Some(id) = title.filter(|_| ctx.data(|d| d.get_temp(key)).unwrap_or(false)) {
             ctx.accesskit_node_builder(id, |n| n.set_live(egui::accesskit::Live::Polite));
         }
         let esc = resp.is_top_modal && !resp.any_popup_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -641,6 +647,34 @@ mod tests {
         let inside: std::collections::BTreeSet<String> = ["Cancel", "Close", "Go"].map(str::to_string).into();
         for (danger, no_default, first, presses) in [(false, false, "Go", [1, 0]), (true, false, "", [0, 0]), (false, true, "", [0, 0])] {
             assert_eq!(open_over_a_focused_button(danger, no_default), (first.to_string(), inside.clone(), presses), "danger {danger}, no_default {no_default}");
+        }
+    }
+
+    /// A live title is said again whenever it turns live: it is so from the opening on, or never, however often Tab goes round.
+    #[test]
+    fn a_title_is_live_for_the_whole_opening_only_when_the_dialog_focuses_nothing() {
+        for (danger, boxed, expect) in [(true, false, true), (false, false, false), (true, true, false)] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut text = String::new();
+            for n in 0..14 { // (egui only measures the window in frame 0: it is not in the tree yet)
+                let events = if n > 2 && n % 2 == 1 { key(egui::Key::Tab) } else { vec![] };
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    Dialog::new("t", "Sure?").actions().show(ui, |ui, dlg| {
+                        dlg.body(ui, |ui, _| {
+                            if boxed {
+                                let r = crate::kit::Field::new("Name", &mut text).show(ui);
+                                crate::kit::focus_open(ui, &r, dlg.first_frame);
+                            }
+                        });
+                        dlg.footer(ui, |ui| _ = if danger { crate::kit::danger(ui, "Go", true) } else { crate::kit::primary(ui, "Go", true) });
+                    });
+                });
+                out.textures_delta.clear();
+                let nodes = out.platform_output.accesskit_update.expect("accesskit is on").nodes;
+                let live = nodes.iter().any(|(_, n)| n.live() == Some(egui::accesskit::Live::Polite));
+                assert_eq!(live, expect && n > 0, "danger {danger}, a box {boxed}, frame {n}");
+            }
         }
     }
 
