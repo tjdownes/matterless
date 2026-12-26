@@ -238,9 +238,9 @@ mod tests {
         let mut app = demo::app(&egui::Context::default(), "main");
         app.logged_in = false;
         let ctx = egui::Context::default();
-        extlink::offer(&app.ext_inbox, "mattermost://chat.example.com/login/desktop?x".into());
+        extlink::offer(&app.ext.inbox, "mattermost://chat.example.com/login/desktop?x".into());
         app.open_external_links(&ctx);
-        assert!(app.ext_focus.is_none(), "nothing is waiting: the window is not raised");
+        assert!(app.ext.focus.is_none(), "nothing is waiting: the window is not raised");
         let link = |state: &str| format!("mattermost://chat.example.com/login/desktop?client_token={state}&server_token=abc");
         app.on_sso_answer(&link("x"));
         assert!(!app.login.busy && app.login.sso.is_none());

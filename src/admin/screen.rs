@@ -891,7 +891,7 @@ mod tests {
         let name = app.channels.iter().find(|c| c.id == demo::MAIN).unwrap().name.clone();
         app.server = "https://chat.example.com".into();
         let url = format!("mattermost://chat.example.com/{}/channels/{name}", app.teams[app.team].name);
-        assert!(app.ext_pending.push(&url, std::time::Instant::now()));
+        assert!(app.ext.pending.push(&url, std::time::Instant::now()));
         app.open_external_links(&ctx);
         app.tray_tick(&ctx); // (as `logic` does next)
         assert!(!app.chat_hidden(), "{}", app.status);

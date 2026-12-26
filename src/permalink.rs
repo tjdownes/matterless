@@ -514,7 +514,7 @@ impl App {
         let Some(Jump::Leaving(e, _)) = self.jump.take() else { return };
         self.switch_server(servers::Act::Switch(e.server.clone()));
         if self.server.is_empty() && self.login.url == e.server {
-            self.ext_pending.push(&app_link(&e.server, &e.link), std::time::Instant::now());
+            self.ext.pending.push(&app_link(&e.server, &e.link), std::time::Instant::now());
         }
     }
 
@@ -1068,7 +1068,7 @@ pub(crate) mod tests {
 
         app.leave_for_link();
         assert!(app.server.is_empty() && app.login.url == "https://b.test" && app.jump.is_none());
-        assert_eq!(app.ext_pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
+        assert_eq!(app.ext.pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
     }
 
     #[test]

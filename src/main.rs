@@ -370,12 +370,10 @@ struct App {
     boot: boot::Boot,
     /// Number of the newest sign-in attempt, and of the one whose events the worker is delivering now (`Evt::Attempt`).
     gate: boot::Gate,
-    /// `mattermost://` links from outside the app (macOS Apple event), and the latest one that waits for a signed-in app.
-    ext_inbox: extlink::Inbox,
-    ext_pending: extlink::Pending,
+    /// Links from outside the app.
+    ext: extlink::State,
     /// Something typed would be lost by quitting: read by the macOS quit hook, outside any frame.
     quit_hold: Arc<AtomicBool>,
-    ext_focus: Option<std::time::Instant>,
     me: Option<Me>,
     teams: Vec<Team>,
     team: usize,
@@ -627,10 +625,8 @@ impl App {
             logged_in: false,
             gate: Default::default(),
             boot: boot::Boot::new(cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off),
-            ext_inbox,
-            ext_pending: Default::default(),
+            ext: extlink::State { inbox: ext_inbox, ..Default::default() },
             quit_hold: Default::default(),
-            ext_focus: None,
             me: None,
             teams: vec![],
             team: 0,
@@ -1172,8 +1168,8 @@ impl App {
     /// Raise the window for a link from outside, at most every 5 s: a flood of links must not keep stealing focus.
     fn focus_for_link(&mut self, ctx: &egui::Context, now: std::time::Instant) {
         // (a hidden window is always brought up: the link would otherwise be opened where nobody sees it)
-        if self.tray.hidden || self.ext_focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
-            self.ext_focus = Some(now);
+        if self.tray.hidden || self.ext.focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
+            self.ext.focus = Some(now);
             self.show_window(ctx);
         }
     }
@@ -1181,7 +1177,7 @@ impl App {
     /// Links opened from outside the app: remember the latest, and open it once signed in with the channel list loaded (same path as a
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
-        if let Some(raw) = extlink::take_inbox(&self.ext_inbox) {
+        if let Some(raw) = extlink::take_inbox(&self.ext.inbox) {
             if sso::is_answer(&raw) {
                 if sso::IN_APP {
                     return; // the answer comes from our own window: a link from outside is never one of ours
@@ -1195,7 +1191,7 @@ impl App {
                 return;
             }
             let now = std::time::Instant::now();
-            let ok = self.ext_pending.push(&raw, now);
+            let ok = self.ext.pending.push(&raw, now);
             store::debug(|| format!("external link {}", if ok { "queued" } else { "rejected" }));
             if !ok {
                 self.status = "That mattermost:// link is too long or not valid.".into();
@@ -1207,10 +1203,10 @@ impl App {
         let asking = self.jump.as_ref().is_some_and(permalink::Jump::asking);
         // nor under a question of the Admin console's (or another window over it), where it could only be dropped
         let held = self.chat_hidden() && self.over_admin();
-        if self.ext_pending.expired(std::time::Instant::now()) {
+        if self.ext.pending.expired(std::time::Instant::now()) {
             self.status = "A mattermost:// link waited too long to be opened and was dropped. Click it again.".into();
         }
-        if let Some(url) = self.ext_pending.take(self.logged_in && self.current.is_some() && !asking && !held, std::time::Instant::now()) {
+        if let Some(url) = self.ext.pending.take(self.logged_in && self.current.is_some() && !asking && !held, std::time::Instant::now()) {
             match permalink::parse(&self.server, &url) {
                 // the Admin console is left for it. shortcut: if that would drop something typed it asks and the link must be clicked again
                 Some(l) => {

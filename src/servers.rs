@@ -310,7 +310,7 @@ impl App {
         }
         if self.current_server() == server && !post.is_empty() {
             let place = server.split_once("://").map_or(server.as_str(), |s| s.1);
-            self.ext_pending.push(&format!("mattermost://{place}/_/pl/{post}"), std::time::Instant::now()); // (the team part is not looked at)
+            self.ext.pending.push(&format!("mattermost://{place}/_/pl/{post}"), std::time::Instant::now()); // (the team part is not looked at)
         }
         ctx.request_repaint();
     }
@@ -462,7 +462,7 @@ impl App {
         spell::forget();
         embeds::forget_failures();
         social::forget();
-        let mut next = App::with_config(self.ctx.clone(), self.ext_inbox.clone(), cfg, self.demo.is_none());
+        let mut next = App::with_config(self.ctx.clone(), self.ext.inbox.clone(), cfg, self.demo.is_none());
         next.demo = self.demo.take();
         // device-wide things carry over, nothing of a server does
         (next.now, next.window_focused) = (self.now, self.window_focused);
@@ -761,7 +761,7 @@ mod tests {
         app.servers_tick();
         app.leave_for_link();
         assert_eq!(app.login.url, "https://b.test");
-        assert_eq!(app.ext_pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
+        assert_eq!(app.ext.pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
 
         let mut app = on_a();
         crate::permalink::tests::agreed(&mut app, "https://b.test/t/pl/abc");
@@ -777,7 +777,7 @@ mod tests {
         let mut app = on_a();
         app.draft = "typed on a".into();
         app.names.insert("u9".into(), "someone_on_a".into());
-        app.ext_pending.push("mattermost://a.test/t/channels/c", std::time::Instant::now());
+        app.ext.pending.push("mattermost://a.test/t/channels/c", std::time::Instant::now());
         let undo = egui::Id::NULL.with("box");
         app.ctx.data_mut(|d| d.insert_temp(undo, "typed on a".to_string()));
         let old_events = app.events.clone();
@@ -792,7 +792,7 @@ mod tests {
         assert!(app.posts.is_empty() && app.channels.is_empty() && app.teams.is_empty() && app.names.is_empty() && app.current.is_none());
         assert!(app.draft.is_empty() && app.thread.is_none() && app.pics.files.is_empty() && app.pics.avatars.is_empty());
         assert_eq!(app.ctx.data_mut(|d| d.get_temp::<String>(undo)), None);
-        assert_eq!(app.ext_pending.take(true, std::time::Instant::now()), None);
+        assert_eq!(app.ext.pending.take(true, std::time::Instant::now()), None);
         assert_eq!(app.servers.total(), (false, 0));
         assert!(app.drafts.store.items.iter().all(|d| !d.text.contains("on a")));
         // a late answer (or a notification click) of the old worker goes to a channel nobody reads
@@ -863,14 +863,14 @@ mod tests {
     fn app_fields(app: &App) -> Vec<(String, String)> {
         // (a group's own fields come as `group.field`, below)
         let mut all: Vec<(String, String)> = fields!(App of app =>
-        tx, rx, login, logged_in, boot, gate, ext_inbox, ext_pending, quit_hold, ext_focus, me, teams, team, channels, current, posts, names,
-        deactivated, lookups, draft, status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, list, panel, recall, alerts,
-        settings, settings_open, admin, applied_theme, lang, last, find, last_notified, window_focused, badge, badge_focused, tray, md, prepared,
-        links, drafts, dsync, missed, pics, media, edit, post_dlg, sched, history, unburned, burn_files, picker, about, logo, chan, dm, details,
-        details_seq, crt_owed, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump,
-        visits, team_state, attach, attach_tx, attach_rx, who, cstat, recent, prefs_dirty, prefs_saved_at, mass, comp, custom, emoji_mgr,
-        emoji_busy, cmdst, interact, boxes, reactions_in_flight, caps, send, burn, dels, frame, ws_fails, announce, announce_flip, last_tick,
-        last_tick_at, events, update, now, server, servers,
+        tx, rx, login, logged_in, boot, gate, ext, quit_hold, me, teams, team, channels, current, posts, names, deactivated, lookups, draft,
+        status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, list, panel, recall, alerts, settings, settings_open,
+        admin, applied_theme, lang, last, find, last_notified, window_focused, badge, badge_focused, tray, md, prepared, links, drafts, dsync,
+        missed, pics, media, edit, post_dlg, sched, history, unburned, burn_files, picker, about, logo, chan, dm, details, details_seq, crt_owed,
+        pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump, visits, team_state, attach,
+        attach_tx, attach_rx, who, cstat, recent, prefs_dirty, prefs_saved_at, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, boxes,
+        reactions_in_flight, caps, send, burn, dels, frame, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, now,
+        server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -898,6 +898,7 @@ mod tests {
         part("lookups", fields!(drain_misc::Lookups of &app.lookups => asked, pending, blocked_until));
         part("find", fields!(search::State of &app.find => open, recent, owner));
         part("drafts", fields!(drafts::State of &app.drafts => others, store, fp, unfolded));
+        part("ext", fields!(extlink::State of &app.ext => inbox, pending, focus));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }
@@ -984,7 +985,7 @@ mod tests {
                 std::fs::write(file, "x").unwrap();
                 app.attach_tx.send(attach::Done { dest: Dest::Channel(t()), result: Ok(vec![file.clone()]), ours, picker: !ours }).unwrap();
             }
-            app.ext_pending.push("mattermost://a.test/t/channels/leak", std::time::Instant::now());
+            app.ext.pending.push("mattermost://a.test/t/channels/leak", std::time::Instant::now());
             let undo = egui::Id::NULL.with("box");
             app.ctx.data_mut(|d| d.insert_temp(undo, t()));
             let (events, picked) = (app.events.clone(), app.attach_tx.clone());
@@ -1017,7 +1018,7 @@ mod tests {
                 assert!(carried.contains(&name.as_str()) || now == new, "{name}: {now}, not {new}");
                 assert!(!now.contains("LEAK") || (!on_purpose && ["find.recent", "find.owner"].contains(&name.as_str())), "{name}: {now}");
             }
-            assert!(app.ext_pending.take(true, std::time::Instant::now()).is_none());
+            assert!(app.ext.pending.take(true, std::time::Instant::now()).is_none());
             assert_eq!(app.ctx.data_mut(|d| d.get_temp::<String>(undo)), None);
             assert_eq!(app.boot.phase(), boot::Phase::Login, "the form, not another sign-in with the saved token");
             demo::frame(&mut app, vec![]);
@@ -1519,7 +1520,7 @@ mod tests {
             let ctx = app.ctx.clone();
             app.server_click(&ctx);
         };
-        let waiting = |app: &mut App| app.ext_pending.take(true, std::time::Instant::now()).and_then(|u| permalink::parse("https://b.test", &u));
+        let waiting = |app: &mut App| app.ext.pending.take(true, std::time::Instant::now()).and_then(|u| permalink::parse("https://b.test", &u));
         let mut app = on_a();
         // refused: something would be lost
         app.send.in_flight.insert(1, Default::default());
