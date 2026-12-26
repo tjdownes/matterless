@@ -9,7 +9,7 @@ use crate::{settings::Settings, store::Config};
 use eframe::egui;
 
 /// The console of `admin` on this page, as high as the page is.
-fn console(s: &Server, page: &'static str) -> [Device; 1] {
+pub(super) fn console(s: &Server, page: &'static str) -> [Device; 1] {
     let mut d = [Device::with(&s.url, &s.login("admin"), Config { settings: Settings { show_admin_preview: true, ..Default::default() }, ..Default::default() })];
     d[0].size = egui::vec2(1280.0, 3000.0);
     until(&mut d, "my permissions", |d| d[0].app.admin_entry());
@@ -20,7 +20,7 @@ fn console(s: &Server, page: &'static str) -> [Device; 1] {
 
 /// Waits for a text in the window.
 #[track_caller]
-fn shows(d: &mut [Device; 1], what: &str) {
+pub(super) fn shows(d: &mut [Device; 1], what: &str) {
     let start = std::time::Instant::now();
     while !d[0].texts().iter().any(|t| t.contains(what)) {
         assert!(start.elapsed().as_secs() < 60, "no {what:?} in {:?}", d[0].texts());
@@ -30,7 +30,7 @@ fn shows(d: &mut [Device; 1], what: &str) {
 
 /// A click on this text, once it is there.
 #[track_caller]
-fn click(d: &mut [Device; 1], what: &str) {
+pub(super) fn click(d: &mut [Device; 1], what: &str) {
     let start = std::time::Instant::now();
     while d[0].all(what).is_empty() && start.elapsed().as_secs() < 60 {
         std::thread::sleep(std::time::Duration::from_millis(20));

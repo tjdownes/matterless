@@ -5,6 +5,7 @@
 //! function as in the app. Server-wide changes are made one test at a time and put back. "Revoke everyone" is left out: it would sign the
 //! other tests out.
 mod console;
+mod pages;
 
 use super::accounts::{self, Bot};
 use super::actions::{self, Act, Secret, Want};

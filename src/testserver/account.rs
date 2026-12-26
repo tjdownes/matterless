@@ -200,3 +200,28 @@ fn a_token_gets_a_new_secret_but_not_from_an_app_that_signed_in_with_one() {
     assert!(texts.iter().any(|t| t == "robot") && !texts.iter().any(|t| t == "New secret…"));
     assert!(texts.iter().any(|t| t.starts_with("This app is signed in with a token, so it cannot give one a new secret.")));
 }
+
+/// The settings that the web app keeps in the account too: changed in one app, taken over by the other one and by the next sign-in.
+#[test]
+#[ignore = "needs the local test server"]
+fn display_settings_of_the_account_reach_the_other_device() {
+    use crate::settings::{Clock, Density, SendMode};
+    let Some(s) = Server::get() else { return };
+    let me = person(&s);
+    let mut d = [Device::new(&s.url, &me.c), Device::new(&s.url, &me.c)];
+    rest(&mut d, 0.5);
+    let old = d[0].app.settings.clone();
+    let new = Settings { clock: Clock::H24, density: Density::Compact, send_mode: SendMode::CtrlEnter, hide_link_previews: !old.hide_link_previews, skin_tone: 3, ..old.clone() };
+    let items = crate::serverprefs::diff(&old, &new);
+    assert_eq!(items.len(), 5);
+    d[0].app.settings = new.clone();
+    d[0].app.write_prefs(items);
+    let same = |a: &Settings| (a.clock, a.density, a.send_mode, a.hide_link_previews, a.skin_tone) == (new.clock, new.density, new.send_mode, new.hide_link_previews, new.skin_tone);
+    until(&mut d, "the settings on both devices", |d| d.iter().all(|d| same(&d.app.settings)));
+    assert!(d[0].app.status.is_empty(), "{}", d[0].app.status);
+    let there = me.c.preferences().unwrap();
+    let value = |name: &str| there.iter().find(|p| p["name"] == name).map(|p| p["value"].clone()).unwrap_or_default();
+    assert_eq!([value("military_time"), value("message_display"), value("send_on_ctrl_enter"), value("emoji_skintone")], ["true", "compact", "true", "1F3FD"]);
+    let mut later = [Device::new(&s.url, &me.c)];
+    until(&mut later, "the settings after a sign-in", |d| same(&d[0].app.settings));
+}

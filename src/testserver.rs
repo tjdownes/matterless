@@ -5,8 +5,13 @@
 //! run only with `MATTERLESS_TEST_SERVER` set; no other host is ever contacted. Nothing here touches the keychain or the app's files.
 
 mod account;
+mod channels;
 pub(crate) mod device;
 mod drafts;
+mod everyday;
+mod finding;
+mod messages;
+mod people;
 mod reading;
 mod security_window;
 mod sign_out;
