@@ -858,8 +858,9 @@ mod tests {
             let from = v.find.texts.len();
             v.waiting = Some(Ask::Text(from));
             let pages: Vec<Vec<Word>> = (0..210).map(|p| (0..1000).map(|i| Word { gap: Gap::Space, at: [0; 4], text: format!("word{}", p * i) }).collect()).collect(); // about RUN_BYTES
+            let answer = read(pages); // (made on the helper's thread, not counted)
             let t = std::time::Instant::now();
-            v.on_answer(&ctx, Ask::Text(from), Ok(read(pages)));
+            v.on_answer(&ctx, Ask::Text(from), Ok(answer));
             answers.push(ms(t));
         }
         let t = std::time::Instant::now();
