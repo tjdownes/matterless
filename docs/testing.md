@@ -33,8 +33,8 @@ handler. Under `cfg!(test)` each of these is a scratch folder of the test proces
 
 # Testing against a local Mattermost server
 
-`cargo test` never needs a server. `src/testserver.rs` holds integration tests that drive the app's own client (`src/api.rs`), and
-`src/admin/testserver.rs` ones for the Admin console's worker functions, against a throwaway Mattermost on this computer. They are `#[ignore]`d and not part of CI.
+`cargo test` never needs a server. `src/testserver.rs` holds integration tests that drive the app's own client (`src/api.rs`), or
+the whole app without a screen (`Device` in `src/testserver/device.rs`), and `src/admin/testserver.rs` ones for the Admin console's worker functions, against a throwaway Mattermost on this computer. They are `#[ignore]`d and not part of CI.
 
 Run so far only against Mattermost 12.2.1 on an Apple Silicon Mac (the amd64 image under emulation starts in about 35 seconds).
 
@@ -58,7 +58,7 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   `tools/check-secrets.sh` refuses to commit files with those names, and the script's `curl` calls never use a proxy.
 - The tests run only with `MATTERLESS_TEST_SERVER` set (`server.sh test` sets it) and refuse any address other than
   `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files (see "What a test run may touch").
-- A run takes about 8 minutes; two of them are the wait for a refused sign-in to be believed.
+- A run takes about 10 minutes; two of them are the wait for a refused sign-in to be believed.
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
 - Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
   cannot be put back. Test channels (over 200 per run) and teams are archived and test users and
@@ -90,6 +90,12 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - **Threads window:** unread and mention counts of a followed thread, mark read, mark unread from a reply, mark all read, follow and unfollow.
 - **Drafts:** channel and thread drafts with priority and a file, edited and deleted, read from a second session; one written as burn-on-read
   elsewhere is known as such; two devices typing in one box at once lose nothing (words can come twice, bead mtl-zxa7).
+- **Drafts between two whole apps** (`src/testserver/drafts.rs`; window code, worker and live connection of each, without a screen): changes in two
+  places are merged; a send from one empties the other; a file goes along and is sent from the other; words taken out elsewhere a minute later
+  can be restored, in the message box and the reply box; a quit with a write still out, and text typed without a connection. Burn-on-read: such a text is never a draft
+  on the server, a draft made or sent burn-on-read elsewhere (both orders of the events, a crossing write, a reply) is plain neither there nor in
+  the settings file, except text typed on in a draft that was deleted first: that is held back (the line above the box says so); switched on by the
+  administrator, it is known after a reconnect.
 - **Scheduled messages:** priority and burn-on-read are kept by the server's answer and by Send now, priority also by an edit, persistent notifications
   in a direct message; an edit of an old copy is refused; the burn-on-read message is opened and burned. An edit
   keeps a weekly repeat; Send now posts nothing when the message is gone, and once when two devices send the same one
@@ -98,30 +104,51 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   which this server lists 100, none of an archived channel); custom emoji create, picture, a moving GIF,
   react, delete, the refusal for someone else's, and the picker's recent ones on a second device; bookmarks for links and files: add, edit, move, delete.
 - **Admin, people:** create a user, edit, email verification, set password, system admin role, activate and deactivate, sessions (one and
-  all), team membership and team admin, multi-factor removal, password reset by email; bots: create, edit, token, disable, enable.
+  all), team membership and team admin, multi-factor removal, password reset by email; two administrator roles at once (System admin and
+  Custom group manager), one taken away, and who holds one on the System Roles page; bots: create, edit, disable, enable, change the owner, and of
+  two tokens one disabled, enabled and revoked while the other keeps working.
 - **Admin, teams and channels:** archive and restore, public and private, allowed domains, members and their admin role, from outside a private channel.
 - **Admin, settings:** saving one setting changes only that one, an old copy is refused, settings set by the environment are locked; purge caches,
   reload the configuration, invalidate invites (a pending one stops working), new public link salt (old links stop working), test the site URL,
   the email test, the file storage test (on S3 only that it fails with the server's reason), recycle database connections; every setting the pages list exists, except
   three theme settings of newer servers; four theme and app version settings changed and put back; the two
-  LaTeX settings reach the app, which draws a formula of a real message; the plugin switches, each alone (no plugin runs); GitLab sign-in is
+  LaTeX settings reach the app, which draws a formula of a real message; the plugin switches, the one for plugins before login included, each alone (no plugin runs); GitLab sign-in is
   offered when the server has it (the offer only).
 - **Admin, permissions and integrations:** a change to the members' role and a channel's moderation, both undone; the server's default roles are the
   app's defaults, and Reset to defaults leads back to them in all four columns (bookmark, custom group, playbook, run, agent and shared channel
-  permissions included); a permission the server does not know is refused; OAuth apps (provider off, create, edit,
+  permissions included), and in that of playbook and run administrators; a permission the server does not know is refused; OAuth apps (provider off, create, edit,
   regenerate, delete, public client, one that registered itself); counting and revoking access tokens that live too long; the "plugins are off" explanation; incoming webhooks
-  (create, post through, edit, delete), outgoing webhooks (the token survives an edit, regenerate, delete), slash commands (create, run, edit, regenerate, delete).
+  (create, post through, edit, delete), outgoing webhooks (the token survives an edit, regenerate, delete), slash commands (create, run, edit, regenerate, delete);
+  the program at the other end (the test) is called with the token the page shows, before and after Regenerate, by a webhook's trigger words and by a command, and its
+  answer is posted; a plain member neither sees nor changes them; a channel's web name that does not exist is refused.
+- **Links, notification settings and what was missed** (`src/testserver/reading.rs`, the whole app): a link to a message far back in another channel loads the messages
+  around it and shows it, one that arrives meanwhile is only counted, "Load newer messages" goes on to the newest without a gap, and Jump to latest goes
+  straight there; a channel's notification level, mute and "Ignore @channel" from the dialog, read back from the server and seen by a second device; after a lost
+  connection one summary with the new mentions, without the muted channel, an older mention and messages that name nobody.
+- **Security window** (`src/testserver/security_window.rs`, the whole app): a browser and this app in the list, the browser signed out from it (its session
+  is refused at once), then this app itself; both apps find that out on their own, within about a minute since they ask twice, and are back
+  at the sign-in with nothing of the account left. A deleted access token stops working while another goes on.
+- **Forms from integrations** (`src/interact/testserver.rs`; the whole app, and the test is the integration, which the container calls at
+  `host.docker.internal`; the server's list of allowed internal addresses is put back): a form opened by a slash command and one opened by a button of a
+  webhook's message; what arrives for every kind of field (number, check box, menus of people, channels and own choices, radio, group, grid, date, a time in another
+  zone sent as UTC, files with `file_ids`, a folded section, empty lists for what was left empty) is compared with what the web app's source
+  (12.2.1) builds; errors shown at the field and the form kept; a second step that sends the first one's values too; a menu of a message; a choice that
+  changes the form and a menu looked up while it is open, both without the password; a button that opens a second form above, and the first one asked for again
+  after it; the notice of a cancel, without values.
 
 Every "old copy" case above checks that the app refuses to write over a change made since it read the object.
 
 ## Not covered
 
-- Needs a licence that the free Entry one does not include: the delegated administrator roles (system manager, user manager, read-only admin;
+- Needs a licence that the free Entry one does not include: the delegated administrator roles (system manager, user manager, read-only admin, shared channel manager;
   the server answers "Custom Permission Schemes not supported by current license"), so also what those roles may read, and team override schemes
   (creating one is a 501, which the app explains; that is all that is tested). Group-synced teams and channels need a directory server.
-- Plugins: `compose.yaml` turns them off, so the list, enable, disable and remove are not tested.
+- Plugins: `compose.yaml` turns them off, so the list, enable, disable and remove, what the switch for plugins before login does, and what playbook
+  and run permissions allow are not tested (only that both are saved).
 - "Revoke everyone" was run once by hand (2026-12-25; it would sign the other tests out): refused for a plain user, and it ends every session.
 - Not run yet: setting and ending a weekly repeat (`a_scheduled_message_can_start_and_stop_repeating_every_week`, written with bead mtl-1dl1).
 - Not run: a successful S3 test, how formulas look beside the web app, a sign-in through a single sign-on service, and the `null` answer of `/config/environment` (this server always has settings from its environment; a unit test covers it).
+- Which entry of the sessions list is this app: the server does not say, and lists it as "Unknown/0.0" (bead mtl-w0ka).
+- Forms: the web app itself was not run beside it (its source was read), nor a form by a plugin or one that answers with a link to open.
 - Two different servers at once (above it is one server under two names), notification clicks and the keychain.
 - Delivery by the server's own schedule was checked once by hand, with priority and with burn-on-read: its job runs only every few minutes.
