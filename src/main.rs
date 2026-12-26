@@ -37,6 +37,8 @@ mod desktop;
 mod tray;
 #[cfg(target_os = "linux")]
 mod launcher;
+#[cfg(target_os = "linux")]
+mod wlidle;
 mod dm;
 mod emoji;
 mod emoji_admin;
@@ -3007,7 +3009,6 @@ mod tests {
     /// The real window at several widths: the header's icon buttons are 28 pt squares, never overlap each other or the title, stay inside
     /// the column, and what does not fit moves into "More actions"; the footer's three buttons sit under the account row inside the sidebar.
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "on Linux CI the footer buttons sit 34 px higher than expected (mtl-ff4v); investigate")]
     fn the_real_header_and_footer_buttons_never_overlap_or_leave_their_bars() {
         for (scene, widths) in [("main", [1280.0, 900.0, 640.0, 520.0, 500.0]), ("thread", [1280.0, 1100.0, 1000.0, 940.0, 900.0])] {
             for width in widths {

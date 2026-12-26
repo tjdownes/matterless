@@ -393,12 +393,17 @@ pub fn clear_failed() {
 
 /// Remember whether the last delivery worked (the system refused it, e.g. notifications are blocked for the app).
 fn seen<T, E>(r: Result<T, E>) -> Option<T> {
-    if DELIVERY_FAILED.swap(r.is_err(), std::sync::atomic::Ordering::Relaxed) != r.is_err()
+    note(&DELIVERY_FAILED, r.is_err());
+    r.ok()
+}
+
+/// Sets what the hint depends on, which appears or clears at once.
+fn note(flag: &std::sync::atomic::AtomicBool, on: bool) {
+    if flag.swap(on, std::sync::atomic::Ordering::Relaxed) != on
         && let Some(c) = REPAINT.get()
     {
-        c.request_repaint(); // the hint appears or clears at once
+        c.request_repaint();
     }
-    r.ok()
 }
 
 /// True when the last notification could not be delivered.
@@ -551,8 +556,13 @@ mod tests {
         assert!(show_blocked_hint(true, true));
         assert!(!show_blocked_hint(false, true));
         assert!(!show_blocked_hint(true, false));
-        assert!(seen::<(), ()>(Err(())).is_none() && delivery_failed());
-        assert!(seen::<(), ()>(Ok(())).is_some() && !delivery_failed());
+        // not through `seen`: its flag is one for the process, and the hint moves the footer that other tests measure at this moment
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        for on in [true, false] {
+            note(&flag, on);
+            assert_eq!(flag.load(std::sync::atomic::Ordering::Relaxed), on);
+        }
+        assert!(!delivery_failed(), "nothing is delivered in a test run");
     }
 
     #[test]

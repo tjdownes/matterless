@@ -4,8 +4,8 @@
 //! Tells the server whether I am at the computer (mtl-76fk), so it shows Away after a while without input and Online again on the next one.
 //! The live connection's thread asks every time it wakes (every 2 s), so it works with the window hidden. The server leaves a status of
 //! Away, Do not disturb or Offline that I chose myself alone.
-//! The system's idle time is read on macOS, Windows, GNOME and KDE on X11. shortcut: on other Linux desktops (KDE on Wayland too) input in
-//! this window counts, like in a browser, so working in another program shows Away; the Wayland protocol `ext-idle-notify` would cover them.
+//! The system's idle time is read on macOS, Windows, GNOME, KDE on X11 and Wayland desktops with `ext-idle-notify` (`src/wlidle.rs`).
+//! shortcut: on other Linux desktops (most on X11) input in this window counts, like in a browser, so working in another program shows Away.
 
 use eframe::egui;
 use std::sync::Mutex;
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 /// Without input for this long I am idle (the server's default `UserStatusAwayTimeout`).
 const IDLE: Duration = Duration::from_secs(300);
 /// Input this recent means I am here now (more than two ticks of the live connection: the longest time between two looks).
-const FRESH: Duration = Duration::from_secs(5);
+pub const FRESH: Duration = Duration::from_secs(5);
 /// While I am active the server is told again this often: it marks me away by its own clock otherwise.
 const BEAT: Duration = Duration::from_secs(60);
 
@@ -64,11 +64,14 @@ fn system_idle() -> Option<Duration> {
     taskbar_badge::system::idle_ms().map(|ms| Duration::from_millis(ms.into()))
 }
 
-/// GNOME's shell, or KDE's screen locker (on X11; on Wayland it refuses), both in milliseconds. Where neither answers they are asked again
-/// after a minute: one that hangs must not hold up the live connection's thread every time.
+/// The Wayland compositor, else GNOME's shell, or KDE's screen locker (on X11; on Wayland it refuses), both in milliseconds. Where neither of
+/// these two answers they are asked again after a minute: one that hangs must not hold up the live connection's thread every time.
 #[cfg(target_os = "linux")]
 fn system_idle() -> Option<Duration> {
     use crate::launcher::ask;
+    if let Some(idle) = crate::wlidle::idle() {
+        return Some(idle);
+    }
     static NOBODY: Mutex<Option<Instant>> = Mutex::new(None);
     let mut nobody = NOBODY.lock().unwrap_or_else(|e| e.into_inner());
     if nobody.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
