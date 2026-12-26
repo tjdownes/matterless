@@ -78,6 +78,16 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 
 ## Covered
 
+What each row of the parity matrices is checked by, one by one: [server-coverage.md](server-coverage.md).
+
+- **Everyday use, in the whole app on two or three devices** (`src/testserver/messages.rs`, `finding.rs`, `channels.rs`, `people.rs`, `everyday.rs`): a message sent, edited, deleted,
+  pinned, saved, forwarded, marked unread, acknowledged, burned after reading, scheduled, sent again after a failure; reactions and an emoji of ours; threads followed
+  and left; files up and down with the same bytes, one that the server refuses, a public link; the search operators and what a day is in Tokyo and Honolulu; channels
+  made, found, joined, left, archived with the typed name, restored and changed in their details; conversations closed and back; favorites, mutes, read marks and
+  categories on both devices; the question before `@channel`; profile, picture, status, Do Not Disturb; which messages are told; what was missed without a
+  connection; teams made, joined by invitation, ordered, changed and left; links into another team; typing, older pages, link previews, the switcher, names offered while typing.
+- **Admin console pages** (`src/admin/testserver/pages.rs`, by clicks): a user deactivated, activated, given a password, signed out and made an administrator with the typed name; a team and
+  a channel changed on their pages; statistics and the log; one harmless setting of nearly every settings page saved, read back and put back, with everything else in the configuration unchanged.
 - **Messages:** sign in and out, send, edit, delete, threads, unread and mention counts, direct messages, live events; what was deleted and edited
   since a moment (as after being offline, also in a channel that was empty before), and the edit history; what the server makes
   of an image's address with its image proxy on.
@@ -163,7 +173,6 @@ Every "old copy" case above checks that the app refuses to write over a change m
 - A restart in the middle of a run. Tried once by hand (2026-12-26): the rate limit, the web server mode and the CORS settings work after a restart, and the metrics settings at once.
 - A cloud server (needs a cloud licence) and a server with no setting from its environment.
 - "Revoke everyone" was run once by hand (2026-12-25; it would sign the other tests out): refused for a plain user, and it ends every session.
-- Not run yet: setting and ending a weekly repeat (`a_scheduled_message_can_start_and_stop_repeating_every_week`, written with bead mtl-1dl1).
 - Not run: a successful S3 test, how formulas look beside the web app, and a sign-in through a single sign-on service.
 - Which entry of the sessions list is this app: the server does not say, and lists it as "Unknown/0.0", which the window shows as an unknown program (bead mtl-w0ka).
 - Forms: the web app itself was not run beside it (its source was read), nor a form by a plugin or one that answers with a link to open.
