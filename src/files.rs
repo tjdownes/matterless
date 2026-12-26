@@ -564,7 +564,7 @@ pub struct State {
     busy: Vec<Arc<Saving>>,
     pub note: Option<Note>,
     open_dir: Option<PathBuf>,
-    /// Moves on at every sign-out and sign-in reset: an answer carrying an older number is dropped (like `categories`).
+    /// Moves on at every `reset`: an answer carrying an older number is dropped (like `categories`).
     pub life: u64,
     /// Moves on whenever the Files window opens or closes: a late page of an earlier window is dropped.
     seq: u64,
@@ -585,7 +585,7 @@ impl State {
         !self.busy.is_empty()
     }
 
-    /// Forget everything (sign-out, a new session); the counters keep going up.
+    /// Forget everything (a new session); the counters keep going up.
     pub fn reset(&mut self) {
         self.busy.iter().for_each(|s| s.cancel.cancel());
         *self = State { life: self.life + 1, seq: self.seq + 1, ..Default::default() };

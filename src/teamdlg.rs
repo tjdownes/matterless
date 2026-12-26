@@ -843,7 +843,7 @@ impl App {
 
     pub fn on_team_ans(&mut self, seq: u64, team: String, req: TeamReq, result: Result<Value, String>) {
         if matches!(req, TeamReq::MyRole { .. }) {
-            // `seq` is the sign-in's number: an answer from an earlier session says nothing about this one. A failed read hides the entries.
+            // `seq` is `team_epoch` (constant). A failed read hides the entries.
             if seq == self.team_epoch && self.teams.iter().any(|t| t.id == team) {
                 match result {
                     Ok(v) => drop(self.team_admin.insert(team, v["admin"] == true)),

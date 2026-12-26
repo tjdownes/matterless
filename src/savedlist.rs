@@ -16,45 +16,79 @@ const WORD_CHARS: usize = 64;
 const HAY_CHARS: usize = 4000;
 pub const QUERY_CHARS: usize = 200;
 
-/// The letter or letters a lower-case letter with an accent is taken for: Latin (including Vietnamese), Greek tonos and Cyrillic й/ё.
-/// shortcut: other letters are left as they are; add a table row if someone needs more.
-pub fn unaccented(c: char) -> Option<&'static str> {
-    Some(match c {
-        'à'..='å' | 'ā' | 'ă' | 'ą' | 'ạ'..='ặ' => "a",
-        'æ' => "ae",
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
-        'ď' | 'đ' | 'ð' => "d",
-        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ẹ'..='ệ' => "e",
-        'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
-        'ĥ' | 'ħ' => "h",
-        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ỉ' | 'ị' => "i",
-        'ĵ' => "j",
-        'ķ' => "k",
-        'ĺ' | 'ļ' | 'ľ' | 'ł' => "l",
-        'ñ' | 'ń' | 'ņ' | 'ň' => "n",
-        'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ơ' | 'ọ'..='ợ' => "o",
-        'œ' => "oe",
-        'ŕ' | 'ŗ' | 'ř' => "r",
-        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => "s",
-        'ß' => "ss",
-        'ţ' | 'ť' | 'ț' | 'ŧ' => "t",
+/// What a lower-case letter is taken for without its accents: itself, an ASCII letter or two, or a Greek or Cyrillic one.
+/// The accents go by Unicode's decomposition (й is и with a sign, a Hangul syllable has none); the table has the letters that are not made
+/// of a letter and a sign: those the web app knows (`latinise`), and three more (ð, þ, ς) for the search.
+pub fn unaccented(c: char, out: &mut String) {
+    let (mut letter, mut plain) = (None, true);
+    if c.is_alphabetic() {
+        unicode_normalization::char::decompose_canonical(c, |d| match letter {
+            None => letter = Some(d),
+            _ => plain &= ('\u{300}'..='\u{36f}').contains(&d),
+        });
+    }
+    let c = letter.filter(|_| plain).unwrap_or(c);
+    out.push_str(match c {
+        'ð' => "d",
         'þ' => "th",
-        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ư' | 'ụ'..='ự' => "u",
-        'ŵ' => "w",
-        'ý' | 'ÿ' | 'ŷ' | 'ỳ'..='ỹ' => "y",
-        'ź' | 'ż' | 'ž' => "z",
-        'ά' => "α",
-        'έ' => "ε",
-        'ή' => "η",
-        'ί' | 'ϊ' | 'ΐ' => "ι",
-        'ό' => "ο",
-        'ύ' | 'ϋ' | 'ΰ' => "υ",
-        'ώ' => "ω",
         'ς' => "σ",
-        'й' => "и",
-        'ё' => "е",
-        _ => return None,
-    })
+        'ɐ' | 'ᴀ' | 'ᶏ' | 'ẚ' | 'ₐ' | 'ⱥ' => "a",
+        'ꜳ' => "aa",
+        'æ' | 'ᴁ' | 'ᴂ' => "ae",
+        'ꜵ' => "ao",
+        'ꜷ' => "au",
+        'ꜹ' | 'ꜻ' => "av",
+        'ꜽ' => "ay",
+        'ƀ' | 'ƃ' | 'ɓ' | 'ʙ' | 'ᴃ' | 'ᵬ' | 'ᶀ' => "b",
+        'ƈ' | 'ȼ' | 'ɕ' | 'ᴄ' | 'ↄ' | 'ꜿ' => "c",
+        'đ' | 'ƌ' | 'ȡ' | 'ɖ' | 'ɗ' | 'ᴅ' | 'ᵭ' | 'ᶁ' | 'ᶑ' | 'ꝺ' => "d",
+        'ǆ' | 'ǳ' => "dz",
+        'ǝ' | 'ɇ' | 'ɘ' | 'ɛ' | 'ᴇ' | 'ᶒ' | 'ᶓ' | 'ₑ' | 'ⱸ' | 'ⱻ' => "e",
+        'ꝫ' => "et",
+        'ƒ' | 'ᵮ' | 'ᶂ' | 'ꜰ' | 'ꝼ' => "f",
+        'ﬀ' => "ff",
+        'ﬃ' => "ffi",
+        'ﬄ' => "ffl",
+        'ﬁ' => "fi",
+        'ﬂ' => "fl",
+        'ǥ' | 'ɠ' | 'ɡ' | 'ɢ' | 'ʛ' | 'ᵷ' | 'ᵹ' | 'ᶃ' => "g",
+        'ħ' | 'ɥ' | 'ɦ' | 'ʜ' | 'ʮ' | 'ʯ' | 'ⱨ' => "h",
+        'ƕ' => "hv",
+        'ı' | 'ɨ' | 'ɪ' | 'ᴉ' | 'ᵢ' | 'ᶖ' => "i",
+        'ĳ' => "ij",
+        'ꝭ' => "is",
+        'ȷ' | 'ɉ' | 'ɟ' | 'ʄ' | 'ʝ' | 'ᴊ' | 'ⱼ' => "j",
+        'ƙ' | 'ʞ' | 'ᴋ' | 'ᶄ' | 'ⱪ' | 'ꝁ' | 'ꝃ' | 'ꝅ' => "k",
+        'ŀ' | 'ł' | 'ƚ' | 'ȴ' | 'ɫ' | 'ɬ' | 'ɭ' | 'ʟ' | 'ᴌ' | 'ᶅ' | 'ⱡ' | 'ꝉ' | 'ꞁ' => "l",
+        'ǉ' => "lj",
+        'ɯ' | 'ɰ' | 'ɱ' | 'ᴍ' | 'ᵯ' | 'ᶆ' => "m",
+        'ƞ' | 'ȵ' | 'ɲ' | 'ɳ' | 'ɴ' | 'ᴎ' | 'ᵰ' | 'ᶇ' => "n",
+        'ǌ' => "nj",
+        'ø' | 'ɔ' | 'ɵ' | 'ᴏ' | 'ᴐ' | 'ᴑ' | 'ᴓ' | 'ᶗ' | 'ₒ' | 'ⱺ' | 'ꝋ' | 'ꝍ' => "o",
+        'œ' | 'ɶ' | 'ᴔ' => "oe",
+        'ƣ' => "oi",
+        'ꝏ' => "oo",
+        'ȣ' | 'ᴕ' => "ou",
+        'ƥ' | 'ᴘ' | 'ᵱ' | 'ᵽ' | 'ᶈ' | 'ꝑ' | 'ꝓ' | 'ꝕ' => "p",
+        'ɋ' | 'ʠ' | 'ꝗ' | 'ꝙ' => "q",
+        'ɍ' | 'ɹ' | 'ɺ' | 'ɻ' | 'ɼ' | 'ɽ' | 'ɾ' | 'ɿ' | 'ʀ' | 'ʁ' | 'ᴙ' | 'ᴚ' | 'ᵣ' | 'ᵲ' | 'ᵳ' | 'ᶉ' | 'ⱹ' | 'ꞃ' => "r",
+        'ſ' | 'ȿ' | 'ʂ' | 'ᵴ' | 'ᶊ' | 'ẜ' | 'ẝ' | 'ꜱ' | 'ꞅ' => "s",
+        'ß' => "ss",
+        'ﬆ' => "st",
+        'ŧ' | 'ƫ' | 'ƭ' | 'ȶ' | 'ʇ' | 'ʈ' | 'ᴛ' | 'ᵵ' | 'ⱦ' | 'ꞇ' => "t",
+        'ᵺ' => "th",
+        'ꜩ' => "tz",
+        'ᴜ' | 'ᴝ' | 'ᵤ' | 'ᶙ' => "u",
+        'ᵫ' => "ue",
+        'ꝸ' => "um",
+        'ʋ' | 'ʌ' | 'ᴠ' | 'ᵥ' | 'ᶌ' | 'ⱱ' | 'ⱴ' | 'ꝟ' => "v",
+        'ꝡ' => "vy",
+        'ʍ' | 'ᴡ' | 'ⱳ' => "w",
+        'ᶍ' | 'ₓ' => "x",
+        'ƴ' | 'ɏ' | 'ʎ' | 'ʏ' | 'ỿ' => "y",
+        'ƶ' | 'ȥ' | 'ɀ' | 'ʐ' | 'ʑ' | 'ᴢ' | 'ᵶ' | 'ᶎ' | 'ⱬ' => "z",
+        c => return out.push(c),
+    });
 }
 
 /// Lower case with accents removed (`É` and `e\u{301}` both become `e`), so "cafe" finds "Café". Lower-casing comes first (`İ` becomes
@@ -62,10 +96,7 @@ pub fn unaccented(c: char) -> Option<&'static str> {
 pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars().flat_map(char::to_lowercase).filter(|c| !('\u{300}'..='\u{36f}').contains(c)) {
-        match unaccented(c) {
-            Some(plain) => out.push_str(plain),
-            None => out.push(c),
-        }
+        unaccented(c, &mut out);
     }
     out
 }
@@ -219,6 +250,8 @@ mod tests {
         assert_eq!(fold(""), "");
         assert_eq!(fold("İstanbul Straße Æther Þor"), "istanbul strasse aether thor");
         assert_eq!(fold("Tiếng Việt Phở Ngữ Ĉu ĝi ŭ"), "tieng viet pho ngu cu gi u");
+        assert_eq!(fold("Nǐ hǎo Ṣaḥīḥ ﬁn"), "ni hao sahih fin");
+        assert_eq!(fold("한국 が क़ ≠"), "한국 が क़ ≠"); // no accents: other scripts and signs stay whole
         assert_eq!(fold("Ελλάδα Ώρα ΟΔΟΣ"), "ελλαδα ωρα οδοσ");
         assert_eq!(fold("Йод Ёлка"), "иод елка");
     }

@@ -621,7 +621,7 @@ struct App {
     /// The open team window (Create, Invite, Settings, Manage members), its counter, and which teams I manage (by id).
     team_dlg: Option<teamdlg::TeamDlg>,
     team_seq: u64,
-    /// Counts sign-ins: a role answer from an earlier one is ignored.
+    /// Sent with a role request; constant since `App::start_over`: a sign-out drops the app with its channels, so no older answer arrives (bead mtl-wged).
     team_epoch: u64,
     team_admin: HashMap<String, bool>,
     team_unread: HashMap<String, (i64, i64)>,
@@ -642,7 +642,8 @@ struct App {
     attach_stash: HashMap<String, Vec<Att>>,
     /// Attachments of thread replies that are not open now (like `thread_drafts`), by root id.
     thread_attach: HashMap<String, Vec<Att>>,
-    /// Answers of the file picker and of picture pastes (spec 058), the sign-in they belong to, and the pickers still open (each is a modal).
+    /// Answers of the file picker and of picture pastes (spec 058), a number sent with
+    /// each (constant, like `team_epoch`), and the pickers still open (each is a modal).
     attach_tx: std::sync::mpsc::Sender<attach::Done>,
     attach_rx: Receiver<attach::Done>,
     attach_gen: u64,
@@ -2592,7 +2593,7 @@ impl App {
                 }
                 continue;
             }
-            // Where it belongs now: the composer it was started for, whichever is open at this moment. An answer of an older sign-in is dropped.
+            // Where it belongs now: the composer it was started for, whichever is open at this moment.
             let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {

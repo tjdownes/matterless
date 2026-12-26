@@ -115,7 +115,7 @@ impl Drop for Slot {
     }
 }
 
-/// The answer of a picker or a paste job. `epoch` is the sign-in it started under: an answer from an older one is dropped.
+/// The answer of a picker or a paste job. `epoch` is `App::attach_gen`, which no longer changes: the channel of a session that ended is closed.
 pub struct Done {
     pub dest: Dest,
     pub epoch: u64,

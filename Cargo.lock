@@ -3198,6 +3198,7 @@ dependencies = [
  "taskbar-badge",
  "tray-icon",
  "tungstenite",
+ "unicode-normalization",
  "unicode-segmentation",
  "update-core",
  "ureq",

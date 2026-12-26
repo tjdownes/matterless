@@ -469,6 +469,8 @@ impl App {
         // (a sign-out can come while the store is asked; a switch waits for it)
         (new.removing, new.store, new.storing) = (old.removing.take(), old.store.take(), take(&mut old.storing));
         let old = replace(self, next);
+        // a pasted picture that nobody has put in a box yet (one that comes later finds nobody, and `attach::paste` deletes it)
+        old.attach_rx.try_iter().filter(|d| d.ours).flat_map(|d| d.result.unwrap_or_default()).for_each(|p| attach::forget(&p));
         // of the old channel only this is heard: that the sign-out failed, and the updater, which belongs to no session
         let (rx, failed, out, ctx) = (old.rx, self.servers.failed.clone(), self.events.clone(), self.ctx.clone());
         thread::spawn(move || {
@@ -839,7 +841,7 @@ mod tests {
         fn text(&self) -> String { "?".into() }
     }
 
-    fn app_fields(app: &App) -> Vec<(&'static str, String)> {
+    fn app_fields(app: &App) -> Vec<(String, String)> {
         use priority::{BurnState, SendState};
         let mut all = fields!(App of app =>
         tx, rx, url, user, pass, mfa, logged_in, boot, gate, ext_inbox, ext_pending, quit_hold, ext_focus, me, teams, team, channels, current, posts,
@@ -860,14 +862,19 @@ mod tests {
         drops_healed, frame, want_avatars, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick,
         events, update, unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
         );
-        all.retain(|f| !["send", "burn"].contains(&f.0));
+        all.retain(|f| !["send", "burn", "servers"].contains(&f.0)); // (their parts instead)
         all.extend(fields!(SendState of &app.send => opts, kept, in_flight, echo_warn, unsent, next_id));
         all.extend(fields!(BurnState of &app.burn => burns, burned, act_busy, members, asked, skew, secs));
+        let mut all: Vec<(String, String)> = all.into_iter().map(|(n, v)| (n.into(), v)).collect();
+        let servers = fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed);
+        all.extend(servers.into_iter().map(|(n, v)| (format!("servers.{n}"), v)));
         all
     }
 
     /// After a sign-out every field is as in an app that has just started with the same settings file, but for what `start_over` and
     /// `sign_out_keeping` carry over by name: that list is read from their source, so that a longer one has to be agreed to here.
+    /// Many values can only be told by their type ("?"): only the reading of the source guards those. So what is carried over must be a plain
+    /// assignment to `next.…` or `new.…` there; a `swap`, or a call that fills `next`, would not be seen.
     #[test]
     fn nothing_of_the_account_is_there_after_a_sign_out() {
         let assigned = |source: &str, of: &str| {
@@ -883,8 +890,8 @@ mod tests {
         };
         assert_eq!(assigned(include_str!("servers.rs"), "start_over"), ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "tray.back", "clicked", "unread", "failed", "ending", "removing", "store", "storing"]);
         assert_eq!(assigned(include_str!("main.rs"), "sign_out_keeping"), ["url", "stay", "status"]);
-        // the rest of what may differ: the clocks, what is the same by its type only, and `servers`, whose parts are in the list above
-        let carried = ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "url", "stay", "last_tick", "ctx", "servers"];
+        // the rest of what may differ: the clocks, and what is the same by its type only
+        let carried = ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "url", "stay", "last_tick", "ctx", "servers.clicked", "servers.unread", "servers.failed", "servers.ending", "servers.removing", "servers.store", "servers.storing"];
 
         for on_purpose in [true, false] {
             let mut app = on_a();
@@ -929,6 +936,21 @@ mod tests {
             (app.team_order, app.last_thread, app.link_ok) = (Some(t()), Some((t(), t())), Some(t()));
             (app.announce, app.ok_status, app.status) = ((t(), t()), t(), t());
             app.custom.set_list(Ok(vec![]));
+            app.servers.saved = true;
+            (app.servers.dlg, app.servers.act, app.servers.discard_asked) = (Some(Dlg::Rename(t())), Some(Act::Add), Some(leaks()));
+            app.servers.live.insert(t(), Default::default());
+            app.servers.ended.insert(t(), "LEAK");
+            app.servers.told.push((t(), t(), 1.0));
+            app.servers.level.store(9, Ordering::Relaxed);
+            app.servers.unread.insert(t(), (true, 1));
+            // a picture pasted just now, its answer not read yet, and a file of mine
+            let folder = crate::userdirs::cache().unwrap().join("matterless/paste");
+            std::fs::create_dir_all(&folder).unwrap();
+            let (pasted, mine) = (folder.join(format!("LEAK{on_purpose}.png")), crate::userdirs::cache().unwrap().join(format!("LEAK{on_purpose}.png")));
+            for (file, ours) in [(&pasted, true), (&mine, false)] {
+                std::fs::write(file, "x").unwrap();
+                app.attach_tx.send(attach::Done { dest: Dest::Channel(t()), epoch: 0, result: Ok(vec![file.clone()]), ours, picker: !ours }).unwrap();
+            }
             app.ext_pending.push("mattermost://a.test/t/channels/leak", std::time::Instant::now());
             let undo = egui::Id::NULL.with("box");
             app.ctx.data_mut(|d| d.insert_temp(undo, t()));
@@ -936,6 +958,8 @@ mod tests {
 
             // (as the button does it: in the middle of a frame)
             app.ctx.clone().run_ui(Default::default(), |_| if on_purpose { app.sign_out() } else { app.sign_out_keeping(true, Cmd::Abandon) }).textures_delta.clear();
+
+            assert!(!pasted.exists() && mine.exists());
 
             // late words of its threads
             app.logged_in = true;
@@ -954,10 +978,11 @@ mod tests {
                 // a session that the server ended keeps on this computer what a restart would keep: never the burn-on-read text
                 assert!(texts.contains(&"LEAK plain draft") && !texts.iter().any(|t| t.contains("burn-on-read") || *t == "LEAK reply"), "{texts:?}");
             }
-            let fresh = App::with_config(egui::Context::default(), Default::default(), kept, false);
+            let mut fresh = App::with_config(egui::Context::default(), Default::default(), kept, false);
+            fresh.drain(); // (it sets `servers.level`, and ran above)
             for ((name, now), (_, new)) in app_fields(&app).into_iter().zip(app_fields(&fresh)) {
-                assert!(carried.contains(&name) || now == new, "{name}: {now}, not {new}");
-                assert!(!now.contains("LEAK") || (!on_purpose && ["recent_searches", "recent_owner"].contains(&name)), "{name}: {now}");
+                assert!(carried.contains(&name.as_str()) || now == new, "{name}: {now}, not {new}");
+                assert!(!now.contains("LEAK") || (!on_purpose && ["recent_searches", "recent_owner"].contains(&name.as_str())), "{name}: {now}");
             }
             assert!(app.ext_pending.take(true, std::time::Instant::now()).is_none());
             assert_eq!(app.ctx.data_mut(|d| d.get_temp::<String>(undo)), None);

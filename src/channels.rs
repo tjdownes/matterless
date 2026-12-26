@@ -24,7 +24,11 @@ pub(crate) fn slug(display: &str) -> Option<String> {
                 out.push('-');
             }
         } else if !matches!(c, 'þ' | 'ð') {
-            out.push_str(crate::savedlist::unaccented(c).filter(|f| f.is_ascii()).unwrap_or(""));
+            let at = out.len();
+            crate::savedlist::unaccented(c, &mut out);
+            if !out[at..].is_ascii() {
+                out.truncate(at);
+            }
         }
     }
     let cut = |s: &str| s.trim_matches(['-', '_']).to_string();
@@ -1065,7 +1069,7 @@ mod tests {
         assert_eq!(slug("cafe\u{301} au lait").as_deref(), Some("cafe-au-lait")); // decomposed accent
         assert_eq!(slug("Ł"), None); // one letter: too short
         // as `cleanUpUrlable` of the web app names them
-        for (name, web) in [("Việt Nam", "viet-nam"), ("Tiếng Việt Phở Ngữ", "tieng-viet-pho-ngu"), ("Vie\u{323}\u{302}t", "viet"), ("Ĉu ĝi ŭ Ķ", "cu-gi-u-k"), ("Łódź", "lodz"), ("a日b", "ab"), ("日本 team", "team"), ("Команда ops", "ops"), ("don’t", "dont"), ("Þórður", "orur")] {
+        for (name, web) in [("Việt Nam", "viet-nam"), ("Tiếng Việt Phở Ngữ", "tieng-viet-pho-ngu"), ("Vie\u{323}\u{302}t", "viet"), ("Ĉu ĝi ŭ Ķ", "cu-gi-u-k"), ("Łódź", "lodz"), ("Lǎoshī", "laoshi"), ("Nǐ hǎo", "ni-hao"), ("Ṣaḥīḥ", "sahih"), ("Àḃc", "abc"), ("Ŵẃ ǿ ƒ ﬁ ĳ ʀ", "ww-o-f-fi-ij-r"), ("a≠b", "ab"), ("a日b", "ab"), ("日本 team", "team"), ("Команда ops", "ops"), ("don’t", "dont"), ("Þórður", "orur")] {
             assert_eq!(slug(name).as_deref(), Some(web), "{name}");
         }
     }

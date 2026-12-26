@@ -117,9 +117,9 @@ pub(crate) enum Cmd {
     Rights { user: String, team: String, channel: String },
     /// Earlier versions of a post of mine.
     History { seq: u64, post: String },
-    /// A read of the Admin console's Users page (sign-in number, request number, what to read).
+    /// A read of the Admin console's Users page (`AdminState::epoch`, request number, what to read).
     AdminUsers { epoch: u64, seq: u64, req: admin::UsersReq },
-    /// A confirmed change to a user (sign-in number, the change).
+    /// A confirmed change to a user (`AdminState::epoch`, the change).
     AdminUserWrite { epoch: u64, write: Box<admin::Write> },
     /// A read of the Admin console's Edition or Statistics pages (the same numbers).
     AdminStats { epoch: u64, seq: u64, req: admin::StatsReq },

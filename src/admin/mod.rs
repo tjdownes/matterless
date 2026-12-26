@@ -111,7 +111,7 @@ pub fn load_access(c: &Client) -> Result<Access, String> {
 
 #[derive(Default)]
 pub struct AdminState {
-    /// Counts sign-ins: an answer carrying an older number belongs to a sign-in that has ended.
+    /// Sent with every request; constant since `App::start_over`: a sign-out drops the app with its channels, so no older answer arrives (bead mtl-wged).
     epoch: u64,
     /// What I may do, once known. Memory only.
     access: Option<Access>,
@@ -199,7 +199,7 @@ impl App {
 
     pub fn on_admin_access(&mut self, epoch: u64, r: Result<Access, String>) {
         if epoch != self.admin.epoch {
-            return; // from a sign-in that has ended
+            return; // (never: see `epoch`)
         }
         self.admin.asking = false;
         if let Ok(a) = r {
