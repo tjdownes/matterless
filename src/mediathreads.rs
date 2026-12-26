@@ -20,16 +20,36 @@ use std::{
 
 /// The last few whole videos downloaded (a poster needs the whole file, and so does the player): clicking play on a video whose poster was
 /// just made needs no second download. Bounded: a video is at most `video::MAX_PREVIEW_BYTES`.
-pub(crate) type VideoCache = Arc<std::sync::Mutex<std::collections::VecDeque<(String, Arc<Vec<u8>>)>>>;
+pub(crate) type VideoCache = Arc<std::sync::Mutex<Videos>>;
 const VIDEO_CACHE_LEN: usize = 2;
+
+#[derive(Default)]
+pub(crate) struct Videos {
+    kept: std::collections::VecDeque<(String, Arc<Vec<u8>>)>,
+    /// Files of messages that burned or were deleted: one that still arrives is not kept.
+    gone: std::collections::HashSet<String>,
+}
+
+/// These files' messages are gone: forget their videos.
+pub(crate) fn forget_videos(cache: &VideoCache, ids: Vec<String>) {
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    c.kept.retain(|(i, _)| !ids.contains(i));
+    if c.gone.len() > 5000 {
+        c.gone.clear(); // (it only needs to outlive a download in flight)
+    }
+    c.gone.extend(ids);
+}
 
 /// Keep `bytes` for `id` (the newest `VIDEO_CACHE_LEN` are kept) and hand back the shared copy.
 fn cache_video(cache: &VideoCache, id: &str, b: Arc<Vec<u8>>) -> Arc<Vec<u8>> {
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
-    c.retain(|(i, _)| i != id);
-    c.push_back((id.to_string(), b.clone()));
-    while c.len() > VIDEO_CACHE_LEN {
-        c.pop_front();
+    if c.gone.contains(id) {
+        return b;
+    }
+    c.kept.retain(|(i, _)| i != id);
+    c.kept.push_back((id.to_string(), b.clone()));
+    while c.kept.len() > VIDEO_CACHE_LEN {
+        c.kept.pop_front();
     }
     b
 }
@@ -51,7 +71,7 @@ pub(crate) fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cach
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id).map(|(_, b)| b.clone());
+            let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).kept.iter().find(|(i, _)| *i == id).map(|(_, b)| b.clone());
             let media = match hit {
                 Some(b) => Ok(Media::Memory(b)),
                 None if closed.is_on() => continue,
@@ -253,6 +273,24 @@ mod tests {
         a.cancel();
         let Ok(Evt::VideoMedia(id, Ok(Media::Memory(bytes)))) = rx.recv_timeout(std::time::Duration::from_secs(20)) else { panic!("nothing came") };
         assert_eq!((id.as_str(), &bytes[..]), ("b", &[1][..])); // and nothing of the first
+    }
+
+    #[test]
+    fn a_video_whose_message_is_gone_is_forgotten_and_not_kept_again() {
+        let cache = VideoCache::default();
+        let kept = || cache.lock().unwrap().kept.iter().map(|k| k.0.clone()).collect::<Vec<_>>();
+        for id in ["a", "b"] {
+            cache_video(&cache, id, Arc::new(vec![1]));
+        }
+        forget_videos(&cache, vec!["a".into(), "late".into()]);
+        assert_eq!(kept(), ["b"]);
+        // one that was still loading, through the thread itself: it is handed on, not kept
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfilm".to_vec();
+        let (tx, rx) = std::sync::mpsc::sync_channel(9);
+        let play = spawn_play_thread(Client::from_token(&crate::api::tests::serve(reply), "t").unwrap(), Out(tx, eframe::egui::Context::default(), None), Arc::default(), cache.clone());
+        play.send(Play { id: "late".into(), size: 4, burn: true, closed: Arc::default() }).unwrap();
+        assert!(matches!(rx.recv_timeout(std::time::Duration::from_secs(20)), Ok(Evt::VideoMedia(_, Ok(Media::Memory(b)))) if *b == b"film"));
+        assert_eq!(kept(), ["b"]);
     }
 
     #[test]

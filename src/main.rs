@@ -2349,12 +2349,15 @@ impl App {
         let held = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).filter(|p| ids.contains(&p.id));
         let mut held: HashMap<String, Post> = held.map(|p| (p.id.clone(), p.clone())).collect();
         let mut fewer: HashMap<String, i64> = HashMap::new(); // replies gone, by root
+        let mut files = Vec::new();
         for (id, event_root) in list {
             let post = held.remove(&id);
             let known_root = post.as_ref().map_or(String::new(), |p| p.root_id.clone());
             let was_open = self.burn.burns.remove(&id).is_some() && post.is_some();
             let opened = self.burn.opened.remove(&id); // (always: it goes with the message)
-            if let Some(p) = post.or(opened).filter(priority::is_burn) {
+            let gone = post.or(opened);
+            files.extend(gone.iter().flat_map(|p| &p.metadata.files).map(|f| f.id.clone()));
+            if let Some(p) = gone.filter(priority::is_burn) {
                 if self.burn.burned.len() > 5000 {
                     self.burn.burned.clear();
                 }
@@ -2376,6 +2379,10 @@ impl App {
                 self.counted_replies.remove(&id);
                 *fewer.entry(root).or_default() += 1;
             }
+        }
+        // shortcut: not for a deleted message of a channel that is not open (its files are not known here); note the posts of cached videos if that matters
+        if !files.is_empty() {
+            self.cmd(Cmd::ForgetVideos(files));
         }
         if self.deleted.len() > 5000 {
             self.deleted.clone_from(&ids); // events cover every channel; the set only needs to outlive a refetch in flight
@@ -3610,6 +3617,12 @@ mod tests {
         app.announce = Default::default();
         app.drop_post("a".into(), String::new());
         assert!(app.announce.1.is_empty());
+        // a plain message that is deleted: its video goes too
+        let (tx, sent) = channel();
+        app.tx = tx;
+        app.posts = vec![Post { kind: String::new(), ..burn_post("d", "u-ann", "x") }];
+        app.drop_post("d".into(), String::new());
+        assert!(sent.try_iter().any(|c| matches!(c, Cmd::ForgetVideos(ids) if ids == ["f-1"])));
     }
 
     #[test]
@@ -3618,6 +3631,8 @@ mod tests {
         // on the screen, or while another channel is open
         for here in [true, false] {
             let mut app = burn_app();
+            let (tx, sent) = channel();
+            app.tx = tx;
             app.posts = vec![burn_post("a", "u-ann", "")];
             let p = Post { metadata: api::Metadata { files: ["still", "gif", "video"].map(|id| api::FileInfo { id: id.into(), ..Default::default() }).into(), expire_at: 5, ..Default::default() }, ..burn_post("a", "u-ann", "secret") };
             app.caps.burn_secs = 60;
@@ -3643,6 +3658,7 @@ mod tests {
             app.sweep_burns(&ctx);
             assert!(app.burn.burned.contains("a") && app.burn.opened.is_empty());
             assert_eq!(app.announce.1.is_empty(), !here);
+            assert!(sent.try_iter().any(|c| matches!(c, Cmd::ForgetVideos(ids) if ids == ["still", "gif", "video"])), "the worker keeps no video either");
             assert_eq!(arrive(&mut app), 0, "here: {here}");
         }
     }

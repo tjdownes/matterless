@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: a video stayed in memory after its message burned or was deleted** (bead mtl-vsfb), until two other videos were loaded. It is now forgotten at once; a message deleted while another channel is open is the exception.
 - **Fixed: a picture of a burn-on-read message could stay in memory after the message burned** (bead mtl-2pd6): when it was still loading, or when you had gone to another channel. It is now dropped.
 - **Fixed: opening a team with hundreds of long drafts on the server could stall the window for a moment** (bead mtl-v0br): the words of a draft are no longer counted when the message box here is empty.
 - **Who gets notified now follows the web app** (review of beads mtl-ukk, mtl-h1rt, mtl-iba5): a muted channel never notifies, also with a level of its own; the server decides whom a message mentions (your groups count, names inside code and `@channel` without the permission do not); with collapsed reply threads, replies to threads you follow notify and others do not; out of office is silent; a group message set to "Mentions only" needs your name. Automatic replies do not notify. After a reconnect notifications wait until the app knows your status, and a mute whose answer got lost is no longer taken back when the server had accepted it.
