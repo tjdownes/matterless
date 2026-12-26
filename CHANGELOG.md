@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: opening a team with hundreds of long drafts on the server could stall the window for a moment** (bead mtl-v0br): the words of a draft are no longer counted when the message box here is empty.
 - **Who gets notified now follows the web app** (review of beads mtl-ukk, mtl-h1rt, mtl-iba5): a muted channel never notifies, also with a level of its own; the server decides whom a message mentions (your groups count, names inside code and `@channel` without the permission do not); with collapsed reply threads, replies to threads you follow notify and others do not; out of office is silent; a group message set to "Mentions only" needs your name. Automatic replies do not notify. After a reconnect notifications wait until the app knows your status, and a mute whose answer got lost is no longer taken back when the server had accepted it.
 - **One "While you were offline" notification for another server** (bead mtl-iba5) that could not be reached for a while: how many new mentions and direct messages came meanwhile, by your settings and Do Not Disturb there. Clicking it switches to that server.
 - **"While you were offline" covers all your teams, in one notification** (bead mtl-h1rt): channels of every team, direct messages and replies to followed threads together, by the same mutes, levels and Do Not Disturb. Clicking it opens the busiest channel, also in another team.

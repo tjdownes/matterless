@@ -20,12 +20,15 @@ const MAX_LEN: usize = 16 << 10;
 
 /// Is `part` in `text` as it is, not as a piece of longer words?
 fn inside(text: &str, part: &str) -> bool {
+    if part.is_empty() {
+        return true;
+    }
     let letter = |at: usize| text[at..].starts_with(|c: char| c.is_alphanumeric() && !no_spaces(c));
     let starts: Vec<usize> = if text.is_ascii() || !text.contains(part) { Vec::new() } else { text.grapheme_indices(true).map(|g| g.0).collect() };
     // where the character before `i` starts, if one ends there
     let before = |i: usize| if starts.is_empty() { Some(i - 1) } else if i == text.len() { starts.last().copied() } else { starts.binary_search(&i).ok().map(|n| starts[n - 1]) };
     let apart = |i: usize| i == 0 || before(i).is_some_and(|b| !(letter(b) && letter(i)));
-    part.is_empty() || text.match_indices(part).any(|(i, _)| apart(i) && apart(i + part.len()))
+    text.match_indices(part).any(|(i, _)| apart(i) && apart(i + part.len()))
 }
 
 /// What a merge comes to. There is no "nothing": giving up means both texts.
@@ -49,7 +52,7 @@ pub fn merge(base: Option<&str>, mine: &str, theirs: &str) -> Merged {
         return Merged::Theirs;
     }
     let (mine, theirs) = if mine <= theirs { (mine, theirs) } else { (theirs, mine) };
-    if base.is_none() && theirs.starts_with(mine) && complete("", mine, theirs, theirs) {
+    if base.is_none() && theirs.starts_with(mine) && (mine.is_empty() || complete("", mine, theirs, theirs)) {
         return Merged::Both(theirs.to_string()); // (`mine` is the smaller one, so never the other way round)
     }
     if mine.len() + theirs.len() > MAX_LEN {
@@ -371,6 +374,18 @@ mod tests {
         assert_eq!(merge(None, "same\nmine", "same\ntheirs"), "same\nmine\ntheirs");
         assert_eq!(merge(None, "mine", "theirs"), "mine\ntheirs");
         assert_eq!(merge(None, "cat", "a category"), "a category\ncat", "part of a word is not the word");
+    }
+
+    /// The words are not counted then (every draft of the first read has an empty box here): counting them could only say the same.
+    #[test]
+    fn an_empty_side_without_a_known_start_gives_the_other_one_at_once() {
+        for text in ["abc", " ", "\n", "a a\n\n b", "今天开会", "👨\u{200d}👩\u{200d}👧 \u{301}", &"some words ".repeat(3_000)] {
+            assert!(complete("", "", text, text) && all_typed("", text, text), "{text:?}");
+            for (mine, theirs) in [("", text), (text, "")] {
+                assert_eq!(super::merge(None, mine, theirs), Merged::Both(text.to_string()));
+            }
+        }
+        assert_eq!(super::merge(None, "", ""), Merged::Mine);
     }
 
     /// Found by the test below in round 94,458: the words only add up when the whole result is checked, not just each line.
