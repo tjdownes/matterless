@@ -35,7 +35,11 @@ services:
       MM_SERVICESETTINGS_ENABLELOCALMODE: "true" # mmctl --local, for seeding and the health check
       MM_SERVICESETTINGS_ENABLESECURITYFIXALERT: "false"
       MM_LOGSETTINGS_ENABLEDIAGNOSTICS: "false"
-      # Plugins are on, but none runs until a test installs one that is already in the image: nothing is ever fetched from the internet.
+      # No product notices, no plugin from anywhere but the image (none runs until a test installs one).
+      # What can still call out is only what somebody makes the server do: webhooks, commands, test buttons, and the preview of a link in a message.
+      MM_ANNOUNCEMENTSETTINGS_ADMINNOTICESENABLED: "false"
+      MM_ANNOUNCEMENTSETTINGS_USERNOTICESENABLED: "false"
+      MM_PLUGINSETTINGS_ENABLEUPLOADS: "false"
       MM_PLUGINSETTINGS_AUTOMATICPREPACKAGEDPLUGINS: "false"
       MM_PLUGINSETTINGS_ENABLEREMOTEMARKETPLACE: "false"
       MM_FEATUREFLAGS_RECURRINGSCHEDULEDPOSTS: "true" # weekly scheduled messages: off by default in 12.2.1

@@ -180,13 +180,26 @@ fn settings_with_the_restart_hint_do_nothing_before_it() {
     let _one = global();
     let page = ask(&s.url, None, &[], None).2;
     let script = page.split('"').find(|p| p.starts_with("/static/") && p.ends_with(".js")).expect("a script of the web app").to_string();
-    let seen = || {
-        let file = ask(&format!("{}{script}", s.url), None, &[("Accept-Encoding", "gzip")], None).1;
-        let ping = ask(&format!("{}/api/v4/system/ping", s.url), None, &[("Origin", "https://a.example.com")], None).1;
+    let packed = |accept| {
+        let file = ask(&format!("{}{script}", s.url), None, &[("Accept-Encoding", accept)], None).1;
         // (ureq takes the encoding away with the header when it unpacks: the length is what differs)
-        (file.get("content-encoding").cloned(), file.get("content-length").cloned(), ping.contains_key("x-ratelimit-limit"), ping.contains_key("access-control-allow-origin"))
+        (file.get("content-encoding").cloned(), file.get("content-length").cloned())
+    };
+    // the names of all headers: the rate limit and CORS add some
+    let seen = || {
+        let ping = ask(&format!("{}/api/v4/system/ping", s.url), None, &[("Origin", "https://a.example.com")], None).1;
+        (packed("gzip"), ping.into_keys().collect::<std::collections::BTreeSet<_>>())
     };
     let before = seen();
+    // the probe sees a change where there is one: an unpacked file, and a header of a setting that needs no restart
+    assert_ne!(packed("identity"), before.0);
+    let strict = |on: bool| admin.raw("PUT", "/config/patch", Some(json!({"ServiceSettings": {"TLSStrictTransport": on}}))).map(drop).map_err(|e| e.to_string());
+    {
+        let _undo = Undo("the strict transport header", || strict(false));
+        strict(true).unwrap();
+        assert_eq!(seen().1.difference(&before.1).collect::<Vec<_>>(), ["strict-transport-security"]);
+    }
+    assert_eq!(seen(), before);
     for (path, to) in [("ServiceSettings.WebserverMode", "uncompressed"), ("RateLimitSettings.Enable", "true"), ("ServiceSettings.AllowCorsFrom", "https://a.example.com")] {
         assert!(config::needs_restart(&typed(&load(&admin).unwrap(), path, to)), "{path}");
         let _undo = set(&admin, path, to);

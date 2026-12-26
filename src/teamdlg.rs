@@ -703,7 +703,7 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
                         }
                         continue;
                     };
-                    ui.push_id(&r.id, |ui| kit::list_row(ui, &r.user, 44.0, false, |ui, row| {
+                    ui.push_id(&r.id, |ui| kit::list_row(ui, &r.user, 44.0, false, false, |ui, row| {
                         row.actions(ui, |ui| {
                             let mine = r.id == me;
                             if kit::secondary(ui, "Remove", can && !mine) {

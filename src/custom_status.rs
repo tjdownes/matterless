@@ -479,7 +479,7 @@ impl App {
                     crate::kit::section_header(ui, "Recent");
                     for (e, t) in &recent {
                         let l = [glyph(e), t.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
-                        if crate::kit::list_row(ui, &l, 36.0, false, |ui, row| row.text(ui, |ui| drop(ui.add(egui::Label::new(l.as_str()).truncate())))).clicked() && !d.saving {
+                        if crate::kit::list_row(ui, &l, 36.0, false, true, |ui, row| row.text(ui, |ui| drop(ui.add(egui::Label::new(l.as_str()).truncate())))).clicked() && !d.saving {
                             d.emoji = e.clone();
                             d.text = t.clone();
                         }

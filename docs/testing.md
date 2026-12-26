@@ -62,8 +62,8 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
 - Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
   cannot be put back. Test channels (over 200 per run) and teams are archived and test users and
-  bots deactivated at the end; the server keeps them like that until `wipe`. A run that was killed puts nothing back: if a later run then fails
-  (for example `permission_defaults_and_reset`, which expects the server's default roles), `wipe` and `up`.
+  bots deactivated at the end; the server keeps them like that until `wipe`. A run that was killed puts nothing back: changed settings and roles, installed plugins, a brand
+  image and a saved SMTP password stay. Only `RestrictSystemAdmin` is switched off by the next `up`. After a killed run, `wipe` and `up`.
 - One test is a mail server itself (a port on 127.0.0.1 for as long as the tests run): the container reaches it as `host.docker.internal`, which
   Docker Desktop and Colima provide. With Docker on Linux that test fails (add `extra_hosts` to `compose.yaml` there).
 - Plugins are on, but none runs until a test installs one, and only those that the image brings along (`/mattermost/prepackaged_plugins`): `compose.yaml` switches
