@@ -76,7 +76,7 @@ impl App {
             Evt::ChannelsStale(u, t, gone) => {
                 self.chan.owed |= crate::channels::stale_for(u.as_deref(), t.as_deref(), self.my_id(), self.team_id());
                 if let Some(id) = gone.filter(|_| u.is_none_or(|u| u == self.my_id())) {
-                    self.keep_copies(move |c| c.id != id); // also in a team that is not open
+                    self.lose_copy(id);
                 }
             }
             Evt::MemberDone { channel, win, user, act, error } => self.on_member_done(channel, win, user, act, error),

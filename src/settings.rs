@@ -1068,7 +1068,7 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         s.forget_searches = !searches;
         o.changed = true;
     }
-    o.changed |= kit::switch_row(ui, "Keep recent messages on this computer for reading offline", "Messages of the channels you open, private channels and direct messages too, are then stored on this computer's disk, not encrypted by this app: whoever can open your user account here can read them. Without pictures and files, and never burn-on-read messages. Off: they are deleted at once, for all servers. Signing out deletes them too. If your session is ended elsewhere, they are deleted when the app next reaches the server, or after 14 days without it. Needs \"Stay signed in\".", &mut s.offline_copy).changed();
+    o.changed |= kit::switch_row(ui, "Keep recent messages on this computer for reading offline", "Messages of the channels you open, private channels and direct messages too, are then stored on this computer's disk, not encrypted by this app: whoever can open your user account here can read them. Without pictures and files, and never burn-on-read messages. Off: they are deleted at once, for all servers. Signing out deletes them too. If your session is ended elsewhere, they are deleted when the app next reaches the server, or the first time it runs after 14 days without the server: as long as the app is not started, they stay. Needs \"Stay signed in\".", &mut s.offline_copy).changed();
     ui.add_space(8.0);
     o.changed |= switch_not(ui, "Sync drafts with the server (account)", "Unsent text follows you to your other devices, when the server allows it. Burn-on-read text is never sent. Off: drafts stay on this computer.", &mut s.local_drafts_only);
     ui.add_space(8.0);

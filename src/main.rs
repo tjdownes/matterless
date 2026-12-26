@@ -65,6 +65,7 @@ mod mediathreads;
 mod navkeys;
 mod notify;
 mod offline;
+mod offline_dir;
 mod offline_ui;
 mod osprefs;
 mod outbox;

@@ -41,6 +41,10 @@ pub struct State {
     pub names: Vec<String>,
     /// When the server last answered for this account (seconds).
     pub confirmed: i64,
+    /// Channels I was removed from, or that were archived, until a list from the server has them again: `App::channels` still does.
+    pub lost: HashSet<String>,
+    /// Messages deleted lately: a file that is read before the change has reached it still has them.
+    pub gone: HashSet<String>,
 }
 
 impl State {
@@ -56,7 +60,17 @@ impl App {
     }
 
     fn place(&self, server: &str, user: &str) -> Option<Place> {
-        if self.settings.offline_copy && self.login.stay { Place::new(&offline::root()?, server, user) } else { None }
+        if self.keeps_copies() { Place::new(&offline::root()?, server, user) } else { None }
+    }
+
+    fn keeps_copies(&self) -> bool {
+        self.settings.offline_copy && self.login.stay
+    }
+
+    /// Who the settings are to name: me, also while another running app has the copies (they are mine too, and the next start keeps them).
+    fn copy_owner(&self) -> String {
+        let kept = self.keeps_copies() && (offline::root().is_some() || offline::folder().is_some_and(|f| offline::elsewhere(&f)));
+        if kept { self.my_id().to_string() } else { String::new() }
     }
 
     fn disconnected(&self) -> bool {
@@ -91,22 +105,42 @@ impl App {
     /// Still no connection: a copy that has become too old is deleted, also while it is shown.
     pub(crate) fn expire_copy(&mut self) {
         if self.copies().is_some_and(|p| p.index().is_none()) {
-            self.drop_copy();
-            self.drop_thread_copy();
+            self.hide_copies();
+        }
+    }
+
+    /// Off the screen, with nothing to take their place.
+    fn hide_copies(&mut self) {
+        self.drop_copy();
+        self.drop_thread_copy();
+        if self.thread.as_ref().is_some_and(|t| t.posts.iter().any(|p| p.saved_copy)) {
+            self.close_thread(); // (its first message was taken from the channel's copy)
         }
     }
 
     /// These messages are gone, in whatever channel.
     pub(crate) fn copy_gone(&mut self, ids: &HashSet<String>) {
         if self.settings.offline_copy {
+            if self.offline.gone.len() >= WAITING {
+                self.offline.gone.clear(); // (they have long reached the files)
+            }
+            self.offline.gone.extend(ids.iter().cloned());
             self.offline.changes.extend(ids.iter().map(|id| (id.clone(), (String::new(), None))));
         }
     }
 
     pub(crate) fn copy_edited(&mut self, p: &Post) {
-        if self.settings.offline_copy && p.edit_at > 0 && !priority::is_burn(p) && self.offline.changes.get(&p.id).is_none_or(|c| c.1.is_some()) {
+        if Saved::of(p).is_none() {
+            self.copy_gone(&HashSet::from([p.id.clone()])); // it burns now, or is something else that may not be there
+        } else if self.settings.offline_copy && p.edit_at > 0 && self.offline.changes.get(&p.id).is_none_or(|c| c.1.is_some()) {
             self.offline.changes.insert(p.id.clone(), (p.channel_id.clone(), Some((p.message.clone(), p.edit_at))));
         }
+    }
+
+    /// I was removed from this channel, or it was archived; it may be in a team that is not open.
+    pub(crate) fn lose_copy(&mut self, id: String) {
+        self.offline.lost.insert(id.clone());
+        self.keep_copies(move |c| c.id != id);
     }
 
     /// Of my channels only those that `keep` says still have a copy.
@@ -118,8 +152,9 @@ impl App {
     }
 
     /// After the server's list of the open team's channels.
-    pub(crate) fn keep_listed_copies(&self) {
+    pub(crate) fn keep_listed_copies(&mut self) {
         let (Some(team), ids) = (self.team_id().map(String::from), self.channels.iter().map(|c| c.id.clone()).collect::<HashSet<_>>()) else { return };
+        self.offline.lost.retain(|id| !ids.contains(id));
         self.keep_copies(move |c| !c.team.is_empty() && c.team != team || ids.contains(&c.id));
     }
 
@@ -163,17 +198,20 @@ impl App {
     fn push_changes(&mut self) {
         let changes = std::mem::take(&mut self.offline.changes);
         if let Some(place) = self.copies().filter(|_| !changes.is_empty()) {
-            offline::push(&place, move |p| p.change(&changes));
+            offline::push(&place, move |p| p.change(changes));
             self.write_copies();
         }
     }
 
     /// Hand the open channel over to be written, if it changed and all of it came from the server.
     pub(crate) fn save_copy(&mut self) {
+        if self.offline.unverified {
+            return; // the server has not said yet whose session this is; it is written once it has
+        }
         if !std::mem::take(&mut self.offline.dirty) || !self.list.known || self.list.window.is_some() || self.offline.channel.is_some() {
             return;
         }
-        let (Some(place), Some(c)) = (self.copies(), self.current.as_ref().and_then(|id| self.channels.iter().find(|c| c.id == *id))) else { return };
+        let (Some(place), Some(c)) = (self.copies(), self.current.as_ref().and_then(|id| self.channels.iter().find(|c| c.id == *id && !self.offline.lost.contains(id)))) else { return };
         self.offline.saved_at = Some(self.now);
         let posts = offline::newest(&self.posts, offline::POSTS);
         // (a thread that is still loading has its first message only; without its newest replies it would look finished)
@@ -205,22 +243,26 @@ impl App {
         if !self.disconnected() || self.list.known || self.list.window.is_some() || !self.posts.is_empty() {
             return false;
         }
-        let Some(channel) = self.current.clone() else { return false };
+        let Some(channel) = self.current.clone().filter(|c| !self.offline.lost.contains(c)) else { return false };
         let Some(page) = self.copies().and_then(|p| p.page(&channel)) else { return false };
-        self.posts = page.posts.iter().filter_map(|s| s.post(&channel)).collect();
+        self.posts = page.posts.iter().filter(|s| self.still_there(s)).filter_map(|s| s.post(&channel)).collect();
         self.posts.sort_by_key(|p| p.create_at);
         self.take_names(page.names);
         self.offline.channel = (!self.posts.is_empty()).then(|| Shown { at: page.at, ids: self.posts.iter().map(|p| p.id.clone()).collect() });
         self.offline.channel.is_some()
     }
 
+    fn still_there(&self, s: &Saved) -> bool {
+        !self.offline.gone.contains(&s.id) && !self.offline.gone.contains(&s.root)
+    }
+
     /// The same for the thread that was just opened.
     pub(crate) fn show_thread_copy(&mut self) {
-        let Some((root, channel)) = self.thread.as_ref().filter(|_| self.disconnected()).map(|t| (t.root.clone(), t.channel.clone())) else { return };
+        let Some((root, channel)) = self.thread.as_ref().filter(|_| self.disconnected()).map(|t| (t.root.clone(), t.channel.clone())).filter(|t| !self.offline.gone.contains(&t.0) && !self.offline.lost.contains(&t.1)) else { return };
         let Some(page) = self.copies().and_then(|p| p.page(&channel)) else { return };
         let Some((_, saved)) = page.threads.into_iter().find(|t| t.0 == root) else { return };
         let Some(t) = self.thread.as_mut() else { return };
-        let mut posts: Vec<Post> = saved.iter().filter_map(|s| s.post(&channel)).filter(|p| !t.posts.iter().any(|h| h.id == p.id)).collect();
+        let mut posts: Vec<Post> = saved.iter().filter(|s| !self.offline.gone.contains(&s.id)).filter_map(|s| s.post(&channel)).filter(|p| !t.posts.iter().any(|h| h.id == p.id)).collect();
         let ids = posts.iter().map(|p| p.id.clone()).collect();
         t.posts.append(&mut posts);
         t.posts.sort_by_key(|p| (p.id != root, p.create_at));
@@ -322,8 +364,11 @@ impl App {
     /// Signed in: nobody else's copies stay on this server.
     pub(crate) fn claim_copies(&mut self, server: &str) {
         let Some(folder) = offline::folder() else { return };
-        let on = self.place(server, self.my_id()).is_some();
-        self.offline.user = if on { self.my_id().to_string() } else { String::new() };
+        self.offline.user = self.copy_owner();
+        if offline::elsewhere(&folder) {
+            return; // another running app has them, or the one before a restart is still ending
+        }
+        let on = !self.offline.user.is_empty();
         if let Err(e) = offline::claim(&folder, server, on.then_some(self.offline.user.as_str())) {
             self.add_status(e);
         }
@@ -362,8 +407,12 @@ impl App {
         }
         self.offline.changes.clear();
         self.offline.dirty = self.settings.offline_copy; // the open channel is the first to be saved
-        self.offline.user = self.copies().map_or(String::new(), |_| self.my_id().to_string());
+        self.offline.user = self.copy_owner();
+        if self.keeps_copies() && let Some(e) = offline::trouble() {
+            self.status = e;
+        }
         if !self.settings.offline_copy {
+            self.hide_copies();
             self.servers.others.iter_mut().for_each(|p| p.offline_user.clear());
             if let Some(Err(e)) = offline::folder().map(|f| offline::wipe(&f, None)) {
                 self.status = e;
@@ -383,7 +432,7 @@ pub(crate) fn tidy(cfg: &Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use offline::tests::{on_disk, place_for_copies, post};
+    use offline::tests::{on_disk, other_app, place_for_copies, post};
     use serde_json::json;
     use std::sync::mpsc::Receiver;
 
@@ -794,6 +843,124 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_i_am_removed_from_is_not_written_again() {
+        let (mut app, root, _rx) = app("removed-open");
+        let (_, c) = visit_two(&mut app);
+        let there = || on_disk(&root).contains(&format!("c-{c}")) || on_disk(&root).contains(&format!("text of {c}"));
+        let live = |id: &str| Evt::PostedLive(post(&c, id, 2000, json!({})), "O".into());
+        // a write waits (the last was just now) when I am removed from the channel on screen
+        app.offline.saved_at = Some(app.now + 10.0);
+        hear(&mut app, vec![live("late1")]);
+        assert!(app.offline.dirty && there());
+        app.offline.saved_at = None;
+        let me = app.my_id().to_string();
+        hear(&mut app, vec![Evt::ChannelsStale(Some(me), None, Some(c.clone()))]);
+        assert!(!there() && app.channels.iter().any(|x| x.id == c), "still in the list, no longer on the disk");
+        hear(&mut app, vec![live("late2")]);
+        app.on_retry(1);
+        app.offline.dirty = true;
+        app.finish_copies();
+        assert!(!there());
+        // added again: the server's list says so
+        app.on_retry(0);
+        let (team, list) = (app.team_id().unwrap().to_string(), app.channels.clone());
+        hear(&mut app, vec![Evt::Channels(team, list), live("late3")]);
+        assert!(there() && app.offline.lost.is_empty());
+    }
+
+    #[test]
+    fn a_deleted_message_is_not_shown_from_a_file_that_still_has_it() {
+        let (mut app, _root, _rx) = app("not-yet");
+        let (_, c) = visit_two(&mut app);
+        let (first, second) = (format!("{c}-1"), format!("{c}-2"));
+        app.copy_gone(&HashSet::from([first.clone()]));
+        app.copy_edited(&post(&c, &second, 1002, json!({"edit_at": 5, "metadata": {"expire_at": 99}}))); // it burns now
+        app.offline.changes.clear(); // (as if the work on the files had just begun)
+        app.on_retry(1);
+        app.open_channel(c);
+        assert!(app.posts.len() == 3 && !ids(&app).contains(&first.as_str()) && !ids(&app).contains(&second.as_str()));
+    }
+
+    #[test]
+    fn a_page_before_the_account_is_known_deletes_no_copy() {
+        let (mut old, root, _rx) = app("early-page");
+        let (one, two) = visit_two(&mut old);
+        let (mut app, _rx) = restarted(&old);
+        app.events.send(no_connection());
+        app.drain();
+        assert!(app.offline.unverified && app.current.as_ref() == Some(&two));
+        let both = || [&one, &two].map(|c| app_page(&old, c));
+        hear(&mut app, vec![Evt::Retry(0), Evt::Posts(two.clone(), page(&two, 0..7))]);
+        app.finish_copies();
+        assert_eq!(both(), [Some(5), Some(5)], "nothing written, nothing lost");
+        hear(&mut app, vec![Evt::Me(old.me.clone().unwrap()), Evt::Teams(old.teams.clone())]);
+        hear(&mut app, vec![Evt::Posts(two.clone(), page(&two, 0..7))]);
+        assert_eq!(both(), [Some(5), Some(7)]);
+        assert!(!on_disk(&root).is_empty());
+    }
+
+    /// How many messages the channel's copy has.
+    fn app_page(app: &App, channel: &str) -> Option<usize> {
+        Some(app.copies()?.page(channel)?.posts.len())
+    }
+
+    #[test]
+    fn a_second_app_leaves_the_copies_of_the_first_alone() {
+        let (mut first, root, _rx) = app("second-app");
+        visit_two(&mut first);
+        let (me, before) = (first.my_id().to_string(), on_disk(&root));
+        let other = other_app(&root);
+        // it signs in, and its settings go on naming me: the next start keeps the copies
+        let (mut app, _rx) = restarted(&first);
+        app.on_me(first.me.clone().unwrap());
+        app.server = A.into();
+        app.claim_copies(A);
+        assert_eq!((on_disk(&root), app.offline.user.clone()), (before.clone(), me.clone()));
+        assert!(app.copies().is_none() && !app.has_copies());
+        let off = app.settings.clone();
+        app.offline_switched(&Settings { offline_copy: false, ..off });
+        assert_eq!((on_disk(&root), app.offline.user.clone()), (before.clone(), me.clone()));
+        // also when it is to keep none itself
+        app.login.stay = false;
+        app.claim_copies(A);
+        assert_eq!(on_disk(&root), before);
+        app.login.stay = true;
+        // the first has ended
+        drop(other);
+        let t = std::time::Instant::now();
+        while app.copies().is_none() {
+            assert!(t.elapsed().as_secs() < 20);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.claim_copies(A);
+        assert!(on_disk(&root).contains("text of") && app.offline.user == me);
+        // not another app, but not allowed: nobody's copies stay
+        app.login.stay = false;
+        app.claim_copies(A);
+        assert!(!on_disk(&root).contains("text of") && app.offline.user.is_empty());
+    }
+
+    #[test]
+    fn switching_off_takes_the_copy_off_the_screen() {
+        let (mut app, root, _rx) = app("off-shown");
+        let (other, c) = visit_two(&mut app);
+        let first = format!("{c}-1");
+        let replies = vec![app.posts[1].clone(), post(&c, "reply1", 2000, json!({"root_id": first}))];
+        app.open_thread(first.clone());
+        hear(&mut app, vec![Evt::ThreadPosts(first.clone(), THREAD_CAP, crate::api::ThreadFetch { posts: replies, ..Default::default() })]);
+        app.on_retry(1);
+        app.open_channel(other);
+        app.open_channel(c);
+        app.open_thread(first);
+        assert!(app.offline.channel.is_some() && app.offline.thread.is_some());
+        let before = app.settings.clone();
+        app.settings.offline_copy = false;
+        app.offline_switched(&before);
+        assert!(app.posts.is_empty() && app.copy_line().is_none() && on_disk(&root).is_empty());
+        assert!(app.thread.is_none(), "its first message is of the copy too");
+    }
+
+    #[test]
     fn without_a_saved_sign_in_there_is_no_copy() {
         let (mut old, root, _rx) = app("no-sign-in");
         visit_two(&mut old);
@@ -839,6 +1006,7 @@ mod tests {
         assert!(app.offline.channel.is_some());
         old(&app);
         app.on_retry(2);
+        offline::run();
         assert!(app.offline.channel.is_none() && app.posts.is_empty() && app.copy_line().is_none() && !on_disk(&root).contains("text of"));
         // the server's word is written down again after an hour, whatever it answers
         for answer in [|| Evt::Statuses(vec![("u2".into(), "away".into(), None)]), || Evt::Teams(demo::teams())] {
@@ -892,6 +1060,7 @@ mod tests {
         app.events.send(no_connection());
         app.drain();
         assert!(!app.logged_in && app.boot.phase() == boot::Phase::Login && app.status.contains("Could not reach"));
+        offline::run();
         assert!(!dir.exists());
     }
 
