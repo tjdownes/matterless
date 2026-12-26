@@ -169,4 +169,16 @@ Every release must keep these, or installed copies refuse it (they stay as they 
 - **Windows MSI:** the per-user scope, the folder `%LOCALAPPDATA%\Programs\matterless` and the property `MATTERLESS_START` (it starts the new version after an update; without it the update installs but nothing opens). A unit test compares these with `matterless.wxs`, and `test-install.ps1` upgrades with the property and has Windows report the start of `matterless.exe` (so it needs an administrator, as on the runner).
 - **`.deb`:** the package name `matterless` and the program `/usr/bin/matterless`; that is how a copy knows it came from the package.
 
+**What a later manifest may add.** 0.6.0 is the first release that reads `latest.json`, so its rules (`parse_manifest` in `update-core/src/lib.rs`) bind every later one. Installed copies skip or ignore these:
+
+- Downloads for a new system, processor or kind of file. The copy skips an entry whose `os`, `arch` or `kind` is not, letter for letter, in its lists, and looks at nothing else in it. 0.6.0 knows `macos`, `windows`, `linux`; `aarch64`, `x86_64`; `dmg`, `msi`, `appimage`, `deb`. Every entry must still name all three as text. For `update-tool` to write a new one, add it to those lists and to `classify`.
+- New fields, in an entry or beside `version`. Old copies ignore them, so a field cannot hold them back: one that said "needs macOS 14" would not stop 0.6.0 from offering the file.
+
+What it may never change, or 0.6.0 refuses the whole manifest or offers nothing:
+
+- An entry with known names has the same fields and rules as now, also when it is for another system: `url` exactly `https://github.com/tjdownes/matterless/releases/download/v<version>/<file>`, `sha256` as 64 lowercase hex digits, `size` from 1 byte to 1 GiB, and each `os`, `arch` and `kind` together only once.
+- Each system keeps an entry under the names it has now. If macOS came only as a `pkg`, or as `universal`, installed copies would never hear of the release.
+- `schema` stays 1; `version` is `X.Y.Z` or `X.Y.Z-prerelease`; `published_at` has the form `YYYY-MM-DDTHH:MM:SSZ`; `release_notes` has at most 8,000 characters. There are 1 to 32 entries, skipped ones included, and the file has at most 64 KiB.
+- The two files keep their names, their place on the newest release and the way they are signed. For a new key see "Key rotation" in spec 072.
+
 What CI cannot show, so try it once by hand from one published release to the next: on Windows, that matterless closes before msiexec needs its files, that no "files in use" window appears, that the new version opens, and that Cancel in the progress window leaves the old version; on Ubuntu and Debian, that the package opens in the software centre and installs over the running copy.

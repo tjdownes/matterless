@@ -67,6 +67,7 @@ Your settings and saved sign-in stay. These things change without you doing anyt
 
 Each line says what was checked when it was written. Much of what says "not run against a real server" has been run since: see [docs/testing.md](docs/testing.md).
 
+- **The update check skips downloads it does not know** (a new kind of file, system or processor) instead of refusing the whole update file, so a later release can add them and this version still hears of it. A download it knows with anything wrong in it still refuses the whole file.
 - **What the test server proves, row by row (developers):** [docs/server-coverage.md](docs/server-coverage.md) lists every built row of the three parity matrices with the test that shows it against a real Mattermost, or why none can. 46 more server tests, most in the whole app on two or three devices; they found the bugs fixed below.
 - **Fixed: a channel read on another device kept its unread badge here** until the app next read the whole list. It goes at once now, unless a newer message came since, and an older list of counts that was still on its way does not bring it back. 0.5.0 has this too.
 - **Fixed: with the server's sidebar categories, Direct Messages was not a category of its own.** The app refused the server's name for it as too long, so your conversations stood in whatever category was last, one taken out of Favorites could not go back, and moving a category ended with an error of the server. In 0.5.0 only with the experimental switch for the server's categories.

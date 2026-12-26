@@ -8,12 +8,15 @@
 //! canonicalisation, so there is no parser difference to exploit: the bytes checked are the bytes parsed). The signature file
 //! `latest.json.sig` holds the base64 of the 64 raw signature bytes. The public key is the base64 of its 32 raw bytes.
 //! Order of checks in the app: size caps, signature, parse and validate, freshness, version strictly newer, platform asset.
+//! **Room for later releases.** A download whose `os`, `arch` or `kind` is not in this version's lists is skipped, and unknown fields are
+//! ignored. Everything else that is not as expected refuses the whole manifest (`docs/releasing.md`, "What a later manifest may add").
 //! **Freshness.** The signed `published_at` is the serial: a manifest older than the newest one this copy has seen is refused (a replay).
 #![forbid(unsafe_code)]
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -27,6 +30,7 @@ pub const NOTES_MAX: usize = 8000;
 pub const ASSET_MAX_BYTES: u64 = 1 << 30;
 const ASSETS_MAX: usize = 32;
 const SCHEMA: u32 = 1;
+/// The systems, processors and kinds of file this version knows, spelled exactly so. Any other text is an unknown one (`known_asset`).
 const OSES: [&str; 3] = ["macos", "windows", "linux"];
 const ARCHES: [&str; 2] = ["aarch64", "x86_64"];
 const KINDS: [&str; 4] = ["dmg", "msi", "appimage", "deb"];
@@ -45,16 +49,17 @@ pub struct Asset {
     pub size: u64,
 }
 
-/// `latest.json`. The field order is the order the tool writes, so its output is the same every time.
+/// `latest.json`. The field order is the order the tool writes, so its output is the same every time. From `parse_manifest`, `assets` holds
+/// only the downloads this version knows, possibly none; inside it, `A` is a download's JSON text, not yet read.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Manifest {
+pub struct Manifest<A = Asset> {
     pub schema: u32,
     pub version: String,
     /// `YYYY-MM-DDTHH:MM:SSZ`, when it was signed. This form sorts by time as plain text, so it is also the serial (`check_fresh`).
     pub published_at: String,
     /// Markdown, at most `NOTES_MAX` characters. Shown as plain text.
     pub release_notes: String,
-    pub assets: Vec<Asset>,
+    pub assets: Vec<A>,
 }
 
 /// What the user is offered.
@@ -184,21 +189,38 @@ fn check_fresh(published_at: &str, seen: &str, latest: &str) -> Result<()> {
     Ok(())
 }
 
+const UNREADABLE: &str = "the update information cannot be read";
+
+/// A download entry, or None for one of a system, processor or kind of file that only a later version knows; nothing else in that one is
+/// looked at. An entry that does not name all three as text is an error. Read from its own text, so a field given twice is refused.
+fn known_asset(json: &str) -> Result<Option<Asset>> {
+    #[derive(Deserialize)]
+    struct Target {
+        os: String,
+        arch: String,
+        kind: String,
+    }
+    let t: Target = serde_json::from_str(json).map_err(|e| format!("{UNREADABLE}: {e}"))?;
+    if !OSES.contains(&t.os.as_str()) || !ARCHES.contains(&t.arch.as_str()) || !KINDS.contains(&t.kind.as_str()) {
+        return Ok(None);
+    }
+    serde_json::from_str(json).map(Some).map_err(|e| format!("{UNREADABLE}: {e}"))
+}
+
 fn check_asset(a: &Asset, version: &str) -> Result<()> {
-    let ok = OSES.contains(&a.os.as_str()) && ARCHES.contains(&a.arch.as_str()) && KINDS.contains(&a.kind.as_str());
     let hash = a.sha256.len() == 64 && a.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !ok || !hash || a.size == 0 || a.size > ASSET_MAX_BYTES || !download_url_ok(&a.url, version) {
+    if !hash || a.size == 0 || a.size > ASSET_MAX_BYTES || !download_url_ok(&a.url, version) {
         return Err("a download entry in the update information is not valid".into());
     }
     Ok(())
 }
 
-/// The manifest, after every field is checked. Call `verify` on the same bytes first.
+/// The manifest, after every field is checked, without the downloads this version does not know. Call `verify` on the same bytes first.
 pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
     if bytes.len() > MANIFEST_MAX {
         return Err("the update information is too large".into());
     }
-    let m: Manifest = serde_json::from_slice(bytes).map_err(|e| format!("the update information cannot be read: {e}"))?;
+    let m: Manifest<Box<RawValue>> = serde_json::from_slice(bytes).map_err(|e| format!("{UNREADABLE}: {e}"))?;
     parse_version(&m.version)?;
     if m.schema != SCHEMA || !is_time(&m.published_at) {
         return Err("the update information is not in a form this version understands".into());
@@ -206,13 +228,16 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
     if m.release_notes.chars().count() > NOTES_MAX || m.assets.is_empty() || m.assets.len() > ASSETS_MAX {
         return Err("the update information is not in a form this version understands".into());
     }
-    for (i, a) in m.assets.iter().enumerate() {
-        check_asset(a, &m.version)?;
-        if m.assets[..i].iter().any(|b| (&b.os, &b.arch, &b.kind) == (&a.os, &a.arch, &a.kind)) {
+    let mut assets: Vec<Asset> = Vec::new();
+    for json in &m.assets {
+        let Some(a) = known_asset(json.get())? else { continue };
+        check_asset(&a, &m.version)?;
+        if assets.iter().any(|b| (&b.os, &b.arch, &b.kind) == (&a.os, &a.arch, &a.kind)) {
             return Err("the update information lists a download twice".into());
         }
+        assets.push(a);
     }
-    Ok(m)
+    Ok(Manifest { schema: m.schema, version: m.version, published_at: m.published_at, release_notes: m.release_notes, assets })
 }
 
 /// The download for this system: of kind `prefer`, else the first kind in the order a user of that system expects.
@@ -482,9 +507,6 @@ mod tests {
             ("no assets", edit(&|m| m.assets.clear())),
             ("too many assets", edit(&|m| m.assets = (0..40).map(|i| Asset { url: format!("https://github.com/tjdownes/matterless/releases/download/v0.5.0/f{i}.deb"), ..asset("0.5.0", "linux", "x86_64", "deb") }).collect())),
             ("duplicate", edit(&|m| m.assets.push(m.assets[0].clone()))),
-            ("os", edit(&|m| m.assets[0].os = "plan9".into())),
-            ("arch", edit(&|m| m.assets[0].arch = "arm64".into())),
-            ("kind", edit(&|m| m.assets[0].kind = "exe".into())),
             ("hash upper", edit(&|m| m.assets[0].sha256 = "AB".repeat(32))),
             ("hash short", edit(&|m| m.assets[0].sha256 = "ab".repeat(31))),
             ("size 0", edit(&|m| m.assets[0].size = 0)),
@@ -509,6 +531,87 @@ mod tests {
         // extra fields are ignored (signed data): one of a newer tool, or the `min_version` older tools could write
         let with_extra = String::from_utf8(bytes(&good)).unwrap().replacen('{', "{\"note\": \"hi\", \"min_version\": \"0.4.0\",", 1);
         assert!(parse_manifest(with_extra.as_bytes()).is_ok());
+    }
+
+    /// `manifest("0.7.0")` (its first download is this system's) with `extra`, a list of JSON entries, put before its own downloads.
+    fn with_entries(extra: &str) -> Vec<u8> {
+        String::from_utf8(bytes(&manifest("0.7.0"))).unwrap().replacen("\"assets\": [", &format!("\"assets\": [{extra},"), 1).into_bytes()
+    }
+
+    fn signed_offer(b: &[u8]) -> Result<Option<Offer>> {
+        offer(b, &sign(&keys().0, b).unwrap(), "0.6.0")
+    }
+
+    #[test]
+    fn a_download_of_an_unknown_system_processor_or_kind_is_skipped() {
+        let entry = |os, arch, kind| serde_json::to_string(&asset("0.7.0", os, arch, kind)).unwrap();
+        let mine = Some(asset("0.7.0", "macos", "aarch64", "dmg"));
+        for unknown in [
+            entry("linux", "x86_64", "rpm"),
+            entry("macos", "aarch64", "pkg"),
+            entry("macos", "aarch64", "DMG"), // the lists are exact
+            entry("macos", "aarch64", ""),
+            entry("freebsd", "x86_64", "deb"),
+            entry("macos", "universal", "dmg"),
+            entry("linux", "riscv64", "deb"),
+            [entry("linux", "x86_64", "rpm"), entry("linux", "x86_64", "rpm")].join(","), // no rule of ours holds for them, "twice" neither
+            // whatever else such an entry says or leaves out
+            r#"{"os": "macos", "arch": "aarch64", "kind": "store", "url": "https://evil.example/x.dmg", "sha256": 5, "size": -1}"#.into(),
+            r#"{"os": "macos", "arch": "aarch64", "kind": "store"}"#.into(),
+        ] {
+            let b = with_entries(&unknown);
+            assert_eq!(signed_offer(&b).unwrap().map(|o| o.asset), mine, "{unknown}");
+            assert_eq!(parse_manifest(&b).unwrap(), manifest("0.7.0"), "nothing of it is kept: {unknown}");
+        }
+    }
+
+    #[test]
+    fn a_known_download_with_a_bad_value_still_refuses_the_whole_manifest() {
+        let good = serde_json::to_string(&asset("0.7.0", "windows", "x86_64", "msi")).unwrap(); // not this system's: that is no excuse
+        assert!(signed_offer(&with_entries(&good)).unwrap().is_some());
+        for (from, to) in [
+            ("https://github.com/", "https://evil.example/"),
+            ("/v0.7.0/", "/v0.6.9/"),
+            ("abab", "ABAB"),
+            ("abab", "ab"),
+            ("\"size\":1234", "\"size\":0"),
+            ("\"size\":1234", "\"size\":\"1234\""),
+            (",\"size\":1234", ""),
+            ("\"size\":1234", "\"size\":1234,\"url\":\"https://evil.example/x.msi\""), // a field twice
+            // what cannot be told to be unknown
+            ("\"kind\":\"msi\",", ""),
+            ("\"kind\":\"msi\"", "\"kind\":null"),
+            ("\"kind\":\"msi\"", "\"kind\":\"msi\",\"kind\":\"rpm\""),
+        ] {
+            let bad = good.replacen(from, to, 1);
+            assert_ne!(bad, good, "{from}");
+            assert!(signed_offer(&with_entries(&bad)).is_err(), "{bad}");
+        }
+        for bad in ["null", "5", "[]", "{}"] {
+            assert!(signed_offer(&with_entries(bad)).is_err(), "{bad}");
+        }
+        // a known one twice, with an unknown one between
+        let twice = format!("{good},{},{good}", good.replace("\"msi\"", "\"msix\""));
+        assert!(signed_offer(&with_entries(&twice)).unwrap_err().contains("twice"));
+    }
+
+    #[test]
+    fn a_manifest_of_unknown_downloads_only_offers_nothing_and_unknown_ones_count_for_the_limit() {
+        let unknown = |n| Manifest { assets: vec![asset("0.7.0", "linux", "x86_64", "rpm"); n], ..manifest("0.7.0") };
+        assert_eq!(signed_offer(&bytes(&unknown(ASSETS_MAX))).unwrap(), None);
+        assert!(signed_offer(&bytes(&unknown(ASSETS_MAX + 1))).is_err());
+        // the other rules hold for it as for any manifest
+        assert!(signed_offer(&bytes(&Manifest { published_at: "2027-01-01T00:00:00Z".into(), ..unknown(1) })).is_err());
+        assert!(signed_offer(&bytes(&Manifest { schema: 2, ..unknown(1) })).is_err());
+        assert!(offer(&bytes(&unknown(1)), "", "0.6.0").unwrap_err().contains("signature"));
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let b = String::from_utf8(bytes(&manifest("0.7.0"))).unwrap().replacen('{', "{\"channel\": {\"name\": [1]},", 1).replace("\"os\":", "\"min_os\": \"14.0\", \"os\":");
+        assert_eq!(b.matches("min_os").count(), 2);
+        assert_eq!(parse_manifest(b.as_bytes()).unwrap(), manifest("0.7.0"));
+        assert!(signed_offer(b.as_bytes()).unwrap().is_some());
     }
 
     #[test]
