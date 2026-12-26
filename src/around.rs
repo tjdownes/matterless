@@ -96,7 +96,7 @@ impl App {
             Ok(r) => r,
             Err(e) => return self.fail(&e),
         };
-        page.retain(|p| !self.deleted.contains(&p.id));
+        apply_delete(&mut page, &self.deleted);
         if !page.iter().any(|p| p.id == post) {
             return self.fail("it is not in this channel's history (it may have been deleted)");
         }
@@ -119,10 +119,25 @@ impl App {
     }
 
     /// Put a page into the held messages. What the user asked for is never trimmed away. A message held already stays as it is: live events keep
-    /// it right, and the page may have been read before my last edit or reaction (it comes from the pool).
+    /// it right, and the page may have been read before my last edit or reaction (it comes from the pool). Two things it can have missed are
+    /// taken from the page: a newer edit (missed while offline), and the count of a root whose new reply is on the page before its live event.
     fn add_page(&mut self, page: Vec<Post>) {
         self.post_cap = usize::MAX;
-        let held = reconcile(std::mem::take(&mut self.posts), &page);
+        let mut held = reconcile(std::mem::take(&mut self.posts), &page);
+        let ids: HashSet<&str> = held.iter().map(|p| p.id.as_str()).collect();
+        let grown: HashSet<&str> = page.iter().filter(|p| !p.root_id.is_empty() && !ids.contains(p.id.as_str())).map(|p| p.root_id.as_str()).collect();
+        let fresh: HashMap<&str, &Post> = page.iter().map(|p| (p.id.as_str(), p)).collect();
+        for h in &mut held {
+            let Some(p) = fresh.get(h.id.as_str()) else { continue };
+            if grown.contains(p.id.as_str()) {
+                h.reply_count = h.reply_count.max(p.reply_count);
+            }
+            // (not over an edit of mine on its way, nor the text of a burn-on-read message I opened, which a page does not have)
+            if p.edit_at > h.edit_at && !self.edit_backup.contains_key(&p.id) && !priority::is_burn(p) {
+                apply_edit(std::slice::from_mut(h), p, true);
+                self.row_heights.remove(&p.id);
+            }
+        }
         self.posts = merge_posts(held, page, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
     }
 
@@ -156,7 +171,7 @@ impl App {
             }
         };
         let short = page.len() < PAGE;
-        page.retain(|p| !self.deleted.contains(&p.id));
+        apply_delete(&mut page, &self.deleted);
         self.counted_replies.extend(page.iter().filter(|p| !p.root_id.is_empty()).map(|p| p.id.clone()));
         self.row_heights.remove(after);
         self.add_page(page);
@@ -431,5 +446,92 @@ mod tests {
             ctx.run_ui(egui::RawInput::default(), |ui| app.main_ui(ui)).textures_delta.clear();
         }
         assert!(app.window.is_some() && !app.list_at_bottom);
+    }
+
+    #[test]
+    fn a_page_that_overlaps_brings_a_missed_edit_and_a_new_replys_count() {
+        for mine in [false, true] {
+            let (mut app, ch, _sent) = app();
+            let id = seek(&mut app, &ch, 890);
+            app.posts[59].reply_count = 1; // p959
+            app.posts[5].reply_count = 1;
+            app.posts[6].edit_at = 9;
+            if mine {
+                app.edit_backup.insert("p907".into(), Default::default());
+            }
+            let mut page = posts(&ch, 880..961);
+            let at = |n: usize| n - 880;
+            (page[at(905)].reply_count, page[at(959)].reply_count) = (4, 2); // the first without its replies (collapsed): live events count them
+            (page[at(906)].message, page[at(906)].edit_at) = ("older".into(), 8);
+            (page[at(907)].message, page[at(907)].edit_at) = ("edited".into(), 9);
+            page[at(960)].root_id = "p959".into();
+            app.posts[9].message = "opened".into();
+            (page[at(909)].kind, page[at(909)].edit_at) = ("burn_on_read".into(), 9);
+            let late = page[at(960)].clone();
+            app.on_around(&ch, &id, Ok((page, true)));
+            app.on_posted(late, Some("O".into()));
+            let held = |n: &str| app.posts.iter().find(|p| p.id == n).unwrap();
+            assert_eq!((held("p959").reply_count, held("p905").reply_count), (2, 1));
+            assert_eq!(held("p909").message, "opened");
+            assert_eq!((held("p906").message.as_str(), held("p907").message.as_str()), ("hi", if mine { "hi" } else { "edited" }));
+        }
+    }
+
+    #[test]
+    fn no_page_brings_back_the_replies_of_a_deleted_root() {
+        for how in ["around", "newer", "older", "posts", "thread"] {
+            let (mut app, ch, _sent) = app();
+            app.drop_post("root".into(), String::new());
+            let with_reply = |ids: std::ops::Range<i64>| {
+                let mut page = posts(&ch, ids);
+                page[1].root_id = "root".into();
+                page
+            };
+            let reply = match how {
+                "around" | "newer" => {
+                    let id = seek(&mut app, &ch, 100);
+                    app.on_around(&ch, &id, Ok((if how == "around" { with_reply(40..160) } else { posts(&ch, 40..160) }, true)));
+                    app.load_newer();
+                    app.on_newer(&ch, "p159", Ok(with_reply(160..220)));
+                    if how == "around" { "p41" } else { "p161" }
+                }
+                "older" => {
+                    app.on_older(with_reply(840..900));
+                    "p841"
+                }
+                "posts" => {
+                    app.on_posts(with_reply(901..961));
+                    "p902"
+                }
+                _ => {
+                    app.open_thread("p900".into());
+                    let cap = app.thread.as_ref().unwrap().cap;
+                    app.on_thread_posts("p900".into(), cap, crate::api::ThreadFetch { posts: with_reply(900..903), ..Default::default() });
+                    assert_eq!(app.thread.as_ref().unwrap().posts.len(), 2);
+                    continue;
+                }
+            };
+            assert!(app.posts.len() > 60 - 1 && !app.posts.iter().any(|p| p.id == reply), "{how}");
+        }
+    }
+
+    #[test]
+    fn answers_nobody_waits_for_change_nothing() {
+        let (mut app, ch, _sent) = app();
+        let id = seek(&mut app, &ch, 100);
+        app.on_around(&ch, "p500", Ok((posts(&ch, 480..520), true))); // of a jump before this one
+        app.on_around("elsewhere", &id, Ok((posts("elsewhere", 40..160), true)));
+        assert!(app.window.is_none() && ids(&app).2 == 60 && app.seeking(&id));
+        // the message was deleted while the page was on its way
+        app.deleted.insert("p101".into());
+        app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
+        assert!(ids(&app).2 == 119 && !app.posts.iter().any(|p| p.id == "p101"));
+        app.on_newer(&ch, "p159", Ok(posts(&ch, 160..220))); // nothing was asked for
+        app.load_newer();
+        app.on_newer(&ch, "p100", Ok(posts(&ch, 160..220)));
+        app.on_newer("elsewhere", "p159", Ok(posts("elsewhere", 160..220)));
+        assert_eq!(ids(&app).2, 119);
+        app.on_newer(&ch, "p159", Ok(posts(&ch, 160..220)));
+        assert_eq!(ids(&app).2, 179);
     }
 }

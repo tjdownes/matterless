@@ -248,6 +248,10 @@ impl App {
             self.dsync.kept.entry(k).and_modify(|k| k.burns = true); // for good: switching it off must not save that text again
         }
         if !self.keeps_drafts() {
+            // (it waited on the disk for my return; now it would only stop every switch of servers, with no box to clear it in)
+            for c in std::mem::take(&mut self.dsync.left) {
+                self.forget_kept_in(&c);
+            }
             let mut keep = store::Drafts::default();
             keep.owner = owner;
             if self.stay {

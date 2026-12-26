@@ -97,29 +97,33 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
 /// Bytes a progressive JPEG needs beside its result: the decoder keeps every coefficient (2 bytes each) until the last scan and does not
 /// count them against `max_alloc`. 0 for any other file.
 pub fn progressive_extra(jpeg: &[u8]) -> u64 {
-    let mut at = 2; // after the start marker: segments of `ff`, kind, length (2 bytes, which count themselves)
-    while let Some(&[0xff, kind, hi, lo]) = jpeg.get(at..).and_then(|b| b.first_chunk::<4>()) {
-        if kind == 0xff {
-            at += 1; // padding
-            continue;
-        }
+    let (mut at, mut most) = (2, 0); // after the start marker: segments of `ff`, kind, length (2 bytes, which count themselves)
+    // like the decoder: whatever stands before the next `ff` is passed over, and so are `ff` and 0 before the kind
+    while let Some(ff) = jpeg.get(at..).and_then(|b| b.iter().position(|x| *x == 0xff)) {
+        at += ff;
+        at += jpeg[at..].iter().take_while(|x| matches!(x, 0xff | 0)).count();
+        let Some(&[kind, hi, lo]) = jpeg.get(at..).and_then(|b| b.first_chunk::<3>()) else { break };
         let len = usize::from(u16::from_be_bytes([hi, lo]));
-        if kind != 0xc2 {
-            if kind == 0xda || len < 2 {
-                break; // the picture data starts, or nonsense
-            }
-            at += 2 + len;
-            continue;
+        if kind == 0xda || len < 2 {
+            break; // the picture data starts, or nonsense
         }
-        // precision, height, width, components, then for each: id, sampling (across and down, 4 bits each), table
-        let Some(&[_, h1, h0, w1, w0, n]) = jpeg.get(at + 4..).and_then(|b| b.first_chunk::<6>()) else { break };
-        let side = |a, b| u64::from(u16::from_be_bytes([a, b]));
-        let parts: Vec<(u64, u64)> = jpeg[at + 10..].as_chunks::<3>().0.iter().take(n.into()).map(|c| (u64::from(c[1] >> 4).max(1), u64::from(c[1] & 15).max(1))).collect();
-        let (across, down) = parts.iter().fold((1, 1), |m, p| (m.0.max(p.0), m.1.max(p.1)));
-        let units = side(w1, w0).div_ceil(8 * across) * side(h1, h0).div_ceil(8 * down);
-        return units * parts.iter().map(|p| p.0 * p.1).sum::<u64>() * 64 * 2;
+        if kind == 0xc2 {
+            most = most.max(coefficients(&jpeg[at + 3..]));
+        }
+        at += 1 + len;
     }
-    0
+    most
+}
+
+/// The bytes of coefficients a frame header asks for: precision, height, width, components, then for each: id, sampling (across and down,
+/// 4 bits each), table.
+fn coefficients(frame: &[u8]) -> u64 {
+    let Some(&[_, h1, h0, w1, w0, n]) = frame.first_chunk::<6>() else { return 0 };
+    let side = |a, b| u64::from(u16::from_be_bytes([a, b]));
+    let parts: Vec<(u64, u64)> = frame[6..].as_chunks::<3>().0.iter().take(n.into()).map(|c| (u64::from(c[1] >> 4).max(1), u64::from(c[1] & 15).max(1))).collect();
+    let (across, down) = parts.iter().fold((1, 1), |m, p| (m.0.max(p.0), m.1.max(p.1)));
+    let units = side(w1, w0).div_ceil(8 * across) * side(h1, h0).div_ceil(8 * down);
+    units * parts.iter().map(|p| p.0 * p.1).sum::<u64>() * 64 * 2
 }
 
 /// A WebP, with the same limits as the other formats; an animated one gives its first frame.
@@ -351,6 +355,12 @@ mod tests {
         assert_eq!(progressive_extra(&jpeg(0xc2, 0x22)), 13 * 7 * 6 * 64 * 2, "colour at half size: 6 blocks for each 16 x 16");
         assert_eq!(progressive_extra(&jpeg(0xc2, 0x11)), 25 * 13 * 3 * 64 * 2);
         assert_eq!(progressive_extra(&jpeg(0xc0, 0x22)), 0, "not progressive");
+        // what the decoder passes over does not hide the frame header
+        for junk in [&[7][..], &[0; 9], &[1, 0xff, 0, 0]] {
+            let mut b = jpeg(0xc2, 0x22);
+            b.splice(8..8, junk.iter().copied());
+            assert_eq!(progressive_extra(&b), 13 * 7 * 6 * 64 * 2, "{junk:?}");
+        }
         let whole = jpeg(0xc2, 0);
         for cut in 0..whole.len() {
             progressive_extra(&whole[..cut]); // a cut or senseless header must not panic

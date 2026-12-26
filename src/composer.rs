@@ -180,7 +180,6 @@ pub struct Core<'a> {
 pub struct Out {
     pub edit: Option<egui::text_edit::TextEditOutput>,
     pub bar: Bar,
-    pub gate: attach::Gate,
     pub retry: Option<u64>,
 }
 
@@ -263,7 +262,7 @@ pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
             bar.emoji = icons::button(ui, Icon::Smile, "Emoji", "Add an emoji", false, !c.modal && !c.locked).clicked();
         });
     });
-    Out { edit, bar, gate, retry }
+    Out { edit, bar, retry }
 }
 
 /// The text area, or the Markdown preview in its place (read only, at least as high as the editor was). `Some` with the editor's output

@@ -421,7 +421,7 @@ impl crate::App {
             ("search", false) => self.search = Some(Default::default()),
             ("files", false) => self.open_files(),
             ("files", true) => {
-                let row = |id: &str, name: &str, size: i64, user: &str| crate::files::Row { id: id.into(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - 40 * MIN, thumb: false };
+                let row = |id: &str, name: &str, size: i64, user: &str| crate::files::Row { id: id.into(), post: String::new(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - 40 * MIN, thumb: false };
                 self.demo_files(vec![row("f1", "throughput.png", 184_320, "ivy"), row("f2", "release-notes.pdf", 2_411_008, "bob"), row("f3", "benchmarks.csv", 9_216, "ann")]);
             }
             ("pdf" | "pdfzoom", false) => {

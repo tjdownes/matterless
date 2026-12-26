@@ -75,6 +75,40 @@ pub fn text_of(text: &str) -> String {
     out
 }
 
+/// The text of a prepared message on one line, in pieces: (text, where it links to, "" for none). Runs of spaces and line breaks are one space.
+pub fn pieces(prepared: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    let (mut dest, mut spaced) = (String::new(), true);
+    for e in Parser::new_ext(prepared, opts()) {
+        let text = match e {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                dest = dest_url.into_string();
+                continue;
+            }
+            Event::End(TagEnd::Link) => {
+                dest.clear();
+                continue;
+            }
+            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => t,
+            Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell) => " ".into(),
+            _ => continue,
+        };
+        if out.last().is_none_or(|p| p.1 != dest) {
+            out.push((String::new(), dest.clone()));
+        }
+        let Some((line, _)) = out.last_mut() else { continue };
+        for c in text.chars() {
+            let space = c.is_whitespace();
+            if !(space && spaced) {
+                line.push(if space { ' ' } else { c });
+            }
+            spaced = space;
+        }
+    }
+    out.retain(|p| !p.0.is_empty());
+    out
+}
+
 /// True when `text` should be drawn as a plain label: nothing in it could be markdown or an emoji shortcode, or it is too long.
 pub fn is_plain(text: &str) -> bool {
     if text.chars().count() > MAX_RICH {
@@ -1281,5 +1315,43 @@ mod tests {
         assert_eq!(take_mentions(&ctx), vec!["bob".to_string()]);
         open("ml-me:tj");
         assert_eq!(take_mentions(&ctx), vec!["tj".to_string()]);
+    }
+
+    /// Where the viewer paints the cells of a table, by its `:-:` row; also after a wide cell became narrow.
+    #[test]
+    fn table_columns_are_aligned() {
+        let ctx = eframe::egui::Context::default();
+        let mut md = egui_commonmark::CommonMarkCache::default();
+        let mut draw = |text: &str| {
+            let mut found = std::collections::HashMap::new();
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    egui_commonmark::CommonMarkViewer::new().show(ui, &mut md, text);
+                });
+                out.textures_delta.clear();
+                for s in &out.shapes {
+                    if let eframe::egui::Shape::Text(t) = &s.shape {
+                        found.insert(t.galley.text().to_string(), t.visual_bounding_rect());
+                    }
+                }
+            }
+            found
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 3.0;
+        for wide in ["a very wide cell indeed", "less wide"] {
+            let at = draw(&format!("|l{wide}|c{wide}|r{wide}|n{wide}|\n|:--|:-:|--:|---|\n|la|ca|ra|na|"));
+            let (cell, head) = (|c: &str| at[&format!("{c}a")], |c: &str| at[&format!("{c}{wide}")]);
+            assert!(near(cell("l").left(), head("l").left()) && near(cell("n").left(), head("n").left()), "{at:?}");
+            assert!(near(cell("c").center().x, head("c").center().x), "{at:?}");
+            assert!(near(cell("r").right(), head("r").right()), "{at:?}");
+            assert!(head("n").left() - head("r").right() < 30.0, "a column stayed wide: {at:?}");
+        }
+    }
+
+    #[test]
+    fn pieces_are_one_line_with_their_links() {
+        let all = |t: &str| pieces(t).into_iter().map(|(t, d)| if d.is_empty() { t } else { format!("<{t}|{d}>") }).collect::<Vec<_>>().concat();
+        assert_eq!(all("# Build  [**all** `ok`](https://a.example/)\n\n- one\n- [two](https://b.example/)[three](https://c.example/)"), "Build <all ok|https://a.example/> one <two|https://b.example/><three|https://c.example/> ");
+        assert_eq!(all("[](https://a.example/) \n\n"), "");
     }
 }

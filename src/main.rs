@@ -915,6 +915,7 @@ impl App {
         theme(&ctx);
         let mut app = Self::with_config(ctx, ext_inbox, Config::load(), demo.is_none());
         app.demo = demo;
+        store::to_forget().iter().for_each(|s| app.forget_saved(s));
         if app.demo.is_some() {
             app.demo_start(app.events.0.clone());
         }
@@ -1178,8 +1179,8 @@ impl App {
         self.recent_owner.clear();
         let failed = self.wipe_drafts(); // signing out on purpose leaves no unsent text on the disk (a session that the server ended keeps it)
         self.sign_out_keeping(false, Cmd::Logout);
-        if failed.is_some() {
-            self.status = failed.unwrap_or_default();
+        if let Some(e) = failed {
+            self.add_status(e);
         }
     }
 
@@ -1203,8 +1204,7 @@ impl App {
         self.start_over(cfg);
         (self.url, self.stay) = (url, stay); // the form as it was filled in
         if !keep_saved {
-            let server = server.clone();
-            self.change_store(false, move || store::token_clear(&server));
+            self.forget_saved(&server);
         }
         if store::storage() == store::Storage::Off {
             // With the keychain off an old saved sign-in (from a normal run) cannot be cleared here, so make sure a later normal launch
@@ -2222,6 +2222,7 @@ impl App {
         let mut held: HashMap<String, Post> = held.map(|p| (p.id.clone(), p.clone())).collect();
         let mut fewer: HashMap<String, i64> = HashMap::new(); // replies gone, by root
         let mut files = Vec::new();
+        let mut rows = self.fl.drop_rows_of(&ids);
         for (id, event_root) in list {
             let post = held.remove(&id);
             let known_root = post.as_ref().map_or(String::new(), |p| p.root_id.clone());
@@ -2239,6 +2240,14 @@ impl App {
                     self.announce = (p.channel_id.clone(), format!("Message burned{}", if self.announce_flip { "\u{200b}" } else { "" }));
                 }
                 gone.iter().for_each(|p| self.scrub_burn(p));
+            }
+            // listed in the Files window, of a message not held here (it may have been burn-on-read, so its files go as if it was), or of an
+            // unopened burn-on-read one, which is held without its files (`seal_if_burn`)
+            if gone.first().is_none_or(priority::is_burn) {
+                for (_, f) in rows.extract_if(.., |(p, _)| *p == id) {
+                    self.forget_file(&f);
+                    files.push(f);
+                }
             }
             self.edit_stash.remove(&id);
             self.edit_backup.remove(&id);
@@ -2349,7 +2358,13 @@ impl App {
     /// the picture viewer and video player when they show one of its files.
     fn scrub_burn(&mut self, p: &Post) {
         *self.md.borrow_mut() = Default::default();
-        self.prepared.borrow_mut().remove(&p.id);
+        // an open question about a link may quote this message (which one it came from is not known); an integration's page is not a message's
+        if self.link_ask.as_ref().is_some_and(|(shown, _)| shown != linkguard::COMMAND_ASK) {
+            self.link_ask = None;
+        }
+        if matches!(self.jump, Some(permalink::Jump::Elsewhere(_))) {
+            self.jump = None;
+        }
         let mut guard = self.guard.borrow_mut();
         if !guard.is_empty() {
             // the guard does not know whose links it holds: it goes, and the prepared messages with it, so that theirs are watched again
@@ -2358,28 +2373,10 @@ impl App {
         }
         drop(guard);
         // coloured code blocks. shortcut: egui offers no way to empty its cache of laid-out text, which forgets what is not drawn in the next
-        // frame (requested here)
+        // frame (`latex::scrub` in `drop_posts` asks for one)
         self.ctx.memory_mut(|m| m.caches = Default::default());
-        self.ctx.request_repaint();
-        // shortcut: emptied whole past 5,000; an old Files window could then ask for one of them again: drop the oldest first if that matters
-        if self.burn.gone_files.len() > 5000 {
-            self.burn.gone_files.clear();
-        }
         for f in &p.metadata.files {
-            self.burn.gone_files.insert(f.id.clone());
-            self.fl.drop_row(&f.id);
-            self.files.remove(&f.id);
-            self.file_last_drawn.remove(&f.id);
-            self.video_len.remove(&f.id);
-            self.seen_files.borrow_mut().retain(|x| *x != f.id);
-            self.want_files.borrow_mut().retain(|(x, _)| *x != f.id);
-            if self.viewer.as_ref().is_some_and(|v| v.id == f.id) {
-                self.viewer = None;
-                self.close_pdf(); // not at the next frame: a hidden window may not draw one for a long time
-            }
-            if self.player.as_ref().is_some_and(|pl| pl.file_id() == f.id) {
-                self.player = None;
-            }
+            self.forget_file(&f.id);
         }
         for e in &p.metadata.embeds {
             let urls: Vec<&String> = match e {
@@ -2392,6 +2389,28 @@ impl App {
             }
         }
         self.row_heights.remove(&p.id);
+    }
+
+    /// A file of a burned message: its row, pictures and windows go, and it is not asked for again.
+    fn forget_file(&mut self, id: &str) {
+        // shortcut: emptied whole past 5,000; an old Files window could then ask for one of them again: drop the oldest first if that matters
+        if self.burn.gone_files.len() > 5000 {
+            self.burn.gone_files.clear();
+        }
+        self.burn.gone_files.insert(id.to_string());
+        self.fl.drop_row(id);
+        self.files.remove(id);
+        self.file_last_drawn.remove(id);
+        self.video_len.remove(id);
+        self.seen_files.borrow_mut().retain(|x| x != id);
+        self.want_files.borrow_mut().retain(|(x, _)| x != id);
+        if self.viewer.as_ref().is_some_and(|v| v.id == id) {
+            self.viewer = None;
+            self.close_pdf(); // not at the next frame: a hidden window may not draw one for a long time
+        }
+        if self.player.as_ref().is_some_and(|pl| pl.file_id() == id) {
+            self.player = None;
+        }
     }
 
     /// Every received post passes here once: a burn-on-read post of someone else loses its text and files unless it is open here, and
@@ -2969,12 +2988,12 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.clean_open_dir(); // first: a save has the rest of the exit to clean up after itself
         latex::forget(&self.ctx); // ends its helper process
         if !self.badge.is_empty() {
             desktop::set_badge(""); // a launcher count would otherwise outlive the app (Linux)
         }
         self.flush_prefs(true);
-        self.clean_open_dir();
         self.give_up_pending();
         self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
@@ -3490,7 +3509,14 @@ mod tests {
         app.files.insert("f-1".into(), PicState::Missing);
         app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
         let ctx = app.ctx.clone();
+        app.link_ask = Some(("secret.example".into(), "https://b.example/".into()));
         assert!(latex::scrubbed_by(&ctx, || app.drop_post("a".into(), String::new())));
+        assert!(app.link_ask.is_none(), "the question quotes the message");
+        app.link_ask = Some((linkguard::COMMAND_ASK.into(), "https://b.example/".into()));
+        app.jump = permalink::elsewhere(&[store::Profile { server: "https://b.test".into(), ..Default::default() }], "https://b.test/t/pl/abc").map(permalink::Jump::Elsewhere);
+        assert!(app.jump.is_some());
+        app.scrub_burn(&burn_post("a", "u-ann", "secret"));
+        assert!(app.link_ask.take().is_some() && app.jump.is_none());
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
         assert!(!app.files.contains_key("f-1") && app.prepared.borrow().is_empty());
         assert!(app.burn.burned.contains("a") && !app.burn.burns.contains_key("a"));
