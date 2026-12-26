@@ -387,7 +387,7 @@ fn a_screen_reader_reaches_every_message_without_laying_them_all_out() {
             thread_panel(&mut app, 400);
             app.posts.clear();
         }
-        let laid = |app: &App| if thread { app.thread_heights.laid } else { app.list.heights.laid };
+        let laid = |app: &App| if thread { app.panel.heights.laid } else { app.list.heights.laid };
         let mut t = 1.0;
         for _ in 0..4 {
             articles(&ctx, &mut app, &mut t, vec![]);
@@ -526,9 +526,9 @@ fn cold_thread_lays_out_only_the_newest_replies() {
     let mut app = app_with(&ctx, 20);
     frame(&ctx, &mut app, 0.9, 1280.0);
     thread_panel(&mut app, 1000);
-    let before = app.thread_heights.total;
+    let before = app.panel.heights.total;
     frame(&ctx, &mut app, 1.0, 1280.0);
-    assert!(app.thread_heights.total - before <= 70, "{} replies laid out in the first frame", app.thread_heights.total - before);
+    assert!(app.panel.heights.total - before <= 70, "{} replies laid out in the first frame", app.panel.heights.total - before);
 }
 
 /// The thread panel lays out only replies near the view, however many are loaded.
@@ -542,7 +542,7 @@ fn thread_lays_out_only_nearby_replies() {
         t += 0.016;
         frame(&ctx, &mut app, t, 1280.0);
     }
-    let laid = app.thread_heights.laid;
+    let laid = app.panel.heights.laid;
     assert!(laid > 0 && laid <= 60, "{laid} of 600 replies laid out");
 }
 
@@ -1318,7 +1318,7 @@ fn perf_lists() {
         let mut app = plain(10);
         (app.login.stay, app.server) = (true, "https://x.test".into());
         for k in 0..n {
-            app.thread_drafts.insert(id("r", k), "x".repeat(2000));
+            app.panel.drafts.insert(id("r", k), "x".repeat(2000));
         }
         app.sync_drafts();
         let one = median((0..200).map(|_| { let t0 = Instant::now(); app.sync_drafts(); t0.elapsed().as_secs_f64() * 1e3 }).collect());

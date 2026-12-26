@@ -5,6 +5,21 @@
 
 use super::*;
 
+/// The thread panel, beside the open thread itself (`App::thread`).
+#[derive(Default)]
+pub struct Panel {
+    /// Unsent thread replies by root id, kept when the panel is closed.
+    pub drafts: drafts::DraftMap,
+    /// The same for the thread panel's replies.
+    pub heights: rowcache::Heights,
+    /// my own reply just landed in the open thread: scroll its list to the bottom once
+    pub jump: bool,
+    /// The thread closed last, (channel, root), so Cmd+. can reopen it.
+    pub last: Option<(String, String)>,
+    /// Give the reply box the keyboard the next time it is drawn (Shift+Up, Cmd+.).
+    pub focus: bool,
+}
+
 impl App {
     /// Cmd+V with files on the clipboard (Finder) attaches them and swallows the file name that arrives as text; only when the focus is a
     /// message box or nowhere, and only on a paste event (the clipboard is not read otherwise).
@@ -70,7 +85,7 @@ impl App {
                         let id = ui.make_persistent_id("thread_composer");
                         fa.th_id = Some(id);
                         self.boxes.ids[1] = Some(id);
-                        if std::mem::take(&mut self.focus_reply) {
+                        if std::mem::take(&mut self.panel.focus) {
                             ui.memory_mut(|m| m.request_focus(id));
                         }
                         if !any_modal && ui.memory(|m| m.has_focus(id)) && let Some(c) = self.comp.open.as_mut().filter(|c| c.thread) {
@@ -158,7 +173,7 @@ impl App {
                         }
                         let mut prev: Option<&Post> = None;
                         // Same cull as the channel list: replies far outside the view are a gap of their measured height.
-                        let (mut clip, th_heights) = (ui.clip_rect(), &mut self.thread_heights);
+                        let (mut clip, th_heights) = (ui.clip_rect(), &mut self.panel.heights);
                         let width = ui.available_width();
                         let visible = || th.posts.iter().filter(|p| !p.is_system());
                         if th_heights.is_empty() {
@@ -189,7 +204,7 @@ impl App {
                         }
                         crate::outbox::rows(ui, self.send.unsent.iter().filter(|u| u.root == th.root), &mut fa.unsent);
                         a11y::reveal(ui);
-                        if std::mem::take(&mut self.thread_jump) && !scrolled {
+                        if std::mem::take(&mut self.panel.jump) && !scrolled {
                             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                         }
                     });

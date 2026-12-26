@@ -1298,13 +1298,13 @@ mod tests {
         };
         assert_eq!(texts(&mut app, false), ["2 replies"]);
         assert!(!texts(&mut app, true).concat().contains("Draft"));
-        app.thread_drafts.insert("none".into(), "text".into());
-        app.thread_drafts.insert("two".into(), " \n".into());
+        app.panel.drafts.insert("none".into(), "text".into());
+        app.panel.drafts.insert("two".into(), " \n".into());
         assert_eq!(texts(&mut app, false), ["Draft reply", "2 replies"], "a blank draft is none");
-        app.thread_drafts.insert("two".into(), "text".into());
+        app.panel.drafts.insert("two".into(), "text".into());
         assert_eq!(texts(&mut app, false), ["Draft reply", "2 replies  ·  Draft"]);
         assert!(texts(&mut app, true).concat().contains("  ·  Draft"));
-        app.thread_drafts.clear();
+        app.panel.drafts.clear();
         assert_eq!(texts(&mut app, false), ["2 replies"]);
     }
 

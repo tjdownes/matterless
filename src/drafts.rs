@@ -200,7 +200,7 @@ impl App {
     pub fn sync_drafts(&mut self) {
         let Some(owner) = self.drafts_owner() else { return };
         // nothing allocated while nothing changed: a fingerprint of everything the saved copy is made from (entry order does not matter)
-        let (fp, open) = fingerprint(&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or(("", ""), |t| (t.root.as_str(), t.draft.as_str())), self.keeps_drafts(), (self.drafts.rev, self.thread_drafts.rev));
+        let (fp, open) = fingerprint(&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or(("", ""), |t| (t.root.as_str(), t.draft.as_str())), self.keeps_drafts(), (self.drafts.rev, self.panel.drafts.rev));
         let failed = || self.send.unsent.iter().filter(|u| u.error.is_some() && !u.opts.burn && !u.msg.is_empty()); // burn-on-read text never reaches the disk
         let fp = failed().fold(fp, |a, u| {
             use std::hash::{Hash, Hasher};
@@ -266,7 +266,7 @@ impl App {
             }
             return;
         }
-        let mut live: Vec<(BoxKey, &str)> = Vec::with_capacity(self.drafts.len() + self.thread_drafts.len() + 2);
+        let mut live: Vec<(BoxKey, &str)> = Vec::with_capacity(self.drafts.len() + self.panel.drafts.len() + 2);
         if let Some(c) = &self.current {
             live.push((BoxKey::Channel(c.clone()), self.draft.as_str()));
         }
@@ -274,7 +274,7 @@ impl App {
             live.push((BoxKey::Thread(th.root.clone()), th.draft.as_str()));
         }
         live.extend(self.drafts.iter().filter(|(c, _)| self.current.as_ref() != Some(*c)).map(|(c, t)| (BoxKey::Channel(c.clone()), t.as_str())));
-        live.extend(self.thread_drafts.iter().filter(|(r, _)| self.thread.as_ref().is_none_or(|th| th.root != **r)).map(|(r, t)| (BoxKey::Thread(r.clone()), t.as_str())));
+        live.extend(self.panel.drafts.iter().filter(|(r, _)| self.thread.as_ref().is_none_or(|th| th.root != **r)).map(|(r, t)| (BoxKey::Thread(r.clone()), t.as_str())));
         // text typed with burn-on-read on stays in memory: it is never written
         live.retain(|(key, _)| !self.burns(key));
         // messages that failed to send are unsent text too: they come back in their box after a restart, ahead of what is typed there
@@ -344,7 +344,7 @@ impl App {
                     if safe_id(&d.channel).is_ok() {
                         self.dsync.threads.insert(id.clone(), d.channel.clone());
                     }
-                    (&mut self.thread_drafts, id)
+                    (&mut self.panel.drafts, id)
                 }
                 None => continue, // a damaged or edited file
             };
@@ -360,7 +360,7 @@ impl App {
         self.drafts.clear();
         self.draft.clear();
         self.send.unsent.clear();
-        self.thread_drafts.clear();
+        self.panel.drafts.clear();
         if let Some(th) = self.thread.as_mut() {
             th.draft.clear();
         }

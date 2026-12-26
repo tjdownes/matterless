@@ -102,7 +102,7 @@ impl App {
         if u.root.is_empty() {
             self.unread_state.jump |= self.current.as_ref() == Some(&u.channel);
         } else {
-            self.thread_jump |= self.thread.as_ref().is_some_and(|t| t.root == u.root);
+            self.panel.jump |= self.thread.as_ref().is_some_and(|t| t.root == u.root);
         }
         self.ctx.request_repaint();
     }

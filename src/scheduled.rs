@@ -494,8 +494,8 @@ impl App {
             }
             gone(&mut th.attachments);
         } else if !root.is_empty() {
-            if self.thread_drafts.get(root).is_some_and(|t| t == msg) {
-                self.thread_drafts.remove(root);
+            if self.panel.drafts.get(root).is_some_and(|t| t == msg) {
+                self.panel.drafts.remove(root);
             }
             self.attach.threads.get_mut(root).map(gone);
         } else if self.current.as_deref() == Some(channel) {

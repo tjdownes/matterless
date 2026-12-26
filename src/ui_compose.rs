@@ -111,7 +111,7 @@ impl App {
                             if self.thread.as_ref().is_none_or(|t| t.root != *root) {
                                 fa.open_thread = Some(root.clone());
                             }
-                            self.focus_reply = true;
+                            self.panel.focus = true;
                             ui.ctx().request_repaint();
                         }
                     }

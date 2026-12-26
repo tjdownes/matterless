@@ -383,7 +383,7 @@ impl App {
                 && self.current == Some(channel)
             {
                 self.open_thread(root);
-                self.thread_jump = true;
+                self.panel.jump = true;
             }
         }
     }
@@ -600,7 +600,7 @@ impl App {
         match self.thread.as_mut().filter(|t| t.root == root) {
             None => {
                 self.open_thread(root.clone());
-                self.thread_jump = true;
+                self.panel.jump = true;
             }
             Some(t) if !t.posts.iter().any(|p| p.id == post) => {
                 t.error.clear();
@@ -618,7 +618,7 @@ impl App {
         if self.thread.as_ref().is_some_and(|t| t.root == *root && t.posts.iter().any(|p| p.id == *post)) {
             let (scroll, post) = (root.clone(), post.clone());
             self.clear_progress();
-            self.thread_heights.remove(&post);
+            self.panel.heights.remove(&post);
             self.jump = Some(Jump::Reveal { scroll, post, started: self.now });
         }
     }
@@ -1130,7 +1130,7 @@ pub(crate) mod tests {
         let reply: Post = serde_json::from_value(serde_json::json!({"id": "reply1", "user_id": "u", "channel_id": channel, "root_id": "root1", "message": "m", "create_at": 5})).unwrap();
         app.open_link(Link::Post("reply1".into()));
         app.on_resolved("reply1".into(), Ok(reply.clone()));
-        assert!(app.thread.as_ref().is_some_and(|t| t.root == "root1") && app.thread_jump);
+        assert!(app.thread.as_ref().is_some_and(|t| t.root == "root1") && app.panel.jump);
         app.jump_tick();
         assert!(matches!(app.jump, Some(Jump::InThread { .. })), "waits for the replies");
         // the newest replies of a long thread, without it: read from the start, a page at a time

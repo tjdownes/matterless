@@ -398,7 +398,7 @@ impl App {
     pub(crate) fn box_text(&self, key: &BoxKey) -> &str {
         let text = match key {
             BoxKey::Channel(id) => if self.current.as_ref() == Some(id) { Some(&self.draft) } else { self.drafts.get(id) },
-            BoxKey::Thread(id) => self.thread.as_ref().filter(|t| t.root == *id).map(|t| &t.draft).or_else(|| self.thread_drafts.get(id)),
+            BoxKey::Thread(id) => self.thread.as_ref().filter(|t| t.root == *id).map(|t| &t.draft).or_else(|| self.panel.drafts.get(id)),
         };
         text.map_or("", |t| if t.trim().is_empty() { "" } else { t.as_str() })
     }
@@ -409,7 +409,7 @@ impl App {
         }
         let (open, n, map, id) = match key {
             BoxKey::Channel(id) => ((self.current.as_ref() == Some(id)).then_some(&mut self.draft), 0, &mut self.drafts, id),
-            BoxKey::Thread(id) => (self.thread.as_mut().filter(|t| t.root == *id).map(|t| &mut t.draft), 1, &mut self.thread_drafts, id),
+            BoxKey::Thread(id) => (self.thread.as_mut().filter(|t| t.root == *id).map(|t| &mut t.draft), 1, &mut self.panel.drafts, id),
         };
         match open {
             Some(d) => {
@@ -435,7 +435,7 @@ impl App {
     /// Whether putting `new` in the box holding `mine` would take the draft text past `MAX_TOTAL`. Then the server's copy stays there and
     /// nothing is written over it.
     fn over_total(&mut self, mine: &str, new: &str) -> bool {
-        let held = || self.drafts.values().chain(self.thread_drafts.values()).chain(self.thread.as_ref().map(|t| &t.draft)).chain([&self.draft]).chain(self.dsync.kept.values().map(|k| &k.draft.text)).map(String::len).sum::<usize>();
+        let held = || self.drafts.values().chain(self.panel.drafts.values()).chain(self.thread.as_ref().map(|t| &t.draft)).chain([&self.draft]).chain(self.dsync.kept.values().map(|k| &k.draft.text)).map(String::len).sum::<usize>();
         let over = new.len() > mine.len() && held() + new.len() - mine.len() > MAX_TOTAL;
         if over {
             self.status = "Too much draft text: some drafts from your other devices are not shown here.".into();
@@ -1001,11 +1001,11 @@ impl App {
         keys.extend(self.attach.stash.iter().filter(|(_, l)| !l.is_empty()).map(|(c, _)| BoxKey::Channel(c.clone())));
         keys.extend(self.attach.threads.iter().filter(|(_, l)| !l.is_empty()).map(|(r, _)| BoxKey::Thread(r.clone())));
         keys.extend(self.drafts.take_changed().into_iter().map(BoxKey::Channel));
-        keys.extend(self.thread_drafts.take_changed().into_iter().map(BoxKey::Thread));
+        keys.extend(self.panel.drafts.take_changed().into_iter().map(BoxKey::Thread));
         if std::mem::take(&mut self.dsync.all) {
             keys.extend(self.dsync.base.keys().cloned());
             keys.extend(self.drafts.keys().cloned().map(BoxKey::Channel));
-            keys.extend(self.thread_drafts.keys().cloned().map(BoxKey::Thread));
+            keys.extend(self.panel.drafts.keys().cloned().map(BoxKey::Thread));
         }
         keys.extend(self.dsync.refused.iter().filter(|(_, (_, at))| now >= *at).map(|(k, _)| k.clone()));
         let room = MAX_WRITES.saturating_sub(self.dsync.busy.len());
@@ -1739,11 +1739,11 @@ mod tests {
     #[test]
     fn a_reply_typed_offline_is_sent_after_a_restart_without_opening_its_thread() {
         let (mut app, rx) = app();
-        app.thread_drafts.insert("root1".into(), "reply".into());
+        app.panel.drafts.insert("root1".into(), "reply".into());
         app.dsync.threads.insert("root1".into(), C.into());
         app.sync_drafts();
         assert_eq!(app.draft_store.items[0].channel, C);
-        app.thread_drafts.clear();
+        app.panel.drafts.clear();
         restart(&mut app);
         step(&mut app, 0.0);
         app.dsync.fetching = false;
@@ -2160,16 +2160,16 @@ mod tests {
         let (mut app, rx) = app();
         let reply = |text: &str, t: i64| ServerDraft { root: "root1".into(), ..at(text, t) };
         app.on_draft_live(false, reply("my reply", 1_000));
-        app.thread_drafts.insert("root1".into(), "my reply typed on".into());
+        app.panel.drafts.insert("root1".into(), "my reply typed on".into());
         app.on_draft_live(false, ServerDraft { burn: true, ..reply("my reply", 20_000) });
         app.sync_drafts();
         assert!(app.draft_store.items.is_empty(), "in the box and in memory only");
-        app.thread_drafts.insert("root1".into(), "my reply typed on and on".into());
+        app.panel.drafts.insert("root1".into(), "my reply typed on and on".into());
         app.on_draft_live(false, reply("plain again", 30_000));
         app.on_draft_live(true, reply("plain again", 30_000));
         step(&mut app, 3.0);
         step(&mut app, 3.0);
-        assert!(writes(&rx).is_empty() && app.thread_drafts["root1"] == "my reply typed on and on" && app.draft_store.items.is_empty());
+        assert!(writes(&rx).is_empty() && app.panel.drafts["root1"] == "my reply typed on and on" && app.draft_store.items.is_empty());
         // the same while its thread is open (one box typed in is saved another way than all of them)
         let mut post = demo::posts().remove(0);
         (post.id, post.channel_id) = ("root1".into(), C.into());
@@ -2180,7 +2180,7 @@ mod tests {
         assert!(app.draft_store.items.is_empty());
         // sent or emptied: the next reply is a new draft, written once the list was read again
         app.thread.as_mut().unwrap().draft.clear();
-        app.thread_drafts.clear();
+        app.panel.drafts.clear();
         step(&mut app, 0.0);
         assert!(app.dsync.unshared.is_empty() && app.dsync.team.is_none());
         step(&mut app, 0.0);
@@ -2245,7 +2245,7 @@ mod tests {
         app.restore_mine(&reply());
         step(&mut app, 0.0);
         step(&mut app, 3.0);
-        assert!(app.thread_drafts["root1"] == "my reply" && app.draft_store.items.is_empty() && writes(&rx).is_empty());
+        assert!(app.panel.drafts["root1"] == "my reply" && app.draft_store.items.is_empty() && writes(&rx).is_empty());
     }
 
     #[test]
@@ -2508,7 +2508,7 @@ mod tests {
             ("t:", Box::new(|app| {
                 app.dsync.kept.clear();
                 app.dsync.threads.insert("root1".into(), C.into());
-                app.thread_drafts.insert("root1".into(), "secret".into());
+                app.panel.drafts.insert("root1".into(), "secret".into());
                 app.dsync.unshared.insert(reply());
             })),
         ];
@@ -2769,7 +2769,7 @@ mod tests {
         assert_eq!((app.draft.as_str(), app.attach.open.len()), ("text and mine", 0));
         // a box that is not open, and a thread
         app.on_draft_live(false, ServerDraft { root: "root1".into(), ..with_files("reply", &["f4"], 1_000) });
-        assert_eq!((app.thread_drafts.get("root1").map(String::as_str), attach::ids(&app.attach.threads["root1"])), (Some("reply"), vec!["f4".to_string()]));
+        assert_eq!((app.panel.drafts.get("root1").map(String::as_str), attach::ids(&app.attach.threads["root1"])), (Some("reply"), vec!["f4".to_string()]));
     }
 
     #[test]

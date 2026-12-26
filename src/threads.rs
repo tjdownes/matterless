@@ -550,7 +550,7 @@ impl App {
             self.open_channel(channel);
         }
         self.open_thread(root);
-        self.thread_jump = true; // to the newest reply, wherever the panel was scrolled before
+        self.panel.jump = true; // to the newest reply, wherever the panel was scrolled before
     }
 
     fn show_threads_tab(&mut self, unread_only: bool) {
@@ -616,7 +616,7 @@ impl App {
                             let time = when(r.last_reply_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), false)).unwrap_or_default();
                             let replies = if r.replies == 1 { "1 reply".to_string() } else { format!("{} replies", r.replies) };
                             let mark = if r.unread > 0 { "● " } else { "" };
-                            let draft = self.thread_drafts.get(&r.id).is_some_and(|t| !t.trim().is_empty()); // an unsent reply waits in it
+                            let draft = self.panel.drafts.get(&r.id).is_some_and(|t| !t.trim().is_empty()); // an unsent reply waits in it
                             let on = sel.as_ref() == Some(&r.id);
                             let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, on, |ui, row| {
                                 row.actions(ui, |ui| {

@@ -402,8 +402,8 @@ struct App {
     thread: Option<Thread>,
     /// What the message list holds of the open channel, and how it is laid out.
     list: around::List,
-    /// Unsent thread replies by root id, kept when the panel is closed.
-    thread_drafts: drafts::DraftMap,
+    /// The thread panel, beside the open thread itself (`App::thread`).
+    panel: ui_thread::Panel,
     /// Messages I sent, for Ctrl+Up / Ctrl+Down (memory only).
     recall: recall::Recall,
     /// Desktop notifications on/off (saved in the config).
@@ -491,13 +491,7 @@ struct App {
     unread_state: UnreadState,
     /// A jump to a message in progress (link, search result, pinned or saved message).
     jump: Option<permalink::Jump>,
-    /// my own reply just landed in the open thread: scroll its list to the bottom once
-    thread_jump: bool,
-    /// The thread closed last, (channel, root), so Cmd+. can reopen it.
-    last_thread: Option<(String, String)>,
     visits: navkeys::Visits,
-    /// Give the reply box the keyboard the next time it is drawn (Shift+Up, Cmd+.).
-    focus_reply: bool,
     /// The windows of teams, and what is known of the teams that are not open.
     team_state: teams::State,
     /// The files waiting to go with messages (those of the open thread are in `Thread`).
@@ -541,8 +535,6 @@ struct App {
     /// What is known of deleted messages in the open channel.
     dels: drain_posts::Deletes,
     frame: u64,
-    /// The same for the thread panel's replies.
-    thread_heights: rowcache::Heights,
     /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
     ws_fails: u32,
     /// Last new message in the open channel, read out by screen readers (`a11y::announce`).
@@ -576,7 +568,7 @@ struct App {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.links.known, known_gen: $app.links.known_gen, guard: &$app.links.guard, avatars: &$app.pics.avatars, want_avatars: &$app.pics.want_avatars, files: &$app.pics.files, want_files: &$app.pics.want_files, now: $app.now, video_len: &$app.pics.video_len, video_ok: $app.pics.video_ok, seen_files: &$app.pics.seen_files, previews: &$app.pics.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.edit.open, flags: &$app.pins.flags, recent: &$app.recent.top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.thread_drafts }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.links.known, known_gen: $app.links.known_gen, guard: &$app.links.guard, avatars: &$app.pics.avatars, want_avatars: &$app.pics.want_avatars, files: &$app.pics.files, want_files: &$app.pics.want_files, now: $app.now, video_len: &$app.pics.video_len, video_ok: $app.pics.video_ok, seen_files: &$app.pics.seen_files, previews: &$app.pics.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.edit.open, flags: &$app.pins.flags, recent: &$app.recent.top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.panel.drafts }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -670,7 +662,7 @@ impl App {
             demo: None,
             thread: None,
             list: around::List { cap: MAX_POSTS, at_bottom: true, ..Default::default() },
-            thread_drafts: Default::default(),
+            panel: Default::default(),
             recall: Default::default(),
             md: Default::default(),
             prepared: Default::default(),
@@ -711,10 +703,7 @@ impl App {
             notif: NotifState::default(),
             unread_state: UnreadState::default(),
             jump: None,
-            thread_jump: false,
-            last_thread: None,
             visits: Default::default(),
-            focus_reply: false,
             team_state: teams::State { unread_asked: -1000.0, ..Default::default() },
             attach: Default::default(),
             attach_tx,
@@ -740,7 +729,6 @@ impl App {
             burn: Default::default(),
             dels: Default::default(),
             frame: 0,
-            thread_heights: Default::default(),
             ws_fails: 0,
             announce: Default::default(),
             announce_flip: false,
@@ -1060,8 +1048,8 @@ impl App {
         let Some(channel) = self.current.clone() else { return };
         let seed: Vec<Post> = self.posts.iter().filter(|p| p.id == root).cloned().collect();
         self.close_thread();
-        self.thread_heights.clear(); // heights of the last thread are of no use (and must not pile up)
-        let draft = self.thread_drafts.remove(&root).unwrap_or_default();
+        self.panel.heights.clear(); // heights of the last thread are of no use (and must not pile up)
+        let draft = self.panel.drafts.remove(&root).unwrap_or_default();
         self.boxes.preview[1] = false;
         self.forget_undo(1);
         let attachments = self.attach.threads.remove(&root).unwrap_or_default();
@@ -1077,13 +1065,13 @@ impl App {
         }
         self.boxes.preview[1] = false;
         if let Some(th) = self.thread.take() {
-            self.last_thread = Some((th.channel.clone(), th.root.clone()));
+            self.panel.last = Some((th.channel.clone(), th.root.clone()));
             motion::reset(&self.ctx, egui::Id::NULL.with("m_thread"));
             if !th.attachments.is_empty() {
                 self.attach.threads.insert(th.root.clone(), th.attachments);
             }
             if !th.draft.is_empty() {
-                self.thread_drafts.insert(th.root, th.draft);
+                self.panel.drafts.insert(th.root, th.draft);
             }
         }
     }
@@ -1704,7 +1692,7 @@ impl App {
             {
                 let at = th.posts.partition_point(|x| x.create_at <= p.create_at);
                 th.posts.insert(at, p.clone());
-                self.thread_jump |= mine; // sending jumps to the bottom, even from further up
+                self.panel.jump |= mine; // sending jumps to the bottom, even from further up
             }
             if threaded && !mine && self.thread.as_ref().is_some_and(|t| t.root == p.root_id) {
                 self.thread_seen(&p.root_id);

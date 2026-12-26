@@ -178,7 +178,7 @@ impl App {
             // collapsed reply threads: the reply is only in its thread (which shows beside such a window too: not `on_screen`)
             if self.caps.crt && !root.is_empty() && !self.chat_hidden() && self.current.as_deref() == Some(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
                 self.open_thread(root);
-                self.thread_jump = true;
+                self.panel.jump = true;
             } else if self.caps.crt && !root.is_empty() && self.current.as_deref() != Some(&channel) {
                 self.notif.then_thread = Some((channel, root)); // its team is on the way (`resume_link`)
             }

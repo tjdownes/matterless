@@ -254,9 +254,9 @@ impl App {
                 self.drop_editor();
             }
             self.close_thread();
-        } else if let Some((channel, root)) = self.last_thread.clone() && self.current.as_ref() == Some(&channel) {
+        } else if let Some((channel, root)) = self.panel.last.clone() && self.current.as_ref() == Some(&channel) {
             self.open_thread(root);
-            self.focus_reply = true;
+            self.panel.focus = true;
         }
     }
 
