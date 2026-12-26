@@ -74,6 +74,27 @@ pub fn when_field(ui: &mut egui::Ui, when: &mut String, first: bool, at: Option<
     enter
 }
 
+/// A window that asks only for a date and time: `warn` stands above the field, `more` draws what is below it. Also returns whether `verb` (or Enter)
+/// and Cancel were pressed.
+pub fn when_dialog(ui: &egui::Ui, (id, title, verb): (&'static str, &str, &str), when: &mut String, at: Option<i64>, warn: Option<&str>, more: impl FnOnce(&mut egui::Ui)) -> (dialog::Outcome, bool, bool) {
+    let (mut go, mut cancel) = (false, false);
+    let out = dialog::Dialog::new(id, title).actions().show(ui, |ui, dlg| {
+        let first = dlg.first_frame;
+        dlg.body(ui, |ui, _| {
+            if let Some(w) = warn {
+                kit::banner(ui, kit::Tone::Info, w);
+            }
+            go = when_field(ui, when, first, at);
+            more(ui);
+        });
+        dlg.footer(ui, |ui| {
+            go |= kit::primary(ui, verb, at.is_some());
+            cancel = kit::secondary(ui, "Cancel", true);
+        });
+    });
+    (out, go, cancel)
+}
+
 /// The channels listed (id, label, glyph), for a text and the stamps of the channels and names: labelling thousands in every frame costs too much.
 type Rows = (Option<(String, [u64; 2])>, Vec<(String, String, Glyph)>);
 
@@ -161,16 +182,9 @@ impl App {
             PostDlg::Scheduled(_) => return, // drawn above
             PostDlg::Remind { when, .. } => {
                 let at = reminder_time(when, &crate::dates::now());
-                dialog::Dialog::new("remind_at", "Set a reminder").actions().show(ui, |ui, dlg| {
-                    let first = dlg.first_frame;
-                    dlg.body(ui, |ui, _| {
-                        go = when_field(ui, when, first, at);
-                    });
-                    dlg.footer(ui, |ui| {
-                        go |= kit::primary(ui, "Set reminder", at.is_some());
-                        cancel = kit::secondary(ui, "Cancel", true);
-                    });
-                })
+                let out;
+                (out, go, cancel) = when_dialog(ui, ("remind_at", "Set a reminder", "Set reminder"), when, at, None, |_| {});
+                out
             }
             PostDlg::Forward { post, source, query, dest, comment, error, found } => {
                 let Some(from) = self.channels.iter().find(|c| c.id == *source) else { return };
