@@ -1210,7 +1210,7 @@ mod tests {
         let mut app = demo::app(&egui::Context::default(), "main");
         app.me = Some(demo::me());
         (*app.channels, app.teams, app.team) = (demo::channels(), demo::teams(), 0);
-        (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
+        (app.logged_in, app.login.stay, app.server) = (true, true, "https://x.test".into());
         (app.caps.sync_drafts, app.dsync.prefs_known) = (true, true);
         app.open_channel(C.into());
         let (tx, rx) = std::sync::mpsc::channel();

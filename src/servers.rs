@@ -222,7 +222,7 @@ impl App {
         if let Some(act) = self.servers.act.take() {
             self.switch_server(act);
         }
-        if !self.busy && !self.boot.splash() {
+        if !self.login.busy && !self.boot.splash() {
             self.removal_answer();
             self.store_answers();
             let (hosts, whys): (Vec<_>, Vec<_>) = take(&mut *self.servers.failed.lock().unwrap_or_else(|e| e.into_inner())).into_iter().unzip();
@@ -300,7 +300,7 @@ impl App {
     /// A clicked notification of another server: switch there (unless I am there by now), then open the message like a link from outside,
     /// which waits for the sign-in and the channel list. A refused switch says why on the status line.
     pub(crate) fn server_click(&mut self, ctx: &egui::Context) {
-        if self.busy || (self.logged_in && self.server.is_empty()) || !self.servers.storing.is_empty() {
+        if self.login.busy || (self.logged_in && self.server.is_empty()) || !self.servers.storing.is_empty() {
             return; // a sign-in is on its way, or is still being saved: the click waits for it
         }
         let Some((server, post)) = self.servers.clicked.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
@@ -317,7 +317,7 @@ impl App {
 
     /// The address of the server on screen: the session's, else the one on the sign-in form.
     fn current_server(&self) -> &str {
-        if self.server.is_empty() { &self.url } else { &self.server }
+        if self.server.is_empty() { &self.login.url } else { &self.server }
     }
 
     /// A session began on `server`; `saved` is the settings file as it was. A different current server is kept in the list when there
@@ -350,7 +350,7 @@ impl App {
 
     /// Whether the current sign-in can be used again later: "Stay signed in" is on (it never is without a store) and the token was saved.
     pub(crate) fn keeps_session(&self) -> bool {
-        self.stay && self.servers.saved
+        self.login.stay && self.servers.saved
     }
 
     /// Why a switch would lose something, if it would.
@@ -662,7 +662,7 @@ impl App {
 
     /// The login form's way to the other servers.
     pub(crate) fn server_links(&mut self, ui: &mut egui::Ui) {
-        if self.busy || self.servers.others.is_empty() {
+        if self.login.busy || self.servers.others.is_empty() {
             return;
         }
         ui.label(RichText::new("Your other servers").color(pal().muted));
@@ -697,7 +697,7 @@ mod tests {
         let mut app = crate::demo::app(&egui::Context::default(), "main");
         app.logged_in = true;
         app.server = "https://a.test".into();
-        app.stay = true;
+        app.login.stay = true;
         app.draft_store = draft("https://a.test\nu1", "words for a");
         (app.recent_searches, app.recent_owner) = (vec!["looked for a".into()], "a".into());
         app.servers.others = vec![Profile { recent_searches: vec!["looked for b".into()], recent_owner: "b".into(), ..two().others.remove(0) }];
@@ -744,7 +744,7 @@ mod tests {
         let mut app = demo::app(&egui::Context::default(), "main");
         app.drain();
         assert!(app.current.is_some() && !app.posts.is_empty() && !app.names.is_empty());
-        (app.logged_in, app.stay, app.server, app.user) = (true, true, "https://a.test".into(), "ann".into());
+        (app.logged_in, app.login.stay, app.server, app.login.user) = (true, true, "https://a.test".into(), "ann".into());
         app.servers.others = two().others;
         app
     }
@@ -760,7 +760,7 @@ mod tests {
         answer.send(Ok(())).unwrap();
         app.servers_tick();
         app.leave_for_link();
-        assert_eq!(app.url, "https://b.test");
+        assert_eq!(app.login.url, "https://b.test");
         assert_eq!(app.ext_pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
 
         let mut app = on_a();
@@ -787,7 +787,7 @@ mod tests {
         assert_eq!(embeds::why("emoji:e1").as_deref(), Some("from a"));
         app.switch_server(Act::Switch("https://b.test".into()));
 
-        assert_eq!(app.url, "https://b.test");
+        assert_eq!(app.login.url, "https://b.test");
         assert!(!app.logged_in && app.server.is_empty() && app.me.is_none());
         assert!(app.posts.is_empty() && app.channels.is_empty() && app.teams.is_empty() && app.names.is_empty() && app.current.is_none());
         assert!(app.draft.is_empty() && app.thread.is_none() && app.pics.files.is_empty() && app.pics.avatars.is_empty());
@@ -815,7 +815,7 @@ mod tests {
         assert!(a.drafts.items.iter().any(|d| d.text == "typed on a" && d.key == format!("c:{old_drafts_channel}")));
         assert!(a.drafts.owner.starts_with("https://a.test\n"));
         // signed in on B (signed out, the current server is read from the settings file, which demo mode does not have)
-        (app.logged_in, app.stay, app.server) = (true, true, "https://b.test".into());
+        (app.logged_in, app.login.stay, app.server) = (true, true, "https://b.test".into());
         app.switch_server(Act::Switch("https://a.test".into()));
         assert!(app.draft_store.items.iter().any(|d| d.text == "typed on a"));
         assert_eq!(app.servers.others[0].server, "https://b.test");
@@ -863,22 +863,22 @@ mod tests {
     fn app_fields(app: &App) -> Vec<(String, String)> {
         // (a group's own fields come as `group.field`, below)
         let mut all: Vec<(String, String)> = fields!(App of app =>
-        tx, rx, url, user, pass, mfa, logged_in, boot, gate, ext_inbox, ext_pending, quit_hold, ext_focus, me, teams, team, channels, current,
-        posts, names, deactivated, asked, draft, status, ok_status, switcher, unread_only, unread, stay, busy, use_token, sso, pat, token_login,
-        ctx, demo, thread, more_history, loading_older, history_known, window, post_cap, thread_drafts, recall, counted_replies, alerts, settings,
-        settings_open, admin, applied_theme, lang, last_team, last_channels, recent_searches, recent_owner, restore, remember_dirty,
-        remember_saved_at, remember_warned, last_notified, window_focused, badge, badge_focused, tray, md, prepared, known, known_key, known_at,
-        known_gen, guard, link_ask, link_ok, draft_store, dsync, missed, pics, viewer, player, video_prefs, yt, web, inline, placed, editing,
-        confirm_post, post_dlg, sched, history, unburned, burn_files, picker, search, about, logo, chans, dm, details, details_seq, chan_owed,
-        crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache,
-        notif, unread_state, jump, thread_jump, last_thread, visits, focus_reply, confirm_chan, teams_dlg, confirm_team, team_dlg, team_seq,
-        team_admin, team_unread, team_unread_asked, team_unread_soon, team_unread_moved, team_muted, team_order, order_pending, open_team_after,
-        attachments, attach_stash, thread_attach, attach_tx, attach_rx, pickers, my_status_set, cstat, recent, recent_top, recent_loaded,
-        recent_dirty, drafts_fp, drafts_open, recent_saved_at, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass,
-        mass_focus, mass_counts, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight,
-        caps, send, burn, edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops, drops_healed, frame, row_heights, thread_heights,
-        anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, unknown_channels, drafts, now,
-        lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
+        tx, rx, login, logged_in, boot, gate, ext_inbox, ext_pending, quit_hold, ext_focus, me, teams, team, channels, current, posts, names,
+        deactivated, asked, draft, status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, more_history, loading_older,
+        history_known, window, post_cap, thread_drafts, recall, counted_replies, alerts, settings, settings_open, admin, applied_theme, lang,
+        last_team, last_channels, recent_searches, recent_owner, restore, remember_dirty, remember_saved_at, remember_warned, last_notified,
+        window_focused, badge, badge_focused, tray, md, prepared, known, known_key, known_at, known_gen, guard, link_ask, link_ok, draft_store,
+        dsync, missed, pics, viewer, player, video_prefs, yt, web, inline, placed, editing, confirm_post, post_dlg, sched, history, unburned,
+        burn_files, picker, search, about, logo, chans, dm, details, details_seq, chan_owed, crt_owed, server_chans, converting, chan_fetched_at,
+        pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump, thread_jump, last_thread,
+        visits, focus_reply, confirm_chan, teams_dlg, confirm_team, team_dlg, team_seq, team_admin, team_unread, team_unread_asked,
+        team_unread_soon, team_unread_moved, team_muted, team_order, order_pending, open_team_after, attachments, attach_stash, thread_attach,
+        attach_tx, attach_rx, pickers, my_status_set, cstat, recent, recent_top, recent_loaded, recent_dirty, drafts_fp, drafts_open,
+        recent_saved_at, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, mass_focus, mass_counts, comp, custom,
+        emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, edit_backup,
+        edit_stash, edit_seen, deleted, deletes_known, drops, drops_healed, frame, row_heights, thread_heights, anchor, list_at_bottom, fresh,
+        ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, unknown_channels, drafts, now, lookups_blocked_until,
+        refresh_channels, refreshed_at, pending, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -888,6 +888,7 @@ mod tests {
         part("burn", fields!(priority::BurnState of &app.burn => burns, opened, gone_files, burned, act_busy, members, asked, skew, secs));
         part("comp", fields!(autocomplete::State of &app.comp => open, dismissed, remote, sent, due, seq, click, rect));
         part("pics", fields!(pics::Pics of &app.pics => avatars, team_icons, files, retry, still_only, files_drawn, avatars_drawn, want_avatars, want_files, seen_files, video_len, video_ok, preview_ok));
+        part("login", fields!(ui_login::Form of &app.login => url, user, pass, mfa, pat, stay, use_token, busy, sso));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }
@@ -910,9 +911,9 @@ mod tests {
             names
         };
         assert_eq!(assigned(include_str!("servers.rs"), "start_over"), ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "tray.back", "clicked", "unread", "failed", "ending", "removing", "store", "storing"]);
-        assert_eq!(assigned(include_str!("main.rs"), "sign_out_keeping"), ["url", "stay", "status"]);
+        assert_eq!(assigned(include_str!("main.rs"), "sign_out_keeping"), ["login.url", "login.stay", "status"]);
         // the rest of what may differ: the clocks, and what is the same by its type only
-        let carried = ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "url", "stay", "last_tick", "last_tick_at", "ctx", "servers.clicked", "servers.unread", "servers.failed", "servers.ending", "servers.removing", "servers.store", "servers.storing"];
+        let carried = ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "login.url", "login.stay", "last_tick", "last_tick_at", "ctx", "servers.clicked", "servers.unread", "servers.failed", "servers.ending", "servers.removing", "servers.store", "servers.storing"];
 
         for on_purpose in [true, false] {
             let mut app = on_a();
@@ -932,7 +933,7 @@ mod tests {
             app.dsync.unshared.insert(draftsync::BoxKey::Thread(t()));
             *app.editing.borrow_mut() = Some((t(), t(), true));
             (app.edit_backup, app.edit_stash, app.edit_seen) = (leaks(), leaks(), HashMap::from([(t(), 1)]));
-            (app.pass, app.mfa, app.pat) = (t(), t(), t());
+            (app.login.pass, app.login.mfa, app.login.pat) = (t(), t(), t());
             (app.recent_searches, app.recent_owner) = (vec![t()], t());
             // burn-on-read
             app.unburned = Some((t(), t()));
@@ -993,7 +994,7 @@ mod tests {
             app.drain();
             app.logged_in = false;
 
-            let kept = Config { stay_signed_in: false, ..app.config(&app.url) };
+            let kept = Config { stay_signed_in: false, ..app.config(&app.login.url) };
             let texts: Vec<&str> = kept.drafts.items.iter().map(|d| d.text.as_str()).collect();
             if on_purpose {
                 assert!(texts.is_empty() && kept.recent_searches.is_empty() && kept.recent_owner.is_empty());
@@ -1124,11 +1125,11 @@ mod tests {
     #[test]
     fn a_failed_sign_out_is_told_after_the_switch_once_no_sign_in_is_running() {
         let mut app = on_a();
-        app.stay = false;
+        app.login.stay = false;
         let (tx, rx) = mpsc::sync_channel(4);
         app.rx = rx; // the old worker's answers
         app.switch_server(Act::Switch("https://b.test".into()));
-        app.busy = true;
+        app.login.busy = true;
         tx.send(Evt::Err("from a".into())).unwrap();
         tx.send(Evt::LogoutFailed("offline".into())).unwrap();
         while app.servers.failed.lock().unwrap().is_empty() {
@@ -1136,7 +1137,7 @@ mod tests {
         }
         app.servers_tick();
         assert!(app.status.is_empty(), "a sign-in would wipe it");
-        app.busy = false;
+        app.login.busy = false;
         app.servers_tick();
         assert!(app.status.contains("a.test: offline") && !app.status.contains("from a"), "{}", app.status);
     }
@@ -1324,7 +1325,7 @@ mod tests {
             if restored {
                 app.boot = boot::Boot::new(true);
                 app.on_stored(Ok(Some(("token".into(), false))));
-                (app.busy, app.logged_in, app.boot) = (false, true, boot::Boot::new(false));
+                (app.login.busy, app.logged_in, app.boot) = (false, true, boot::Boot::new(false));
             } else {
                 app.next_gen();
             }
@@ -1333,7 +1334,7 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             app.tx = tx;
             app.switch_server(Act::Switch("https://b.test".into()));
-            assert_eq!(app.url, "https://b.test");
+            assert_eq!(app.login.url, "https://b.test");
             assert!(!app.servers.saved, "nothing is known of the next sign-in yet");
             rx.try_iter().filter(|c| matches!(c, Cmd::Logout | Cmd::Abandon)).map(|c| matches!(c, Cmd::Logout)).collect::<Vec<_>>()
         };
@@ -1397,7 +1398,7 @@ mod tests {
         app.switch_server(Act::Add);
         assert!(app.logged_in);
         app.switch_server(Act::Add);
-        assert!(!app.logged_in && app.url.is_empty() && app.edit_stash.is_empty());
+        assert!(!app.logged_in && app.login.url.is_empty() && app.edit_stash.is_empty());
         assert_eq!(app.servers.others.len(), 2);
     }
 
@@ -1522,15 +1523,15 @@ mod tests {
         // the slot outlives the switch
         let slot = app.servers.clicked.clone();
         click(&mut app, "https://b.test");
-        assert_eq!(app.url, "https://b.test");
+        assert_eq!(app.login.url, "https://b.test");
         assert_eq!(waiting(&mut app), Some(permalink::Link::Post("p1".into())));
         *slot.lock().unwrap() = Some(("https://b.test".into(), "p2".into()));
         // while signing in the click waits, then opens without another switch
         let ctx = app.ctx.clone();
-        app.busy = true;
+        app.login.busy = true;
         app.server_click(&ctx);
         assert!(waiting(&mut app).is_none());
-        app.busy = false;
+        app.login.busy = false;
         app.server_click(&ctx);
         assert_eq!(waiting(&mut app), Some(permalink::Link::Post("p2".into())));
         assert_eq!(app.servers.others.len(), 1);
@@ -1552,7 +1553,7 @@ mod tests {
         answer.send(()).unwrap();
         stored(&mut app);
         app.server_click(&ctx);
-        assert_eq!(app.url, "https://b.test");
+        assert_eq!(app.login.url, "https://b.test");
     }
 
     #[test]

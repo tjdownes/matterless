@@ -144,10 +144,10 @@ impl App {
         if (ui.ctx().zoom_factor() - zoom).abs() > 1e-3 {
             ui.ctx().set_zoom_factor(zoom);
         }
-        if let Some(sso::Step::Waiting(a)) = &self.sso {
+        if let Some(sso::Step::Waiting(a)) = &self.login.sso {
             let now = std::time::Instant::now();
             if a.expired(now, std::time::SystemTime::now()) {
-                self.sso = None;
+                self.login.sso = None;
                 self.status = "The browser sign-in timed out. Start it again.".into();
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
@@ -156,7 +156,7 @@ impl App {
         if let Some(why) = self.boot.tick(self.now) {
             self.give_up_restore(match why {
                 boot::GaveUp::Keychain => "Waiting for the keychain timed out. Log in below, or unlock the keychain and restart matterless.".to_string(),
-                boot::GaveUp::Host => format!("Could not reach {}: no answer.", boot_host(&self.url)),
+                boot::GaveUp::Host => format!("Could not reach {}: no answer.", boot_host(&self.login.url)),
             });
         }
     }
@@ -437,7 +437,7 @@ mod tests {
         assert!(!sent.try_iter().any(|c| matches!(c, Cmd::TeamsOrder { .. })));
 
         app.team_order = Some(before.join(","));
-        app.busy = true; // something else is in flight
+        app.login.busy = true; // something else is in flight
         app.move_team(&last, 0);
         assert_eq!(ids(&app)[0], last);
         let order = sent.try_iter().find_map(|c| match c {
@@ -447,7 +447,7 @@ mod tests {
         app.on_team_order_saved(order.unwrap(), Some("offline".into()));
         assert_eq!(ids(&app), before);
         assert_eq!(app.team_id().map(String::from), open);
-        assert!(app.status.contains("offline") && app.busy);
+        assert!(app.status.contains("offline") && app.login.busy);
 
         // another device moved it
         app.on_prefs_live(vec![serde_json::json!({"category": "teams_order", "name": "", "value": last})], false);

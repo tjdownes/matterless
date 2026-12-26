@@ -744,8 +744,8 @@ impl App {
         }
         self.names.insert(me.id.clone(), new.to_string());
         self.notif.prefs = notify::Prefs::of(me);
-        if self.user.trim().eq_ignore_ascii_case(&old) {
-            self.user = new.to_string();
+        if self.login.user.trim().eq_ignore_ascii_case(&old) {
+            self.login.user = new.to_string();
             self.save_settings();
         }
     }
@@ -1013,7 +1013,7 @@ mod tests {
         app.drain();
         let mut me = app.me.clone().unwrap();
         let old = me.username.clone();
-        app.user = old.to_uppercase();
+        app.login.user = old.to_uppercase();
         app.open_security();
         let hits = |app: &App, name: &str| format!("{:?}", app.notif.prefs).contains(&format!("\"@{name}\""));
         app.on_security(app.security.seq, Reply::Done(Err("400 Bad Request: An account with that username already exists.".into())));
@@ -1021,17 +1021,17 @@ mod tests {
 
         me.username = "new.me".into();
         app.on_security(app.security.seq, Reply::Done(Ok(Done::Me(Box::new(me.clone()), "Username changed."))));
-        assert_eq!((app.me.as_ref().unwrap().username.as_str(), app.names[&me.id].as_str(), app.user.as_str()), ("new.me", "new.me", "new.me"));
+        assert_eq!((app.me.as_ref().unwrap().username.as_str(), app.names[&me.id].as_str(), app.login.user.as_str()), ("new.me", "new.me", "new.me"));
         assert!(hits(&app, "new.me") && !hits(&app, &old));
 
         // the answer was lost: the account read again after it has the new name
         app.me.as_mut().unwrap().notify_props = Some([("mention_keys".to_string(), json!("new.me,@New.me,deploy"))].into());
-        app.user = "me@example.com".into();
+        app.login.user = "me@example.com".into();
         app.on_security(app.security.seq, Reply::Account(Ok(account(&json!({"username": "third"}), &json!({})))));
         assert!(app.me.as_ref().unwrap().username == "third" && hits(&app, "third"));
         let words = format!("{:?}", app.notif.prefs);
         assert!(!words.contains("new.me") && words.contains("deploy"), "{words}");
-        assert_eq!(app.user, "me@example.com", "signed in by email: that still works");
+        assert_eq!(app.login.user, "me@example.com", "signed in by email: that still works");
     }
 
     #[test]

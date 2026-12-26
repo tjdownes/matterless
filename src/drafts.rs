@@ -188,7 +188,7 @@ impl App {
 
     /// Drafts are written only when the setting allows it and "Stay signed in" is on (without it nothing of the session is kept).
     pub fn keeps_drafts(&self) -> bool {
-        !self.settings.forget_drafts && self.stay
+        !self.settings.forget_drafts && self.login.stay
     }
 
     /// The last searches go with the drafts, unless they alone are not wanted.
@@ -256,7 +256,7 @@ impl App {
             }
             let mut keep = store::Drafts::default();
             keep.owner = owner;
-            if self.stay {
+            if self.login.stay {
                 keep.server = self.server_copies(true);
             }
             let keep = keep.without_text();
@@ -388,7 +388,7 @@ mod tests {
     fn the_entries_delete_a_draft_everywhere_and_open_the_mentions_search() {
         let mut app = demo::app(&egui::Context::default(), "main");
         app.me = Some(demo::me());
-        (app.logged_in, app.stay, app.server, app.user) = (true, true, "https://x.test".into(), "a@b.c".into());
+        (app.logged_in, app.login.stay, app.server, app.login.user) = (true, true, "https://x.test".into(), "a@b.c".into());
         app.current = Some("c1".into());
         app.draft = "now".into();
         app.drafts.insert("c2".into(), "later".into());
@@ -420,7 +420,7 @@ mod tests {
     fn burn_stays_with_its_draft_across_a_switch_and_is_never_saved() {
         let mut app = demo::app(&egui::Context::default(), "main");
         (app.me, *app.channels) = (Some(demo::me()), demo::channels());
-        (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
+        (app.logged_in, app.login.stay, app.server) = (true, true, "https://x.test".into());
         app.open_channel("c-engineering".into());
         app.draft = "secret".into();
         app.sync_drafts();
@@ -447,7 +447,7 @@ mod tests {
     fn the_x_of_a_failed_message_leaves_a_hidden_burn_draft() {
         let mut app = demo::app(&egui::Context::default(), "main");
         (app.me, *app.channels) = (Some(demo::me()), demo::channels());
-        (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
+        (app.logged_in, app.login.stay, app.server) = (true, true, "https://x.test".into());
         app.open_channel("c-engineering".into());
         app.post_message("c-engineering".into(), String::new(), "failed".into(), vec![], Default::default());
         app.give_up_pending();

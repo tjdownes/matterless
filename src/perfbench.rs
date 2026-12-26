@@ -1201,7 +1201,7 @@ fn perf_drafts() {
         for n in 300..3000 {
             app.channels.push(serde_json::from_value(serde_json::json!({"id": id("c", n), "display_name": format!("Channel {n}"), "name": format!("ch{n}"), "type": "O"})).unwrap());
         }
-        (app.stay, app.server) = (true, "https://x.test".into());
+        (app.login.stay, app.server) = (true, "https://x.test".into());
         (app.caps.sync_drafts, app.dsync.prefs_known) = (true, true);
         let (tx, rx) = std::sync::mpsc::channel();
         app.tx = tx;
@@ -1316,7 +1316,7 @@ fn perf_lists() {
     }
     for n in [0usize, 50, 500] {
         let mut app = plain(10);
-        (app.stay, app.server) = (true, "https://x.test".into());
+        (app.login.stay, app.server) = (true, "https://x.test".into());
         for k in 0..n {
             app.thread_drafts.insert(id("r", k), "x".repeat(2000));
         }

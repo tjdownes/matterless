@@ -235,7 +235,7 @@ impl crate::App {
         match scene {
             "login" => {}
             "splash" => {
-                self.url = "chat.example.com".into();
+                self.login.url = "chat.example.com".into();
                 self.boot = crate::boot::Boot::new(true); // the real splash: a saved sign-in is being restored
             }
             _ => {

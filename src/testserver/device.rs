@@ -28,7 +28,7 @@ impl Device {
         crate::theme(&ctx);
         let mut app = App::with_config(ctx, Default::default(), cfg, true);
         // (the number of the newest sign-in is the process's: this one is never the older one)
-        (app.stay, app.logged_in) = (true, true);
+        (app.login.stay, app.logged_in) = (true, true);
         app.cmd(Cmd::Resume { url: url.into(), token: c.token().into(), pat: false, attempt: u64::MAX });
         let mut d = Device { app, start: Instant::now(), skip: 0.0 };
         while d.app.teams.is_empty() {

@@ -691,7 +691,7 @@ mod tests {
             }).textures_delta.clear();
             STATE.with_borrow(|s| assert!(!s.boxes.is_empty() && s.words.contains_key("secret")));
             if switch {
-                (app.logged_in, app.stay, app.server) = (true, true, "https://a.test".into());
+                (app.logged_in, app.login.stay, app.server) = (true, true, "https://a.test".into());
                 app.switch_server(crate::servers::Act::Add);
                 assert!(!app.logged_in, "{}", app.status);
             } else {

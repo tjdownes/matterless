@@ -365,10 +365,8 @@ type UnreadCounts = HashMap<String, (i64, i64)>;
 struct App {
     tx: Sender<Cmd>,
     rx: Receiver<Evt>,
-    url: String,
-    user: String,
-    pass: String,
-    mfa: String,
+    /// The sign-in form: what is typed in it, and an attempt on its way.
+    login: ui_login::Form,
     logged_in: bool,
     /// Start-up phase: the splash instead of the login form while a saved sign-in is restored (spec 068).
     boot: boot::Boot,
@@ -399,14 +397,6 @@ struct App {
     unread_only: bool,
     /// channel id -> (unread messages, mentions)
     unread: sidebar::Tracked<HashMap<String, (i64, i64)>>,
-    stay: bool,
-    /// A login or resume is in flight; the button is disabled so it cannot be sent twice.
-    busy: bool,
-    /// The login screen shows the personal-access-token form; `token_login` is how the current/last session signed in.
-    use_token: bool,
-    /// A browser sign-in in progress (`sso`); any other sign-in attempt ends it (`next_gen`).
-    sso: Option<sso::Step>,
-    pat: String,
     token_login: bool,
     ctx: egui::Context,
     /// Demo mode (`MATTERLESS_DEMO`): offline, fixture data, nothing stored (see `demo`).
@@ -765,10 +755,8 @@ impl App {
         let mut app = Self {
             tx,
             rx,
-            url: cfg.server.clone(),
-            user: cfg.username,
-            pass: String::new(),
-            mfa: String::new(),
+            // never record a "stay signed in" that nothing will honour (`stay`)
+            login: ui_login::Form { url: cfg.server.clone(), user: cfg.username, stay: cfg.stay_signed_in && store::storage() != store::Storage::Off, use_token: cfg.token_login, ..Default::default() },
             logged_in: false,
             gate: Default::default(),
             boot: boot::Boot::new(cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off),
@@ -790,11 +778,6 @@ impl App {
             switcher: None,
             unread_only: false,
             unread: Default::default(),
-            stay: cfg.stay_signed_in && store::storage() != store::Storage::Off, // never record a "stay signed in" that nothing will honour
-            busy: false,
-            use_token: cfg.token_login,
-            sso: None,
-            pat: String::new(),
             token_login: cfg.token_login,
             ctx,
             demo: None,
@@ -1001,9 +984,9 @@ impl App {
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         // (`stay_signed_in` would sign in again at once, with the saved token)
         let cfg = Config { stay_signed_in: false, ..self.config(&server) };
-        let (url, stay) = (self.url.clone(), self.stay);
+        let (url, stay) = (self.login.url.clone(), self.login.stay);
         self.start_over(cfg);
-        (self.url, self.stay) = (url, stay); // the form as it was filled in
+        (self.login.url, self.login.stay) = (url, stay); // the form as it was filled in
         if !keep_saved {
             self.forget_saved(&server);
         }
@@ -1026,7 +1009,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_searches(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
+        Config { server: server.to_string(), username: self.login.user.clone(), stay_signed_in: self.login.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.login.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1417,7 +1400,7 @@ impl App {
                     return; // the answer comes from our own window: a link from outside is never one of ours
                 }
                 // any page can send such a link: it raises the window only when the browser is expected back
-                if matches!(self.sso, Some(sso::Step::Waiting(_))) {
+                if matches!(self.login.sso, Some(sso::Step::Waiting(_))) {
                     self.focus_for_link(ctx, std::time::Instant::now());
                 }
                 self.on_sso_answer(&raw);
@@ -2099,7 +2082,7 @@ impl App {
     }
 
     fn next_gen(&mut self) -> u64 {
-        self.sso = None;
+        self.login.sso = None;
         self.servers.new_sign_in();
         let n = self.gate.next();
         worker::set_gen(n);
@@ -2109,14 +2092,14 @@ impl App {
     /// A restore the user left or that took too long: its late answers are dropped, a session it started is stopped (the saved token is kept).
     fn give_up_restore(&mut self, status: String) {
         self.next_gen();
-        self.busy = false;
+        self.login.busy = false;
         self.status = status;
         self.cmd(Cmd::Abandon);
     }
 
     /// Shown instead of the login form while a saved sign-in is restored, and until the first channel list arrives.
     fn splash_screen(&mut self, ui: &mut egui::Ui) {
-        let host = boot_host(&self.url);
+        let host = boot_host(&self.login.url);
         let mut cancel = false;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {

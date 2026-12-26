@@ -503,7 +503,7 @@ impl App {
     /// sign-in and the channel list. Only the link goes along; that server is asked with its own token. A refused switch says why.
     pub fn leave_for_link(&mut self) {
         let Some(Jump::Leaving(_, started)) = &self.jump else { return };
-        if self.busy || self.servers.settling() {
+        if self.login.busy || self.servers.settling() {
             // refused now: the link waits a while (`elsewhere_ui` said so)
             if self.now - started > LEAVE_SECS {
                 self.jump = None;
@@ -513,7 +513,7 @@ impl App {
         }
         let Some(Jump::Leaving(e, _)) = self.jump.take() else { return };
         self.switch_server(servers::Act::Switch(e.server.clone()));
-        if self.server.is_empty() && self.url == e.server {
+        if self.server.is_empty() && self.login.url == e.server {
             self.ext_pending.push(&app_link(&e.server, &e.link), std::time::Instant::now());
         }
     }
@@ -1049,7 +1049,7 @@ pub(crate) mod tests {
         };
         let url = "https://b.test/t/pl/abc";
         let mut app = app();
-        (app.stay, app.server, app.user) = (true, "https://a.test".into(), "ann".into());
+        (app.login.stay, app.server, app.login.user) = (true, "https://a.test".into(), "ann".into());
         app.servers.others = others();
         assert_eq!(clicked(&mut app, "https://elsewhere.example/t/pl/abc"), 1, "not of my list: the browser, as before");
         assert!(app.jump.is_none());
@@ -1067,7 +1067,7 @@ pub(crate) mod tests {
         app.jump = Some(Jump::Leaving(e, 0.0));
 
         app.leave_for_link();
-        assert!(app.server.is_empty() && app.url == "https://b.test" && app.jump.is_none());
+        assert!(app.server.is_empty() && app.login.url == "https://b.test" && app.jump.is_none());
         assert_eq!(app.ext_pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
     }
 

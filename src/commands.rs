@@ -427,7 +427,7 @@ mod tests {
         let mut app = demo::app(&ctx, "main");
         app.me = Some(demo::me());
         *app.channels = demo::channels();
-        (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
+        (app.logged_in, app.login.stay, app.server) = (true, true, "https://x.test".into());
         app.current = Some("c-engineering".into());
         let post = |id: &str, title: &str| -> api::Post {
             serde_json::from_value(json!({"id": id, "user_id": "u", "channel_id": "c-engineering", "message": "", "create_at": 1, "props": {"attachments": [{"title": title, "title_link": "https://a.com", "text": "body", "color": "good", "fields": [{"title": "f", "value": 1}], "image_url": "https://a.com/i.png", "actions": [{"id": "a1", "name": "Approve"}, {}]}]}})).unwrap()

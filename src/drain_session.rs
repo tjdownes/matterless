@@ -16,7 +16,7 @@ impl App {
         if let Err(e) = self.config(&server).save() {
             self.add_status(e);
         }
-        if self.stay {
+        if self.login.stay {
             let (pat, to, old) = (self.token_login, server.clone(), store::Forget::waiting(&server));
             self.change_store(true, move || set(&to, &token, pat).and_then(|()| old.done()));
         } else {
@@ -33,14 +33,14 @@ impl App {
         }
         match r {
             Ok(Some((token, pat))) => {
-                self.busy = true;
+                self.login.busy = true;
                 self.status = "signing in…".into();
-                self.use_token = pat;
+                self.login.use_token = pat;
                 self.token_login = pat;
                 let attempt = self.next_gen();
                 self.servers.saved = true;
                 self.boot.resume_sent();
-                self.cmd(Cmd::Resume { url: self.url.clone(), token, pat, attempt });
+                self.cmd(Cmd::Resume { url: self.login.url.clone(), token, pat, attempt });
             }
             Ok(None) => self.boot.stored(false),
             Err(e) => {
@@ -51,7 +51,7 @@ impl App {
     }
 
     pub(crate) fn on_resume_failed(&mut self, url: String, error: String, expired: bool, pat: bool, unreachable: bool) {
-        self.busy = false;
+        self.login.busy = false;
         self.boot.failed();
         if expired && pat {
             // A personal access token does not expire: 401 means revoked, tokens switched off, or a proxy hiccup.
@@ -225,7 +225,7 @@ impl App {
 
     pub(crate) fn on_teams(&mut self, t: Vec<Team>) {
         self.ws_fails = 0; // a new session starts connected; a stale count from before must not stick
-        self.busy = false;
+        self.login.busy = false;
         self.logged_in = true;
         self.order_pending = 0;
         self.status.clear();
@@ -248,7 +248,7 @@ impl App {
     }
 
     pub(crate) fn on_err(&mut self, e: String) {
-        self.busy = false;
+        self.login.busy = false;
         self.loading_older = None; // the request may have failed before reaching the server
         if let Some(w) = &mut self.window {
             w.asked = None;
