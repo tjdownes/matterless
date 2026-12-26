@@ -1693,18 +1693,24 @@ mod tests {
             echo(what, body)
         });
         let (cmds, rx) = on(&base);
+        let hung = |n| (0..n).for_each(|_| asked.recv_timeout(Duration::from_secs(10)).expect("a request"));
+        // first, and alone: names take only a shared thread, and the four others may hold all of those (until they give up, after `SILENCE`)
+        cmds.send(Cmd::Users(vec!["u1".into()])).unwrap();
+        hung(1);
         cmds.send(Cmd::Older { channel: "c1".into(), before: "p1".into() }).unwrap();
         cmds.send(Cmd::Around { channel: "c1".into(), post: "p1".into() }).unwrap();
         cmds.send(Cmd::Newer { channel: "c1".into(), after: "p1".into() }).unwrap();
-        cmds.send(Cmd::Users(vec!["u1".into()])).unwrap();
         cmds.send(Cmd::Sched(Op::List { team: "t1".into() })).unwrap();
-        (0..5).for_each(|_| asked.recv_timeout(Duration::from_secs(10)).unwrap());
+        hung(4);
         (1..=3).for_each(|n| cmds.send(say(n)).unwrap());
-        let sent: Vec<u64> = until(&rx, "messages", |e| matches!(e, Evt::Posted(_, 3))).iter().filter_map(|e| if let Evt::Posted(_, n) = e { Some(*n) } else { None }).collect();
+        let answer = |e: &Evt| matches!(e, Evt::Sched(_) | Evt::Older(..) | Evt::OlderFailed(..) | Evt::Around { .. } | Evt::Newer { .. } | Evt::Names(_) | Evt::NamesFailed(_));
+        let got = until(&rx, "messages", |e| matches!(e, Evt::Posted(_, 3)));
+        assert!(!got.iter().any(answer), "a message waited until a hung request gave up");
+        let sent: Vec<u64> = got.iter().filter_map(|e| if let Evt::Posted(_, n) = e { Some(*n) } else { None }).collect();
         assert_eq!(sent, [1, 2, 3], "and they stay in order");
         drop(go);
         let mut left = 5;
-        until(&rx, "pages, names and list", |e| { left -= usize::from(matches!(e, Evt::Sched(_) | Evt::Older(..) | Evt::OlderFailed(..) | Evt::Around { .. } | Evt::Newer { .. } | Evt::Names(_) | Evt::NamesFailed(_))); left == 0 });
+        until(&rx, "pages, names and list", |e| { left -= usize::from(answer(e)); left == 0 });
     }
 
     #[test]
