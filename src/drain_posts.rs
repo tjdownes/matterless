@@ -173,9 +173,7 @@ impl App {
         }
         self.dsync.left.retain(|id| !self.channels.iter().any(|c| &c.id == id));
         self.boot.channels();
-        if let Some(w) = &mut self.dm {
-            w.stale();
-        }
+        self.channels_changed();
         self.cats_watch_channels();
         if !self.cats.active() {
             self.cats_request(); // a retry after a failed first ask (an old server answers each time; that is one cheap request per refresh)

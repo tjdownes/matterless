@@ -117,7 +117,7 @@ pub struct DmDlg {
 }
 
 impl DmDlg {
-    /// A channel was renamed or changed its kind, or the server sent the list anew: the rows are made again.
+    /// The rows are made again (see `App::channels_changed`).
     pub fn stale(&mut self) {
         self.key = None;
     }
@@ -599,24 +599,30 @@ mod tests {
 
     #[test]
     fn the_rows_keep_their_places_when_a_message_comes_and_follow_the_channel_list() {
-        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "main");
         let me = app.my_id().to_string();
-        *app.channels = vec![chan("c-a", &format!("{A}__{me}"), "D", 2), chan("c-b", &format!("{B}__{me}"), "D", 1)];
+        let list = |a, b| vec![chan("c-a", &format!("{A}__{me}"), "D", a), chan("c-b", &format!("{B}__{me}"), "D", b)];
+        *app.channels = list(2, 1);
         app.names.insert(A.into(), "ann".into());
         app.names.insert(B.into(), "bob".into());
-        let mut d = DmDlg::default();
-        let mut rows = |app: &App, stale: bool| {
-            if stale {
-                d.stale();
-            }
-            app.dm_rows(&mut d, "", true, &me);
-            d.base.iter().map(|r| match r { Recent::Person(u) => u.id.clone(), Recent::Group { id, .. } => id.clone() }).collect::<Vec<_>>()
+        (app.teams, app.logged_in) = (crate::demo::teams(), true);
+        app.open_dm();
+        let rows = |app: &mut App| {
+            ctx.run_ui(Default::default(), |ui| app.dm_ui(ui)).textures_delta.clear();
+            app.dm.as_ref().unwrap().base.iter().map(|r| match r { Recent::Person(u) => u.id.clone(), Recent::Group { label, .. } => label.clone() }).collect::<Vec<_>>()
         };
-        assert_eq!(rows(&app, false), [A, B]);
+        assert_eq!(rows(&mut app), [A, B]);
         app.channels[1].last_post_at = 3; // a message
-        assert_eq!(rows(&app, false), [A, B], "the rows moved under the pointer");
-        assert_eq!(rows(&app, true), [B, A], "a new list from the server");
+        assert_eq!(rows(&mut app), [A, B], "the rows moved under the pointer");
+        app.on_channels(list(2, 3)); // as many channels, another order
+        assert_eq!(rows(&mut app), [B, A], "a new list from the server");
+        let group = |name: &str| Channel { display_name: name.into(), ..chan("c-b", "g", "G", 3) };
+        app.on_channels(vec![list(2, 3).remove(0), group("old")]);
+        assert_eq!(rows(&mut app), ["old", A]);
+        app.on_patched("c-b".into(), 0, Ok(group("new")));
+        assert_eq!(rows(&mut app), ["new", A], "renamed");
         app.channels.remove(1);
-        assert_eq!(rows(&app, false), [A]);
+        assert_eq!(rows(&mut app), [A]);
     }
 }

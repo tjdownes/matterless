@@ -463,3 +463,24 @@ fn channel_events_for_other_users_or_teams_do_not_refetch() {
     assert!(!stale_for(Some("other"), None, "me", Some("t1")));
     assert!(!stale_for(Some("me"), Some("t2"), "me", Some("t1")));
 }
+
+#[test]
+fn my_private_rows_are_made_again_for_a_new_list_not_for_a_message() {
+    let ctx = egui::Context::default();
+    let mut app = crate::demo::app(&ctx, "main");
+    *app.channels = vec![chan("p1", "old", "P")];
+    app.teams = crate::demo::teams();
+    app.open_chans();
+    let rows = |app: &mut App| {
+        ctx.run_ui(Default::default(), |ui| app.chans_ui(ui)).textures_delta.clear();
+        let d = app.chan.dlg.as_mut().unwrap();
+        let names: Vec<String> = d.mine.iter().map(|r| r.title.clone()).collect();
+        d.mine.clear(); // so the next frame shows whether it made them again
+        names
+    };
+    assert_eq!(rows(&mut app), ["old"]);
+    app.channels[0].last_post_at = 3; // a message
+    assert!(rows(&mut app).is_empty(), "made again for a message");
+    app.on_channels(vec![chan("p1", "new", "P")]);
+    assert_eq!(rows(&mut app), ["new"]);
+}

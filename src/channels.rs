@@ -351,9 +351,9 @@ pub struct ChanDlg {
     kind: TypeFilter,
     show_archived: bool,
     hide_joined: bool,
-    /// My private channels as rows, and the (team, stamp of `App::channels`) they were made from.
+    /// My private channels as rows, and the (team, number of channels) they were made from (as `DmDlg::key`; see `channels_changed`).
     mine: Vec<ChanRow>,
-    mine_of: Option<(String, u64)>,
+    mine_of: Option<(String, usize)>,
     /// Member counts by channel id, and the ids already asked for (a failed request is not repeated while the window is open).
     counts: HashMap<String, i64>,
     counted: HashSet<String>,
@@ -427,6 +427,17 @@ impl App {
     pub fn chan_modal(&self) -> bool {
         // (the About window and the category name dialog count too: they are modal windows and every modal guard asks this)
         self.chan.dlg.is_some() || self.dm.is_some() || self.chan.confirm.is_some() || matches!(self.jump, Some(permalink::Jump::Confirm(_) | permalink::Jump::Elsewhere(_))) || self.about || self.details.is_some() || self.cats_modal() || self.team_state.browse.is_some() || self.team_state.confirm.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.open.as_ref().is_some_and(massmention::Mass::open) || self.interact.open.as_ref().is_some_and(|d| d.typing.is_none())
+    }
+
+    /// A channel was renamed or changed its kind, or the server sent the list anew: the open windows make their rows again. (A channel more or
+    /// less they see by the count; a new message changes neither.)
+    pub(crate) fn channels_changed(&mut self) {
+        if let Some(d) = &mut self.dm {
+            d.stale();
+        }
+        if let Some(d) = &mut self.chan.dlg {
+            d.mine_of = None;
+        }
     }
 
     pub fn open_chans(&mut self) {
@@ -790,8 +801,8 @@ impl App {
                 d.arch_seq = next_seq();
                 self.cmd(Cmd::ArchivedChannels { team: team.to_string(), seq: d.arch_seq });
             }
-            if d.mine_of.as_ref() != Some(&(team.to_string(), self.channels.stamp())) {
-                d.mine_of = Some((team.to_string(), self.channels.stamp()));
+            if d.mine_of.as_ref() != Some(&(team.to_string(), self.channels.len())) {
+                d.mine_of = Some((team.to_string(), self.channels.len()));
                 d.mine = self.channels.iter().filter(|c| c.kind == "P" && safe_id(&c.id).is_ok()).cloned().map(chan_row).collect();
                 d.mine.sort_by(|a, b| a.key.cmp(&b.key));
                 let mine = std::mem::take(&mut d.mine);

@@ -375,12 +375,6 @@ impl App {
                     (d.display, d.name) = (dn.clone(), l.channel.name.clone());
                 }
                 (d.orig_display, d.orig_name) = (dn, l.channel.name.clone());
-                if let Some(c) = self.channels.iter_mut().find(|c| c.id == id) {
-                    (c.header, c.purpose, c.display_name, c.name, c.kind) = (l.channel.header, l.channel.purpose, l.channel.display_name, l.channel.name, l.channel.kind);
-                    if let Some(w) = &mut self.dm {
-                        w.stale();
-                    }
-                }
                 if let Some(teams) = l.teams {
                     // only teams I can switch to
                     d.group.teams = Some(teams.map(|t| t.into_iter().filter(|(id, _)| self.teams.iter().any(|m| &m.id == id)).collect()));
@@ -390,6 +384,7 @@ impl App {
                 let ids: Vec<String> = l.roster.rows.iter().filter(|p| !had.contains(p.id.as_str())).map(|p| p.id.clone()).collect();
                 let count = l.roster.count;
                 d.roster = Some(Ok(l.roster));
+                self.apply_channel(&l.channel);
                 self.on_burn_info(id, count, None); // the header's member count follows
                 if !ids.is_empty() {
                     self.cmd(Cmd::MemberStatuses(ids));
@@ -441,9 +436,7 @@ impl App {
     fn apply_channel(&mut self, ch: &Channel) {
         if let Some(c) = self.channels.iter_mut().find(|c| c.id == ch.id) {
             (c.header, c.purpose, c.display_name, c.name, c.kind) = (ch.header.clone(), ch.purpose.clone(), ch.display_name.clone(), ch.name.clone(), ch.kind.clone());
-            if let Some(w) = &mut self.dm {
-                w.stale();
-            }
+            self.channels_changed();
         }
     }
 
