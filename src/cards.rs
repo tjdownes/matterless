@@ -86,9 +86,7 @@ pub struct Card {
 }
 
 fn line(v: &Value) -> String {
-    let s = v.as_str().unwrap_or("");
-    let flat: String = s.chars().take(LINE_MAX * 2).map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
-    clean_to(flat.trim(), LINE_MAX)
+    crate::text::one_line(v.as_str().unwrap_or(""), LINE_MAX)
 }
 
 fn block(v: &Value, max: usize) -> String {

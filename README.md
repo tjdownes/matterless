@@ -146,15 +146,15 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 ## The numbers
 
-Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-25 at commit `79e3bee`. Run it to refresh them.
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-25 at commit `d3e1fd9`. Run it to refresh them.
 
 | What | Value |
 |---|---|
-| Lines of Rust (all crates of the project) | 84,018 in 162 files |
-| Unit tests (`cargo test --workspace`) | 1,366 |
-| Commits | 933 |
+| Lines of Rust (all crates of the project) | 101,085 in 186 files |
+| Unit tests (`cargo test --workspace`) | 1,720 |
+| Commits | 1,207 |
 | Feature specs (`specs/`) | 77 |
-| Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 693 |
+| Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 691 |
 | Release binary (`target/release/matterless`, stripped) | 25 MB |
 | macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
 | Screenshots (`docs/screenshots/`) | 34 |
@@ -272,6 +272,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/update_download.rs`, `src/update_install.rs` | Download an offered update, check its signed size and sha256, and (signed macOS app, AppImage) replace the running copy and restart, with rollback, or hand it to Windows Installer (MSI) or the system's installer (`.deb`) |
 | `update-tool/` | Maintainer tool (not in the app): `keygen`, `manifest`, `sign`, `verify` for `latest.json`; `tools/make-manifest.sh` wraps it for a release |
 | `src/update.rs`, `src/update_ui.rs`, `src/update_key.rs` | The update check (network, schedule, key guard), its banner and About lines, and the compiled-in public key (the maintainer's public key; the all-zero placeholder switches the check off) |
+| `src/dates.rs` | Time zones (the computer's, asked anew, and named ones from the rules inside the app) and what a clock shows when it is changed for summer time |
 | `src/custom_status.rs` | Custom status (emoji, text, clear-after) and timed Do Not Disturb: parsing `props.customStatus`, expiry, end times, request bodies, the status dialog |
 | `src/latex.rs`, `src/latex_proto.rs` | LaTeX formulas in messages: finds them, has each drawn once by `latex-helper`, a bounded cache; what the two say to each other |
 | `src/helper.rs`, `src/helper_proto.rs` | A long-lived helper process that does risky work: started when needed, one request at a time, ended when it takes too long, restarted at most 5 times a minute. Not tied to formulas |
