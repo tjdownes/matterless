@@ -575,24 +575,9 @@ impl App {
         let may_convert = ch.name != "town-square" && (!rights.known || if ch.kind == "P" { rights.to_public } else { rights.to_private });
         let may_group = ch.kind == "G" && self.may_create_channel(true);
         let title = format!("{} {}", if ch.kind == "D" { "@" } else { "#" }, clean_name(&self.label(&ch)));
-        let q = d.add_q.trim().to_string();
-        if q.chars().count() < 2 {
-            d.add_asked.clear();
-            d.found.clear();
-        } else if q != d.add_asked && now - d.changed_at >= DEBOUNCE {
-            d.add_asked = q.clone();
-            self.cmd(Cmd::Search(q.clone()));
-        }
-        if q != d.add_asked && q.chars().count() >= 2 {
-            ui.ctx().request_repaint_after(Duration::from_millis(400));
-        }
-        let (mut save, mut retry, mut cancel_remove, mut load_more) = (false, false, false, false);
-        let mut ask_member: Option<(Person, MemberAct)> = None;
-        let mut view_profile: Option<String> = None;
-        let mut do_member: Option<(Person, MemberAct)> = None;
-        let mut add: Option<Me> = None;
-        let (mut ask_manage, mut cancel_manage, mut confirm_manage) = (None::<Manage>, false, false);
-        let presence = &self.presence;
+        self.search_people(ui, &mut d);
+        let v = View { ch: &ch, me: &me, now, presence: &self.presence, editable, may_rename, may_convert, member_roles: rights.member_roles };
+        let mut a = Acts::default();
         let count = match &d.roster {
             Some(Ok(r)) => format!(" · {} members", r.count),
             _ => String::new(),
@@ -604,193 +589,60 @@ impl App {
             dlg.body(ui, |ui, area| {
                 egui::ScrollArea::vertical().max_height(area.y).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(area.x - 12.0);
-                if editable {
-                    let can_edit = d.edit_ready && !d.saving;
-                    crate::kit::Field::new("Header", &mut d.header).max(HEADER_MAX).rows(3).hint("No header").enabled(can_edit).show(ui);
-                    crate::kit::Field::new("Purpose", &mut d.purpose).max(PURPOSE_MAX).hint("No purpose").enabled(can_edit).show(ui);
-                    ui.horizontal(|ui| {
-                        let changed = patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose).is_some();
-                        save = crate::kit::primary(ui, if d.saving { "Working…" } else { "Save" }, changed && !d.saving);
-                        match &d.edit_note {
-                            Ok(t) => drop(ui.label(crate::kit::caption(t))),
-                            Err(e) => drop(ui.label(RichText::new(e).size(crate::kit::CAPTION).color(pal().error))),
-                        }
-                    });
-                } else {
-                    let h = one_line(&ch.header, 400);
-                    ui.label(RichText::new(if h.is_empty() { "No header".to_string() } else { h }).color(pal().body));
+                header_part(ui, &mut d, &v, &mut a);
+                members_part(ui, &d, &v, &mut a);
+                if may_group {
+                    group_part(ui, &mut d, &mut a);
                 }
-                crate::kit::section_header(ui, "Members");
-                match &d.roster {
-                    None => drop(ui.label(crate::kit::muted("Loading…"))),
-                    Some(Err(e)) => {
-                        crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the members: {e}"));
-                        retry = crate::kit::secondary(ui, "Try again", true);
-                    }
-                    Some(Ok(r)) => {
-                        egui::ScrollArea::vertical().id_salt("details-members").max_height(220.0).auto_shrink([false, true]).show_rows(ui, 36.0, r.rows.len(), |ui, shown| {
-                            for p in &r.rows[shown] {
-                                crate::kit::list_row(ui, &p.name, 36.0, false, |ui, row| {
-                                    row.actions(ui, |ui| {
-                                        if p.id == me {
-                                            ui.label(RichText::new("(you)").size(12.0).color(pal().faint));
-                                        } else if editable {
-                                            if crate::kit::secondary(ui, "Remove", !d.member_busy) {
-                                                ask_member = Some((p.clone(), MemberAct::Remove));
-                                            }
-                                            if rights.member_roles && !p.guest && crate::kit::secondary(ui, if p.admin { "Remove admin…" } else { "Make admin…" }, !d.member_busy) {
-                                                ask_member = Some((p.clone(), MemberAct::Admin(!p.admin)));
-                                            }
-                                        }
-                                        if p.admin || p.guest {
-                                            ui.label(RichText::new(if p.admin { "Admin" } else { "Guest" }).size(12.0).color(pal().faint));
-                                        }
-                                    });
-                                    row.text(ui, |ui| {
-                                    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                                    let (c, dot) = (rect.center(), ui.painter());
-                                    match presence.get(&p.id) {
-                                        Some(Presence::Online) => drop(dot.circle_filled(c, 4.5, pal().online)),
-                                        Some(Presence::Away) => drop(dot.circle_filled(c, 4.5, pal().away)),
-                                        Some(Presence::Dnd) => drop(dot.circle_filled(c, 4.5, pal().busy)),
-                                        Some(Presence::Offline) => drop(dot.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
-                                        None => {}
-                                    }
-                                    let who = ui.add(egui::Label::new(RichText::new(&p.name).color(pal().text)).truncate().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("View profile");
-                                    who.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("View profile of {}", p.name)));
-                                    if who.clicked() {
-                                        view_profile = Some(p.id.clone());
-                                    }
-                                    });
-                                });
-                            }
-                        });
-                        if r.hidden() > 0 {
-                            ui.label(RichText::new(format!("Showing {} of {} members.", r.rows.len(), r.count)).size(12.0).color(pal().faint));
-                        }
-                        if r.more {
-                            load_more = crate::kit::secondary(ui, if d.loading_more { "Loading…" } else { "Load more members" }, !d.loading_more);
-                        }
-                    }
-                }
-                if let Some((p, act)) = &d.confirm {
-                    let (yes, no) = question(ui, member_question(p, *act, &ch), !d.member_busy);
-                    do_member = yes.then(|| (p.clone(), *act));
-                    cancel_remove = no;
-                }
-                let g = &mut d.group;
-                if may_group && let Some(teams) = &g.teams {
-                    match teams {
-                        // a guest is refused (403): nothing to offer
-                        Err(e) if crate::api::status(e) == Some(403) => {}
-                        Err(e) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list the teams for a channel: {}", clean_to(e, 160))),
-                        Ok(teams) if teams.is_empty() => drop(ui.label(crate::kit::caption("No team has everyone in this group, so it cannot become a channel."))),
-                        Ok(teams) => {
-                            crate::kit::section_header(ui, "Convert to a private channel");
-                            if crate::kit::Field::new("Channel name", &mut g.name).max(64).enabled(!d.saving).show(ui).changed() && !g.url_edited {
-                                g.url = crate::channels::slug(g.name.trim()).unwrap_or_default();
-                            }
-                            if crate::kit::Field::new("Web name (in the channel's address)", &mut g.url).max(64).enabled(!d.saving).show(ui).changed() {
-                                g.url.make_ascii_lowercase();
-                                g.url_edited = !g.url.is_empty();
-                            }
-                            g.team = g.team.min(teams.len() - 1);
-                            if teams.len() > 1 {
-                                for (i, (_, name)) in teams.iter().enumerate() {
-                                    if crate::kit::radio_row(ui, g.team == i, name, "Team of the new channel").clicked() {
-                                        g.team = i;
-                                    }
-                                }
-                            }
-                            let problem = crate::channels::check_display_name(&g.name).err().or_else(|| crate::channels::url_problem(&g.url, &[]));
-                            if crate::kit::secondary(ui, "Convert to channel…", problem.is_none() && !d.saving) {
-                                ask_manage = Some(group_manage(g, &teams[g.team]));
-                            }
-                            if let Some(e) = problem.filter(|_| !g.name.is_empty() || !g.url.is_empty()) {
-                                ui.label(RichText::new(e).size(crate::kit::CAPTION).color(pal().error));
-                            }
-                        }
-                    }
-                }
-                if editable && (may_rename || may_convert) {
-                    crate::kit::section_header(ui, "Name and type");
-                    let can_edit = may_rename && d.edit_ready && !d.saving;
-                    crate::kit::Field::new("Display name", &mut d.display).max(64).enabled(can_edit).show(ui);
-                    crate::kit::Field::new("Web name (in the channel's address)", &mut d.name).max(64).enabled(can_edit && ch.name != "town-square").show(ui);
-                    let rename = crate::channels::rename_body(&d.orig_display, &d.orig_name, &d.display, &d.name);
-                    ui.horizontal(|ui| {
-                        if may_rename
-                            && crate::kit::secondary(ui, "Rename…", matches!(rename, Ok(Some(_))) && !d.saving)
-                            && let Ok(Some(body)) = &rename
-                        {
-                            let mut t = format!("Rename # {} to # {}?", d.orig_display, d.display.trim());
-                            if body.get("name").is_some() {
-                                t += &format!(" Its web name changes from {} to {}, so old links to it stop working.", d.orig_name, d.name.trim());
-                            }
-                            ask_manage = Some(Manage::Rename(body.clone(), t));
-                        }
-                        if may_convert {
-                            let to_private = ch.kind == "O";
-                            if crate::kit::secondary(ui, if to_private { "Make private…" } else { "Make public…" }, !d.saving) {
-                                ask_manage = Some(Manage::Convert(to_private));
-                            }
-                        }
-                    });
-                    if let Err(e) = &rename
-                        && (d.display != d.orig_display || d.name != d.orig_name)
-                    {
-                        ui.label(RichText::new(e).size(crate::kit::CAPTION).color(pal().error));
-                    }
-                }
+                names_part(ui, &mut d, &v, &mut a);
                 match &d.manage_note {
                     Ok(t) if !t.is_empty() => crate::kit::banner(ui, crate::kit::Tone::Success, t),
                     Err(e) => crate::kit::banner(ui, crate::kit::Tone::Error, e),
                     _ => {}
                 }
                 if let Some(m) = &d.manage {
-                    (confirm_manage, cancel_manage) = question(ui, manage_question(m, &ch), !d.saving);
+                    (a.confirm_manage, a.cancel_manage) = question(ui, manage_question(m, &ch), !d.saving);
                 }
-                if editable {
-                    crate::kit::section_header(ui, "Add people");
-                    let r = crate::kit::search_field(ui, ui.make_persistent_id("details-add"), &mut d.add_q, "Search people by name", 64);
-                    if r.changed() {
-                        d.changed_at = now;
-                        d.found.clear(); // results for older words must not be clickable
-                    }
-                    let listed: HashSet<&str> = match &d.roster {
-                        Some(Ok(r)) => r.rows.iter().map(|p| p.id.as_str()).collect(),
-                        _ => HashSet::new(),
-                    };
-                    for u in d.found.iter().filter(|u| u.id != me && !listed.contains(u.id.as_str()) && safe_id(&u.id).is_ok()).take(6) {
-                        crate::kit::list_row(ui, &u.username, 36.0, false, |ui, row| {
-                            row.actions(ui, |ui| {
-                                if crate::kit::secondary(ui, "Add…", !d.member_busy) {
-                                    add = Some(u.clone());
-                                }
-                            });
-                            row.text(ui, |ui| drop(ui.add(egui::Label::new(RichText::new(clean_name(&u.username)).color(pal().text)).truncate())));
-                        });
-                    }
-                }
+                add_part(ui, &mut d, &v, &mut a);
                 if !d.member_error.is_empty() {
                     crate::kit::banner(ui, crate::kit::Tone::Error, &d.member_error);
                 }
-                ui.label(crate::kit::caption(if editable { "Editing, adding and removing people need permission in this channel; if the server refuses, its reason is shown." } else { "The people of a direct or group message cannot be changed here." }));
+                ui.label(crate::kit::caption(if v.editable { "Editing, adding and removing people need permission in this channel; if the server refuses, its reason is shown." } else { "The people of a direct or group message cannot be changed here." }));
                 });
             });
         });
-        if save && let Some(body) = patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose) {
+        self.details_acts(ui, d, a, &ch, resp.close);
+    }
+
+    /// Ask the server for the people typed in the box, once the typing pauses.
+    fn search_people(&self, ui: &egui::Ui, d: &mut Details) {
+        let q = d.add_q.trim().to_string();
+        if q.chars().count() < 2 {
+            d.add_asked.clear();
+            d.found.clear();
+        } else if q != d.add_asked && self.now - d.changed_at >= DEBOUNCE {
+            d.add_asked = q.clone();
+            self.cmd(Cmd::Search(q.clone()));
+        }
+        if q != d.add_asked && q.chars().count() >= 2 {
+            ui.ctx().request_repaint_after(Duration::from_millis(400));
+        }
+    }
+
+    /// What was clicked in the window; `close`: it was closed.
+    fn details_acts(&mut self, ui: &mut egui::Ui, mut d: Details, a: Acts, ch: &Channel, close: bool) {
+        if a.save && let Some(body) = patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose) {
             (d.saving, d.edit_note, d.pending_names) = (true, Ok(String::new()), false);
             d.manage_note = Ok(String::new());
             self.cmd(Cmd::Patch { id: d.id.clone(), win: d.win, body });
         }
-        if ask_manage.is_some() {
-            d.manage = ask_manage;
+        if a.ask_manage.is_some() {
+            d.manage = a.ask_manage;
         }
-        if cancel_manage {
+        if a.cancel_manage {
             d.manage = None;
         }
-        if confirm_manage && !d.saving && let Some(m) = d.manage.take() {
+        if a.confirm_manage && !d.saving && let Some(m) = d.manage.take() {
             (d.saving, d.manage_note) = (true, Ok(String::new()));
             match m {
                 Manage::Rename(body, _) => {
@@ -804,27 +656,27 @@ impl App {
                 }
             }
         }
-        if load_more {
+        if a.load_more {
             (d.loading_more, d.pages) = (true, d.pages + 1);
         }
-        if retry || load_more {
-            if retry {
+        if a.retry || a.load_more {
+            if a.retry {
                 d.roster = None;
             }
             self.details = Some(d);
             self.load_details();
             return;
         }
-        if let Some(id) = view_profile {
+        if let Some(id) = a.view_profile {
             self.open_profile(id);
         }
-        if ask_member.is_some() {
-            d.confirm = ask_member;
+        if a.ask_member.is_some() {
+            d.confirm = a.ask_member;
         }
-        if cancel_remove {
+        if a.cancel_remove {
             d.confirm = None;
         }
-        if let Some((p, act)) = do_member {
+        if let Some((p, act)) = a.do_member {
             (d.member_busy, d.member_error, d.confirm) = (true, String::new(), None);
             let (channel, win, user) = (d.id.clone(), d.win, Me { id: p.id, username: p.name, ..Default::default() });
             self.cmd(match act {
@@ -832,10 +684,10 @@ impl App {
                 _ => Cmd::RemoveMember { channel, win, user },
             });
         }
-        d.adding = add.or(d.adding);
+        d.adding = a.add.or(d.adding);
         if let Some(u) = d.adding.take() {
             let team = self.teams.get(self.team).map_or("", |t| t.display_name.as_str());
-            let mut ask = Some(crate::profile::Target::of(&ch));
+            let mut ask = Some(crate::profile::Target::of(ch));
             if crate::profile::confirm_add(ui, &mut ask, &clean_name(&u.username), &crate::dm::title(&u), &clean_to(team, 64)).is_some() {
                 (d.member_busy, d.member_error) = (true, String::new());
                 self.cmd(Cmd::AddMember { channel: d.id.clone(), win: d.win, user: u });
@@ -843,8 +695,219 @@ impl App {
                 d.adding = Some(u);
             }
         }
-        if !resp.close {
+        if !close {
             self.details = Some(d);
+        }
+    }
+}
+
+/// What the window shows besides its own state: the channel, me, and what my roles allow here.
+struct View<'a> {
+    ch: &'a Channel,
+    me: &'a str,
+    now: f64,
+    presence: &'a HashMap<String, Presence>,
+    editable: bool,
+    may_rename: bool,
+    may_convert: bool,
+    member_roles: bool,
+}
+
+/// What was clicked in one frame of the window, applied after it is drawn.
+#[derive(Default)]
+struct Acts {
+    save: bool,
+    retry: bool,
+    load_more: bool,
+    ask_member: Option<(Person, MemberAct)>,
+    cancel_remove: bool,
+    do_member: Option<(Person, MemberAct)>,
+    view_profile: Option<String>,
+    add: Option<Me>,
+    ask_manage: Option<Manage>,
+    cancel_manage: bool,
+    confirm_manage: bool,
+}
+
+/// Header and purpose, with Save where they can be changed.
+fn header_part(ui: &mut egui::Ui, d: &mut Details, v: &View, a: &mut Acts) {
+    if v.editable {
+        let can_edit = d.edit_ready && !d.saving;
+        crate::kit::Field::new("Header", &mut d.header).max(HEADER_MAX).rows(3).hint("No header").enabled(can_edit).show(ui);
+        crate::kit::Field::new("Purpose", &mut d.purpose).max(PURPOSE_MAX).hint("No purpose").enabled(can_edit).show(ui);
+        ui.horizontal(|ui| {
+            let changed = patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose).is_some();
+            a.save = crate::kit::primary(ui, if d.saving { "Working…" } else { "Save" }, changed && !d.saving);
+            match &d.edit_note {
+                Ok(t) => drop(ui.label(crate::kit::caption(t))),
+                Err(e) => drop(ui.label(RichText::new(e).size(crate::kit::CAPTION).color(pal().error))),
+            }
+        });
+    } else {
+        let h = one_line(&v.ch.header, 400);
+        ui.label(RichText::new(if h.is_empty() { "No header".to_string() } else { h }).color(pal().body));
+    }
+}
+
+/// The members and the question before one is removed or changes role.
+fn members_part(ui: &mut egui::Ui, d: &Details, v: &View, a: &mut Acts) {
+    crate::kit::section_header(ui, "Members");
+    match &d.roster {
+        None => drop(ui.label(crate::kit::muted("Loading…"))),
+        Some(Err(e)) => {
+            crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the members: {e}"));
+            a.retry = crate::kit::secondary(ui, "Try again", true);
+        }
+        Some(Ok(r)) => {
+            egui::ScrollArea::vertical().id_salt("details-members").max_height(220.0).auto_shrink([false, true]).show_rows(ui, 36.0, r.rows.len(), |ui, shown| {
+                for p in &r.rows[shown] {
+                    member_row(ui, d, p, v, a);
+                }
+            });
+            if r.hidden() > 0 {
+                ui.label(RichText::new(format!("Showing {} of {} members.", r.rows.len(), r.count)).size(12.0).color(pal().faint));
+            }
+            if r.more {
+                a.load_more = crate::kit::secondary(ui, if d.loading_more { "Loading…" } else { "Load more members" }, !d.loading_more);
+            }
+        }
+    }
+    if let Some((p, act)) = &d.confirm {
+        let (yes, no) = question(ui, member_question(p, *act, v.ch), !d.member_busy);
+        a.do_member = yes.then(|| (p.clone(), *act));
+        a.cancel_remove = no;
+    }
+}
+
+fn member_row(ui: &mut egui::Ui, d: &Details, p: &Person, v: &View, a: &mut Acts) {
+    crate::kit::list_row(ui, &p.name, 36.0, false, |ui, row| {
+        row.actions(ui, |ui| {
+            if p.id == v.me {
+                ui.label(RichText::new("(you)").size(12.0).color(pal().faint));
+            } else if v.editable {
+                if crate::kit::secondary(ui, "Remove", !d.member_busy) {
+                    a.ask_member = Some((p.clone(), MemberAct::Remove));
+                }
+                if v.member_roles && !p.guest && crate::kit::secondary(ui, if p.admin { "Remove admin…" } else { "Make admin…" }, !d.member_busy) {
+                    a.ask_member = Some((p.clone(), MemberAct::Admin(!p.admin)));
+                }
+            }
+            if p.admin || p.guest {
+                ui.label(RichText::new(if p.admin { "Admin" } else { "Guest" }).size(12.0).color(pal().faint));
+            }
+        });
+        row.text(ui, |ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+        let (c, dot) = (rect.center(), ui.painter());
+        match v.presence.get(&p.id) {
+            Some(Presence::Online) => drop(dot.circle_filled(c, 4.5, pal().online)),
+            Some(Presence::Away) => drop(dot.circle_filled(c, 4.5, pal().away)),
+            Some(Presence::Dnd) => drop(dot.circle_filled(c, 4.5, pal().busy)),
+            Some(Presence::Offline) => drop(dot.circle_stroke(c, 4.0, Stroke::new(1.5, pal().faint))),
+            None => {}
+        }
+        let who = ui.add(egui::Label::new(RichText::new(&p.name).color(pal().text)).truncate().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("View profile");
+        who.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("View profile of {}", p.name)));
+        if who.clicked() {
+            a.view_profile = Some(p.id.clone());
+        }
+        });
+    });
+}
+
+/// The form that turns a group message into a channel.
+fn group_part(ui: &mut egui::Ui, d: &mut Details, a: &mut Acts) {
+    let g = &mut d.group;
+    if let Some(teams) = &g.teams {
+        match teams {
+            // a guest is refused (403): nothing to offer
+            Err(e) if crate::api::status(e) == Some(403) => {}
+            Err(e) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list the teams for a channel: {}", clean_to(e, 160))),
+            Ok(teams) if teams.is_empty() => drop(ui.label(crate::kit::caption("No team has everyone in this group, so it cannot become a channel."))),
+            Ok(teams) => {
+                crate::kit::section_header(ui, "Convert to a private channel");
+                if crate::kit::Field::new("Channel name", &mut g.name).max(64).enabled(!d.saving).show(ui).changed() && !g.url_edited {
+                    g.url = crate::channels::slug(g.name.trim()).unwrap_or_default();
+                }
+                if crate::kit::Field::new("Web name (in the channel's address)", &mut g.url).max(64).enabled(!d.saving).show(ui).changed() {
+                    g.url.make_ascii_lowercase();
+                    g.url_edited = !g.url.is_empty();
+                }
+                g.team = g.team.min(teams.len() - 1);
+                if teams.len() > 1 {
+                    for (i, (_, name)) in teams.iter().enumerate() {
+                        if crate::kit::radio_row(ui, g.team == i, name, "Team of the new channel").clicked() {
+                            g.team = i;
+                        }
+                    }
+                }
+                let problem = crate::channels::check_display_name(&g.name).err().or_else(|| crate::channels::url_problem(&g.url, &[]));
+                if crate::kit::secondary(ui, "Convert to channel…", problem.is_none() && !d.saving) {
+                    a.ask_manage = Some(group_manage(g, &teams[g.team]));
+                }
+                if let Some(e) = problem.filter(|_| !g.name.is_empty() || !g.url.is_empty()) {
+                    ui.label(RichText::new(e).size(crate::kit::CAPTION).color(pal().error));
+                }
+            }
+        }
+    }
+}
+
+/// Rename, and public or private.
+fn names_part(ui: &mut egui::Ui, d: &mut Details, v: &View, a: &mut Acts) {
+    if v.editable && (v.may_rename || v.may_convert) {
+        crate::kit::section_header(ui, "Name and type");
+        let can_edit = v.may_rename && d.edit_ready && !d.saving;
+        crate::kit::Field::new("Display name", &mut d.display).max(64).enabled(can_edit).show(ui);
+        crate::kit::Field::new("Web name (in the channel's address)", &mut d.name).max(64).enabled(can_edit && v.ch.name != "town-square").show(ui);
+        let rename = crate::channels::rename_body(&d.orig_display, &d.orig_name, &d.display, &d.name);
+        ui.horizontal(|ui| {
+            if v.may_rename
+                && crate::kit::secondary(ui, "Rename…", matches!(rename, Ok(Some(_))) && !d.saving)
+                && let Ok(Some(body)) = &rename
+            {
+                let mut t = format!("Rename # {} to # {}?", d.orig_display, d.display.trim());
+                if body.get("name").is_some() {
+                    t += &format!(" Its web name changes from {} to {}, so old links to it stop working.", d.orig_name, d.name.trim());
+                }
+                a.ask_manage = Some(Manage::Rename(body.clone(), t));
+            }
+            if v.may_convert {
+                let to_private = v.ch.kind == "O";
+                if crate::kit::secondary(ui, if to_private { "Make private…" } else { "Make public…" }, !d.saving) {
+                    a.ask_manage = Some(Manage::Convert(to_private));
+                }
+            }
+        });
+        if let Err(e) = &rename
+            && (d.display != d.orig_display || d.name != d.orig_name)
+        {
+            ui.label(RichText::new(e).size(crate::kit::CAPTION).color(pal().error));
+        }
+    }
+}
+
+fn add_part(ui: &mut egui::Ui, d: &mut Details, v: &View, a: &mut Acts) {
+    if v.editable {
+        crate::kit::section_header(ui, "Add people");
+        let r = crate::kit::search_field(ui, ui.make_persistent_id("details-add"), &mut d.add_q, "Search people by name", 64);
+        if r.changed() {
+            d.changed_at = v.now;
+            d.found.clear(); // results for older words must not be clickable
+        }
+        let listed: HashSet<&str> = match &d.roster {
+            Some(Ok(r)) => r.rows.iter().map(|p| p.id.as_str()).collect(),
+            _ => HashSet::new(),
+        };
+        for u in d.found.iter().filter(|u| u.id != v.me && !listed.contains(u.id.as_str()) && safe_id(&u.id).is_ok()).take(6) {
+            crate::kit::list_row(ui, &u.username, 36.0, false, |ui, row| {
+                row.actions(ui, |ui| {
+                    if crate::kit::secondary(ui, "Add…", !d.member_busy) {
+                        a.add = Some(u.clone());
+                    }
+                });
+                row.text(ui, |ui| drop(ui.add(egui::Label::new(RichText::new(clean_name(&u.username)).color(pal().text)).truncate())));
+            });
         }
     }
 }

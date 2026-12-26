@@ -36,8 +36,7 @@ impl App {
         let Some((post, mut query, mut needs_focus)) = self.picker.take() else { return };
         let mut chosen: Option<Pick> = None;
         let tone = self.settings.skin_tone;
-        let mut new_tone = None;
-        let mut manage = false;
+        let (mut new_tone, mut manage) = (None, false);
         if needs_focus && self.custom.retry() {
             self.cmd(Cmd::CustomEmoji); // the list failed earlier: try again now that someone looks at it
         }
@@ -64,53 +63,15 @@ impl App {
                 let hits = if searching { emoji::search(&q, 300) } else { Vec::new() };
                 let found = if searching { custom.search(&q, 100) } else { Vec::new() };
                 let all = if searching { Vec::new() } else { custom.first(usize::MAX) };
-                // the lines of the list, and where each category starts
-                let mut rows: Vec<Row> = Vec::new();
-                let mut tabs: Vec<(&str, usize)> = Vec::new(); // (icon, first row)
-                let mut first_hit: Option<Pick> = None;
-                if searching {
-                    first_hit = hits.first().map(|e| Pick::Name(emoji::toned(e, tone).send.clone()));
-                    if !hits.is_empty() {
-                        rows.push(Row::Header("Results".into()));
-                        rows.extend(hits.chunks(COLS).map(|c| Row::Standard(c, tone)));
-                    }
-                    if first_hit.is_none() {
-                        first_hit = found.first().map(|e| Pick::Name(e.name.clone()));
-                    }
-                    if !found.is_empty() {
-                        rows.push(Row::Header("Custom".into()));
-                        rows.extend(found.chunks(COLS).map(|c| Row::Custom(c.to_vec())));
-                    }
+                let (rows, tabs, first_hit) = if searching {
+                    let (rows, first) = found_rows(&hits, &found, tone);
+                    (rows, Vec::new(), first)
                 } else {
-                    if !recent.is_empty() {
-                        tabs.push(("🕘", rows.len()));
-                        rows.push(Row::Header("Frequently used".into()));
-                        rows.extend(recent.chunks(COLS).map(|c| Row::Standard(c, 0)));
-                    }
-                    for (g, (title, icon)) in emoji::GROUPS.iter().enumerate() {
-                        tabs.push((icon, rows.len()));
-                        rows.push(Row::Header((*title).into()));
-                        rows.extend(emoji::in_group(g).chunks(COLS).map(|c| Row::Standard(c, tone)));
-                    }
-                    if !all.is_empty() || custom.error().is_some() || custom.loading() {
-                        tabs.push(("★", rows.len()));
-                        rows.push(Row::Header(if custom.loading() && all.is_empty() { "Custom (loading…)".into() } else { "Custom".to_string() }));
-                        rows.extend(all.chunks(COLS).map(|c| Row::Custom(c.to_vec())));
-                    }
-                }
+                    let (rows, tabs) = all_rows(&recent, &all, custom, tone);
+                    (rows, tabs, None)
+                };
 
-                // category tabs: a click scrolls the list to that category
-                let mut jump: Option<usize> = None;
-                if !searching {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        for (icon, at) in &tabs {
-                            if ui.add(egui::Button::new(RichText::new(*icon).size(17.0)).frame(false).min_size(vec2(width / tabs.len().max(1) as f32, 28.0))).clicked() {
-                                jump = Some(*at);
-                            }
-                        }
-                    });
-                }
+                let jump = if searching { None } else { tab_bar(ui, &tabs, width) };
                 ui.add_space(4.0);
 
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -138,47 +99,8 @@ impl App {
                 #[cfg_attr(not(test), allow(unused_variables))]
                 let list = area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
                     for row in &rows[range] {
-                        match row {
-                            Row::Header(t) => {
-                                let (rect, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
-                                ui.painter().text(rect.left_center() + vec2(4.0, 6.0), Align2::LEFT_CENTER, t, FontId::proportional(12.0), pal().muted);
-                            }
-                            Row::Standard(list, tone) => {
-                                ui.horizontal(|ui| {
-                                    for e in *list {
-                                        let e = emoji::toned(e, *tone);
-                                        if cell(ui, |p, c| { p.text(c, Align2::CENTER_CENTER, e.glyph.as_str(), FontId::proportional(23.0), pal().text); }, &format!(":{}:", e.send)) {
-                                            chosen = Some(Pick::Name(e.send.clone()));
-                                        }
-                                    }
-                                });
-                            }
-                            Row::Custom(list) => {
-                                ui.horizontal(|ui| {
-                                    for e in list {
-                                        let tex = custom.texture_at(&e.name, now, true); // asks for the picture the first time this row is in view
-                                        let hit = cell(
-                                            ui,
-                                            |p, c| match tex {
-                                                Some(t) => {
-                                                    let (w, h) = media::fit_size(t.resolution()[0] as i64, t.resolution()[1] as i64, 26.0, 26.0);
-                                                    p.image(t.id(), egui::Rect::from_center_size(c, vec2(w, h)), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                                                }
-                                                None => {
-                                                    p.text(c, Align2::CENTER_CENTER, "…", FontId::proportional(14.0), pal().faint); // loading, or no picture (an animated GIF)
-                                                }
-                                            },
-                                            &match custom.id(&e.name).and_then(|id| embeds::why(&format!("emoji:{id}"))) {
-                                                Some(why) => format!(":{}: could not be loaded: {why}", e.name),
-                                                None => format!(":{}:", e.name),
-                                            },
-                                        );
-                                        if hit {
-                                            chosen = Some(Pick::Name(e.name.clone()));
-                                        }
-                                    }
-                                });
-                            }
+                        if let Some(p) = draw_row(ui, row, custom, width, now) {
+                            chosen = Some(p);
                         }
                     }
                 });
@@ -195,25 +117,7 @@ impl App {
                     }
                 }
                 ui.add_space(4.0 + (room - height).max(0.0)); // the tones stay at the bottom
-                ui.horizontal(|ui| {
-                    ui.label(crate::kit::caption("Skin tone"));
-                    ui.add_space(8.0);
-                    let hand = emoji::lookup("hand");
-                    for (t, label) in (0u8..).zip(TONE_NAMES) {
-                        let glyph = hand.map_or("✋", |h| emoji::toned(h, t).glyph.as_str());
-                        let r = ui.add(egui::Button::new(RichText::new(glyph).size(17.0)).selected(t == tone).frame_when_inactive(t == tone));
-                        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, t == tone, format!("{label} skin tone")));
-                        if r.on_hover_text(format!("{label} skin tone")).clicked() {
-                            new_tone = Some(t);
-                        }
-                    }
-                    if matches!(post, PickFor::Status | PickFor::Bookmark) {
-                        return; // never a second window over the dialog that asked
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        manage = ui.add(egui::Button::new(RichText::new("Custom emoji…").size(12.0).color(pal().accent)).frame(false)).clicked();
-                    });
-                });
+                (new_tone, manage) = foot(ui, tone, !matches!(post, PickFor::Status | PickFor::Bookmark));
             });
         });
         if let Some(t) = new_tone {
@@ -226,13 +130,7 @@ impl App {
             return self.open_emoji_manage(); // the picker closes
         }
         match chosen {
-            Some(Pick::Name(name)) => match post {
-                PickFor::Box { thread } => self.emoji_into_box(ui.ctx(), thread, &name),
-                PickFor::Status => self.cstat_emoji_picked(name),
-                PickFor::Bookmark => self.bookmark_emoji_picked(name),
-                PickFor::Reaction(post) if valid_emoji_name(&name) => self.toggle_reaction(post, name),
-                PickFor::Reaction(_) => self.status = "That emoji cannot be used as a reaction.".into(),
-            },
+            Some(Pick::Name(name)) => self.use_emoji(ui.ctx(), post, name),
             None if resp.close => {}
             None => self.picker = Some((post, query, needs_focus || new_tone.is_some())), // a tone click took the focus: back to the search
         }
@@ -240,6 +138,143 @@ impl App {
             ui.ctx().request_repaint(); // the pictures are asked for after this frame; make sure there is one
         }
     }
+
+    /// Put the chosen emoji where the picker was opened for.
+    fn use_emoji(&mut self, ctx: &egui::Context, post: PickFor, name: String) {
+        match post {
+            PickFor::Box { thread } => self.emoji_into_box(ctx, thread, &name),
+            PickFor::Status => self.cstat_emoji_picked(name),
+            PickFor::Bookmark => self.bookmark_emoji_picked(name),
+            PickFor::Reaction(post) if valid_emoji_name(&name) => self.toggle_reaction(post, name),
+            PickFor::Reaction(_) => self.status = "That emoji cannot be used as a reaction.".into(),
+        }
+    }
+}
+
+/// The lines of a search's answer, and what Enter picks.
+fn found_rows<'a>(hits: &'a [&'static emoji::Emoji], found: &[&'a custom_emoji::Emoji], tone: u8) -> (Vec<Row<'a>>, Option<Pick>) {
+    let mut rows: Vec<Row> = Vec::new();
+    let mut first_hit = hits.first().map(|e| Pick::Name(emoji::toned(e, tone).send.clone()));
+    if !hits.is_empty() {
+        rows.push(Row::Header("Results".into()));
+        rows.extend(hits.chunks(COLS).map(|c| Row::Standard(c, tone)));
+    }
+    if first_hit.is_none() {
+        first_hit = found.first().map(|e| Pick::Name(e.name.clone()));
+    }
+    if !found.is_empty() {
+        rows.push(Row::Header("Custom".into()));
+        rows.extend(found.chunks(COLS).map(|c| Row::Custom(c.to_vec())));
+    }
+    (rows, first_hit)
+}
+
+/// The lines of the whole list, and where each category starts: (icon, first row).
+fn all_rows<'a>(recent: &'a [&'static emoji::Emoji], all: &[&'a custom_emoji::Emoji], custom: &custom_emoji::State, tone: u8) -> (Vec<Row<'a>>, Vec<(&'static str, usize)>) {
+    let (mut rows, mut tabs) = (Vec::new(), Vec::new());
+    if !recent.is_empty() {
+        tabs.push(("🕘", rows.len()));
+        rows.push(Row::Header("Frequently used".into()));
+        rows.extend(recent.chunks(COLS).map(|c| Row::Standard(c, 0)));
+    }
+    for (g, (title, icon)) in emoji::GROUPS.iter().enumerate() {
+        tabs.push((icon, rows.len()));
+        rows.push(Row::Header((*title).into()));
+        rows.extend(emoji::in_group(g).chunks(COLS).map(|c| Row::Standard(c, tone)));
+    }
+    if !all.is_empty() || custom.error().is_some() || custom.loading() {
+        tabs.push(("★", rows.len()));
+        rows.push(Row::Header(if custom.loading() && all.is_empty() { "Custom (loading…)".into() } else { "Custom".to_string() }));
+        rows.extend(all.chunks(COLS).map(|c| Row::Custom(c.to_vec())));
+    }
+    (rows, tabs)
+}
+
+/// Category tabs: a click scrolls the list to that category (the row it starts at is returned).
+fn tab_bar(ui: &mut egui::Ui, tabs: &[(&str, usize)], width: f32) -> Option<usize> {
+    let mut jump: Option<usize> = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (icon, at) in tabs {
+            if ui.add(egui::Button::new(RichText::new(*icon).size(17.0)).frame(false).min_size(vec2(width / tabs.len().max(1) as f32, 28.0))).clicked() {
+                jump = Some(*at);
+            }
+        }
+    });
+    jump
+}
+
+/// One line of the list; returns the emoji that was clicked.
+fn draw_row(ui: &mut egui::Ui, row: &Row, custom: &custom_emoji::State, width: f32, now: f64) -> Option<Pick> {
+    let mut picked = None;
+    match row {
+        Row::Header(t) => {
+            let (rect, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
+            ui.painter().text(rect.left_center() + vec2(4.0, 6.0), Align2::LEFT_CENTER, t, FontId::proportional(12.0), pal().muted);
+        }
+        Row::Standard(list, tone) => {
+            ui.horizontal(|ui| {
+                for e in *list {
+                    let e = emoji::toned(e, *tone);
+                    if cell(ui, |p, c| { p.text(c, Align2::CENTER_CENTER, e.glyph.as_str(), FontId::proportional(23.0), pal().text); }, &format!(":{}:", e.send)) {
+                        picked = Some(Pick::Name(e.send.clone()));
+                    }
+                }
+            });
+        }
+        Row::Custom(list) => {
+            ui.horizontal(|ui| {
+                for e in list {
+                    let tex = custom.texture_at(&e.name, now, true); // asks for the picture the first time this row is in view
+                    let hit = cell(
+                        ui,
+                        |p, c| match tex {
+                            Some(t) => {
+                                let (w, h) = media::fit_size(t.resolution()[0] as i64, t.resolution()[1] as i64, 26.0, 26.0);
+                                p.image(t.id(), egui::Rect::from_center_size(c, vec2(w, h)), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                            }
+                            None => {
+                                p.text(c, Align2::CENTER_CENTER, "…", FontId::proportional(14.0), pal().faint); // loading, or no picture (an animated GIF)
+                            }
+                        },
+                        &match custom.id(&e.name).and_then(|id| embeds::why(&format!("emoji:{id}"))) {
+                            Some(why) => format!(":{}: could not be loaded: {why}", e.name),
+                            None => format!(":{}:", e.name),
+                        },
+                    );
+                    if hit {
+                        picked = Some(Pick::Name(e.name.clone()));
+                    }
+                }
+            });
+        }
+    }
+    picked
+}
+
+/// The skin tones, and "Custom emoji…" (`may_manage`); returns the tone that was chosen and whether the custom emoji window was asked for.
+fn foot(ui: &mut egui::Ui, tone: u8, may_manage: bool) -> (Option<u8>, bool) {
+    let (mut new_tone, mut manage) = (None, false);
+    ui.horizontal(|ui| {
+        ui.label(crate::kit::caption("Skin tone"));
+        ui.add_space(8.0);
+        let hand = emoji::lookup("hand");
+        for (t, label) in (0u8..).zip(TONE_NAMES) {
+            let glyph = hand.map_or("✋", |h| emoji::toned(h, t).glyph.as_str());
+            let r = ui.add(egui::Button::new(RichText::new(glyph).size(17.0)).selected(t == tone).frame_when_inactive(t == tone));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, t == tone, format!("{label} skin tone")));
+            if r.on_hover_text(format!("{label} skin tone")).clicked() {
+                new_tone = Some(t);
+            }
+        }
+        if !may_manage {
+            return; // never a second window over the dialog that asked
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            manage = ui.add(egui::Button::new(RichText::new("Custom emoji…").size(12.0).color(pal().accent)).frame(false)).clicked();
+        });
+    });
+    (new_tone, manage)
 }
 
 /// One square cell of the grid: drawn by `draw` at its centre, highlighted under the pointer, tooltip `tip`. True when clicked.
