@@ -439,7 +439,7 @@ impl crate::App {
             ("jointeam", false) => self.open_join_team(),
             ("jointeam", true) => self.on_team_browse(Ok(vec![crate::teams::JoinRow { id: "t-lab".into(), title: "Research Lab".into(), about: "Open to everyone".into() }, crate::teams::JoinRow { id: "t-eng".into(), title: "Platform".into(), about: String::new() }])),
             ("leaveteam", false) => self.ask_leave_team(1),
-            ("link", false) => self.link_ask = Some(("example.com/docs".into(), "https://login.example.net/docs?ref=chat".into())),
+            ("link", false) => self.links.ask = Some(("example.com/docs".into(), "https://login.example.net/docs?ref=chat".into())),
             ("confirmread", false) => self.rows.confirm_read = Some(("Channels".into(), (0..25).map(|i| format!("c{i}")).collect(), 25)),
             ("catnew", false) => self.demo_cat(false),
             ("teammenu", false) => drop(self.team_admin.insert(team, true)),

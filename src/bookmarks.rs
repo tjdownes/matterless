@@ -343,7 +343,7 @@ impl App {
         } else if let Some(l) = permalink::parse(&self.server, &m.link) {
             self.open_link(l);
         } else if markdown::disguises(&m.name, &m.link) {
-            self.link_ask = Some((m.name.clone(), m.link.clone()));
+            self.links.ask = Some((m.name.clone(), m.link.clone()));
         } else if !m.link.is_empty() {
             ctx.open_url(egui::OpenUrl::new_tab(m.link.clone())); // checked again by `markdown::filter_open_url`
         }

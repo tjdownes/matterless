@@ -90,7 +90,7 @@ impl App {
                         }
                         let enter = !any_modal && fa.thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
                         let keep_keys = self.comp.open.as_ref().is_some_and(|c| c.thread);
-                        let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard, custom: &self.custom };
+                        let env = composer::Env { known: &self.links.known, md: &self.md, guard: &self.links.guard, custom: &self.custom };
                         let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused: fa.thread_focus, compact: true, locked, env, schedule: self.caps.scheduled, send: None };
                         let shown = composer::show(ui, &mut core);
                         fa.retry.extend(shown.retry);

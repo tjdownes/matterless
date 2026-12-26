@@ -572,7 +572,7 @@ mod tests {
         frames(&mut app, press(at));
         let prepared = app.prepared.borrow().get(&format!("Header:{id}")).map(|p| p.out.clone()).expect("the popup drew the header");
         assert!(!prepared.contains("!["), "{prepared}");
-        assert!(app.guard.borrow().contains_key("https://evil.example/"));
+        assert!(app.links.guard.borrow().contains_key("https://evil.example/"));
         // the oldest message is loaded: the intro draws the texts with the popup closed
         app.prepared.borrow_mut().clear();
         app.more_history = false;
@@ -615,7 +615,7 @@ mod tests {
                 out.textures_delta.clear();
                 opened.extend(out.platform_output.commands.into_iter().filter_map(|c| if let egui::OutputCommand::OpenUrl(u) = c { Some(u.url) } else { None }));
             }
-            (opened, app.link_ask.take(), egui::Popup::is_id_open(&ctx, popup))
+            (opened, app.links.ask.take(), egui::Popup::is_id_open(&ctx, popup))
         };
         assert_eq!(click(docs), (vec!["https://docs.example/".to_string()], None, false));
         assert_eq!(click(bank), (vec![], Some(("bank.com".into(), "https://evil.example/".into())), false));

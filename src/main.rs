@@ -445,17 +445,8 @@ struct App {
     tray: tray::State,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     prepared: std::cell::RefCell<HashMap<String, post_view::Prepared>>,
-    /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
-    known: markdown::Known,
-    known_key: (u64, u64, usize, usize, usize),
-    /// The same with the stamps of the lists instead of hashes of their names.
-    known_at: (u64, u64, usize, usize, usize),
-    known_gen: u64,
-    /// Links whose text shows another address than their destination (destination -> text), and the one being asked about (text, destination).
-    guard: std::cell::RefCell<HashMap<String, String>>,
-    link_ask: Option<(String, String)>,
-    /// The destination the user just confirmed: it passes the guard once.
-    link_ok: Option<String>,
+    /// How messages name people and channels, and the question before a link that hides where it goes.
+    links: linkguard::Links,
     /// Unsent text that is kept between runs (see `drafts`).
     draft_store: store::Drafts,
     /// What the server holds of my drafts (see `draftsync`).
@@ -689,7 +680,7 @@ struct App {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.pics.avatars, want_avatars: &$app.pics.want_avatars, files: &$app.pics.files, want_files: &$app.pics.want_files, now: $app.now, video_len: &$app.pics.video_len, video_ok: $app.pics.video_ok, seen_files: &$app.pics.seen_files, previews: &$app.pics.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.thread_drafts }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.links.known, known_gen: $app.links.known_gen, guard: &$app.links.guard, avatars: &$app.pics.avatars, want_avatars: &$app.pics.want_avatars, files: &$app.pics.files, want_files: &$app.pics.want_files, now: $app.now, video_len: &$app.pics.video_len, video_ok: $app.pics.video_ok, seen_files: &$app.pics.seen_files, previews: &$app.pics.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.thread_drafts }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -792,13 +783,7 @@ impl App {
             counted_replies: HashSet::new(),
             md: Default::default(),
             prepared: Default::default(),
-            known: Default::default(),
-            known_key: (0, 0, 0, 0, 0),
-            known_at: (0, 0, 0, 0, 0),
-            known_gen: 0,
-            guard: Default::default(),
-            link_ask: None,
-            link_ok: None,
+            links: Default::default(),
             draft_store: cfg.drafts,
             dsync: Default::default(),
             missed: None,
@@ -1106,7 +1091,7 @@ impl App {
 
     /// The one list of windows: all but the switcher, search and the pinned and saved lists, which some keys treat differently.
     fn windows_over_lists(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
+        self.pickers > 0 || self.links.ask.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
     }
 
     fn flush_lookups(&mut self) {
@@ -1369,7 +1354,7 @@ impl App {
         self.load_bookmarks(&id);
         self.forget_history();
         self.prepared.borrow_mut().clear();
-        self.guard.borrow_mut().clear();
+        self.links.guard.borrow_mut().clear();
         // not seen behind the Admin console (a link, or the open channel was archived): read on the way out
         let seen = latest && !self.chat_hidden();
         if seen {
@@ -1710,13 +1695,13 @@ impl App {
     fn scrub_burn(&mut self, p: &Post) {
         *self.md.borrow_mut() = Default::default();
         // an open question about a link may quote this message (which one it came from is not known); an integration's page is not a message's
-        if self.link_ask.as_ref().is_some_and(|(shown, _)| shown != linkguard::COMMAND_ASK) {
-            self.link_ask = None;
+        if self.links.ask.as_ref().is_some_and(|(shown, _)| shown != linkguard::COMMAND_ASK) {
+            self.links.ask = None;
         }
         if matches!(self.jump, Some(permalink::Jump::Elsewhere(_))) {
             self.jump = None;
         }
-        let mut guard = self.guard.borrow_mut();
+        let mut guard = self.links.guard.borrow_mut();
         if !guard.is_empty() {
             // the guard does not know whose links it holds: it goes, and the prepared messages with it, so that theirs are watched again
             guard.clear();
@@ -2153,8 +2138,8 @@ impl eframe::App for App {
             self.status = note;
         }
         // a command's answer pointed at a web page (https, checked): the user is asked first, like for a link that hides its address
-        if self.cmdst.open.is_some() && self.link_ask.is_none() && let Some(u) = self.cmdst.open.take() {
-            self.link_ask = Some((linkguard::COMMAND_ASK.into(), u));
+        if self.cmdst.open.is_some() && self.links.ask.is_none() && let Some(u) = self.cmdst.open.take() {
+            self.links.ask = Some((linkguard::COMMAND_ASK.into(), u));
             ui.ctx().request_repaint(); // the modal must show now, not at the next input
         }
         markdown::filter_open_url(ui.ctx()); // message links may only open web pages
@@ -2636,14 +2621,14 @@ mod tests {
         app.pics.files.insert("f-1".into(), PicState::Missing);
         app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
         let ctx = app.ctx.clone();
-        app.link_ask = Some(("secret.example".into(), "https://b.example/".into()));
+        app.links.ask = Some(("secret.example".into(), "https://b.example/".into()));
         assert!(latex::scrubbed_by(&ctx, || app.drop_post("a".into(), String::new())));
-        assert!(app.link_ask.is_none(), "the question quotes the message");
-        app.link_ask = Some((linkguard::COMMAND_ASK.into(), "https://b.example/".into()));
+        assert!(app.links.ask.is_none(), "the question quotes the message");
+        app.links.ask = Some((linkguard::COMMAND_ASK.into(), "https://b.example/".into()));
         app.jump = permalink::elsewhere(&[store::Profile { server: "https://b.test".into(), ..Default::default() }], "https://b.test/t/pl/abc").map(permalink::Jump::Elsewhere);
         assert!(app.jump.is_some());
         app.scrub_burn(&burn_post("a", "u-ann", "secret"));
-        assert!(app.link_ask.take().is_some() && app.jump.is_none());
+        assert!(app.links.ask.take().is_some() && app.jump.is_none());
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
         assert!(!app.pics.files.contains_key("f-1") && app.prepared.borrow().is_empty());
         assert!(app.burn.burned.contains("a") && !app.burn.burns.contains_key("a"));
@@ -2773,10 +2758,10 @@ mod tests {
             };
             assert!(frame(&mut app));
             let coloured = |ctx: &egui::Context| ctx.memory(|m| format!("{:?}", m.caches));
-            assert_eq!((app.prepared.borrow().len(), app.guard.borrow().len()), (2, usize::from(disguised)));
+            assert_eq!((app.prepared.borrow().len(), app.links.guard.borrow().len()), (2, usize::from(disguised)));
             assert_ne!(coloured(&ctx), format!("{:?}", egui::cache::CacheStorage::default()), "the code block is cached");
             app.drop_post("a".into(), String::new());
-            assert!(app.posts.iter().all(|p| p.id == "b") && app.guard.borrow().is_empty());
+            assert!(app.posts.iter().all(|p| p.id == "b") && app.links.guard.borrow().is_empty());
             assert!(app.prepared.borrow().iter().all(|(k, p)| k != "a" && !p.text.contains("sesame") && !p.out.contains("sesame")));
             assert_eq!(app.prepared.borrow().contains_key("b"), !disguised);
             assert_eq!(coloured(&ctx), format!("{:?}", egui::cache::CacheStorage::default()));

@@ -905,7 +905,7 @@ mod tests {
             assert_eq!(seen.contains("mixes letters of two alphabets"), warned, "{first}: {seen}");
         }
         app.profile.close();
-        app.link_ask = Some(("https://pаypal.com".into(), "https://pаypal.com/x".into()));
+        app.links.ask = Some(("https://pаypal.com".into(), "https://pаypal.com/x".into()));
         let seen = draw(&mut app);
         assert!(seen.contains("look-alike letters") && seen.contains("https://xn--pypal-4ve.com/x"), "{seen}");
     }

@@ -132,7 +132,7 @@ impl App {
                     }
                     let enter = !any_modal && focused && ui.input_mut(|i| settings::send_pressed(i, self.settings.send_mode, &self.draft));
                     let keep_keys = self.comp.open.as_ref().is_some_and(|c| !c.thread);
-                    let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard, custom: &self.custom };
+                    let env = composer::Env { known: &self.links.known, md: &self.md, guard: &self.links.guard, custom: &self.custom };
                     if let Some(ch) = &self.current {
                         self.send.switch_box(ch);
                     }

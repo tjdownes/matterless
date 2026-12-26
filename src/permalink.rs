@@ -493,7 +493,7 @@ impl App {
         } else if browser {
             self.jump = None;
             ui.ctx().open_url(egui::OpenUrl::new_tab(e.url.clone())); // `guard_links` lets this one through
-            self.link_ok = Some(e.url);
+            self.links.ok = Some(e.url);
         } else if cancel || out.close {
             self.jump = None;
         }
@@ -1059,7 +1059,7 @@ pub(crate) mod tests {
         app.leave_for_link();
         assert_eq!(app.server, "https://a.test", "nothing happens before the answer");
         // "Open in browser"
-        (app.jump, app.link_ok) = (None, Some(url.into()));
+        (app.jump, app.links.ok) = (None, Some(url.into()));
         assert!(clicked(&mut app, url) == 1 && app.jump.is_none());
 
         clicked(&mut app, url);
