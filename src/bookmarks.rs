@@ -30,6 +30,8 @@ pub struct Mark {
     pub name: String,
     /// The emoji chosen as its icon, if it is one of the standard ones.
     pub glyph: Option<String>,
+    /// That emoji's name as the server has it (also one of the server's own, which has no glyph here).
+    pub emoji: String,
     /// A link bookmark's address, "" when it is not one we would open.
     pub link: String,
     /// A file bookmark's file ("" for a link) and that file's name, as the server wrote it.
@@ -51,7 +53,7 @@ fn parse(v: &Value) -> Option<Vec<Mark>> {
         let link = if plain { link.to_string() } else { String::new() };
         let name: String = text("display_name").chars().take(NAME_MAX).collect();
         let file_name: String = b["file"]["name"].as_str().unwrap_or("").chars().take(300).collect();
-        Some(Mark { id, name: clean_name(&name).to_string(), glyph: emoji::lookup(text("emoji")).map(|e| e.glyph.clone()), link, file, file_name })
+        Some(Mark { id, name: clean_name(&name).to_string(), glyph: emoji::lookup(text("emoji")).map(|e| e.glyph.clone()), emoji: clean_to(text("emoji"), 64), link, file, file_name })
     })
     .take(MAX)
     .collect();
@@ -67,12 +69,35 @@ pub fn typed_link(s: &str) -> Option<String> {
 
 pub enum Req {
     List,
-    AddLink { name: String, link: String },
-    AddFile { name: String, path: PathBuf },
-    /// Only what I changed, so that someone else's change to the other field stays.
-    Edit { id: String, name: Option<String>, link: Option<String> },
+    /// `emoji`: the name of a standard emoji, "" for none.
+    AddLink { name: String, link: String, emoji: String },
+    AddFile { name: String, path: PathBuf, emoji: String },
+    /// Only what I changed, so that someone else's change to the other fields stays.
+    Edit { id: String, change: Change },
     Delete { id: String },
     Move { id: String, to: usize },
+}
+
+#[derive(Default, Debug, PartialEq)]
+pub struct Change {
+    pub name: Option<String>,
+    pub link: Option<String>,
+    pub emoji: Option<String>,
+    /// A file to upload in place of the bookmark's.
+    pub file: Option<PathBuf>,
+}
+
+/// The body of the change; `file_id`: the uploaded replacement.
+fn patch(ch: Change, file_id: Option<String>) -> Value {
+    let picture = ch.link.is_some().then(String::new); // the old address's picture does not belong to the new one
+    let fields = [("display_name", ch.name), ("link_url", ch.link), ("image_url", picture), ("emoji", ch.emoji), ("file_id", file_id)];
+    fields.into_iter().filter_map(|(k, v)| Some((k.to_string(), Value::from(v?)))).collect::<serde_json::Map<_, _>>().into()
+}
+
+impl Req {
+    pub fn uploads(&self) -> bool {
+        matches!(self, Req::AddFile { .. } | Req::Edit { change: Change { file: Some(_), .. }, .. })
+    }
 }
 
 pub enum Ans {
@@ -93,28 +118,20 @@ pub fn perform(c: &Client, channel: &str, req: Req) -> Ans {
         let base = format!("/channels/{}/bookmarks", safe_id(channel).map_err(|e| e.to_string())?);
         let one = |id: &str| safe_id(id).map(|id| format!("{base}/{id}")).map_err(|e| e.to_string());
         let send = |method: &str, path: &str, body: Option<Value>| c.raw(method, path, body).map_err(|e| e.to_string());
+        let upload = |path: &PathBuf| -> Result<String, String> {
+            let (file, len) = attach::open_file(path)?;
+            let before = attach::stamp(&file);
+            let id = c.upload_bookmark(channel, &upload_name(path), &file, len).map_err(|e| e.to_string())?;
+            if attach::stamp(&file) == before { Ok(id) } else { Err("the file changed while it was uploading".into()) }
+        };
         match req {
             Req::List => return parse(&send("GET", &base, None)?).ok_or_else(|| "the server's list of bookmarks could not be read".to_string()),
-            Req::AddLink { name, link } => send("POST", &base, Some(json!({"display_name": name, "link_url": link, "type": "link"})))?,
-            Req::AddFile { name, path } => {
-                let (file, len) = attach::open_file(&path)?;
-                let before = attach::stamp(&file);
-                let id = c.upload_bookmark(channel, &upload_name(&path), &file, len).map_err(|e| e.to_string())?;
-                if attach::stamp(&file) != before {
-                    return Err("the file changed while it was uploading".into());
-                }
-                send("POST", &base, Some(json!({"display_name": name, "file_id": id, "type": "file"})))?
-            }
-            Req::Edit { id, name, link } => {
-                let mut body = serde_json::Map::new();
-                if let Some(n) = name {
-                    body.insert("display_name".into(), n.into());
-                }
-                if let Some(l) = link {
-                    body.insert("link_url".into(), l.into());
-                    body.insert("image_url".into(), "".into()); // the old address's picture does not belong to the new one
-                }
-                send("PATCH", &one(&id)?, Some(body.into()))?
+            Req::AddLink { name, link, emoji } => send("POST", &base, Some(json!({"display_name": name, "link_url": link, "emoji": emoji, "type": "link"})))?,
+            Req::AddFile { name, path, emoji } => send("POST", &base, Some(json!({"display_name": name, "file_id": upload(&path)?, "emoji": emoji, "type": "file"})))?,
+            Req::Edit { id, change } => {
+                let path = one(&id)?;
+                let file = change.file.as_ref().map(upload).transpose()?;
+                send("PATCH", &path, Some(patch(change, file)))?
             }
             Req::Delete { id } => send("DELETE", &one(&id)?, None)?,
             Req::Move { id, to } => send("POST", &format!("{}/sort_order", one(&id)?), Some(json!(to)))?,
@@ -144,12 +161,22 @@ struct Dlg {
     what: What,
     name: String,
     link: String,
+    /// The chosen emoji's name, "" for none.
+    emoji: String,
+    error: &'static str,
+}
+
+impl Dlg {
+    fn new(channel: String, what: What, name: String) -> Dlg {
+        Dlg { channel, what, name, link: String::new(), emoji: String::new(), error: "" }
+    }
 }
 
 enum What {
     AddLink,
     AddFile(PathBuf),
-    Edit { id: String, name: String, link: String },
+    /// The bookmark as it was, and the file chosen to replace its own.
+    Edit(Mark, Option<PathBuf>),
     Delete { id: String },
 }
 
@@ -270,7 +297,7 @@ impl App {
     fn write_bookmarks(&mut self, channel: String, req: Req) {
         if let Some(e) = self.bm.channels.get_mut(&channel).filter(|e| !e.busy) {
             e.busy = true;
-            if matches!(req, Req::AddFile { .. }) {
+            if req.uploads() {
                 self.notice(UPLOADING);
             }
             self.cmd(Cmd::Bookmarks { channel, req });
@@ -284,15 +311,29 @@ impl App {
             self.pickers += 1;
             attach::pick(ctx, &self.attach_tx, Dest::Bookmark(channel), self.attach_gen);
         } else {
-            self.bm.dlg = Some(Dlg { channel, what: What::AddLink, name: String::new(), link: String::new() });
+            self.bm.dlg = Some(Dlg::new(channel, What::AddLink, String::new()));
         }
     }
 
-    /// The picker's answer.
+    /// The emoji picker's answer.
+    pub(crate) fn bookmark_emoji_picked(&mut self, name: String) {
+        if let Some(d) = &mut self.bm.dlg {
+            // shortcut: the bar draws text only, so the server's own emoji (pictures) are not offered; draw pictures there to allow them
+            (d.emoji, d.error) = if emoji::lookup(&name).is_some() { (name, "") } else { (std::mem::take(&mut d.emoji), "Only standard emoji can be used for a bookmark here.") };
+        }
+    }
+
+    /// The file picker's answer: for the bookmark being edited, else for a new one.
     pub(crate) fn bookmark_file(&mut self, channel: String, path: PathBuf) {
+        if let Some(Dlg { channel: open, what: What::Edit(m, new), .. }) = &mut self.bm.dlg {
+            if *open == channel && !m.file.is_empty() {
+                *new = Some(path);
+            }
+            return;
+        }
         if self.current.as_ref() == Some(&channel) {
             let name = upload_name(&path).chars().take(NAME_MAX).collect();
-            self.bm.dlg = Some(Dlg { channel, what: What::AddFile(path), name, link: String::new() });
+            self.bm.dlg = Some(Dlg::new(channel, What::AddFile(path), name));
         }
     }
 
@@ -398,20 +439,21 @@ impl App {
             }
             Some(Act::Edit(i)) => {
                 if let Some(m) = mark(i) {
-                    let what = What::Edit { id: m.id, name: m.name.clone(), link: m.link.clone() };
-                    self.bm.dlg = Some(Dlg { channel, what, name: m.name, link: m.link });
+                    let (name, link, emoji) = (m.name.clone(), m.link.clone(), m.emoji.clone());
+                    self.bm.dlg = Some(Dlg { link, emoji, ..Dlg::new(channel, What::Edit(m, None), name) });
                 }
             }
             Some(Act::Delete(i)) => {
                 if let Some(m) = mark(i) {
-                    self.bm.dlg = Some(Dlg { channel, what: What::Delete { id: m.id }, name: m.name, link: String::new() });
+                    self.bm.dlg = Some(Dlg::new(channel, What::Delete { id: m.id }, m.name));
                 }
             }
         }
     }
 
-    /// The `bookmarks` screenshot scene: a few bookmarks in the open channel, and the right to manage them.
-    pub(crate) fn demo_bookmarks(&mut self) {
+    /// The `bookmarks` screenshot scene: a few bookmarks in the open channel, and the right to manage them. `edit` (`bookmarkedit`): the file
+    /// bookmark is being edited, with another file chosen.
+    pub(crate) fn demo_bookmarks(&mut self, edit: bool) {
         let Some(channel) = self.current.clone() else { return };
         self.history.rights.insert(channel.clone(), (self.now, history::Rights { known: true, bm_public: ADD | EDIT | DELETE | ORDER, ..Default::default() }));
         let v = json!([
@@ -420,7 +462,13 @@ impl App {
             {"id": "b3", "type": "link", "display_name": "Status page", "link_url": "https://status.example.com"},
         ]);
         self.bm.channels.entry(channel.clone()).or_default();
-        self.on_bookmarks(channel, Ans::Listed(Ok(parse(&v).unwrap_or_default())));
+        let marks = parse(&v).unwrap_or_default();
+        if edit {
+            let m = marks[1].clone();
+            let name = m.name.clone();
+            self.bm.dlg = Some(Dlg { emoji: "rocket".into(), ..Dlg::new(channel.clone(), What::Edit(m, Some("plan-v2.pdf".into())), name) });
+        }
+        self.on_bookmarks(channel, Ans::Listed(Ok(marks)));
     }
 
     pub(crate) fn bookmark_dialog(&mut self, ui: &mut egui::Ui) {
@@ -429,11 +477,11 @@ impl App {
             return; // another channel is shown now
         }
         let delete = matches!(d.what, What::Delete { .. });
-        let has_link = matches!(&d.what, What::AddLink) || matches!(&d.what, What::Edit { link, .. } if !link.is_empty());
+        let has_link = matches!(&d.what, What::AddLink) || matches!(&d.what, What::Edit(m, _) if !m.link.is_empty());
         let title = match d.what {
             What::AddLink => "Add link bookmark",
             What::AddFile(_) => "Add file bookmark",
-            What::Edit { .. } => "Edit bookmark",
+            What::Edit(..) => "Edit bookmark",
             What::Delete { .. } => "Delete bookmark?",
         };
         let link = typed_link(&d.link);
@@ -444,7 +492,8 @@ impl App {
         };
         let busy = self.bm.channels.get(&d.channel).is_some_and(|e| e.busy);
         let ok = !busy && (delete || (!name.is_empty() && (!has_link || link.is_some())));
-        let (mut go, mut cancel) = (false, false);
+        let (mut go, mut cancel, mut pick_emoji, mut pick_file) = (false, false, false, false);
+        let picking = self.picker.is_some(); // Esc then closes the picker only
         let out = dialog::Dialog::new("bookmark", title).keep_on_backdrop().actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 if delete {
@@ -460,27 +509,61 @@ impl App {
                 let r = crate::kit::Field::new("Name", &mut d.name).max(NAME_MAX).show(ui);
                 go |= crate::kit::entered_keep(ui, &r);
                 crate::kit::focus_open(ui, &r, dlg.first_frame && !has_link);
+                ui.label(crate::kit::caption("Icon"));
+                ui.horizontal(|ui| {
+                    let label = match emoji::lookup(&d.emoji) {
+                        Some(e) => format!("{}  Change emoji…", e.glyph),
+                        None if d.emoji.is_empty() => "Choose an emoji…".into(),
+                        None => format!(":{}:  Change emoji…", d.emoji),
+                    };
+                    pick_emoji = crate::kit::secondary(ui, &label, true);
+                    if !d.emoji.is_empty() && crate::kit::secondary(ui, "No emoji", true) {
+                        d.emoji.clear();
+                    }
+                });
+                if let What::Edit(m, new) = &d.what && !m.file.is_empty() {
+                    ui.label(crate::kit::caption("File"));
+                    ui.horizontal(|ui| {
+                        pick_file = crate::kit::secondary(ui, "Replace file…", !busy && self.pickers == 0);
+                        let shown = new.as_deref().map_or_else(|| m.file_name.clone(), upload_name);
+                        ui.add(egui::Label::new(RichText::new(clean_to(&shown, 200)).color(pal().text)).truncate());
+                    });
+                    if new.is_some() {
+                        ui.label(crate::kit::caption("Saving puts this file in place of the old one for everyone in the channel. The old one is deleted from the server."));
+                    }
+                }
+                if !d.error.is_empty() {
+                    crate::kit::banner(ui, crate::kit::Tone::Error, d.error);
+                }
             });
             dlg.footer(ui, |ui| {
                 go |= if delete { crate::kit::danger(ui, "Delete", ok) } else { crate::kit::primary(ui, "Save", ok) };
                 cancel = crate::kit::secondary(ui, "Cancel", true);
             });
         });
-        if go && ok {
+        if pick_emoji {
+            self.picker = Some((PickFor::Bookmark, String::new(), true));
+        }
+        if pick_file {
+            self.pickers += 1;
+            attach::pick(ui.ctx(), &self.attach_tx, Dest::Bookmark(d.channel.clone()), self.attach_gen);
+        }
+        if go && ok && !picking {
+            let emoji = d.emoji;
             let req = match d.what {
-                What::AddLink => link.map(|link| Req::AddLink { name, link }),
-                What::AddFile(path) => Some(Req::AddFile { name, path }),
-                What::Edit { id, name: was, link: was_link } => {
-                    let name = (name != was).then_some(name);
-                    let link = link.filter(|_| has_link && d.link != was_link);
-                    (name.is_some() || link.is_some()).then_some(Req::Edit { id, name, link })
+                What::AddLink => link.map(|link| Req::AddLink { name, link, emoji }),
+                What::AddFile(path) => Some(Req::AddFile { name, path, emoji }),
+                What::Edit(was, file) => {
+                    let link = link.filter(|_| has_link && d.link != was.link);
+                    let change = Change { name: (name != was.name).then_some(name), link, emoji: (emoji != was.emoji).then_some(emoji), file };
+                    (change != Change::default()).then_some(Req::Edit { id: was.id, change })
                 }
                 What::Delete { id } => Some(Req::Delete { id }),
             };
             if let Some(req) = req {
                 self.write_bookmarks(d.channel, req);
             }
-        } else if !cancel && !out.close {
+        } else if !cancel && (!out.close || picking || pick_emoji) {
             self.bm.dlg = Some(d);
         }
     }
@@ -511,6 +594,37 @@ mod tests {
         for unreadable in [Value::Null, json!({"message": "no"})] {
             assert_eq!(parse(&unreadable), None);
         }
+    }
+
+    #[test]
+    fn a_change_sends_only_its_fields() {
+        let ch = |name: Option<&str>, link: Option<&str>, emoji: Option<&str>| Change { name: name.map(Into::into), link: link.map(Into::into), emoji: emoji.map(Into::into), file: None };
+        assert_eq!(patch(ch(Some("N"), None, None), None), json!({"display_name": "N"}));
+        assert_eq!(patch(ch(None, Some("https://h"), None), None), json!({"link_url": "https://h", "image_url": ""}));
+        assert_eq!(patch(ch(None, None, Some("")), Some("f2".into())), json!({"emoji": "", "file_id": "f2"}), "an empty name takes the emoji away");
+        assert!(Req::Edit { id: "a".into(), change: Change { file: Some("x".into()), ..Default::default() } }.uploads());
+        assert!(!Req::Edit { id: "a".into(), change: ch(Some("N"), None, None) }.uploads());
+    }
+
+    #[test]
+    fn a_picked_file_replaces_the_one_of_the_bookmark_being_edited() {
+        let mut app = app();
+        let id = app.current.clone().unwrap();
+        let m = parse(&json!([{"id": "b", "type": "file", "display_name": "Plan", "file_id": "f1", "file": {"name": "plan.pdf"}, "emoji": "book"}])).unwrap().remove(0);
+        assert_eq!(m.emoji, "book");
+        app.bm.dlg = Some(Dlg { emoji: m.emoji.clone(), ..Dlg::new(id.clone(), What::Edit(m, None), "Plan".into()) });
+        let new = |app: &App| matches!(&app.bm.dlg, Some(Dlg { what: What::Edit(_, Some(p)), .. }) if p == std::path::Path::new("/x/new.pdf"));
+        app.bookmark_file("another channel".into(), "/x/new.pdf".into());
+        assert!(!new(&app));
+        app.bookmark_file(id.clone(), "/x/new.pdf".into());
+        assert!(new(&app));
+        app.bookmark_emoji_picked("tada".into());
+        app.bookmark_emoji_picked("no_such_emoji_here".into());
+        let d = app.bm.dlg.as_ref().unwrap();
+        assert!(d.emoji == "tada" && !d.error.is_empty(), "one that cannot be shown keeps the choice and says why");
+        app.bm.dlg = None;
+        app.bookmark_file(id, "/x/new.pdf".into());
+        assert!(matches!(&app.bm.dlg, Some(Dlg { what: What::AddFile(_), .. })), "with no dialog it is a new bookmark");
     }
 
     #[test]

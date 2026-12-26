@@ -80,6 +80,27 @@ pub fn parse_unread(v: &Value, crt: bool) -> HashMap<String, (i64, i64)> {
     out
 }
 
+/// What the counts of a team need of a new message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TeamPost {
+    /// "" when the event does not say.
+    team: String,
+    channel: String,
+    user: String,
+    /// A reply: with collapsed reply threads the server counts it by its thread.
+    reply: bool,
+    /// The event's own data (who is named).
+    data: Value,
+}
+
+/// From a `posted` event: `data.team_id` (the envelope's `broadcast.team_id` is always empty) and, for a channel message the server counts,
+/// the rest. `None` for a direct or group message (in no team) and for what the server leaves out of its counts: join and leave notices and
+/// silent posts of integrations.
+pub fn team_post(p: &api::Post, kind: &str, data: Value) -> Option<TeamPost> {
+    let team = data["team_id"].as_str().filter(|t| safe_id(t).is_ok()).unwrap_or("").to_string();
+    (!matches!(kind, "D" | "G") && !p.is_join_leave() && !p.props.silent).then(|| TeamPost { team, channel: p.channel_id.clone(), user: p.user_id.clone(), reply: !p.root_id.is_empty(), data: json!({"mentions": data["mentions"]}) })
+}
+
 /// How long after a join the new team is opened when the list that holds it arrives.
 pub const OPEN_AFTER_SECS: f64 = 10.0;
 /// The status line when no team is left.
@@ -419,7 +440,47 @@ impl App {
         shortcut_target(n, self.teams.len(), self.team)
     }
 
-    /// Ask for the other teams' unread counts at sign-in, every 60 seconds, and soon after a post in a channel we do not know (another team).
+    /// A message in another team: counted here as the server does (`team_unread_soon` where that is not possible). A muted channel only counts
+    /// its mentions. shortcut: a message the server had already counted in an answer that arrived just before its event is counted twice until
+    /// the next read (60 s at most); the answer would have to say up to which post it counts.
+    pub fn on_team_post(&mut self, p: TeamPost) {
+        if self.teams.len() < 2 || p.user == self.my_id() || self.team_id() == Some(p.team.as_str()) {
+            return;
+        }
+        if (p.reply && self.caps.crt) || !self.teams.iter().any(|t| t.id == p.team) {
+            self.team_unread_soon = true;
+            return;
+        }
+        let Some(Some(muted)) = self.team_muted.get(&p.team) else {
+            self.team_unread_soon = true;
+            if !self.team_muted.contains_key(&p.team) {
+                self.team_muted.insert(p.team.clone(), None);
+                self.cmd(Cmd::TeamMuted(p.team));
+            }
+            return;
+        };
+        let add = (i64::from(!muted.contains(&p.channel)), i64::from(crate::servers_live::lists_me(&p.data, "mentions", self.my_id())));
+        if add != (0, 0) {
+            let e = self.team_unread.entry(p.team).or_default();
+            *e = (e.0.saturating_add(add.0), e.1.saturating_add(add.1));
+            self.team_unread_moved = true;
+        }
+    }
+
+    pub fn on_team_muted(&mut self, team: String, muted: HashSet<String>) {
+        if let Some(e) = self.team_muted.get_mut(&team) {
+            *e = Some(muted);
+        }
+    }
+
+    /// The server's counts replace mine. A message counted here after the question may be missing in them, so they are read once more.
+    pub fn on_team_unread(&mut self, counts: HashMap<String, (i64, i64)>) {
+        self.team_unread = counts;
+        self.team_unread_soon |= self.team_unread_moved;
+    }
+
+    /// Ask for the other teams' unread counts at sign-in, every 60 seconds (what I read on another device shows then), and soon after a
+    /// message `on_team_post` could not count.
     pub fn teams_tick(&mut self) {
         if !self.logged_in || self.teams.len() < 2 {
             return;
@@ -429,7 +490,7 @@ impl App {
         }
         let wait = if self.team_unread_soon { 5.0 } else { 60.0 };
         if self.now - self.team_unread_asked > wait {
-            (self.team_unread_asked, self.team_unread_soon) = (self.now, false);
+            (self.team_unread_asked, self.team_unread_soon, self.team_unread_moved) = (self.now, false, false);
             self.cmd(Cmd::TeamUnread);
         }
     }
@@ -713,6 +774,73 @@ mod tests {
     fn team(id: &str, name: &str) -> Team {
         Team { id: id.into(), display_name: name.into(), name: name.to_lowercase(), delete_at: 0, last_team_icon_update: 0 }
     }
+
+    #[test]
+    fn a_message_in_another_team_is_counted_as_the_server_does() {
+        let mut a = App::new(egui::Context::default(), Default::default(), None);
+        a.me = Some(Me { id: "me".into(), ..Default::default() });
+        a.teams = vec![team("t1", "One"), team("t2", "Two")];
+        let post = |channel: &str, user: &str, root: &str, kind: &str| -> api::Post { serde_json::from_value(json!({"id": "p", "channel_id": channel, "user_id": user, "root_id": root, "type": kind, "message": "x", "create_at": 1})).unwrap() };
+        let data = |team: &str, named: bool| if named { json!({"team_id": team, "mentions": "[\"me\"]"}) } else { json!({"team_id": team}) };
+        let event = |channel: &str, user: &str, root: &str, team: &str, named: bool| team_post(&post(channel, user, root, ""), "O", data(team, named)).unwrap();
+        assert_eq!(team_post(&post("c", "u", "", ""), "D", data("", true)), None, "in no team");
+        assert_eq!(team_post(&post("c", "u", "", "system_join_channel"), "O", data("t2", false)), None);
+        for (props, counted) in [(json!({"silent_notification": true}), false), (json!({"silent_notification": true, "force_notification": "x"}), true), (json!({"silent_notification": "true"}), true)] {
+            let p = api::Post { props: crate::priority::PostProps::from_json(&props), ..post("c", "u", "", "") };
+            assert_eq!(team_post(&p, "O", data("t2", false)).is_some(), counted, "{props}");
+        }
+
+        a.on_team_post(event("c", "u", "", "t2", false));
+        assert!(a.team_unread_soon && a.team_unread.is_empty() && a.team_muted.get("t2") == Some(&None), "the muted channels are asked for first");
+        a.on_team_muted("t2".into(), HashSet::from(["quiet".to_string()]));
+        a.team_unread_soon = false;
+        a.on_team_post(event("c", "u", "", "t2", false));
+        a.on_team_post(event("c", "u", "", "t2", true));
+        a.on_team_post(event("quiet", "u", "", "t2", false));
+        a.on_team_post(event("quiet", "u", "", "t2", true));
+        a.on_team_post(event("c", "me", "", "t2", false));
+        a.on_team_post(event("c", "u", "", "t1", true)); // the open team shows no count
+        assert_eq!((a.team_unread.clone(), a.team_unread_soon), (HashMap::from([("t2".into(), (2, 2))]), false), "no request needed");
+
+        // replies with collapsed threads, and an event that names no team of mine, are read from the server
+        a.on_team_post(event("c", "u", "root", "t2", false));
+        assert_eq!((a.team_unread["t2"], a.team_unread_soon), ((3, 2), false), "without collapsed threads a reply is a message");
+        a.caps.crt = true;
+        a.on_team_post(event("c", "u", "root", "t2", false));
+        assert!(std::mem::take(&mut a.team_unread_soon) && a.team_unread["t2"] == (3, 2));
+        for unknown in ["", "../x", "t9"] {
+            a.on_team_post(event("c", "u", "", unknown, false));
+            assert!(std::mem::take(&mut a.team_unread_soon), "{unknown:?}");
+        }
+        assert_eq!(a.team_unread.len(), 1);
+
+        // a channel was muted or unmuted: the list is read again before anything is counted
+        a.on_member_muted("c", "me", true);
+        assert!(a.team_muted.is_empty());
+        a.on_team_muted("t2".into(), HashSet::new());
+        assert!(a.team_muted.is_empty(), "an answer from before the change is not used");
+        a.on_team_post(event("c", "u", "", "t2", false));
+        assert!(a.team_unread_soon && a.team_unread["t2"] == (3, 2));
+    }
+
+    #[test]
+    fn a_count_that_may_lack_a_new_message_is_read_once_more() {
+        let mut a = App::new(egui::Context::default(), Default::default(), None);
+        (a.logged_in, a.teams, a.now) = (true, vec![team("t1", "One"), team("t2", "Two")], 100.0);
+        a.team_muted.insert("t2".into(), Some(HashSet::new()));
+        a.teams_tick();
+        assert!(!a.team_unread_moved);
+        a.on_team_unread(HashMap::from([("t2".into(), (4, 1))]));
+        assert!(!a.team_unread_soon, "nothing came in between");
+        a.on_team_post(TeamPost { team: "t2".into(), channel: "c".into(), user: "u".into(), reply: false, data: Value::Null });
+        assert_eq!(a.team_unread["t2"], (5, 1));
+        a.on_team_unread(HashMap::from([("t2".into(), (4, 1))]));
+        assert!(a.team_unread_soon);
+        a.now += 6.0;
+        a.teams_tick();
+        assert!(!a.team_unread_soon && !a.team_unread_moved);
+    }
+
     fn ids(t: &[Team]) -> Vec<&str> {
         t.iter().map(|t| t.id.as_str()).collect()
     }

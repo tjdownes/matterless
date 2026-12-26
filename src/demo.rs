@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 86] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "format", "emojis", "latex", "settings", "setsidebar", "setnotify", "setadvanced", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "pdf", "audio", "admincustom", "adminworkspace",
+pub const SCENES: [&str; 89] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "format", "emojis", "latex", "settings", "setsidebar", "setnotify", "setadvanced", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "cardadd", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "addpeople", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "bookmarkedit", "pdf", "audio", "admincustom", "adminworkspace",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -291,7 +291,8 @@ impl crate::App {
             ("adminpermissions", Some(1)) => self.demo_admin("permissions"),
             ("thread", Some(0)) => self.open_thread(ROOT.into()),
             ("thread", Some(1)) => send(Evt::ThreadPosts(ROOT.into(), crate::api::THREAD_CAP, crate::api::ThreadFetch { posts: thread_posts(), ..Default::default() })),
-            ("bookmarks", Some(0)) => self.demo_bookmarks(),
+            ("bookmarks", Some(0)) => self.demo_bookmarks(false),
+            ("bookmarkedit", Some(0)) => self.demo_bookmarks(true),
             ("switcher", Some(0)) => self.switcher = Some(crate::Switcher::default()),
             ("dm", Some(0)) => self.demo_dm(true),
             ("dm2", Some(0)) => self.demo_dm(false),
@@ -377,8 +378,14 @@ impl crate::App {
             }
             ("details", false) => self.open_details(),
             ("details", true) => self.demo_details(vec![ann, person("bob", "Bob", "Baker"), person("cy", "Cy", "Cole"), person("dee", "Dee", "Dalton")]),
-            ("card", false) => self.open_profile(uid("ann")),
-            ("card", true) => self.on_profile(uid("ann"), Ok(ann)),
+            ("card" | "cardadd", false) => self.open_profile(uid("ann")),
+            ("card" | "cardadd", true) => {
+                self.on_profile(uid("ann"), Ok(ann));
+                self.on_may_add_to(&team, Ok(self.channels.iter().map(|c| (c.id.clone(), (true, true))).collect()));
+                if scene == "cardadd" {
+                    self.demo_card_add();
+                }
+            }
             ("myprofile", false) => self.open_my_profile(),
             ("security", false) => self.open_security(),
             ("status", false) => self.open_cstat_dialog(),
@@ -409,7 +416,7 @@ impl crate::App {
             ("confirmread", false) => self.rows.confirm_read = Some(("Channels".into(), (0..25).map(|i| format!("c{i}")).collect(), 25)),
             ("catnew", false) => self.demo_cat(false),
             ("teammenu", false) => drop(self.team_admin.insert(team, true)),
-            ("createteam" | "inviteteam" | "teamsettings" | "teamaccess" | "teammembers", a) => self.demo_team(scene, a),
+            ("createteam" | "inviteteam" | "addpeople" | "teamsettings" | "teamaccess" | "teammembers", a) => self.demo_team(scene, a),
             _ => {}
         }
     }

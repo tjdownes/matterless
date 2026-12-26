@@ -278,6 +278,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/helper.sb` | The macOS sandbox profile of all helper programs |
 | `vendor/ratex-parser` | The LaTeX parser (MIT) with tighter limits for hostile text; the changes are in its README |
 | `src/custom_emoji.rs`, `src/emoji_admin.rs` | The server's custom emoji: list, on-demand pictures with a bounded cache, name search, pictures in message text; the window that adds and deletes them |
+| `src/teamadd.rs` | The tab Add people of Invite people: search, pick, the question, who was added or refused |
 | `src/teamdlg.rs` | The team menu's windows: Create a team, Invite people, Team settings, Manage members (pure rules with tests, one request type, geometry tests) |
 | `src/teams.rs` | Teams like the desktop client: order (`teams_order`, drag to reorder), per-team unread and mention badges, open teams to join, leave, live team events (pure logic with tests) and the Join and Leave windows |
 | `src/searchq.rs` | Message search, the pure parts: Mattermost search syntax read locally, request body, match highlighting (unicode-safe), recent-searches list |

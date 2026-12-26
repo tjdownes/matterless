@@ -179,7 +179,7 @@ fn on_channel(c: &Client, id: &str, act: SpaceAct) -> (Result<String, String>, c
 }
 
 fn members(c: &Client, space: Space, id: &str) -> Result<Vec<Member>, String> {
-    spaces::fetch(c, spaces::Req { space, id: id.into(), page: 0 }).map(|a| a.rows)
+    spaces::fetch(c, spaces::Req { space, id: id.into(), page: 0, term: String::new() }).map(|a| a.rows)
 }
 
 #[test]
@@ -207,6 +207,8 @@ fn team_actions() {
     assert!(!who().unwrap().admin && bob.teams().unwrap().iter().any(|t| t.id == id));
     ok(SpaceAct::Role(who().unwrap(), true));
     assert!(who().unwrap().admin);
+    let find = |term: &str| spaces::fetch(&admin, spaces::Req { space: Space::Team, id: id.clone(), page: 0, term: term.into() }).unwrap().rows;
+    assert!(find("bo").iter().any(|m| m.username == "bob" && m.admin) && find("alice").is_empty(), "the search is for members only");
     ok(SpaceAct::Role(who().unwrap(), false));
     ok(SpaceAct::Remove(who().unwrap()));
     assert!(who().is_none() && !bob.teams().unwrap().iter().any(|t| t.id == id));

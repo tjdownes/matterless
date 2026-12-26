@@ -624,7 +624,12 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
             _ => None,
         };
         match e {
-            WsEvent::Post(p, kind, _) => live(Evt::PostedLive(*p, kind)),
+            WsEvent::Post(p, kind, data) => {
+                if let Some(t) = teams::team_post(&p, &kind, data) {
+                    live(Evt::TeamPost(t));
+                }
+                live(Evt::PostedLive(*p, kind));
+            }
             WsEvent::PostEdited(p) => live(Evt::PostEdited(*p)),
             WsEvent::Ephemeral(p) => live(Evt::Ephemeral(*p)),
             WsEvent::PostDeleted(id, root) => live(Evt::PostDeleted(id, root)),
@@ -831,7 +836,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             });
         }
         // a file upload is slow: its own thread, like `Upload`; the rest goes to the pool. Both always answer.
-        Cmd::Bookmarks { channel, req: req @ bookmarks::Req::AddFile { .. } } => {
+        Cmd::Bookmarks { channel, req } if req.uploads() => {
             let (c, out) = (c.client.clone(), out.clone());
             thread::spawn(move || {
                 let work = || bookmarks::perform(&c, &channel, req);
@@ -1201,6 +1206,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
                 }
             });
         }
+        Cmd::MayAddTo(team) => {
+            bg(c, out, fail!(team; |e| Evt::MayAddTo(team, Err(e))), move |c, out| {
+                let result = crate::profile::load_may_add(c, &team);
+                out.send(Evt::MayAddTo(team, result));
+            });
+        }
         Cmd::Direct(id) => {
             bg(c, out, fail!(id; |e| Evt::ProfileDmFailed { id, error: e }), move |c, out| match c.direct(&id) {
                 Ok(ch) => out.send(Evt::Dm(ch)),
@@ -1236,6 +1247,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             bg_rest(c, out, Fail::Silent, move |c, out| {
                 if let Ok(v) = c.team_unread() {
                     out.send(Evt::TeamUnread(teams::parse_unread(&v, c.crt())));
+                }
+            });
+        }
+        Cmd::TeamMuted(team) => {
+            bg_rest(c, out, Fail::Silent, move |c, out| {
+                if let Ok(list) = c.members(&team) {
+                    out.send(Evt::TeamMuted(team, list.into_iter().filter(crate::api::Member::muted).map(|m| m.channel_id).collect()));
                 }
             });
         }
@@ -1458,6 +1476,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
                         (id, n)
                     });
                     out.send(Evt::Names(names.collect()));
+                    out.send(Evt::Deactivated(found.iter().filter(|u| u.delete_at > 0).map(|u| u.id.clone()).collect()));
                     // shortcut: read once, with the name; live `user_updated` events keep it right, one missed while offline stays until restart
                     out.send(Evt::CustomStatuses(found.into_iter().filter_map(|u| Some((u.id, u.custom_status?))).collect()));
                 }
