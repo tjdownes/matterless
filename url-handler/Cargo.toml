@@ -10,7 +10,6 @@ publish = false
 workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# all already in the tree through winit/eframe (MIT or Apache-2.0)
-objc2 = { version = "0.6", features = ["exception"] }
-block2 = "0.6" # the answer about notifications comes to a block
+# both already in the tree through winit/eframe (MIT or Apache-2.0)
+objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["alloc", "NSObject", "NSString"] }

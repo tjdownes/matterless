@@ -411,40 +411,11 @@ pub fn delivery_failed() -> bool {
     DELIVERY_FAILED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// macOS: the user has switched this app's notifications off.
-static SWITCHED_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Asks macOS again whether this app may show notifications, on a thread of its own; the hint follows the answer. Not in a test run.
-#[allow(clippy::disallowed_methods)] // the one place
-pub fn read_permission() {
-    #[cfg(target_os = "macos")]
-    if !cfg!(test) {
-        let ask = || url_handler::notification_status(|status| note(&SWITCHED_OFF, denied(status)));
-        let _ = std::thread::Builder::new().name("notification-permission".into()).spawn(ask);
-    }
-}
-
-/// `UNAuthorizationStatus`: only 1 is the user's no. 0 (never asked) is what an app has that has not sent under its own name.
-#[cfg(any(test, target_os = "macos"))]
-fn denied(status: isize) -> bool {
-    status == 1
-}
-
-/// The hint under the Desktop alerts switch, for `hint_text`.
-pub fn hint(alerts_on: bool) -> Option<&'static str> {
-    hint_text(alerts_on, SWITCHED_OFF.load(std::sync::atomic::Ordering::Relaxed), delivery_failed())
-}
-
-/// Only while alerts are on: that the system has them switched off, or that the last delivery failed.
-/// shortcut: on macOS notify-rust sends as Finder, so the system knows no permission of matterless to deny yet and the first text cannot
-/// show; it starts to work once the app sends under its own bundle id (`notify_rust::set_application`, to be tried in the signed app, mtl-kel).
-fn hint_text(alerts_on: bool, switched_off: bool, failed: bool) -> Option<&'static str> {
-    match (alerts_on, switched_off, failed) {
-        (true, true, _) => Some("Notifications are switched off for matterless in System Settings > Notifications."),
-        (true, false, true) if cfg!(target_os = "macos") => Some("macOS may be blocking notifications: check System Settings > Notifications."),
-        (true, false, true) => Some("Notifications may be blocked: check your system settings."),
-        _ => None,
-    }
+/// The hint under the Alerts switch: only while alerts are on and the last delivery failed.
+/// shortcut: macOS does not report blocked notifications as failed. Its permission query (UNUserNotificationCenter) answers for this app,
+/// but notify-rust sends as Finder: use it once the app sends under its own bundle id (mtl-kel).
+pub fn show_blocked_hint(alerts_on: bool, failed: bool) -> bool {
+    alerts_on && failed
 }
 
 const MAX_WAITERS: usize = 8;
@@ -582,8 +553,9 @@ mod tests {
 
     #[test]
     fn blocked_hint_needs_alerts_on_and_a_failed_delivery() {
-        assert!(hint_text(true, false, true).unwrap().contains("may be"));
-        assert_eq!((hint_text(false, true, true), hint_text(true, false, false)), (None, None));
+        assert!(show_blocked_hint(true, true));
+        assert!(!show_blocked_hint(false, true));
+        assert!(!show_blocked_hint(true, false));
         // not through `seen`: its flag is one for the process, and the hint moves the footer that other tests measure at this moment
         let flag = std::sync::atomic::AtomicBool::new(false);
         for on in [true, false] {
@@ -591,17 +563,6 @@ mod tests {
             assert_eq!(flag.load(std::sync::atomic::Ordering::Relaxed), on);
         }
         assert!(!delivery_failed(), "nothing is delivered in a test run");
-    }
-
-    #[test]
-    fn only_a_denied_permission_says_that_notifications_are_switched_off() {
-        for status in [isize::MIN, -1, 0, 1, 2, 3, 4, isize::MAX] {
-            let text = hint_text(true, denied(status), false);
-            assert_eq!(text.is_some_and(|t| t.contains("switched off for matterless")), status == 1, "{status}");
-        }
-        assert!(hint_text(true, true, true).unwrap().contains("switched off"), "what is known wins over a guess");
-        read_permission();
-        assert_eq!(hint(true), None, "a test run does not ask the system");
     }
 
     #[test]

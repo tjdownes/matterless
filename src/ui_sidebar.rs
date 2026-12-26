@@ -8,8 +8,8 @@ use super::*;
 impl App {
     /// The sidebar panel: header, icon row, the channel lists and the account footer.
     pub(crate) fn sidebar(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
-        let blocked_hint = notify::hint(self.alerts);
-        let blocked_extra = if blocked_hint.is_some() { 42.0 } else { 0.0 }; // room for the up to three-line hint under the Alerts switch
+        let blocked_hint = notify::show_blocked_hint(self.alerts, notify::delivery_failed());
+        let blocked_extra = if blocked_hint { 42.0 } else { 0.0 }; // room for the up to three-line hint under the Alerts switch
         settings::sidebar_colors(ui, |ui| {
             egui::Panel::left("sidebar").exact_size(260.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
                 self.sidebar_head(ui, fa);
@@ -139,7 +139,7 @@ impl App {
     }
 
     /// The footer: the account menu, the alerts, settings and sign-out buttons and the blocked-notifications hint.
-    pub(crate) fn sidebar_foot(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs, blocked_extra: f32, blocked_hint: Option<&str>) {
+    pub(crate) fn sidebar_foot(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs, blocked_extra: f32, blocked_hint: bool) {
             let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDEBAR_FOOT + blocked_extra), Sense::hover());
             ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, pal().border));
             let name = self.me.as_ref().map_or("", |m| m.username.as_str());
@@ -260,7 +260,8 @@ impl App {
                     fa.sign_out = true;
                 }
             }
-            if let Some(text) = blocked_hint {
+            if blocked_hint {
+                let text = if cfg!(target_os = "macos") { "macOS may be blocking notifications: check System Settings > Notifications." } else { "Notifications may be blocked: check your system settings." };
                 let g = ui.painter().layout(text.to_string(), FontId::proportional(10.5), pal().muted, foot.width() - 28.0);
                 ui.painter().galley(foot.left_top() + vec2(14.0, 46.0), g, pal().muted);
             }

@@ -221,7 +221,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels and the sidebar "+" menus; slash commands and "only visible to you" messages; `@` `~` `:` `/` completion; bot cards in `src/cards.rs`, their buttons and menus and integrations' forms in `src/interact.rs` (what a form may hold: `src/forms.rs`; its drawing: `src/forms_ui.rs`) |
 | `src/bookmarks.rs` | Channel bookmarks: the bar, its dialog and requests |
 | `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved windows (`src/savedlist.rs`: their search, filter and paging rules), profile card, threads view, unread line and counts |
-| `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links, the hook that lets the app hold a quit, and the question whether macOS lets the app show notifications (one of three crates with unsafe code that are linked into the app; the helper programs have some too) |
+| `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links, and the hook that lets the app hold a quit (one of three crates with unsafe code that are linked into the app; the helper programs have some too) |
 | `taskbar-badge/` | Windows taskbar overlay badge (`ITaskbarList3`), icon drawn in code; Windows idle time and accessibility settings (also unsafe code) |
 | `src/spell.rs`, `spell-win/` | Spell check in the message, reply and edit boxes: the computer's own checker (macOS, Windows; the third crate with unsafe code) or its Hunspell dictionaries (Linux) |
 | `src/extlink.rs` | accept rules and the pending slot for such links |
