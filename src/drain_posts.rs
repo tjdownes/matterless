@@ -134,19 +134,19 @@ impl App {
             }
         }
         // a new conversation this answer does not list yet: ask again (throttled in `frame_start`), a few times
-        for (id, left) in &mut self.unknown_channels {
+        for (id, left) in &mut self.chan.unknown {
             if *left > 0 && !c.iter().any(|n| &n.id == id) {
                 *left -= 1;
-                self.refresh_channels = true;
+                self.chan.refresh = true;
             }
         }
         // A group message being made into a channel (`converting`: false while the request runs, true once done) may be missing from a
         // list without being gone: its unsent text stays. A list that shows it as a channel ends that.
-        self.converting.retain(|id, _| !c.iter().any(|n| &n.id == id && n.kind == "P"));
+        self.chan.converting.retain(|id, _| !c.iter().any(|n| &n.id == id && n.kind == "P"));
         // Gone = in the last list the server gave, not in this one (a channel I just joined or opened is not yet in an older list).
-        let gone: Vec<String> = self.server_chans.iter().filter(|o| !self.converting.contains_key(*o) && !c.iter().any(|n| &n.id == *o)).cloned().collect();
-        let local: Vec<Channel> = self.channels.iter().filter(|o| (!self.server_chans.contains(&o.id) || self.converting.get(&o.id) == Some(&false)) && !c.iter().any(|n| n.id == o.id)).cloned().collect();
-        self.server_chans = c.iter().map(|n| n.id.clone()).collect();
+        let gone: Vec<String> = self.chan.server.iter().filter(|o| !self.chan.converting.contains_key(*o) && !c.iter().any(|n| &n.id == *o)).cloned().collect();
+        let local: Vec<Channel> = self.channels.iter().filter(|o| (!self.chan.server.contains(&o.id) || self.chan.converting.get(&o.id) == Some(&false)) && !c.iter().any(|n| n.id == o.id)).cloned().collect();
+        self.chan.server = c.iter().map(|n| n.id.clone()).collect();
         *self.channels = c;
         self.channels.extend(local); // joined or opened here, not in this (older) answer yet
         // a channel I was in is gone elsewhere (removed, archived, deleted): never leave me reading it
@@ -318,13 +318,13 @@ mod tests {
         app.on_posted(post("new-dm"), Some("D".into()));
         app.on_posted(post("other-team"), Some("O".into()));
         let mut asks = 0;
-        while std::mem::take(&mut app.refresh_channels) {
+        while std::mem::take(&mut app.chan.refresh) {
             asks += 1;
             app.on_channels(app.channels.to_vec());
         }
         assert_eq!(asks, 1 + UNKNOWN_RETRIES);
         app.on_posted(post("new-dm"), Some("D".into()));
-        assert!(!app.refresh_channels, "not asked for again on every post");
+        assert!(!app.chan.refresh, "not asked for again on every post");
     }
 
     #[test]

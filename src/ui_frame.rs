@@ -101,14 +101,14 @@ impl App {
         self.threads_tick();
         self.picture_retry_tick();
         self.teams_tick();
-        if self.refresh_channels && self.now - self.refreshed_at > 5.0 {
-            self.refresh_channels = false;
-            self.refreshed_at = self.now;
+        if self.chan.refresh && self.now - self.chan.refreshed_at > 5.0 {
+            self.chan.refresh = false;
+            self.chan.refreshed_at = self.now;
             if let Some(t) = self.team_id().map(String::from) {
                 self.cmd(Cmd::Channels(t));
             }
         }
-        if self.refresh_channels {
+        if self.chan.refresh {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // wake up to retry the throttled refresh
         }
         // Before the login early-return, so signing out resets the title and badge instead of leaking the count.

@@ -56,7 +56,7 @@ impl App {
             }
             ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().border));
 
-            let open = [self.unread_only, self.switcher.is_some(), self.threads.open, self.chans.is_some(), self.pins.saved.is_some()];
+            let open = [self.unread_only, self.switcher.is_some(), self.threads.open, self.chan.dlg.is_some(), self.pins.saved.is_some()];
             match icons::top_row(ui, self.threads.badge(), open, self.settings.top_labels).0 {
                 Some(icons::Top::Unread) => self.unread_only = !self.unread_only,
                 Some(icons::Top::Jump) => self.switcher = Some(Switcher::default()),

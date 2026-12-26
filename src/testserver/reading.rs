@@ -111,7 +111,7 @@ fn one_summary_tells_what_was_missed_while_offline() {
     relay.cut(false);
     // it held for less than 10 s before, so everything is read again 10 s after it is back; a channel list that comes sooner changes nothing (mtl-ri2c)
     within(60, &mut d, "connection", |d| d[0].app.ws_fails == 0);
-    d[0].app.refresh_channels = true;
+    d[0].app.chan.refresh = true;
     until(&mut d, "summary", |_| SHOWN.with(|s| !s.borrow().is_empty()));
     rest(&mut d, 6.0);
     // (one muted, and neither the old mention nor what names nobody)

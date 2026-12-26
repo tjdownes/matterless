@@ -153,7 +153,6 @@ mod youtube;
 use api::*;
 use attach::{Att, Dest};
 use autocomplete::{Remote, Word, comp_keys, comp_list};
-use channels::{ChanConfirm, ChanDlg};
 use custom_status::State as CStatState;
 use details::Details;
 use categories::{CatState, SideActs};
@@ -469,21 +468,14 @@ struct App {
     /// The About window is open, and the logo picture it and the login screen show.
     about: bool,
     logo: Option<egui::TextureHandle>,
-    /// The browse / create channel / group message window (Ctrl/Cmd+Shift+L), and the leave / archive confirmation.
-    chans: Option<ChanDlg>,
+    /// The list of channels: its windows, and when it is read again.
+    chan: channels::State,
     dm: Option<dm::DmDlg>,
     /// The channel details window, and the number of the last load asked for.
     details: Option<Details>,
     details_seq: u64,
-    /// Channel events owe a refetch of the list; at most one per second (`chan_refetch_tick`).
-    chan_owed: bool,
     /// A changed "collapsed reply threads" choice, waiting until no window or editor would be closed by applying it.
     crt_owed: Option<bool>,
-    /// Ids of the last channel list the server gave for this team (what `gone` is measured against).
-    server_chans: HashSet<String>,
-    /// Group messages turned into channels in this session, see `on_channels`.
-    converting: std::collections::HashMap<String, bool>,
-    chan_fetched_at: f64,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
     /// Channel bookmarks: the lists kept, the dialog.
@@ -515,7 +507,6 @@ struct App {
     visits: navkeys::Visits,
     /// Give the reply box the keyboard the next time it is drawn (Shift+Up, Cmd+.).
     focus_reply: bool,
-    confirm_chan: Option<ChanConfirm>,
     /// The windows of teams, and what is known of the teams that are not open.
     team_state: teams::State,
     /// The files waiting to go with messages (those of the open thread are in `Thread`).
@@ -599,18 +590,12 @@ struct App {
     events: Out,
     /// The update check: the offer on screen, the schedule, the saved time and skipped version (`update.rs`, `update_ui.rs`).
     update: update::State,
-    /// Channel ids seen in live posts that are not in our list, with how many more times to ask for one: we reload the list once per id,
-    /// not on every post, and again for a direct message the server has not listed yet (`on_channels`).
-    unknown_channels: HashMap<String, u8>,
     /// Unsent text per channel, so a failed send or a channel switch never moves text to another channel.
     drafts: drafts::DraftMap,
     /// Seconds since start, refreshed each frame (egui clock).
     now: f64,
     /// Do not retry name lookups before this time.
     lookups_blocked_until: f64,
-    /// A post arrived for a channel we do not know; reload the channel list soon.
-    refresh_channels: bool,
-    refreshed_at: f64,
     /// User ids to look up, sent as one request per frame.
     pending: Vec<String>,
     /// Normalized server URL of the signed-in session (keychain key).
@@ -745,15 +730,11 @@ impl App {
             search: None,
             about: false,
             logo,
-            chans: None,
+            chan: channels::State { fetched_at: -1000.0, refreshed_at: -100.0, ..Default::default() },
             dm: None,
             details: None,
             details_seq: 0,
-            chan_owed: false,
             crt_owed: None,
-            server_chans: HashSet::new(),
-            converting: Default::default(),
-            chan_fetched_at: -1000.0,
             pins: PinState::default(),
             bm: Default::default(),
             fl: FileState::default(),
@@ -773,7 +754,6 @@ impl App {
             last_thread: None,
             visits: Default::default(),
             focus_reply: false,
-            confirm_chan: None,
             team_state: teams::State { unread_asked: -1000.0, ..Default::default() },
             attach: Default::default(),
             attach_tx,
@@ -835,12 +815,9 @@ impl App {
             badge: String::new(), // the window opens as plain "matterless"
             badge_focused: false,
             tray: Default::default(),
-            unknown_channels: HashMap::new(),
             drafts: Default::default(),
             now: 0.0,
             lookups_blocked_until: 0.0,
-            refresh_channels: false,
-            refreshed_at: -100.0,
             pending: vec![],
             server: String::new(),
             servers: servers::State::new(cfg.name, cfg.others),
@@ -1087,7 +1064,7 @@ impl App {
                 self.attach.stash.insert(cur, std::mem::take(&mut self.attach.open));
             }
         }
-        self.unknown_channels.clear();
+        self.chan.unknown.clear();
         (self.missed, self.notif.at_drop) = (None, None);
         self.close_notif_dialog_for(None); // its channel belongs to the team that is being left
         self.unread.clear(); // counted for the old team's channels; the new team's member list rebuilds it (other teams' counts are on the rail)
@@ -1098,7 +1075,7 @@ impl App {
         self.history.open = None;
         self.picker = None;
         self.search = None;
-        self.chans = None;
+        self.chan.dlg = None;
         self.profile.close(); // an upload on its way stays counted
         self.details = None;
         self.pins.close_lists();
@@ -1107,13 +1084,13 @@ impl App {
         if self.jump.take().is_some() && self.status.ends_with('…') {
             self.status.clear();
         }
-        self.confirm_chan = None;
+        self.chan.confirm = None;
         self.media.viewer = None;
         self.media.player = None;
         self.close_youtube();
         self.cats.reset(); // another team has its own categories; answers for this one are dropped by team id
         self.channels.clear();
-        self.server_chans.clear();
+        self.chan.server.clear();
         self.current = None;
         self.forget_history();
         self.unread_state.reset(false);
@@ -1737,8 +1714,8 @@ impl App {
             self.posted_away(&p, channel_type.as_deref().unwrap_or_default());
             // a direct message is in every team's list, so one still missing after a reload is worth asking for again
             let again = if matches!(channel_type.as_deref(), Some("D" | "G")) { drain_posts::UNKNOWN_RETRIES } else { 0 };
-            self.unknown_channels.entry(p.channel_id).or_insert_with(|| {
-                self.refresh_channels = true;
+            self.chan.unknown.entry(p.channel_id).or_insert_with(|| {
+                self.chan.refresh = true;
                 again
             });
             return;

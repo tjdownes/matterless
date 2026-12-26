@@ -255,7 +255,7 @@ impl App {
             return false;
         }
         self.ask_away();
-        self.refresh_channels = true;
+        self.chan.refresh = true;
         true
     }
 
@@ -871,13 +871,13 @@ mod tests {
             app.notif_apply_members(&[]); // the other team's list
             assert!(app.props_of(&c.id).muted() && !told(&mut app, said(&c.id, "@tj", for_me.clone())), "echo: {echo}");
             let (tx, rx) = std::sync::mpsc::channel();
-            (app.tx, app.refresh_channels) = (tx, false);
+            (app.tx, app.chan.refresh) = (tx, false);
             app.status.clear();
             // refused, or the answer got lost after the server had taken it: then the echo says so
             app.on_mute_result(c.id.clone(), true, Some("timed out".into()));
             assert_eq!(app.props_of(&c.id).muted(), echo);
             assert_eq!(told(&mut app, said(&c.id, "@tj", for_me)), !echo);
-            assert_eq!((app.status.is_empty(), app.refresh_channels, rx.try_iter().any(|c| matches!(c, Cmd::Away(_)))), (echo, !echo, !echo), "the server settles it");
+            assert_eq!((app.status.is_empty(), app.chan.refresh, rx.try_iter().any(|c| matches!(c, Cmd::Away(_)))), (echo, !echo, !echo), "the server settles it");
         }
     }
 

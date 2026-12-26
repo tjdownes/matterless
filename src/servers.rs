@@ -867,14 +867,13 @@ mod tests {
         deactivated, asked, draft, status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, more_history, loading_older,
         history_known, window, post_cap, thread_drafts, recall, counted_replies, alerts, settings, settings_open, admin, applied_theme, lang, last,
         recent_searches, recent_owner, last_notified, window_focused, badge, badge_focused, tray, md, prepared, links, draft_store, dsync, missed,
-        pics, media, edit, post_dlg, sched, history, unburned, burn_files, picker, search, about, logo, chans, dm, details, details_seq, chan_owed,
-        crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache,
-        notif, unread_state, jump, thread_jump, last_thread, visits, focus_reply, confirm_chan, team_state, attach, attach_tx, attach_rx,
-        my_status_set, cstat, recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass,
-        comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, deleted,
-        deletes_known, drops, drops_healed, frame, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip,
-        last_tick, last_tick_at, events, update, unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending,
-        server, servers,
+        pics, media, edit, post_dlg, sched, history, unburned, burn_files, picker, search, about, logo, chan, dm, details, details_seq, crt_owed,
+        pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump, thread_jump, last_thread,
+        visits, focus_reply, team_state, attach, attach_tx, attach_rx, my_status_set, cstat, recent, drafts_fp, drafts_open, prefs_dirty,
+        prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview,
+        box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, deleted, deletes_known, drops, drops_healed, frame, row_heights,
+        thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, drafts, now,
+        lookups_blocked_until, pending, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -893,6 +892,7 @@ mod tests {
         part("attach", fields!(attach::State of &app.attach => open, stash, threads, pickers));
         part("edit", fields!(history::Edit of &app.edit => open, backup, stash, seen, confirm));
         part("media", fields!(viewers::State of &app.media => viewer, player, prefs, yt, web, inline, placed));
+        part("chan", fields!(channels::State of &app.chan => dlg, confirm, owed, server, converting, fetched_at, unknown, refresh, refreshed_at));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }

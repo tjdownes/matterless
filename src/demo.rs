@@ -398,7 +398,7 @@ impl crate::App {
             ("browse", false) => self.open_chans(),
             ("browse", true) => {
                 let list: Vec<_> = channels().into_iter().filter(|c| c.kind == "O").take(6).enumerate().map(|(i, mut c)| { if i > 1 { c.id = format!("x-{}", c.id); } c.purpose = format!("Everything about {}", c.display_name); c }).collect();
-                let (seq, win) = self.chans.as_ref().map_or((0, 0), |d| (d.seq, d.win));
+                let (seq, win) = self.chan.dlg.as_ref().map_or((0, 0), |d| (d.seq, d.win));
                 let counts = list.iter().enumerate().map(|(i, c)| (c.id.clone(), 3 + 7 * i as i64)).collect();
                 self.on_browse(team, String::new(), 0, seq, Ok(list));
                 self.on_chan_counts(win, counts);

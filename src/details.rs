@@ -467,7 +467,7 @@ impl App {
                     }
                     None => self.notice(note),
                 }
-                self.chan_owed = true; // the sidebar's grouping may change; the refetch is coalesced with the server's event
+                self.chan.owed = true; // the sidebar's grouping may change; the refetch is coalesced with the server's event
             }
         }
     }
@@ -480,18 +480,18 @@ impl App {
         let shown = self.details.as_ref().is_some_and(|d| d.id == id && d.win == win);
         let ch = match result {
             Err(e) => {
-                self.converting.remove(&id);
+                self.chan.converting.remove(&id);
                 let e = clean_to(&format!("Could not convert the group message: {e}"), 240);
                 match self.details.as_mut().filter(|_| shown) {
                     Some(d) => (d.saving, d.manage_note) = (false, Err(e)),
                     None => self.status = e,
                 }
-                self.chan_owed = true; // it was taken out of the server's list while the request ran
+                self.chan.owed = true; // it was taken out of the server's list while the request ran
                 return;
             }
             Ok(ch) => ch,
         };
-        self.converting.insert(id.clone(), true);
+        self.chan.converting.insert(id.clone(), true);
         self.apply_channel(&ch);
         self.history.rights.remove(&id); // they were asked for a group message, without a team
         if shown {
@@ -499,7 +499,7 @@ impl App {
         }
         self.notice(format!("The group message is now the private channel {}.", ch_name(&ch)));
         if self.team_id() == Some(team.as_str()) {
-            self.chan_owed = true;
+            self.chan.owed = true;
             if self.current.as_deref() == Some(id.as_str()) {
                 self.load_rights_for(&id);
             }
@@ -652,7 +652,7 @@ impl App {
                 }
                 Manage::Convert(private) => self.cmd(Cmd::Privacy { id: d.id.clone(), win: d.win, private }),
                 Manage::Group { team, name, display, .. } => {
-                    self.converting.insert(d.id.clone(), false);
+                    self.chan.converting.insert(d.id.clone(), false);
                     self.cmd(Cmd::ConvertGroup { id: d.id.clone(), win: d.win, team, name, display });
                 }
             }
@@ -1059,7 +1059,7 @@ mod tests {
         let rest = app.channels.clone();
         let with: Vec<Channel> = rest.iter().cloned().chain([group.clone()]).collect();
         app.drafts.insert("g1".into(), "unsent".into());
-        app.converting.insert("g1".into(), false);
+        app.chan.converting.insert("g1".into(), false);
         app.on_channels(with.clone()); // an older answer
         app.on_channels(rest.clone()); // the server has moved it
         assert!(app.channels.iter().any(|c| c.id == "g1"), "kept while the request runs");
@@ -1069,7 +1069,7 @@ mod tests {
         assert!(!app.channels.iter().any(|c| c.id == "g1"));
         assert_eq!(app.drafts.get("g1").map(String::as_str), Some("unsent"));
         app.on_channels(vec![Channel { kind: "P".into(), ..group }]); // its new team lists it
-        assert!(app.converting.is_empty());
+        assert!(app.chan.converting.is_empty());
     }
 
     #[test]
