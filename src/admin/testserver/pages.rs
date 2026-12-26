@@ -152,6 +152,10 @@ fn a_team_and_a_channel_are_changed_on_their_pages() {
         shows(&mut d, &format!("@{}", me.name));
         on_row(&mut d, &me.name, "Make admin…");
         click(&mut d, "Make admin");
+        rest(&mut d, 1.0);
+        assert!(member("scheme_admin") == Some(json!(false)), "an admin without the typed name");
+        d[0].type_in(&format!("Type {} to confirm", me.name), &me.name);
+        click(&mut d, "Make admin");
         is_member(&mut d, "an admin", &|| member("scheme_admin") == Some(json!(true)));
         on_row(&mut d, &me.name, "Remove admin…");
         click(&mut d, "Remove admin");
