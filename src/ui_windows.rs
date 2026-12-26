@@ -52,6 +52,7 @@ impl App {
                 self.patch_notify(k, &v);
             }
             self.latex_switched(&before);
+            self.offline_switched(&before);
             if changed {
                 self.write_prefs(serverprefs::diff(&before, &self.settings));
                 if let Err(e) = self.config(&self.server).save() {

@@ -227,7 +227,6 @@ fn pool() -> &'static Pool {
 }
 
 /// Work that needs no server, on the app's pool; the window is woken when it ends. With a full queue `f` is dropped unrun, at once.
-#[cfg(any(all(unix, not(target_os = "macos")), test))] // (Linux spelling suggestions)
 pub(crate) fn compute(ctx: egui::Context, f: impl FnOnce() + Send + 'static) {
     let failed = ctx.clone();
     let run = move || {
@@ -373,10 +372,24 @@ struct SignedIn {
     pat: bool,
     /// This sign-in made the session on the server: nobody else can use its token.
     fresh: bool,
+    /// Why it is not known: the server could not be reached, and there is a saved copy to read meanwhile.
+    account: Result<Account, String>,
+}
+
+struct Account {
     me: Me,
     teams: Vec<Team>,
     order: Option<String>,
     caps: priority::Caps,
+}
+
+impl Account {
+    fn show(self, out: &Out) {
+        out.send(Evt::Me(self.me));
+        out.send(Evt::Teams(teams::order(self.teams, self.order.as_deref().unwrap_or_default())));
+        out.send(Evt::TeamsOrderRead(self.order));
+        out.send(Evt::Caps(self.caps));
+    }
 }
 
 impl SignedIn {
@@ -517,14 +530,17 @@ fn sign_in(cmd: Cmd) -> Answer {
             }
             Client::from_token(&url, token).and_then(|c| load(c, false, true, attempt)).map_err(shown)
         }
-        Cmd::Resume { url, token, pat, attempt } => {
+        Cmd::Resume { url, token, pat, attempt, offline } => {
             let c = Client::from_token(&url, &token);
-            c.as_ref().map_err(|e| e.to_string().into()).and_then(|c| load(c.clone(), false, pat, attempt)).map_err(|e| {
+            c.as_ref().map_err(|e| e.to_string().into()).and_then(|c| load(c.clone(), false, pat, attempt)).or_else(|e| {
+                if let Ok(c) = &c && offline && is_unreachable(e.as_ref()) {
+                    return Ok(SignedIn { client: c.clone(), pat, fresh: false, account: Err(e.to_string()) });
+                }
                 let refused = is_unauthorized(e.as_ref()) || (pat && e.to_string().starts_with(TOKEN_REJECTED));
                 // a gateway's 401 is no reason to forget the saved sign-in
                 let expired = refused && c.is_ok_and(|c| c.session_refused() == Some(true));
                 let error = if refused && !expired { "it, or a gateway in front of it, answered 401 without saying that your session is over".into() } else { e.to_string() };
-                Box::new(Evt::ResumeFailed { url, pat, expired, unreachable: is_unreachable(e.as_ref()), error })
+                Err(Box::new(Evt::ResumeFailed { url, pat, expired, unreachable: is_unreachable(e.as_ref()), error }))
             })
         }
         Cmd::SsoOptions { url, .. } => Err(Box::new(Evt::SsoOptions(Client::public_config(&url).map(|(base, v)| (base, crate::sso::providers(&v))).map_err(|e| e.to_string())))),
@@ -534,18 +550,18 @@ fn sign_in(cmd: Cmd) -> Answer {
 
 /// Load the account. Fails on an expired token before anything is shown.
 fn load(c: Client, fresh: bool, pat: bool, attempt: u64) -> Result<SignedIn, Box<dyn Error>> {
-    let r = load_inner(&c, fresh, pat, attempt);
+    let r = load_inner(&c, pat, attempt);
     // For a fresh login, don't leave a live token on the server when we could not finish signing in.
     // Never for a resumed token: a network blip must not destroy a session that is still valid.
     if r.is_err() && fresh {
         let _ = c.logout();
     }
-    r
+    Ok(SignedIn { client: c, pat, fresh, account: Ok(r?) })
 }
 
 const NEEDS_MFA: &str = "This server requires multi-factor authentication and your account has none yet. Sign in to the server in your browser once to set it up, then sign in here with a code.";
 
-fn load_inner(c: &Client, fresh: bool, pat: bool, attempt: u64) -> Result<SignedIn, Box<dyn Error>> {
+fn load_inner(c: &Client, pat: bool, attempt: u64) -> Result<Account, Box<dyn Error>> {
     // between the steps: the user gave up or started another sign-in
     let go_on = || if stale(attempt) { Err(CANCELLED) } else { Ok(()) };
     let me = c.me().map_err(|e| -> Box<dyn Error> {
@@ -567,7 +583,7 @@ fn load_inner(c: &Client, fresh: bool, pat: bool, attempt: u64) -> Result<Signed
     let order = c.teams_order().ok();
     let caps = c.caps();
     c.crt.store(caps.crt, Ordering::Relaxed); // before any channel request
-    Ok(SignedIn { client: c.clone(), pat, fresh, me, teams, order, caps })
+    Ok(Account { me, teams, order, caps })
 }
 
 /// A sign-in has ended: show the account and start its session, or say why not.
@@ -580,15 +596,18 @@ fn signed_in(answer: Answer, attempt: u64, sess: &mut Option<Session>, out: &Out
 }
 
 /// Tell the window about the account, then start the live connection and the session's threads.
-fn install(SignedIn { client: c, pat, me, teams, order, caps, .. }: SignedIn, sess: &mut Option<Session>, out: &Out) {
-    out.send(Evt::Me(me));
-    out.send(Evt::Teams(teams::order(teams, order.as_deref().unwrap_or_default())));
-    out.send(Evt::TeamsOrderRead(order));
-    out.send(Evt::Caps(caps));
+fn install(SignedIn { client: c, pat, account, .. }: SignedIn, sess: &mut Option<Session>, out: &Out) {
+    let known = account.is_ok();
+    match account {
+        Ok(a) => a.show(out),
+        Err(error) => out.send(Evt::Offline { url: c.base().to_string(), error }),
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, o2, s2) = (c.clone(), out.clone(), stop.clone());
     thread::spawn(move || live_events(c2, &o2, s2, SESSION_CHECK));
-    out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
+    if known {
+        out.send(Evt::Session { server: c.base().to_string(), token: c.token().to_string() });
+    }
     // Avatars are small and many; attached pictures are big and slow. Separate threads so a slow picture never holds up the avatars.
     let cache = VideoCache::default();
     let media = media_loop(&c, out, &stop, load_avatar);
@@ -741,6 +760,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
     let gated = out.gated(&c.stop);
     let out = &gated;
     match cmd {
+        Cmd::Account => {
+            let pat = c.pat;
+            bg(c, out, fail!(; |e| Evt::Err(e)), move |c, out| match load_inner(c, pat, u64::MAX) {
+                Ok(a) => a.show(out),
+                Err(e) => out.send(Evt::Err(e.to_string())),
+            });
+        }
         Cmd::EditPost { .. } | Cmd::React { .. } | Cmd::Sched(..) | Cmd::Remind { .. } | Cmd::Ack { .. } | Cmd::Reveal(..) | Cmd::MemberCount(..)
             | Cmd::Burn(..) | Cmd::DeletePost(..) | Cmd::History { .. } | Cmd::Resolve(..) | Cmd::Locate { .. } | Cmd::Deleted { .. } | Cmd::Posts(..)
             | Cmd::Send { .. } | Cmd::Older { .. } | Cmd::Around { .. } | Cmd::Newer { .. } | Cmd::ThreadPage { .. }
@@ -879,7 +905,7 @@ mod tests {
             let revoked = !resumed || matches!(end, Cmd::Logout); // (a resumed session stays valid for the next start)
             let (base, go, asked) = slow();
             let (cmds, rx) = start();
-            cmds.send(if resumed { Cmd::Resume { url: base, token: "t".into(), pat: false, attempt: ATTEMPT } } else { login(&base, ATTEMPT) }).unwrap();
+            cmds.send(if resumed { Cmd::Resume { url: base, token: "t".into(), pat: false, attempt: ATTEMPT, offline: false } } else { login(&base, ATTEMPT) }).unwrap();
             until(&asked, "sign-in", |a| a.ends_with("/users/me"));
             cmds.send(end).unwrap();
             cmds.send(Cmd::Favs).unwrap(); // needs a session
@@ -896,9 +922,31 @@ mod tests {
     /// A worker signed in to `base`.
     fn on(base: &str) -> (Sender<Cmd>, Receiver<Evt>) {
         let (cmds, rx) = start();
-        cmds.send(Cmd::Resume { url: base.into(), token: "t".into(), pat: false, attempt: ATTEMPT }).unwrap();
+        cmds.send(Cmd::Resume { url: base.into(), token: "t".into(), pat: false, attempt: ATTEMPT, offline: false }).unwrap();
         until(&rx, "session", |e| matches!(e, Evt::Session { .. }));
         (cmds, rx)
+    }
+
+    /// Spec 078. Without a copy to show the sign-in fails as always; with one the session starts, and the account comes when it is asked for.
+    #[test]
+    fn an_unreachable_server_starts_a_session_only_when_there_is_a_copy_to_read() {
+        let up = Arc::new(AtomicBool::new(false));
+        let there = up.clone();
+        let base = crate::testhttp::serve(usize::MAX, move |r| {
+            let list = r.line.contains("/teams") || r.line.contains("/preferences");
+            crate::testhttp::answer(if there.load(Ordering::Relaxed) { 200 } else { 503 }, if r.line.ends_with("/users/me") { r#"{"id":"u1","username":"tj"}"# } else if list { "[]" } else { "{}" })
+        });
+        for offline in [false, true] {
+            let (cmds, rx) = start();
+            cmds.send(Cmd::Resume { url: base.clone(), token: "t".into(), pat: false, attempt: ATTEMPT, offline }).unwrap();
+            until(&rx, "answer", |e| if offline { matches!(e, Evt::Offline { url, .. } if *url == base) } else { matches!(e, Evt::ResumeFailed { unreachable: true, .. }) });
+            if offline {
+                up.store(true, Ordering::Relaxed);
+                cmds.send(Cmd::Account).unwrap();
+                until(&rx, "me", |e| matches!(e, Evt::Me(m) if m.id == "u1"));
+                until(&rx, "teams", |e| matches!(e, Evt::Teams(_)));
+            }
+        }
     }
 
     fn say(n: u64) -> Cmd {
@@ -960,7 +1008,7 @@ mod tests {
         let ((out, _rx), mut sess) = (out(), None);
         let client = Client::from_token(&scripted(|what, _| account(what)), "t").unwrap();
         let me = client.me().unwrap();
-        install(SignedIn { client, pat: false, fresh: false, me, teams: vec![], order: None, caps: Default::default() }, &mut sess, &out);
+        install(SignedIn { client, pat: false, fresh: false, account: Ok(Account { me, teams: vec![], order: None, caps: Default::default() }) }, &mut sess, &out);
         let pool = Arc::downgrade(&sess.as_ref().unwrap().pool.shared); // (each thread holds one)
         assert!(pool.strong_count() > POOL_THREADS);
         stop_session(&mut sess, false);
@@ -1029,7 +1077,7 @@ mod tests {
         calls().into_iter().for_each(|c| cmds.send(c).unwrap());
         (POOL_KEPT..POOL_THREADS).for_each(|_| drop(stuck.recv_timeout(Duration::from_secs(10)).expect("a request on every shared thread"))); // (the kept ones may be free)
         cmds.send(Cmd::Abandon).unwrap();
-        cmds.send(Cmd::Resume { url: fine, token: "t".into(), pat: false, attempt: ATTEMPT }).unwrap();
+        cmds.send(Cmd::Resume { url: fine, token: "t".into(), pat: false, attempt: ATTEMPT, offline: false }).unwrap();
         until(&rx, "session", |e| matches!(e, Evt::Session { .. }));
         calls().into_iter().for_each(|c| cmds.send(c).unwrap());
         let got: Vec<String> = calls().iter().map(|_| asked.recv_timeout(Duration::from_secs(5)).expect("a request that waited for the old server")).collect();
@@ -1059,7 +1107,7 @@ mod tests {
             for pat in [false, true] {
                 let (base, _conns) = fake(channel().0, move |p| p.starts_with("/users/me").then_some(answer));
                 let ((tx, cmds), (evts, rx)) = (channel(), sync_channel(64));
-                tx.send(Cmd::Resume { url: base, token: "t".into(), pat, attempt: 0 }).unwrap();
+                tx.send(Cmd::Resume { url: base, token: "t".into(), pat, attempt: 0, offline: false }).unwrap();
                 drop(tx);
                 worker(cmds, Out(evts, egui::Context::default(), None));
                 let failed = rx.try_iter().find_map(|e| if let Evt::ResumeFailed { expired, error, .. } = e { Some((expired, error)) } else { None });
@@ -1075,7 +1123,7 @@ mod tests {
             let (base, _conns) = fake(channel().0, move |p| p.contains("/preferences/").then_some(answer));
             let ((out, _rx), mut sess, client) = (out(), None, Client::from_token(&base, "t").unwrap());
             let me = client.me().unwrap();
-            install(SignedIn { client, pat: false, fresh: false, me, teams: vec![], order: None, caps: Default::default() }, &mut sess, &out);
+            install(SignedIn { client, pat: false, fresh: false, account: Ok(Account { me, teams: vec![], order: None, caps: Default::default() }) }, &mut sess, &out);
             let s = sess.as_ref().unwrap();
             for run in [bg, bg_rest] {
                 s.refused.store(false, Ordering::Relaxed);

@@ -24,13 +24,10 @@ impl Device {
     /// As after a start with this settings file.
     pub(crate) fn with(url: &str, c: &Client, cfg: Config) -> Device {
         assert!(local(url));
-        let ctx = egui::Context::default();
-        crate::theme(&ctx);
-        let mut app = App::with_config(ctx, Default::default(), cfg, true);
+        let mut d = Device::unsigned(cfg);
         // (the number of the newest sign-in is the process's: this one is never the older one)
-        (app.login.stay, app.logged_in) = (true, true);
-        app.cmd(Cmd::Resume { url: url.into(), token: c.token().into(), pat: false, attempt: u64::MAX });
-        let mut d = Device { app, start: Instant::now(), skip: 0.0 };
+        d.app.logged_in = true;
+        d.app.cmd(Cmd::Resume { url: url.into(), token: c.token().into(), pat: false, attempt: u64::MAX, offline: false });
         while d.app.teams.is_empty() {
             assert!(d.start.elapsed() < Duration::from_secs(60), "not signed in: {}", d.app.status);
             d.app.drain();
@@ -38,6 +35,15 @@ impl Device {
         }
         until(std::slice::from_mut(&mut d), "channels, settings and connection", |d| !d[0].app.channels.is_empty() && d[0].app.dsync.prefs_known && d[0].app.notif.status_known);
         d
+    }
+
+    /// As after a start with this settings file, before any sign-in.
+    pub(crate) fn unsigned(cfg: Config) -> Device {
+        let ctx = egui::Context::default();
+        crate::theme(&ctx);
+        let mut app = App::with_config(ctx, Default::default(), cfg, true);
+        app.login.stay = true;
+        Device { app, start: Instant::now(), skip: 0.0 }
     }
 
     /// One frame of the window: what was drawn.

@@ -22,7 +22,7 @@ fn label(name: &str, server: &str) -> String {
 
 impl Config {
     fn take_active(&mut self) -> Profile {
-        let p = Profile { server: take(&mut self.server), name: take(&mut self.name), username: take(&mut self.username), stay_signed_in: self.stay_signed_in, token_login: self.token_login, last_team: take(&mut self.last_team), last_channels: take(&mut self.last_channels), drafts: take(&mut self.drafts), recent_searches: take(&mut self.recent_searches), recent_owner: take(&mut self.recent_owner) };
+        let p = Profile { server: take(&mut self.server), name: take(&mut self.name), username: take(&mut self.username), stay_signed_in: self.stay_signed_in, token_login: self.token_login, last_team: take(&mut self.last_team), last_channels: take(&mut self.last_channels), drafts: take(&mut self.drafts), recent_searches: take(&mut self.recent_searches), recent_owner: take(&mut self.recent_owner), offline_user: take(&mut self.offline_user) };
         (self.stay_signed_in, self.token_login) = (true, false);
         p
     }
@@ -41,7 +41,7 @@ impl Config {
         let p = self.others.remove(i);
         self.park();
         (self.server, self.name, self.username, self.stay_signed_in, self.token_login) = (p.server, p.name, p.username, p.stay_signed_in, p.token_login);
-        (self.last_team, self.last_channels, self.drafts, self.recent_searches, self.recent_owner) = (p.last_team, p.last_channels, p.drafts, p.recent_searches, p.recent_owner);
+        (self.last_team, self.last_channels, self.drafts, self.recent_searches, self.recent_owner, self.offline_user) = (p.last_team, p.last_channels, p.drafts, p.recent_searches, p.recent_owner, p.offline_user);
         true
     }
 }
@@ -268,6 +268,9 @@ impl App {
     pub(crate) fn on_server_ended(&mut self, server: String, why: &'static str) {
         if self.servers.others.iter().any(|p| p.server == server) {
             self.servers.unread.remove(&server);
+            if why == servers_live::SIGNED_OUT {
+                self.wipe_copies(&server);
+            }
             self.servers.ended.insert(server, why);
         }
     }
@@ -327,6 +330,7 @@ impl App {
             if self.servers.others.is_empty() {
                 let old = take(&mut saved.server);
                 self.forget_saved(&old); // do not leave the previous server's token behind
+                self.wipe_copies(&old);
             } else {
                 self.servers.others.push(saved.take_active());
                 self.drafts.store = Default::default();
@@ -419,6 +423,7 @@ impl App {
             return;
         }
         // everything of this server is saved first
+        self.finish_copies();
         self.flush_prefs(true);
         self.sync_drafts();
         self.flush_remembered(true);
@@ -535,6 +540,7 @@ impl App {
         }
         self.servers.others.retain(|p| p.server != *server);
         self.servers.unread.remove(server);
+        self.wipe_copies(server);
         // a personal access token belongs to the account and is never revoked
         if let Ok(Some((token, false))) = session {
             let (server, failed, ctx) = (server.to_string(), self.servers.failed.clone(), self.ctx.clone());
@@ -869,7 +875,7 @@ mod tests {
         missed, pics, media, edit, post_dlg, sched, history, picker, about, logo, chan, dm, details, details_seq, crt_owed, pins, bm, fl, threads,
         profile, security, fav, rows, sp, cats, row_cache, notif, unread_state, jump, visits, team_state, attach, attach_tx, attach_rx,
         who, cstat, recent, prefs_dirty, prefs_saved_at, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, boxes, reactions_in_flight,
-        caps, send, burn, dels, frame, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, now, server, servers,
+        caps, send, burn, dels, offline, frame, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, now, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -890,6 +896,7 @@ mod tests {
         part("media", fields!(viewers::State of &app.media => viewer, player, prefs, yt, web, inline, placed));
         part("chan", fields!(channels::State of &app.chan => dlg, confirm, owed, server, converting, fetched_at, unknown, refresh, refreshed_at));
         part("list", fields!(around::List of &app.list => more, loading_older, known, window, cap, heights, anchor, at_bottom, fresh, counted));
+        part("offline", fields!(offline_ui::State of &app.offline => user, unverified, asked, channel, thread, dirty, saved_at, changes, names));
         part("dels", fields!(drain_posts::Deletes of &app.dels => ids, known, drops, healed));
         part("boxes", fields!(composer::Boxes of &app.boxes => preview, ids, last, refocus));
         part("who", fields!(drain_misc::Who of &app.who => presence, presence_asked, my_status_set, typing, typing_sent));
@@ -969,6 +976,7 @@ mod tests {
             (app.team_state.order, app.panel.last, app.links.ok) = (Some(t()), Some((t(), t())), Some(t()));
             (app.announce, app.ok_status, app.status) = ((t(), t()), t(), t());
             app.custom.set_list(Ok(vec![]));
+            app.offline = offline_ui::State { unverified: true, asked: Some(1.0), channel: Some(offline_ui::Shown { at: 1, ids: HashSet::from([t()]) }), dirty: true, saved_at: Some(1.0), changes: HashMap::from([(t(), (t(), None))]), names: vec![t()], ..Default::default() };
             app.servers.saved = true;
             (app.servers.dlg, app.servers.act, app.servers.discard_asked) = (Some(Dlg::Rename(t())), Some(Act::Add), Some(leaks()));
             app.servers.live.insert(t(), Default::default());

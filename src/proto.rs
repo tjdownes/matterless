@@ -26,7 +26,10 @@ pub(crate) enum Cmd {
     SsoOptions { url: String, attempt: u64 },
     /// Finish a browser sign-in with its one-time code.
     LoginSso { url: String, code: String, attempt: u64 },
-    Resume { url: String, token: String, pat: bool, attempt: u64 },
+    /// `offline`: there is a saved copy to read (spec 078), so an unreachable server starts the session anyway (`Evt::Offline`).
+    Resume { url: String, token: String, pat: bool, attempt: u64, offline: bool },
+    /// Read the account of a session that started so: it answers with `Me`, `Teams`, `TeamsOrderRead` and `Caps`, like a sign-in.
+    Account,
     /// Stop the session just started by a restore the user gave up on, without revoking its token on the server.
     Abandon,
     Logout,
@@ -277,6 +280,8 @@ pub(crate) enum Evt {
     Stored(Result<Option<(String, bool)>, String>),
     /// A saved token was rejected (`expired`) or could not be tried (offline etc.).
     ResumeFailed { url: String, error: String, expired: bool, pat: bool, unreachable: bool },
+    /// The server could not be reached (`error`), and the session on `url` started without its word.
+    Offline { url: String, error: String },
     /// The worker starts handling attempt `attempt`: the events up to the next marker (`Me`, `Teams`, `Session`, `ResumeFailed`, `Err`) belong to it.
     Attempt(u64),
     /// The server accepted nothing: give the text back so it is not lost.

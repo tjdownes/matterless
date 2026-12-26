@@ -10,6 +10,7 @@ impl App {
     /// `set` is `store::token_set`.
     pub(crate) fn on_session(&mut self, server: String, token: String, set: impl FnOnce(&str, &str, bool) -> Result<(), String> + Send + 'static) {
         self.settle_server(Config::load(), &server);
+        self.claim_copies(&server); // before anything of this sign-in is saved
         if self.demo.is_none() {
             self.servers.watch(&self.events);
         }
@@ -24,6 +25,7 @@ impl App {
         }
         self.server = server;
         self.claim_recent_searches();
+        self.keep_team_copies();
         self.restore_drafts(); // before the first channel opens: it takes its draft from here
     }
 
@@ -40,7 +42,7 @@ impl App {
                 let attempt = self.next_gen();
                 self.servers.saved = true;
                 self.boot.resume_sent();
-                self.cmd(Cmd::Resume { url: self.login.url.clone(), token, pat, attempt });
+                self.cmd(Cmd::Resume { url: self.login.url.clone(), token, pat, attempt, offline: self.has_copies() });
             }
             Ok(None) => self.boot.stored(false),
             Err(e) => {
@@ -64,6 +66,9 @@ impl App {
             // the saved sign-in is kept
             let what = if unreachable { "reach" } else { "sign in to" };
             self.status = format!("Could not {what} {}: {error}", boot_host(&url));
+        }
+        if expired {
+            self.wipe_copies(&url);
         }
     }
 
@@ -102,11 +107,15 @@ impl App {
         self.ws_fails = fails;
         if fails > 0 {
             self.note_drop();
+            self.show_copy(); // (the open channel may still be loading)
         }
         self.dels.drops = self.dels.drops.wrapping_add(u32::from(fails > 0));
     }
 
     pub(crate) fn on_resync(&mut self) {
+        if self.offline.unverified {
+            return; // the account comes first, and then all of this (`account_known`)
+        }
         self.drafts_stale();
         self.missed_starts();
         self.cmd(Cmd::MyProps); // first: the summary is made by these settings
@@ -134,7 +143,9 @@ impl App {
             self.cmd(Cmd::Channels(t));
         }
         if let Some(ch) = self.current.clone() {
-            self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
+            if self.offline.channel.is_none() {
+                self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
+            }
             // before the page, whose reply counts are without the deleted replies already (0: the channel had no posts, so everything
             // held came since; the server takes a `since` of 0 for none)
             if self.list.known {
@@ -216,6 +227,12 @@ impl App {
     }
 
     pub(crate) fn on_me(&mut self, m: Me) {
+        if self.offline.unverified && m.id != self.my_id() {
+            // somebody changed the files: nothing of what was shown, and typed over it, belongs to this account
+            self.sign_out_keeping(true, Cmd::Abandon);
+            self.add_status("The messages saved on this computer belong to another account. Please log in again.".into());
+            return;
+        }
         self.lookups.asked.insert(m.id.clone());
         self.names.insert(m.id.clone(), m.username.clone());
         self.notif.prefs = notify::Prefs::of(&m);
@@ -229,7 +246,12 @@ impl App {
         self.logged_in = true;
         self.team_state.order_pending = 0;
         self.status.clear();
-        self.teams = t;
+        let resumed = self.offline.unverified;
+        if resumed {
+            self.account_known(t);
+        } else {
+            self.teams = t;
+        }
         self.boot.teams(!self.teams.is_empty());
         self.load_flags();
         self.ask_away();
@@ -241,7 +263,7 @@ impl App {
             self.custom.started();
             self.cmd(Cmd::CustomEmoji);
         }
-        if !self.teams.is_empty() {
+        if !resumed && !self.teams.is_empty() {
             let first = pick_team(&self.last.team, &self.teams);
             self.select_team(first);
         }

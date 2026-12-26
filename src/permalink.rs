@@ -673,7 +673,7 @@ impl App {
         }
         let mut posts = t.filling.take().unwrap_or_default();
         // an edit that arrived while its page was on the way
-        for h in &t.posts {
+        for h in t.posts.iter().filter(|h| !self.offline.holds(&h.id)) {
             if let Some(p) = posts.iter_mut().find(|p| p.id == h.id && p.edit_at < h.edit_at) {
                 apply_edit(std::slice::from_mut(p), h, true);
             }

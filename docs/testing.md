@@ -96,6 +96,9 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   on the server, a draft made or sent burn-on-read elsewhere (both orders of the events, a crossing write, a reply) is plain neither there nor in
   the settings file, except text typed on in a draft that was deleted first: that is held back (the line above the box says so); switched on by the
   administrator, it is known after a reconnect.
+- **Reading offline** (`src/testserver/offline.rs`, whole apps): with the connection cut a channel shows its saved copy, and the server's messages take
+  its place; what was deleted or burned meanwhile, live or unnoticed, is not in the files, nor is a channel I was removed from or anything after
+  signing out; a start without the server; another user sees nothing of the copy.
 - **Scheduled messages:** priority and burn-on-read are kept by the server's answer and by Send now, priority also by an edit, persistent notifications
   in a direct message; an edit of an old copy is refused; the burn-on-read message is opened and burned. An edit
   keeps a weekly repeat; Send now posts nothing when the message is gone, and once when two devices send the same one

@@ -32,6 +32,7 @@ How to use matterless 0.5.0. Settings marked **(account)** live on your Mattermo
   - [Saving and opening files](#saving-and-opening-files)
   - [Web proxy](#web-proxy)
   - [The connection banner](#the-connection-banner)
+  - [Reading offline](#reading-offline)
 - **Writing**
   - [Sending messages](#sending-messages)
   - [Drafts](#drafts)
@@ -373,6 +374,16 @@ matterless uses the proxy named in the environment variables `ALL_PROXY`, `HTTPS
 If the live connection drops (your laptop slept, Wi-Fi changed, the server restarted), after three failed reconnect attempts in a row (about ten to fifteen seconds of trying) an amber banner appears at the top: "Connection lost, retrying…". It goes away on its own when the connection is back, and the open channel and unread counts refresh (messages deleted meanwhile disappear, also older ones you had loaded and replies in an open thread; after more than 1000 changes in the channel some may stay until you reopen it). The waits between attempts grow from 3 seconds to about a minute (at most a minute and a half, with a random part so that many computers do not come back at the same moment), so after a long outage the app can take that long to notice the server is back. While it shows, new messages from others will not appear, and a message you send may fail if you are offline; if it does, it stays under the messages with **Retry** and **Delete**.
 
 If the server says it is getting too many requests (a rate limit), the app never sends a message or other change again by itself: you see **the server is busy (rate limit), try again in N s** and can retry. Pictures and video poster frames wait as long as the server asks (at most a minute at a time, three times) and then load; link and webhook pictures, playing a video and saving a file fail at once.
+
+## Reading offline
+
+**Settings > Advanced > Keep recent messages on this computer for reading offline** is off by default. With it on, a channel or thread you opened before can be read without a connection, also right after you start the app: a bar at the top says **Offline: saved copy from** and the time. When the connection is back the channel loads as usual and takes the place of the copy. A copy never notifies you, counts as unread or marks anything as read, and its messages cannot be edited. A message you send meanwhile fails as described under Sending messages and can be retried.
+
+**What is stored:** of the last 50 channels you opened (on each server), the newest 200 messages the app had loaded and the last 5 threads you opened with up to 100 replies each, at most 1 MiB per channel; the names of their authors, and the names of those channels and of your teams. **What is not:** burn-on-read messages, pictures, files, previews and cards (a line in the message says how many there were), reactions, notices such as "joined the channel", drafts, and your sign-in.
+
+**Who can read it:** the copy is **plain text**, not encrypted by this app. Other users of the computer cannot read it, but programs you run, administrators and anyone with an unencrypted disk can. Turn on your system's disk encryption (FileVault, BitLocker, LUKS) if that matters, or leave the switch off. It is in the `matterless/offline` folder of your system's cache folder: `~/Library/Caches` on a Mac, `~/.cache` on Linux, `%LOCALAPPDATA%` on Windows.
+
+**How to delete it:** turn the switch off (all servers, at once), or **Sign out** (this server). Removing a server deletes its copy, and so does a session that the server ends, or somebody else signing in on that server. Deleted and burned messages leave the copy as soon as the app hears of it, and so does a channel you leave or are removed from. What was deleted while the app was not connected, or while you had another server on screen, goes when you open its channel again. Nothing is stored while **Stay signed in** is off.
 
 ## Sending messages
 
@@ -735,7 +746,7 @@ SOCKS proxies and the system proxy settings (see Web proxy above for what does w
 |---|---|
 | A red line after login with an error ID | The message comes from the server. `mfa…` means a wrong or expired MFA code; `invalid_credentials` means a wrong password or username (try your email). |
 | Unsent text disappeared after Sign out | Sign out deletes saved drafts; a session ended by the server, switching channels, closing a thread and quitting keep them. |
-| Amber banner at the top | The live connection failed several times; the app keeps retrying. See "The connection banner". |
+| Amber banner at the top | The live connection failed several times; the app keeps retrying. See "The connection banner". "Offline: saved copy from…" means that what you see was saved earlier: see "Reading offline". |
 | No messages appear live | The app checks the live connection every 30 seconds and reconnects after about 90 seconds of silence (for example after your laptop sleeps). Once the new connection is working it refreshes the channel list, unread counts and the open channel. |
 | "The server ended your session" | Your session was revoked or expired while the app was open. Log in again. |
 | "use https://" | The app refuses to send your password over plain http. Use the `https://` address. |

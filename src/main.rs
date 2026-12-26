@@ -64,6 +64,8 @@ mod motion;
 mod mediathreads;
 mod navkeys;
 mod notify;
+mod offline;
+mod offline_ui;
 mod osprefs;
 mod outbox;
 mod settings;
@@ -254,7 +256,7 @@ fn ev_kind(e: &Evt) -> boot::Ev {
         Evt::Attempt(n) => boot::Ev::Attempt(*n),
         Evt::Stored(_) => boot::Ev::Stored,
         Evt::Update { .. } | Evt::UpdateStaged(..) | Evt::ServerUnread(..) | Evt::ServerPost(_) | Evt::ServerEnded(..) | Evt::LogoutFailed(_) => boot::Ev::Always,
-        Evt::Me(_) | Evt::Teams(_) | Evt::ResumeFailed { .. } | Evt::SsoOptions(_) | Evt::Err(_) => boot::Ev::Attempted,
+        Evt::Me(_) | Evt::Teams(_) | Evt::Offline { .. } | Evt::ResumeFailed { .. } | Evt::SsoOptions(_) | Evt::Err(_) => boot::Ev::Attempted,
         _ => boot::Ev::Other,
     }
 }
@@ -517,6 +519,8 @@ struct App {
     caps: priority::Caps,
     send: priority::SendState,
     burn: priority::BurnState,
+    /// The saved copy of recent messages (spec 078).
+    offline: offline_ui::State,
     /// What is known of deleted messages in the open channel.
     dels: drain_posts::Deletes,
     frame: u64,
@@ -604,6 +608,7 @@ impl App {
             attach::clean_stale(); // pasted pictures of an earlier run
             thread::spawn(move || worker(cmd_rx, out));
             thread::spawn(files::sweep_stale);
+            offline_ui::tidy(&cfg);
         } // demo: no worker, so every command is dropped (its receiver goes away here)
         ctx.set_theme(cfg.settings.theme_preference()); // the first frame's background is the saved theme's, not a white flash
         if cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off {
@@ -701,6 +706,7 @@ impl App {
             send: Default::default(),
             burn: Default::default(),
             dels: Default::default(),
+            offline: offline_ui::State { user: remembered_id(&cfg.offline_user), ..Default::default() },
             frame: 0,
             ws_fails: 0,
             announce: Default::default(),
@@ -761,6 +767,7 @@ impl App {
         let (url, stay) = (self.login.url.clone(), self.login.stay);
         self.start_over(cfg);
         (self.login.url, self.login.stay) = (url, stay); // the form as it was filled in
+        self.wipe_copies(&server);
         if !keep_saved {
             self.forget_saved(&server);
         }
@@ -783,7 +790,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_searches(), &self.find.recent, &self.find.owner);
-        Config { server: server.to_string(), username: self.login.user.clone(), stay_signed_in: self.login.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last.team.clone(), last_channels: self.last.channels.clone(), drafts: if self.keeps_drafts() { self.drafts.store.clone() } else if self.login.stay { self.drafts.store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
+        Config { server: server.to_string(), username: self.login.user.clone(), stay_signed_in: self.login.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last.team.clone(), last_channels: self.last.channels.clone(), drafts: if self.keeps_drafts() { self.drafts.store.clone() } else if self.login.stay { self.drafts.store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, offline_user: self.offline.user.clone(), last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -933,6 +940,10 @@ impl App {
 
     /// Start editing one of my messages (shared by the Edit button and the Up key in an empty message box).
     fn begin_edit(&mut self, id: String, text: String) {
+        if self.offline.holds(&id) {
+            self.status = "This is a saved copy: a message can be edited once the connection is back.".into(); // (its text says what was left out)
+            return;
+        }
         let busy_with_other = self.edit.open.borrow().as_ref().is_some_and(|(open, ..)| *open != id);
         if busy_with_other {
             self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
@@ -953,6 +964,7 @@ impl App {
 
     /// The open channel is left, for another one or another team: its windows close, and its unsent text and files are kept for its return.
     fn close_channel(&mut self) {
+        self.save_copy();
         self.drop_editor();
         self.close_thread();
         self.edit.confirm = None;
@@ -1014,6 +1026,7 @@ impl App {
         self.cats_request();
         self.load_commands();
         self.threads_switch(); // after `self.team = i`: the list is for the new team
+        self.list_copies();
     }
 
     fn open_thread(&mut self, root: String) {
@@ -1026,6 +1039,7 @@ impl App {
         self.forget_undo(1);
         let attachments = self.attach.threads.remove(&root).unwrap_or_default();
         self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false, filling: None });
+        self.show_thread_copy();
         self.cmd(Cmd::Thread(root.clone(), THREAD_CAP));
         self.thread_opened(&root);
     }
@@ -1036,6 +1050,7 @@ impl App {
             self.comp.open = None;
         }
         self.boxes.preview[1] = false;
+        self.offline.thread = None;
         if let Some(th) = self.thread.take() {
             self.panel.last = Some((th.channel.clone(), th.root.clone()));
             motion::reset(&self.ctx, egui::Id::NULL.with("m_thread"));
@@ -1126,7 +1141,8 @@ impl App {
         self.prepared.borrow_mut().clear();
         self.links.guard.borrow_mut().clear();
         // not seen behind the Admin console (a link, or the open channel was archived): read on the way out
-        let seen = latest && !self.chat_hidden();
+        let copy = latest && self.show_copy(); // (a copy is not read: that waits for the server's messages, see `on_posts`)
+        let seen = latest && !copy && !self.chat_hidden();
         if seen {
             self.unread.remove(&id);
         }
@@ -1286,6 +1302,7 @@ impl App {
             self.list.heights.remove(&p.id);
         }
         self.pins.live_edit(&p);
+        self.copy_edited(&p);
         self.cmdst.edited(&p);
         latex::scrub(&self.ctx);
     }
@@ -1301,6 +1318,7 @@ impl App {
             return;
         }
         let ids: HashSet<String> = list.iter().map(|(id, _)| id.clone()).collect();
+        self.copy_gone(&ids);
         let held = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).filter(|p| ids.contains(&p.id));
         let mut held: HashMap<String, Post> = held.map(|p| (p.id.clone(), p.clone())).collect();
         let mut fewer: HashMap<String, i64> = HashMap::new(); // replies gone, by root
@@ -1949,6 +1967,7 @@ impl eframe::App for App {
         self.give_up_pending();
         self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
+        self.finish_copies();
         if self.recent.dirty && self.recent.loaded {
             self.recent.dirty = false;
             let me = self.my_id().to_string();
