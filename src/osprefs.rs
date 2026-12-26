@@ -150,6 +150,8 @@ fn kde_formats() -> Option<String> {
 
 /// Whether KDE's clock has 12 hours: `file` is its `plasma-localerc`, whose `[Formats]` are the variables the next session gets; `env` has
 /// those of this one.
+/// shortcut: a time format taken out of the page again (back to the language's) counts until the next login: this session still has its
+/// variable, and nothing tells it from one that was set elsewhere.
 #[cfg(any(test, target_os = "linux"))]
 fn kde_is_12h(file: &str, env: impl Fn(&str) -> Option<String>) -> bool {
     let mut formats = std::collections::HashMap::new();
@@ -165,7 +167,8 @@ fn kde_is_12h(file: &str, env: impl Fn(&str) -> Option<String>) -> bool {
         }
     }
     let locale = crate::settings::lang_from(|key| formats.get(key).map(|v| v.to_string()).or_else(|| env(key)));
-    crate::settings::locale_prefers_12h(&locale)
+    // the plain "C" has 24 hours; `locale_prefers_12h` takes it for a system that says nothing
+    !matches!(locale.split(['.', '@']).next(), Some("C" | "POSIX")) && crate::settings::locale_prefers_12h(&locale)
 }
 
 #[cfg(windows)]
@@ -228,6 +231,10 @@ mod tests {
         assert!(!kde_is_12h(file, env("en_US.UTF-8")), "the time has a locale of its own");
         assert!(kde_is_12h("[Formats]\r\nLANG = en_US.UTF-8\r\n", env("de_DE.UTF-8")), "changed since the login");
         assert!(kde_is_12h("[Formats]\nLC_ALL=en_US.UTF-8\nLC_TIME=de_DE.UTF-8\n", env("de_DE.UTF-8")));
+        for plain in ["C", "C.UTF-8", "POSIX"] {
+            assert!(!kde_is_12h(&format!("[Formats]\nLC_TIME={plain}\n"), env("en_US.UTF-8")), "{plain}");
+        }
+        assert!(kde_is_12h("", |_| None), "no locale at all: as before");
         // nothing usable: the variables of this session
         let long = format!("[Formats]\nLC_TIME={}\n", "a".repeat(65));
         for file in ["", "LC_TIME=en_US.UTF-8", "[Other]\nLC_TIME=en_US", "[Formats][x]\nLC_TIME=en_US", "[Formats]\nLC_TIME=\n=\nLC_TIME", "[Formats]\nLC_TIME=../en_US\n", "[Formats\n[]\n]\u{0}", &long] {

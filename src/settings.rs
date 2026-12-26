@@ -357,8 +357,9 @@ impl Settings {
     }
 }
 
-/// For a system that does not say which clock it uses. shortcut: a short list of locales with a 12-hour clock, see `osprefs`.
-/// An unknown or empty locale (a GUI app often has none) gives 12 hours, which is what the app showed before this setting existed.
+/// For a system that does not say which clock it uses, and for KDE, which names a locale. An unknown or empty locale (a GUI app often has
+/// none) gives 12 hours, which is what the app showed before this setting existed.
+/// shortcut: a short list of locales with a 12-hour clock, see `osprefs`. Each was compared with the short time of CLDR 48 (ICU 78).
 pub fn locale_prefers_12h(lang: &str) -> bool {
     let l = lang.split(['.', '@']).next().unwrap_or("").replace('-', "_");
     let (language, region) = match l.split_once('_') {
@@ -367,8 +368,8 @@ pub fn locale_prefers_12h(lang: &str) -> bool {
     };
     matches!(
         (language, region),
-        ("" | "C" | "POSIX", None) | ("en", None | Some("US" | "CA" | "AU" | "NZ" | "IN" | "PH")) | ("es", Some("MX" | "US")) | ("ar" | "hi" | "ko", _)
-    )
+        ("" | "C" | "POSIX", None) | ("en", None | Some("US" | "CA" | "AU" | "NZ" | "IN" | "PH" | "SG" | "HK" | "PK")) | ("es", Some("MX" | "US" | "CO")) | ("hi" | "ko" | "el" | "bn" | "ur", _)
+    ) || (language == "ar" && !matches!(region, Some("MA" | "IL" | "KM"))) || (language == "ta" && region != Some("LK"))
 }
 
 /// The locale as the standard variables give it: `LC_ALL`, then `LC_TIME`, then `LANG`, the first one that is set and not empty.
@@ -1420,6 +1421,12 @@ mod tests {
         assert!(locale_prefers_12h("")); // unknown: the old behavior
         assert!(locale_prefers_12h("en_US@posix") && locale_prefers_12h("es_MX.UTF-8") && locale_prefers_12h("ko_KR") && locale_prefers_12h("C"));
         assert!(!locale_prefers_12h("arn_CL") && !locale_prefers_12h("hil_PH") && !locale_prefers_12h("kok_IN") && !locale_prefers_12h("es_ES") && !locale_prefers_12h("enm_GB"));
+        for twelve in ["en_SG", "en_HK", "en_PK", "es_CO", "el_GR", "bn_BD", "bn_IN", "ta_IN", "ur_PK", "ar_EG", "ar_SA", "ar_DZ", "ar_TN", "ar"] {
+            assert!(locale_prefers_12h(twelve), "{twelve}");
+        }
+        for not in ["en_IE", "en_ZA", "ta_LK", "ar_MA.UTF-8", "ar_IL", "ar_KM"] {
+            assert!(!locale_prefers_12h(not), "{not}");
+        }
         assert!(!locale_prefers_12h("de_DE.UTF-8"));
         assert!(!locale_prefers_12h("en_GB.UTF-8"));
         let s = |clock| Settings { clock, ..Default::default() };

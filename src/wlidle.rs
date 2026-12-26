@@ -60,11 +60,16 @@ impl Watch {
     }
 }
 
+/// However listening ends, a panic included: what was said last must not hold for ever.
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.set(Input::Unknown);
+    }
+}
+
 /// Keeps `input` up to date until the connection ends; returns at once when the compositor lacks the protocol.
 fn watch(conn: &Connection, input: &'static Mutex<Input>) {
-    let mut state = Watch(input);
-    let _ = listen(conn, &mut state);
-    state.set(Input::Unknown);
+    let _ = listen(conn, &mut Watch(input));
 }
 
 fn listen(conn: &Connection, state: &mut Watch) -> Result<(), Box<dyn std::error::Error>> {
@@ -214,6 +219,17 @@ mod tests {
             thread.join().unwrap();
             assert_eq!(*input.lock().unwrap(), Input::Unknown, "a lost connection is no answer");
         }
+    }
+
+    #[test]
+    fn a_panic_while_listening_does_not_freeze_the_last_state() {
+        let input: &'static Mutex<Input> = Box::leak(Box::new(Mutex::new(Input::Active)));
+        let ended = std::thread::spawn(move || {
+            let _watch = Watch(input);
+            panic!("on purpose");
+        });
+        assert!(ended.join().is_err());
+        assert_eq!(*input.lock().unwrap(), Input::Unknown);
     }
 
     #[test]
