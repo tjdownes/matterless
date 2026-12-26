@@ -133,7 +133,7 @@ impl App {
                 h.reply_count = h.reply_count.max(p.reply_count);
             }
             // (not over an edit of mine on its way, nor the text of a burn-on-read message I opened, which a page does not have)
-            if p.edit_at > h.edit_at && !self.edit_backup.contains_key(&p.id) && !priority::is_burn(p) {
+            if p.edit_at > h.edit_at && !self.edit.backup.contains_key(&p.id) && !priority::is_burn(p) {
                 apply_edit(std::slice::from_mut(h), p, true);
                 self.row_heights.remove(&p.id);
             }
@@ -457,7 +457,7 @@ mod tests {
             app.posts[5].reply_count = 1;
             app.posts[6].edit_at = 9;
             if mine {
-                app.edit_backup.insert("p907".into(), Default::default());
+                app.edit.backup.insert("p907".into(), Default::default());
             }
             let mut page = posts(&ch, 880..961);
             let at = |n: usize| n - 880;

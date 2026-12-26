@@ -9,7 +9,7 @@ use super::*;
 impl App {
     /// The question before a message is deleted, or before my edit is saved over someone else's message.
     pub(crate) fn show_post_confirm(&mut self, ui: &mut egui::Ui) {
-        let Some((id, save)) = self.confirm_post.clone() else { return };
+        let Some((id, save)) = self.edit.confirm.clone() else { return };
         let me = self.my_id().to_string();
         let post = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id);
         let burn = post.is_some_and(priority::is_burn);
@@ -57,7 +57,7 @@ impl App {
             }
         }
         if answer.is_some() {
-            self.confirm_post = None;
+            self.edit.confirm = None;
         }
     }
 

@@ -34,19 +34,19 @@ impl App {
                 self.begin_edit(id, text);
             }
             if a.edit_cancel {
-                *self.editing.borrow_mut() = None;
+                *self.edit.open.borrow_mut() = None;
             }
             if let Some((id, text)) = a.edit_save {
                 let me = self.my_id().to_string();
                 let theirs = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id && p.user_id != me && !text.trim().is_empty() && p.message != text);
                 if theirs {
-                    self.confirm_post = Some((id, Some(text))); // the editor stays open until the answer
+                    self.edit.confirm = Some((id, Some(text))); // the editor stays open until the answer
                 } else {
                     self.finish_edit(id, text);
                 }
             }
             if let Some(id) = a.delete {
-                self.confirm_post = Some((id, None));
+                self.edit.confirm = Some((id, None));
             }
             if let Some(id) = a.history {
                 self.open_history(id);

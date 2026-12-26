@@ -165,7 +165,7 @@ impl App {
                 }
             } else if !same {
                 // a window with edits in it (details, delete, forward, bookmark, forms, pickers, files, notification settings, settings) is not thrown away by a click elsewhere
-                if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.confirm_post.is_some() || self.picker.is_some() || self.attach.pickers > 0 || self.post_dlg.is_some() || self.bm.modal() || self.emoji_mgr.is_some() {
+                if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.edit.confirm.is_some() || self.picker.is_some() || self.attach.pickers > 0 || self.post_dlg.is_some() || self.bm.modal() || self.emoji_mgr.is_some() {
                     self.status = "A notification was clicked: close this window first to open that channel.".into();
                 } else {
                     self.go_to_channel(channel.clone());

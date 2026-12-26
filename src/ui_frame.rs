@@ -210,7 +210,7 @@ impl App {
         }
         // (exactly Cmd: consume_key alone would also take Cmd+Shift+U, which is left to the system while typing off the Mac)
         // (not while a message is being edited: files would join the next message, not that one)
-        if free && self.editing.borrow().is_none() && ui.input_mut(|i| !i.modifiers.shift && !i.modifiers.alt && i.consume_key(cmd, egui::Key::U)) {
+        if free && self.edit.open.borrow().is_none() && ui.input_mut(|i| !i.modifiers.shift && !i.modifiers.alt && i.consume_key(cmd, egui::Key::U)) {
             let dest = match &self.thread {
                 Some(th) if in_reply => Some(Dest::Thread(th.root.clone(), th.channel.clone())),
                 _ => self.current.clone().map(Dest::Channel),
@@ -250,7 +250,7 @@ impl App {
     fn toggle_thread(&mut self) {
         if let Some(th) = &self.thread {
             // an edit of one of its messages would be left without a box: put the text away first
-            if self.editing.borrow().as_ref().is_some_and(|(id, ..)| th.posts.iter().any(|p| p.id == *id)) {
+            if self.edit.open.borrow().as_ref().is_some_and(|(id, ..)| th.posts.iter().any(|p| p.id == *id)) {
                 self.drop_editor();
             }
             self.close_thread();
@@ -262,7 +262,7 @@ impl App {
 
     /// Does something else own Esc this frame? Asked before the panels draw: a menu or list that Esc closes is gone afterwards.
     pub(crate) fn esc_taken(&self, ctx: &egui::Context) -> bool {
-        self.any_modal() || self.comp.open.is_some() || self.editing.borrow().is_some() || egui::Popup::is_any_open(ctx) || egui::DragAndDrop::has_any_payload(ctx)
+        self.any_modal() || self.comp.open.is_some() || self.edit.open.borrow().is_some() || egui::Popup::is_any_open(ctx) || egui::DragAndDrop::has_any_payload(ctx)
     }
 
     /// Esc marks the open channel read, Shift+Esc everything in the team. Run after the panels, so whoever used the key has taken it.
@@ -518,7 +518,7 @@ mod tests {
         press(&mut app, &ctx, Key::ArrowUp, M::SHIFT);
         let root = app.thread.as_ref().expect("a thread opened").root.clone();
         assert_eq!(ctx.memory(|m| m.focused()), app.box_ids[1]);
-        assert!(app.editing.borrow().is_none(), "Shift+Up is not Up");
+        assert!(app.edit.open.borrow().is_none(), "Shift+Up is not Up");
         press(&mut app, &ctx, Key::Period, M::COMMAND);
         assert!(app.thread.is_none());
         press(&mut app, &ctx, Key::Period, M::COMMAND);

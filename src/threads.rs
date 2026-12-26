@@ -295,7 +295,7 @@ impl App {
     /// Read the open team again with the other kind of counts and posts, once no window or message editor with typed text would be
     /// closed by it.
     fn crt_apply(&mut self) {
-        if self.crt_owed.is_none() || self.any_modal() || self.editing.borrow().is_some() {
+        if self.crt_owed.is_none() || self.any_modal() || self.edit.open.borrow().is_some() {
             return; // asked again every frame
         }
         let Some(on) = self.crt_owed.take() else { return };

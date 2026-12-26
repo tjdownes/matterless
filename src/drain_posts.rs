@@ -112,16 +112,16 @@ impl App {
 
     pub(crate) fn on_edit_failed(&mut self, id: String, message: String, error: String) {
         // put the old text back (the new one was shown optimistically)
-        if let Some(original) = self.edit_backup.remove(&id) {
+        if let Some(original) = self.edit.backup.remove(&id) {
             set_message(&mut self.posts, &id, &original);
             if let Some(t) = self.thread.as_mut() {
                 set_message(&mut t.posts, &id, &original);
             }
         }
         let on_screen = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id);
-        let reopen = on_screen && self.editing.borrow().is_none();
+        let reopen = on_screen && self.edit.open.borrow().is_none();
         if reopen {
-            *self.editing.borrow_mut() = Some((id, message.clone(), true)); // give the user's text back
+            *self.edit.open.borrow_mut() = Some((id, message.clone(), true)); // give the user's text back
         }
         self.status = edit_failure_message(&error, &message, reopen);
     }
@@ -413,12 +413,12 @@ mod tests {
         let mut app = demo::app(&egui::Context::default(), "main");
         let post = |id: &str, root: &str, replies: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "someone", "channel_id": "c", "message": "hi", "create_at": 1, "root_id": root, "reply_count": replies})).unwrap() };
         app.posts = vec![post("root", "", 5), post("r1", "root", 0), post("r2", "root", 0), post("other", "", 1), post("o1", "other", 0), post("kept", "", 0)];
-        *app.editing.borrow_mut() = Some(("r2".into(), "text".into(), false));
+        *app.edit.open.borrow_mut() = Some(("r2".into(), "text".into(), false));
         let gone = |id: &str, root: &str| (id.to_string(), root.to_string());
         app.counted_replies.insert("r1".into()); // so that its second entry reaches the guard against counting twice
         // a reply twice, and a root whose loaded reply is not named
         app.on_deleted(0, vec![gone("r1", "root"), gone("r2", "root"), gone("r1", "root"), gone("other", "")]);
         assert_eq!(app.posts.iter().map(|p| (p.id.as_str(), p.reply_count)).collect::<Vec<_>>(), [("root", 3), ("kept", 0)]);
-        assert!(app.editing.borrow().is_none() && ["r1", "r2", "other"].iter().all(|id| app.deleted.contains(*id)));
+        assert!(app.edit.open.borrow().is_none() && ["r1", "r2", "other"].iter().all(|id| app.deleted.contains(*id)));
     }
 }

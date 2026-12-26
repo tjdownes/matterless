@@ -372,7 +372,7 @@ impl App {
             return Some(format!("Burn-on-read text is never saved, and some waits in {}. Open it and send or clear the text, or choose Restore or Dismiss above the box. Signing out drops it.", self.box_name(&key)));
         } else if !self.send.unsent.is_empty() || !self.send.in_flight.is_empty() {
             Some("A message is not sent yet: wait for it, or delete it.")
-        } else if self.editing.borrow().is_some() {
+        } else if self.edit.open.borrow().is_some() {
             Some("Save or cancel the message you are editing first.")
         } else if matches!(self.update.install, update::Install::Busy(_)) {
             Some("An update is downloading: wait for it first.")
@@ -413,8 +413,8 @@ impl App {
             self.status = why;
             return;
         }
-        if !self.edit_stash.is_empty() && self.servers.discard_asked.as_ref() != Some(&self.edit_stash) {
-            self.servers.discard_asked = Some(self.edit_stash.clone());
+        if !self.edit.stash.is_empty() && self.servers.discard_asked.as_ref() != Some(&self.edit.stash) {
+            self.servers.discard_asked = Some(self.edit.stash.clone());
             self.status = "You have unsaved edits: edit those messages again to save them, or switch again to discard them.".into();
             return;
         }
@@ -867,15 +867,14 @@ mod tests {
         deactivated, asked, draft, status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, more_history, loading_older,
         history_known, window, post_cap, thread_drafts, recall, counted_replies, alerts, settings, settings_open, admin, applied_theme, lang, last,
         recent_searches, recent_owner, last_notified, window_focused, badge, badge_focused, tray, md, prepared, links, draft_store, dsync, missed,
-        pics, viewer, player, video_prefs, yt, web, inline, placed, editing, confirm_post, post_dlg, sched, history, unburned, burn_files, picker,
-        search, about, logo, chans, dm, details, details_seq, chan_owed, crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl,
-        threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump, thread_jump, last_thread, visits,
-        focus_reply, confirm_chan, team_state, attach, attach_tx, attach_rx, my_status_set, cstat, recent, drafts_fp, drafts_open, prefs_dirty,
-        prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview,
-        box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops,
-        drops_healed, frame, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick,
-        last_tick_at, events, update, unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending, server,
-        servers,
+        pics, viewer, player, video_prefs, yt, web, inline, placed, edit, post_dlg, sched, history, unburned, burn_files, picker, search, about,
+        logo, chans, dm, details, details_seq, chan_owed, crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl, threads, profile,
+        security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump, thread_jump, last_thread, visits, focus_reply, confirm_chan,
+        team_state, attach, attach_tx, attach_rx, my_status_set, cstat, recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, presence,
+        presence_asked, typing, typing_sent, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus,
+        reactions_in_flight, caps, send, burn, deleted, deletes_known, drops, drops_healed, frame, row_heights, thread_heights, anchor,
+        list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, unknown_channels, drafts, now,
+        lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -892,6 +891,7 @@ mod tests {
         part("last", fields!(store::Last of &app.last => team, channels, restore, dirty, saved_at, warned));
         part("team_state", fields!(teams::State of &app.team_state => browse, confirm, dlg, seq, admin, unread, unread_asked, unread_soon, unread_moved, muted, order, order_pending, open_after));
         part("attach", fields!(attach::State of &app.attach => open, stash, threads, pickers));
+        part("edit", fields!(history::Edit of &app.edit => open, backup, stash, seen, confirm));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }
@@ -934,8 +934,8 @@ mod tests {
             app.thread_drafts.insert(t(), t());
             app.thread = Some(Thread { root: t(), channel: current, posts: vec![post.clone()], draft: "LEAK reply".into(), attachments: vec![], error: String::new(), cap: 1, cut: false, newest_missing: false, filling: None });
             app.dsync.unshared.insert(draftsync::BoxKey::Thread(t()));
-            *app.editing.borrow_mut() = Some((t(), t(), true));
-            (app.edit_backup, app.edit_stash, app.edit_seen) = (leaks(), leaks(), HashMap::from([(t(), 1)]));
+            *app.edit.open.borrow_mut() = Some((t(), t(), true));
+            (app.edit.backup, app.edit.stash, app.edit.seen) = (leaks(), leaks(), HashMap::from([(t(), 1)]));
             (app.login.pass, app.login.mfa, app.login.pat) = (t(), t(), t());
             (app.recent_searches, app.recent_owner) = (vec![t()], t());
             // burn-on-read
@@ -1363,10 +1363,10 @@ mod tests {
         app.switch_server(Act::Add);
         assert!(app.logged_in && app.server == "https://a.test" && app.status.contains("not sent"));
         app.send.in_flight.clear();
-        *app.editing.borrow_mut() = Some(("p".into(), "half".into(), false));
+        *app.edit.open.borrow_mut() = Some(("p".into(), "half".into(), false));
         app.switch_server(Act::Add);
         assert!(app.logged_in);
-        *app.editing.borrow_mut() = None;
+        *app.edit.open.borrow_mut() = None;
         app.settings.forget_drafts = true;
         app.draft = "not kept anywhere".into();
         app.switch_server(Act::Add);
@@ -1394,14 +1394,14 @@ mod tests {
         }
         app.send.opts = Default::default();
         // unsaved edits: asked about once, and again when they change
-        app.edit_stash.insert("p1".into(), "half".into());
+        app.edit.stash.insert("p1".into(), "half".into());
         app.switch_server(Act::Add);
         assert!(app.logged_in && app.status.contains("switch again"));
-        app.edit_stash.insert("p2".into(), "more".into());
+        app.edit.stash.insert("p2".into(), "more".into());
         app.switch_server(Act::Add);
         assert!(app.logged_in);
         app.switch_server(Act::Add);
-        assert!(!app.logged_in && app.login.url.is_empty() && app.edit_stash.is_empty());
+        assert!(!app.logged_in && app.login.url.is_empty() && app.edit.stash.is_empty());
         assert_eq!(app.servers.others.len(), 2);
     }
 
@@ -1420,9 +1420,9 @@ mod tests {
     #[test]
     fn a_deleted_message_takes_its_unsaved_edit_with_it() {
         let mut app = on_a();
-        app.edit_stash.insert("p1".into(), "half".into());
+        app.edit.stash.insert("p1".into(), "half".into());
         app.drop_post("p1".into(), String::new());
-        assert!(app.edit_stash.is_empty());
+        assert!(app.edit.stash.is_empty());
     }
 
     #[test]

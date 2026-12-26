@@ -1126,7 +1126,7 @@ mod tests {
         frame(&mut app, vec![]);
         assert!(app.comp.open.is_none(), "no list of names that could take the Enter");
         frame(&mut app, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
-        assert!(app.editing.borrow().is_none());
+        assert!(app.edit.open.borrow().is_none());
         assert_eq!(app.posts.iter().find(|p| p.id == id).unwrap().message, typed);
     }
 
@@ -1147,9 +1147,9 @@ mod tests {
         for _ in 0..4 {
             frame(&mut app, vec![]);
         }
-        assert!(app.editing.borrow().is_some());
+        assert!(app.edit.open.borrow().is_some());
         frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
-        assert!(app.editing.borrow().is_none());
+        assert!(app.edit.open.borrow().is_none());
     }
 
     #[test]

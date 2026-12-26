@@ -460,10 +460,8 @@ struct App {
     /// The video playing in place in the message list (spec 042), and where its card was drawn this frame.
     inline: Option<youtube::Inline>,
     placed: Option<youtube::Placed>,
-    /// The message being edited: post id, text so far, and whether the box still has to take the focus.
-    editing: std::cell::RefCell<Option<(String, String, bool)>>,
-    /// The message a confirmation is open about: with a text, "save this over someone's message?"; without, "delete it?".
-    confirm_post: Option<(String, Option<String>)>,
+    /// Editing messages: the open editor, and what is kept of others.
+    edit: history::Edit,
     /// The Forward or custom reminder window.
     post_dlg: Option<forward::PostDlg>,
     sched: scheduled::State,
@@ -578,12 +576,6 @@ struct App {
     caps: priority::Caps,
     send: priority::SendState,
     burn: priority::BurnState,
-    /// The text of messages with an edit in flight, to put back if the server refuses.
-    edit_backup: HashMap<String, String>,
-    /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
-    edit_stash: HashMap<String, String>,
-    /// The `edit_at` of a message when its edit began, to tell on return that somebody changed it meanwhile.
-    edit_seen: HashMap<String, i64>,
     /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
     deleted: std::collections::HashSet<String>,
     /// Every delete in the open channel up to this server time is known: the newest post of its first page, or heard live since.
@@ -642,7 +634,7 @@ struct App {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.links.known, known_gen: $app.links.known_gen, guard: &$app.links.guard, avatars: &$app.pics.avatars, want_avatars: &$app.pics.want_avatars, files: &$app.pics.files, want_files: &$app.pics.want_files, now: $app.now, video_len: &$app.pics.video_len, video_ok: $app.pics.video_ok, seen_files: &$app.pics.seen_files, previews: &$app.pics.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent.top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.thread_drafts }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.links.known, known_gen: $app.links.known_gen, guard: &$app.links.guard, avatars: &$app.pics.avatars, want_avatars: &$app.pics.want_avatars, files: &$app.pics.files, want_files: &$app.pics.want_files, now: $app.now, video_len: &$app.pics.video_len, video_ok: $app.pics.video_ok, seen_files: &$app.pics.seen_files, previews: &$app.pics.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.edit.open, flags: &$app.pins.flags, recent: &$app.recent.top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.thread_drafts }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -757,8 +749,7 @@ impl App {
             inline: None,
             placed: None,
             web: Default::default(),
-            editing: Default::default(),
-            confirm_post: None,
+            edit: Default::default(),
             post_dlg: None,
             sched: Default::default(),
             history: Default::default(),
@@ -828,9 +819,6 @@ impl App {
             caps: Default::default(),
             send: Default::default(),
             burn: Default::default(),
-            edit_backup: HashMap::new(),
-            edit_stash: HashMap::new(),
-            edit_seen: HashMap::new(),
             deleted: Default::default(),
             deletes_known: 0,
             drops: 0,
@@ -982,12 +970,12 @@ impl App {
         if text.trim().is_empty() {
             self.status = "A message cannot be empty. Use Delete to remove it.".into();
         } else if original.as_deref() == Some(text.as_str()) {
-            *self.editing.borrow_mut() = None;
+            *self.edit.open.borrow_mut() = None;
         } else {
-            *self.editing.borrow_mut() = None;
+            *self.edit.open.borrow_mut() = None;
             self.status.clear();
             if let Some(o) = original {
-                self.edit_backup.entry(id.clone()).or_insert(o); // keep the text from before the first of several quick edits
+                self.edit.backup.entry(id.clone()).or_insert(o); // keep the text from before the first of several quick edits
             }
             set_message(&mut self.posts, &id, &text);
             if let Some(t) = self.thread.as_mut() {
@@ -1027,7 +1015,7 @@ impl App {
 
     /// The one list of windows: all but the switcher, search and the pinned and saved lists, which some keys treat differently.
     fn windows_over_lists(&self) -> bool {
-        self.attach.pickers > 0 || self.links.ask.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
+        self.attach.pickers > 0 || self.links.ask.is_some() || self.viewer.is_some() || self.edit.confirm.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
     }
 
     fn flush_lookups(&mut self) {
@@ -1080,21 +1068,21 @@ impl App {
 
     /// Start editing one of my messages (shared by the Edit button and the Up key in an empty message box).
     fn begin_edit(&mut self, id: String, text: String) {
-        let busy_with_other = self.editing.borrow().as_ref().is_some_and(|(open, ..)| *open != id);
+        let busy_with_other = self.edit.open.borrow().as_ref().is_some_and(|(open, ..)| *open != id);
         if busy_with_other {
             self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
         } else {
             let edit_at = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map_or(0, |p| p.edit_at);
             // unsaved text from before a channel switch comes back
-            let old = self.edit_stash.remove(&id);
+            let old = self.edit.stash.remove(&id);
             // (what waited keeps the start it had: the warning comes at every return)
-            if old.is_some() && self.edit_seen.get(&id).is_some_and(|seen| *seen != edit_at) {
+            if old.is_some() && self.edit.seen.get(&id).is_some_and(|seen| *seen != edit_at) {
                 self.status = "This message was changed after you began this edit: saving replaces the newer text.".into();
             }
-            self.edit_seen.retain(|k, _| self.edit_stash.contains_key(k) || (old.is_some() && *k == id));
-            self.edit_seen.entry(id.clone()).or_insert(edit_at);
+            self.edit.seen.retain(|k, _| self.edit.stash.contains_key(k) || (old.is_some() && *k == id));
+            self.edit.seen.entry(id.clone()).or_insert(edit_at);
             let text = old.unwrap_or(text);
-            *self.editing.borrow_mut() = Some((id, text, true));
+            *self.edit.open.borrow_mut() = Some((id, text, true));
         }
     }
 
@@ -1120,7 +1108,7 @@ impl App {
         self.unread.clear(); // counted for the old team's channels; the new team's member list rebuilds it (other teams' counts are on the rail)
         self.drop_editor();
         self.close_thread();
-        self.confirm_post = None;
+        self.edit.confirm = None;
         self.post_dlg = None;
         self.history.open = None;
         self.picker = None;
@@ -1193,10 +1181,10 @@ impl App {
 
     /// Close the editor; unsaved changes are kept for the next time that message is edited.
     fn drop_editor(&mut self) {
-        if let Some((id, text, _)) = self.editing.borrow_mut().take() {
+        if let Some((id, text, _)) = self.edit.open.borrow_mut().take() {
             let changed = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).is_some_and(|p| p.message != text);
-            if changed && self.edit_stash.len() < 50 {
-                self.edit_stash.insert(id, text);
+            if changed && self.edit.stash.len() < 50 {
+                self.edit.stash.insert(id, text);
             }
         }
     }
@@ -1255,14 +1243,14 @@ impl App {
         }
         self.drop_editor();
         self.close_thread();
-        self.confirm_post = None;
+        self.edit.confirm = None;
         self.post_dlg = None;
         self.history.open = None;
         self.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
         self.fl.preview = None;
         self.player = None; // another channel: the video stops
         self.close_youtube();
-        self.edit_backup.clear();
+        self.edit.backup.clear();
         self.deleted.clear();
         self.picker = None;
         self.details = None;
@@ -1433,10 +1421,10 @@ impl App {
     fn on_edited(&mut self, p: Post) {
         // confirmed: only by an event that carries the text we hold (a pin echo of the old text, while my edit is in flight, is not)
         if self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|x| x.id == p.id).is_none_or(|x| x.message == p.message) {
-            self.edit_backup.remove(&p.id);
+            self.edit.backup.remove(&p.id);
         }
         // someone else changed the message that is open in the editor: say so, the user's text is kept
-        let others_edit = self.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id) && self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id && x.edit_at != p.edit_at && x.message != p.message);
+        let others_edit = self.edit.open.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id) && self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id && x.edit_at != p.edit_at && x.message != p.message);
         if others_edit {
             self.status = "This message was changed by someone else while you were editing it; saving will replace their change.".into();
         }
@@ -1498,8 +1486,8 @@ impl App {
                     files.push(f);
                 }
             }
-            self.edit_stash.remove(&id);
-            self.edit_backup.remove(&id);
+            self.edit.stash.remove(&id);
+            self.edit.backup.remove(&id);
             self.row_heights.remove(&id);
             self.prepared.borrow_mut().remove(&id);
             // a deleted reply lowers its root's reply count (the event carries the root even when the reply is not loaded)
@@ -1541,12 +1529,12 @@ impl App {
         }
         self.pins.live_delete(&ids);
         latex::scrub(&self.ctx);
-        if self.editing.borrow().as_ref().is_some_and(|(e, ..)| ids.contains(e)) {
-            *self.editing.borrow_mut() = None;
+        if self.edit.open.borrow().as_ref().is_some_and(|(e, ..)| ids.contains(e)) {
+            *self.edit.open.borrow_mut() = None;
             self.status = "The message you were editing was deleted.".into();
         }
-        if self.confirm_post.as_ref().is_some_and(|(c, _)| ids.contains(c)) {
-            self.confirm_post = None;
+        if self.edit.confirm.as_ref().is_some_and(|(c, _)| ids.contains(c)) {
+            self.edit.confirm = None;
         }
         if self.post_dlg.as_ref().is_some_and(|d| ids.contains(d.post())) {
             self.post_dlg = None;
@@ -2219,7 +2207,7 @@ impl App {
         } else if self.refocus > 0 {
             self.refocus -= 1;
             let b = if self.thread.is_some() { self.last_box } else { 0 };
-            if let Some(id) = self.box_ids[b].filter(|_| self.editing.borrow().is_none()) {
+            if let Some(id) = self.box_ids[b].filter(|_| self.edit.open.borrow().is_none()) {
                 ctx.memory_mut(|m| m.request_focus(id));
                 ctx.request_repaint();
             }
