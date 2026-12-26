@@ -287,6 +287,12 @@ impl UsersState {
         self.found(seq, &row.id, d.ok_or_else(String::new));
     }
 
+    /// A full page of rows, for `perf_large_reader`.
+    #[cfg(test)]
+    pub fn bench_fill(&mut self, n: usize) {
+        self.fill((0..n).filter_map(|i| row(&json!({"id": format!("u{i}"), "username": format!("user{i}"), "first_name": "Given", "last_name": format!("Family{i}"), "email": format!("u{i}@example.com"), "roles": "system_user", "last_activity_at": 1_797_580_000_000i64}))).collect());
+    }
+
     /// Fixture rows for the screenshot harness (demo mode sends no requests).
     #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self) {
