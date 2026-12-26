@@ -377,7 +377,7 @@ mod app_tests {
         app.send.switch_box(&ch);
         app.send.opts.prio.level = priority::Level::Urgent;
         let opts = app.send.opts.clone();
-        app.attachments.push(Att { path: "x".into(), name: "x".into(), size: 1, uid: 1, channel: ch.clone(), up: attach::Up::Done("f1".into()), since: None, attempt: 0, thumb: None });
+        app.attach.open.push(Att { path: "x".into(), name: "x".into(), size: 1, uid: 1, channel: ch.clone(), up: attach::Up::Done("f1".into()), since: None, attempt: 0, thumb: None });
         app.draft = "@all hello".into();
         press(&ctx, &mut app, 0);
         assert!(app.mass.open.is_some());
@@ -386,7 +386,7 @@ mod app_tests {
         frame(&mut app, vec![esc]);
         frame(&mut app, vec![]);
         assert!(app.mass.open.is_none());
-        assert_eq!((app.draft.as_str(), app.attachments.len()), ("@all hello", 1));
+        assert_eq!((app.draft.as_str(), app.attach.open.len()), ("@all hello", 1));
         assert!(app.send.opts == opts, "priority kept");
     }
 

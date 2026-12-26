@@ -464,7 +464,7 @@ impl App {
             self.admin.confirm = question;
         }
         if std::mem::take(&mut self.admin.config.brand.pick) {
-            self.pickers += 1;
+            self.attach.pickers += 1;
             crate::attach::pick(ui.ctx(), &self.attach_tx, crate::attach::Dest::Brand);
         }
         if let Some(row) = holder {

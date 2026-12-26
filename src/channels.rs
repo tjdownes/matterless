@@ -600,7 +600,7 @@ impl App {
         self.dsync.base.remove(&draftsync::BoxKey::Channel(id.to_string())); // dropped, not deleted: the server hides it
         self.forget_kept_in(id);
         self.send.kept.remove(id);
-        self.attach_stash.remove(id);
+        self.attach.stash.remove(id);
         self.send.unsent.retain(|u| u.channel != id);
         self.visits.forget(id);
         if self.confirm_chan.as_ref().is_some_and(|c| c.id == id) {
@@ -612,8 +612,8 @@ impl App {
     /// The open channel is gone from `self.channels`: its unsent text is dropped (returns whether there was any), then the next
     /// channel opens, or the view is emptied when there is none. The one cleanup for leaving, archiving and losing a channel.
     pub(crate) fn leave_current(&mut self) -> bool {
-        let had = !self.draft.trim().is_empty() || !self.attachments.is_empty();
-        (self.draft, self.attachments) = Default::default();
+        let had = !self.draft.trim().is_empty() || !self.attach.open.is_empty();
+        (self.draft, self.attach.open) = Default::default();
         self.send.opts = Default::default(); // the dropped text's settings are not kept for a return
         match next_after_leave(&self.channels, "") {
             Some(n) => self.open_channel(n),

@@ -529,16 +529,11 @@ struct App {
     confirm_chan: Option<ChanConfirm>,
     /// The windows of teams, and what is known of the teams that are not open.
     team_state: teams::State,
-    /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
-    attachments: Vec<Att>,
-    /// Attachments of other channels (like drafts), and how many file sends are still uploading.
-    attach_stash: HashMap<String, Vec<Att>>,
-    /// Attachments of thread replies that are not open now (like `thread_drafts`), by root id.
-    thread_attach: HashMap<String, Vec<Att>>,
+    /// The files waiting to go with messages (those of the open thread are in `Thread`).
+    attach: attach::State,
     /// Answers of the file picker and of picture pastes (spec 058), and the pickers still open (each is a modal).
     attach_tx: std::sync::mpsc::Sender<attach::Done>,
     attach_rx: Receiver<attach::Done>,
-    pickers: usize,
     /// When I last chose a status myself (an answer that was already on its way must not undo it).
     my_status_set: Option<std::time::Instant>,
     /// Custom status and timed Do Not Disturb (spec 051).
@@ -804,12 +799,9 @@ impl App {
             focus_reply: false,
             confirm_chan: None,
             team_state: teams::State { unread_asked: -1000.0, ..Default::default() },
-            attachments: Vec::new(),
-            attach_stash: HashMap::new(),
-            thread_attach: HashMap::new(),
+            attach: Default::default(),
             attach_tx,
             attach_rx,
-            pickers: 0,
             recent: recent::State { top: recent::top(&[], 3), saved_at: -100.0, ..Default::default() },
             drafts_fp: None,
             drafts_open: false,
@@ -1035,7 +1027,7 @@ impl App {
 
     /// The one list of windows: all but the switcher, search and the pinned and saved lists, which some keys treat differently.
     fn windows_over_lists(&self) -> bool {
-        self.pickers > 0 || self.links.ask.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
+        self.attach.pickers > 0 || self.links.ask.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
     }
 
     fn flush_lookups(&mut self) {
@@ -1118,8 +1110,8 @@ impl App {
             if !self.draft.is_empty() {
                 self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
             }
-            if !self.attachments.is_empty() {
-                self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
+            if !self.attach.open.is_empty() {
+                self.attach.stash.insert(cur, std::mem::take(&mut self.attach.open));
             }
         }
         self.unknown_channels.clear();
@@ -1175,7 +1167,7 @@ impl App {
         let draft = self.thread_drafts.remove(&root).unwrap_or_default();
         self.preview[1] = false;
         self.forget_undo(1);
-        let attachments = self.thread_attach.remove(&root).unwrap_or_default();
+        let attachments = self.attach.threads.remove(&root).unwrap_or_default();
         self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false, filling: None });
         self.cmd(Cmd::Thread(root.clone(), THREAD_CAP));
         self.thread_opened(&root);
@@ -1191,7 +1183,7 @@ impl App {
             self.last_thread = Some((th.channel.clone(), th.root.clone()));
             motion::reset(&self.ctx, egui::Id::NULL.with("m_thread"));
             if !th.attachments.is_empty() {
-                self.thread_attach.insert(th.root.clone(), th.attachments);
+                self.attach.threads.insert(th.root.clone(), th.attachments);
             }
             if !th.draft.is_empty() {
                 self.thread_drafts.insert(th.root, th.draft);
@@ -1284,11 +1276,11 @@ impl App {
             if !self.draft.is_empty() {
                 self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
             }
-            if !self.attachments.is_empty() {
-                self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
+            if !self.attach.open.is_empty() {
+                self.attach.stash.insert(cur, std::mem::take(&mut self.attach.open));
             }
         }
-        self.attachments = self.attach_stash.remove(&id).unwrap_or_default();
+        self.attach.open = self.attach.stash.remove(&id).unwrap_or_default();
         self.preview = [false; 2];
         self.draft = self.drafts.remove(&id).unwrap_or_default();
         self.forget_undo(0);
@@ -1875,7 +1867,7 @@ impl App {
     fn drain_attach(&mut self) {
         while let Ok(d) = self.attach_rx.try_recv() {
             if d.picker {
-                self.pickers = self.pickers.saturating_sub(1);
+                self.attach.pickers = self.attach.pickers.saturating_sub(1);
             }
             let paths = match d.result {
                 Ok(p) => p,
@@ -1924,10 +1916,10 @@ impl App {
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::TeamIcon(_) | Dest::Bookmark(_) | Dest::Form { .. } => (None, String::new()), // handled above
-                Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
-                Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
+                Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attach.open), c.clone()),
+                Dest::Channel(c) => (Some(self.attach.stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
-                Dest::Thread(r, ch) => (Some(self.thread_attach.entry(r.clone()).or_default()), ch.clone()),
+                Dest::Thread(r, ch) => (Some(self.attach.threads.entry(r.clone()).or_default()), ch.clone()),
             };
             let mut note = None;
             if let Some(list) = list {
@@ -1957,11 +1949,11 @@ impl App {
 
     /// Every attached file, wherever its box is (open, or kept with another channel's or thread's draft).
     fn all_atts(&self) -> impl Iterator<Item = &Att> {
-        self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter())).chain(self.interact.files())
+        self.attach.open.iter().chain(self.attach.stash.values().flatten()).chain(self.attach.threads.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter())).chain(self.interact.files())
     }
 
     fn all_atts_mut(&mut self) -> impl Iterator<Item = &mut Att> {
-        self.attachments.iter_mut().chain(self.attach_stash.values_mut().flatten()).chain(self.thread_attach.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut())).chain(self.interact.files_mut())
+        self.attach.open.iter_mut().chain(self.attach.stash.values_mut().flatten()).chain(self.attach.threads.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut())).chain(self.interact.files_mut())
     }
 
     fn find_att(&mut self, uid: u64) -> Option<&mut Att> {

@@ -1038,8 +1038,8 @@ impl App {
                 };
                 let has_icon = self.teams.iter().any(|x| x.id == t.team && x.last_team_icon_update > 0);
                 let o = settings_ui(ui, d, &name, has_icon, icon);
-                if o.pick_icon && self.pickers == 0 {
-                    self.pickers += 1;
+                if o.pick_icon && self.attach.pickers == 0 {
+                    self.attach.pickers += 1;
                     attach::pick(ui.ctx(), &self.attach_tx, attach::Dest::TeamIcon(t.team.clone()));
                 }
                 if let Some(req) = o.icon.filter(|_| !d.busy) {

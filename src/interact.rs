@@ -621,7 +621,7 @@ impl App {
             }
             Did::Pick(at) => {
                 let Some((name, Kind::File { multi })) = d.req.form.fields.get(at).map(|f| (f.name.clone(), &f.kind)) else { return };
-                self.pickers += 1;
+                self.attach.pickers += 1;
                 attach::pick(&self.ctx, &self.attach_tx, Dest::Form { form: d.id, field: name, multi: *multi });
             }
             Did::File(composer::CardAct::Remove(uid)) => d.files.values_mut().for_each(|l| l.retain(|a| a.uid != uid)),

@@ -362,7 +362,7 @@ impl App {
             Some("Your saved sign-in is still being changed: answer the keychain prompt first, or restart the app.") // whether the session can be kept is not known yet
         } else if self.quit_would_drop() {
             Some("Save or discard what you typed in the Admin console first.")
-        } else if self.pickers > 0 || self.all_atts().any(|a| !self.kept_on_server(a)) {
+        } else if self.attach.pickers > 0 || self.all_atts().any(|a| !self.kept_on_server(a)) {
             Some("Send or remove the attached files first.")
         } else if self.fl.saving() {
             Some("A file is still being saved: wait for it, or cancel it, first.")
@@ -870,12 +870,12 @@ mod tests {
         pics, viewer, player, video_prefs, yt, web, inline, placed, editing, confirm_post, post_dlg, sched, history, unburned, burn_files, picker,
         search, about, logo, chans, dm, details, details_seq, chan_owed, crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl,
         threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump, thread_jump, last_thread, visits,
-        focus_reply, confirm_chan, team_state, attachments, attach_stash, thread_attach, attach_tx, attach_rx, pickers, my_status_set, cstat,
-        recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, comp, custom, emoji_mgr,
-        emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, edit_backup, edit_stash,
-        edit_seen, deleted, deletes_known, drops, drops_healed, frame, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails,
-        announce, announce_flip, last_tick, last_tick_at, events, update, unknown_channels, drafts, now, lookups_blocked_until, refresh_channels,
-        refreshed_at, pending, server, servers,
+        focus_reply, confirm_chan, team_state, attach, attach_tx, attach_rx, my_status_set, cstat, recent, drafts_fp, drafts_open, prefs_dirty,
+        prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview,
+        box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops,
+        drops_healed, frame, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick,
+        last_tick_at, events, update, unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending, server,
+        servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -891,6 +891,7 @@ mod tests {
         part("mass", fields!(massmention::State of &app.mass => open, focus, counts));
         part("last", fields!(store::Last of &app.last => team, channels, restore, dirty, saved_at, warned));
         part("team_state", fields!(teams::State of &app.team_state => browse, confirm, dlg, seq, admin, unread, unread_asked, unread_soon, unread_moved, muted, order, order_pending, open_after));
+        part("attach", fields!(attach::State of &app.attach => open, stash, threads, pickers));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }

@@ -577,7 +577,7 @@ impl App {
                     ui.vertical(|ui| {
                         avatar(ui, &me.id, &me.username, 56.0, avatar_texture(&self.pics.avatars, &me.id));
                         let label = if self.profile.uploading { "Uploading…" } else { "Change picture…" };
-                        choose = crate::kit::secondary_tip(ui, label, !self.profile.uploading && self.pickers == 0, "A PNG or JPEG of at most 10 MB; it changes at once, without Save");
+                        choose = crate::kit::secondary_tip(ui, label, !self.profile.uploading && self.attach.pickers == 0, "A PNG or JPEG of at most 10 MB; it changes at once, without Save");
                     });
                     ui.vertical(|ui| {
                         for (label, text, max) in [("First name", &mut d.first, NAME_MAX), ("Last name", &mut d.last, NAME_MAX), ("Nickname", &mut d.nickname, NAME_MAX), ("Position", &mut d.position, POSITION_MAX)] {
@@ -609,7 +609,7 @@ impl App {
             self.cmd(Cmd::Direct(me.id.clone()));
         }
         if choose {
-            self.pickers += 1;
+            self.attach.pickers += 1;
             attach::pick(ui.ctx(), &self.attach_tx, Dest::Avatar);
         }
         if save && let Some(body) = patch_body(&me, &d.first, &d.last, &d.nickname, &d.position) {

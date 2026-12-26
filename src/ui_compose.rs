@@ -50,7 +50,7 @@ impl App {
             }
             let ch = self.current.clone().unwrap_or_default();
             let room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
-            if let Err(e) = attach::add(&mut self.attachments, &path, &ch, room) {
+            if let Err(e) = attach::add(&mut self.attach.open, &path, &ch, room) {
                 self.status = e;
             }
         }
@@ -103,7 +103,7 @@ impl App {
                         self.comp_accept(ui.ctx(), id, n, false);
                     }
                     // Shift+Up in an empty box opens the thread of the newest message (before the Up below: egui matches that with Shift too)
-                    if !any_modal && focused && self.comp.open.is_none() && self.draft.is_empty() && self.attachments.is_empty() && ui.input_mut(|i| i.modifiers.shift && !i.modifiers.alt && i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp))
+                    if !any_modal && focused && self.comp.open.is_none() && self.draft.is_empty() && self.attach.open.is_empty() && ui.input_mut(|i| i.modifiers.shift && !i.modifiers.alt && i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp))
                         && let Some(p) = channel_posts(&self.posts, None).into_iter().rev().find(|p| !p.is_system() && !priority::is_burn(p))
                     {
                         let root = if p.root_id.is_empty() { &p.id } else { &p.root_id };
@@ -115,7 +115,7 @@ impl App {
                             ui.ctx().request_repaint();
                         }
                     }
-                    if !any_modal && focused && self.comp.open.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                    if !any_modal && focused && self.comp.open.is_none() && self.draft.is_empty() && self.attach.open.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
                         // my newest message among the ones the list really shows (not join notices, not replies hidden under a loaded root)
                         let me = self.my_id();
                         if let Some(p) = channel_posts(&self.posts, None).into_iter().rev().find(|p| !p.is_system() && !me.is_empty() && p.user_id == me && !p.id.is_empty() && !priority::is_burn(p)) {
@@ -136,7 +136,7 @@ impl App {
                     if let Some(ch) = &self.current {
                         self.send.switch_box(ch);
                     }
-                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, locked, env, schedule: self.caps.scheduled, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
+                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attach.open, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.attach.pickers > 0, focused, compact: false, locked, env, schedule: self.caps.scheduled, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
                     let shown = composer::show(ui, &mut core);
                     fa.retry.extend(shown.retry);
                     let bar = shown.bar;
@@ -162,7 +162,7 @@ impl App {
                         self.preview[0] = !self.preview[0];
                     }
                     if bar.attach && let Some(ch) = self.current.clone() {
-                        self.pickers += 1;
+                        self.attach.pickers += 1;
                         attach::pick(ui.ctx(), &self.attach_tx, Dest::Channel(ch));
                     }
                     if bar.emoji {
@@ -202,7 +202,7 @@ impl App {
         if let Some(img) = pasted && !any_modal && self.current.is_some() && (fa.thread_focus || fa.composer_focus || ui.memory(|m| m.focused()).is_none()) {
             let (dest, full) = match (&self.thread, fa.thread_focus) {
                 (Some(th), true) => (Dest::Thread(th.root.clone(), th.channel.clone()), th.attachments.len() >= MAX_ATTACH),
-                _ => (Dest::Channel(self.current.clone().unwrap_or_default()), self.attachments.len() >= MAX_ATTACH),
+                _ => (Dest::Channel(self.current.clone().unwrap_or_default()), self.attach.open.len() >= MAX_ATTACH),
             };
             if full {
                 self.status = format!("At most {MAX_ATTACH} files go with one message.");
@@ -227,14 +227,14 @@ impl App {
             self.mass.focus = Some(0); // the dialog had the focus
             ui.ctx().request_repaint();
         }
-        if send && let Some(why) = outbox::refusal(&self.sched, &self.cmdst, self.current.as_deref().unwrap_or_default(), "", &self.draft, &self.attachments) {
+        if send && let Some(why) = outbox::refusal(&self.sched, &self.cmdst, self.current.as_deref().unwrap_or_default(), "", &self.draft, &self.attach.open) {
             self.status = why.into();
         } else if send && self.send.opts.is_set() && self.cmdst.is_command(&self.draft) {
             // the server would run it and post its text as an ordinary, permanent message
             self.status = "A command cannot use priority or burn-on-read. Turn them off to run it.".into();
         } else if send && let Some(why) = self.send.opts.missing(&self.caps) {
             self.status = why.into(); // nothing is sent, the text and the chips stay
-        } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
+        } else if send && (!self.draft.trim().is_empty() || !self.attach.open.is_empty())
             && let Some(ch) = self.current.clone() {
                 let on = self.mass_applies(&ch, &self.draft);
                 if massmention::hold(&mut self.mass.open, on, confirmed.as_deref(), &ch, "", &self.draft) {
@@ -242,7 +242,7 @@ impl App {
                 }
                 let msg = std::mem::take(&mut self.draft);
                 self.preview[0] = false;
-                let (files, opts) = (std::mem::take(&mut self.attachments), std::mem::take(&mut self.send.opts));
+                let (files, opts) = (std::mem::take(&mut self.attach.open), std::mem::take(&mut self.send.opts));
                 self.send_post(ch, String::new(), msg, files, opts);
             }
     }

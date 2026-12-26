@@ -216,7 +216,7 @@ impl App {
                 _ => self.current.clone().map(Dest::Channel),
             };
             if let Some(dest) = dest {
-                self.pickers += 1;
+                self.attach.pickers += 1;
                 attach::pick(ui.ctx(), &self.attach_tx, dest);
             }
         }

@@ -777,7 +777,7 @@ fn perf_composer() {
                 for n in 0..5u64 {
                     let up = if n < 3 { attach::Up::Done(format!("fid{n}")) } else { attach::Up::Uploading };
                     let thumb = (n % 2 == 0).then(|| texture(&ctx, &format!("th{n}"), 64));
-                    app.attachments.push(card(n, up, thumb));
+                    app.attach.open.push(card(n, up, thumb));
                 }
             }
             let mut t = 1.0;
@@ -820,7 +820,7 @@ fn an_uploading_card_repaints_at_most_every_60_ms() {
     let ctx = egui::Context::default();
     let mut app = app_with(&ctx, 500);
     app.settings.format_bar = false;
-    app.attachments.push(card(0, attach::Up::Uploading, None));
+    app.attach.open.push(card(0, attach::Up::Uploading, None));
     let mut t = 1.0;
     for _ in 0..30 {
         t += 0.016;

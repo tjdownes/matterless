@@ -497,21 +497,21 @@ impl App {
             if self.thread_drafts.get(root).is_some_and(|t| t == msg) {
                 self.thread_drafts.remove(root);
             }
-            self.thread_attach.get_mut(root).map(gone);
+            self.attach.threads.get_mut(root).map(gone);
         } else if self.current.as_deref() == Some(channel) {
             if self.draft == msg {
                 self.draft.clear();
                 self.forget_undo(0);
                 self.send.opts = Default::default();
             }
-            gone(&mut self.attachments);
+            gone(&mut self.attach.open);
         } else {
             // (a message of files only has no saved text: its priority and burn settings still go)
             if self.drafts.get(channel).map_or("", String::as_str) == msg {
                 self.drafts.remove(channel);
                 self.send.kept.remove(channel);
             }
-            self.attach_stash.get_mut(channel).map(gone);
+            self.attach.stash.get_mut(channel).map(gone);
         }
     }
 
@@ -522,7 +522,7 @@ impl App {
     /// The text and files of a box.
     fn box_of(&self, channel: &str, root: &str) -> Option<(&str, &[Att])> {
         if root.is_empty() {
-            (self.current.as_deref() == Some(channel)).then_some((self.draft.as_str(), self.attachments.as_slice()))
+            (self.current.as_deref() == Some(channel)).then_some((self.draft.as_str(), self.attach.open.as_slice()))
         } else {
             self.thread.as_ref().filter(|t| t.root == root).map(|t| (t.draft.as_str(), t.attachments.as_slice()))
         }

@@ -473,18 +473,18 @@ impl App {
     /// The files of a box, open or not.
     fn box_atts(&self, key: &BoxKey) -> &[Att] {
         let list = match key {
-            BoxKey::Channel(id) => if self.current.as_ref() == Some(id) { Some(&self.attachments) } else { self.attach_stash.get(id) },
-            BoxKey::Thread(id) => self.thread.as_ref().filter(|t| t.root == *id).map(|t| &t.attachments).or_else(|| self.thread_attach.get(id)),
+            BoxKey::Channel(id) => if self.current.as_ref() == Some(id) { Some(&self.attach.open) } else { self.attach.stash.get(id) },
+            BoxKey::Thread(id) => self.thread.as_ref().filter(|t| t.root == *id).map(|t| &t.attachments).or_else(|| self.attach.threads.get(id)),
         };
         list.map_or(&[], |v| v)
     }
 
     fn box_atts_mut(&mut self, key: &BoxKey) -> &mut Vec<Att> {
         match (key, &mut self.thread) {
-            (BoxKey::Channel(id), _) if self.current.as_ref() == Some(id) => &mut self.attachments,
-            (BoxKey::Channel(id), _) => self.attach_stash.entry(id.clone()).or_default(),
+            (BoxKey::Channel(id), _) if self.current.as_ref() == Some(id) => &mut self.attach.open,
+            (BoxKey::Channel(id), _) => self.attach.stash.entry(id.clone()).or_default(),
             (BoxKey::Thread(id), Some(t)) if t.root == *id => &mut t.attachments,
-            (BoxKey::Thread(id), _) => self.thread_attach.entry(id.clone()).or_default(),
+            (BoxKey::Thread(id), _) => self.attach.threads.entry(id.clone()).or_default(),
         }
     }
 
@@ -998,8 +998,8 @@ impl App {
         let mut keys = std::mem::take(&mut self.dsync.check);
         keys.extend(std::mem::replace(&mut self.dsync.open, open.clone()));
         keys.extend(open.iter().cloned());
-        keys.extend(self.attach_stash.iter().filter(|(_, l)| !l.is_empty()).map(|(c, _)| BoxKey::Channel(c.clone())));
-        keys.extend(self.thread_attach.iter().filter(|(_, l)| !l.is_empty()).map(|(r, _)| BoxKey::Thread(r.clone())));
+        keys.extend(self.attach.stash.iter().filter(|(_, l)| !l.is_empty()).map(|(c, _)| BoxKey::Channel(c.clone())));
+        keys.extend(self.attach.threads.iter().filter(|(_, l)| !l.is_empty()).map(|(r, _)| BoxKey::Thread(r.clone())));
         keys.extend(self.drafts.take_changed().into_iter().map(BoxKey::Channel));
         keys.extend(self.thread_drafts.take_changed().into_iter().map(BoxKey::Thread));
         if std::mem::take(&mut self.dsync.all) {
@@ -1414,13 +1414,13 @@ mod tests {
         for (t, sent, left) in [(92_000, vec!["other"], 1), (93_000, vec!["other", "mine"], 0)] {
             app.draft = "hello, typed just now".into();
             stored(&mut app, "hello, typed just now", t);
-            app.attachments = vec![attach::on_server("mine", "m.txt", 5, C)];
+            app.attach.open = vec![attach::on_server("mine", "m.txt", 5, C)];
             app.dsync.base.get_mut(&chan(C)).unwrap().files = vec!["mine".into()];
             let mut post = Post { create_at: t + 500, ..post.clone() };
             post.metadata.files = sent.iter().map(|id| crate::api::FileInfo { id: id.to_string(), ..Default::default() }).collect();
             app.note_sent(&post);
             app.on_draft_live(true, at("hello, typed just now", t));
-            assert_eq!((app.attachments.len(), app.draft.is_empty()), (left, left == 0), "{sent:?}");
+            assert_eq!((app.attach.open.len(), app.draft.is_empty()), (left, left == 0), "{sent:?}");
         }
         app.draft = "hello, typed just now".into();
         // seen there and sent a few seconds later: gone here too
@@ -2659,21 +2659,21 @@ mod tests {
     fn a_file_added_while_the_other_device_wrote_stays() {
         let (mut app, rx) = app();
         app.on_draft_live(false, at("text", 1_000));
-        app.attachments.push(attach::on_server("mine", "m.txt", 5, C));
+        app.attach.open.push(attach::on_server("mine", "m.txt", 5, C));
         app.dsync.busy.insert(chan(C), None);
         app.dsync.stamps.insert(chan(C), 9_000);
         app.on_draft_saved(chan(C), Some(Remote { text: "text".into(), files: vec!["mine".into()], ..Default::default() }), None);
         app.on_draft_live(false, with_files("text more", &["theirs"], 9_400));
-        assert_eq!((app.draft.as_str(), attach::ids(&app.attachments)), ("text more", vec!["mine".to_string(), "theirs".to_string()]));
+        assert_eq!((app.draft.as_str(), attach::ids(&app.attach.open)), ("text more", vec!["mine".to_string(), "theirs".to_string()]));
         step(&mut app, 0.0);
         step(&mut app, 3.0);
         assert_eq!(sent_files(&rx), [["mine", "theirs"]], "and the other device gets it");
         // also when the server could not describe the file yet
         app.on_draft_live(false, ServerDraft { listed: vec!["mine".into(), "theirs".into()], ..with_files("text more", &["theirs"], 30_000) });
-        assert_eq!(app.attachments.len(), 2);
+        assert_eq!(app.attach.open.len(), 2);
         app.on_draft_live(false, with_files("text more", &["mine", "theirs"], 80_000));
         app.on_draft_live(false, with_files("text more", &["theirs"], 85_000));
-        assert_eq!(attach::ids(&app.attachments), ["theirs"], "taken out there");
+        assert_eq!(attach::ids(&app.attach.open), ["theirs"], "taken out there");
     }
 
     /// What typing leaves on the disk is the same as when everything is looked at again.
@@ -2718,46 +2718,46 @@ mod tests {
         app.draft = "see this".into();
         let mut up = attach::on_server("mine", "a.txt", 5, C);
         up.up = attach::Up::Uploading;
-        app.attachments.push(up);
+        app.attach.open.push(up);
         step(&mut app, 0.0);
         step(&mut app, 3.0);
         assert_eq!(sent_files(&rx), [Vec::<String>::new()], "text does not wait for the upload");
         saved(&mut app, Some("see this"));
-        assert!(!app.kept_on_server(&app.attachments[0]), "a server switch would lose it");
-        app.attachments[0].up = attach::Up::Done("mine".into());
+        assert!(!app.kept_on_server(&app.attach.open[0]), "a server switch would lose it");
+        app.attach.open[0].up = attach::Up::Done("mine".into());
         step(&mut app, 0.0);
         step(&mut app, 3.0);
         assert_eq!(sent_files(&rx), [["mine"]]);
         let sent = Remote { text: "see this".into(), files: vec!["mine".into()], ..Default::default() };
         app.on_draft_saved(chan(C), Some(sent), None);
-        assert!(app.kept_on_server(&app.attachments[0]));
+        assert!(app.kept_on_server(&app.attach.open[0]));
         let text = std::mem::take(&mut app.draft);
-        assert!(!app.kept_on_server(&app.attachments[0]), "the draft is about to be deleted there");
+        assert!(!app.kept_on_server(&app.attach.open[0]), "the draft is about to be deleted there");
         app.draft = text;
         // the same files in another order are no change
         app.on_draft_live(false, with_files("see this", &["theirs", "mine"], 9_000));
         step(&mut app, 3.0);
         step(&mut app, 3.0);
-        assert!(app.attachments.len() == 2 && writes(&rx).is_empty());
+        assert!(app.attach.open.len() == 2 && writes(&rx).is_empty());
         // without text the server cannot hold them: the draft goes, my files stay
         app.draft.clear();
         step(&mut app, 0.0);
-        assert_eq!((writes(&rx), app.attachments.len()), (vec![(chan(C), None)], 2));
+        assert_eq!((writes(&rx), app.attach.open.len()), (vec![(chan(C), None)], 2));
     }
 
     #[test]
     fn files_of_another_device_show_here_and_go_when_they_are_gone_there() {
         let (mut app, rx) = app();
-        app.attachments.push(attach::on_server("mine", "m.txt", 5, C));
+        app.attach.open.push(attach::on_server("mine", "m.txt", 5, C));
         app.on_draft_live(false, with_files("text", &["f1", "f2"], 1_000));
-        assert_eq!(attach::ids(&app.attachments), ["mine", "f1", "f2"]);
-        assert_eq!((app.attachments[1].name.as_str(), attach::gate(&app.attachments)), ("f1.txt", attach::Gate::Ready), "it can be sent");
+        assert_eq!(attach::ids(&app.attach.open), ["mine", "f1", "f2"]);
+        assert_eq!((app.attach.open[1].name.as_str(), attach::gate(&app.attach.open)), ("f1.txt", attach::Gate::Ready), "it can be sent");
         app.on_draft_live(false, with_files("text", &["f1", "f2"], 1_000));
         app.on_draft_live(false, with_files("text", &["f2"], 2_000));
-        assert_eq!(attach::ids(&app.attachments), ["mine", "f2"], "removed there");
-        app.attachments.retain(|a| a.name != "f2.txt");
+        assert_eq!(attach::ids(&app.attach.open), ["mine", "f2"], "removed there");
+        app.attach.open.retain(|a| a.name != "f2.txt");
         app.on_draft_live(false, with_files("text more", &["f2"], 3_000));
-        assert_eq!(attach::ids(&app.attachments), ["mine"], "removed here, and it stays removed");
+        assert_eq!(attach::ids(&app.attach.open), ["mine"], "removed here, and it stays removed");
         step(&mut app, 0.0);
         step(&mut app, 3.0);
         assert_eq!(sent_files(&rx), [["mine"]]);
@@ -2766,10 +2766,10 @@ mod tests {
         app.on_draft_live(false, with_files("text", &["mine", "f3"], 20_000));
         app.draft.push_str(" and mine");
         app.on_draft_live(true, with_files("text", &["mine", "f3"], 20_000));
-        assert_eq!((app.draft.as_str(), app.attachments.len()), ("text and mine", 0));
+        assert_eq!((app.draft.as_str(), app.attach.open.len()), ("text and mine", 0));
         // a box that is not open, and a thread
         app.on_draft_live(false, ServerDraft { root: "root1".into(), ..with_files("reply", &["f4"], 1_000) });
-        assert_eq!((app.thread_drafts.get("root1").map(String::as_str), attach::ids(&app.thread_attach["root1"])), (Some("reply"), vec!["f4".to_string()]));
+        assert_eq!((app.thread_drafts.get("root1").map(String::as_str), attach::ids(&app.attach.threads["root1"])), (Some("reply"), vec!["f4".to_string()]));
     }
 
     #[test]
@@ -2777,7 +2777,7 @@ mod tests {
         let (mut app, rx) = app();
         assert!(!app.dsync.burns_elsewhere(&chan(C)));
         app.on_draft_live(false, ServerDraft { burn: true, ..with_files("their secret", &["f1"], 1_000) });
-        assert!(app.dsync.burns_elsewhere(&chan(C)) && app.draft.is_empty() && app.attachments.is_empty());
+        assert!(app.dsync.burns_elsewhere(&chan(C)) && app.draft.is_empty() && app.attach.open.is_empty());
         app.draft = "mine".into();
         step(&mut app, 0.0);
         step(&mut app, 3.0);
