@@ -709,6 +709,22 @@ mod tests {
     }
 
     #[test]
+    fn a_text_area_for_a_password_is_masked_and_goes_only_with_submit() {
+        for (subtype, hidden) in [("password", true), ("", false)] {
+            let (ctx, mut app) = demo_app();
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            opened(&mut app, "t", json!({"title": "Key", "source_url": "http://x/form", "elements": [{"name": "k", "display_name": "Private key", "type": "textarea", "subtype": subtype, "default": "hunter2"}]}));
+            (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
+            assert_eq!(text_at(&ctx, &mut app, "hunter2").is_none(), hidden);
+            assert_eq!(text_at(&ctx, &mut app, "•••••••").is_some(), hidden);
+            let d = open(&mut app);
+            d.due = Some((0.0, "k".into()));
+            assert_eq!(d.refresh(1.0, 5).unwrap().to_string().contains("hunter2"), !hidden);
+            assert_eq!(d.submit().unwrap()["submission"], json!({"k": "hunter2"}));
+        }
+    }
+
+    #[test]
     fn a_typed_password_leaves_no_undo_history_and_no_state() {
         let (ctx, mut app) = demo_app();
         (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
