@@ -448,7 +448,7 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
     let widths = widths(cols, w);
     let cell = |ui: &mut egui::Ui, x: f32, i: usize, rect: egui::Rect, text: egui::WidgetText| {
         let r = egui::Rect::from_min_size(egui::pos2(rect.min.x + x, rect.min.y), egui::vec2((widths[i] - 8.0).max(0.0), rect.height()));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| ui.add(egui::Label::new(text).truncate())).inner
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| ui.add(egui::Label::new(text).truncate().selectable(false))).inner // (text that can be selected would take the row's clicks)
     };
     let xs: Vec<f32> = widths.iter().scan(0.0, |a, w| { let x = *a; *a += w; Some(x) }).collect();
     let mut mem: TableMem = ui.data(|d| d.get_temp(id)).unwrap_or_default();
@@ -621,6 +621,24 @@ mod tests {
         assert_eq!(widths(&cols, 250.0), [150.0, 0.0, 100.0]);
         assert_eq!(widths(&cols, 150.0), [150.0, 0.0, 0.0]);
         assert_eq!(widths(&cols, 50.0), [50.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_click_on_the_text_of_a_row_opens_it() {
+        let ctx = egui::Context::default();
+        crate::theme(&ctx);
+        let (mut pos, mut picked) = (egui::Pos2::ZERO, None);
+        for step in 0..4 {
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let events = [vec![], vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]][step].clone();
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let line = |r: &&str| Line { cells: vec![r.to_string()], dim: false, hover: String::new(), label: r.to_string() };
+                picked = picked.or(table(ui, "t", &[col("Name", 100.0, 1.0, 0)], &["alice", "bob"], line, None));
+            });
+            pos = out.shapes.iter().find_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == "bob").then(|| t.visual_bounding_rect().center()) } else { None }).expect("the row");
+            out.textures_delta.clear();
+        }
+        assert_eq!(picked, Some(1));
     }
 
     #[test]
