@@ -3,7 +3,9 @@
 
 //! User preferences (theme, clock, density, notifications), the color palettes, and the Settings window.
 //! Preferences live in the config file next to the server name; nothing here is secret.
-use chrono::{Datelike, Timelike};
+use jiff::civil::{Date, Time};
+use jiff::{ZonedDateTime, tz::AmbiguousOffset};
+use crate::kit;
 use eframe::egui::{self, Color32, RichText, Stroke};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -67,6 +69,29 @@ impl TextSize {
     }
 }
 
+/// The largest video or sound file the player takes.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PlayLimit {
+    /// `video::MAX_PREVIEW_BYTES`: all in memory, nothing on the disk.
+    Mb16,
+    Mb64,
+    #[default]
+    Mb256,
+    /// `video_proto::MAX_FILE`
+    Gb1,
+}
+
+impl PlayLimit {
+    fn bytes(self) -> u64 {
+        match self {
+            PlayLimit::Mb16 => crate::video::MAX_PREVIEW_BYTES,
+            PlayLimit::Mb64 => 64 << 20,
+            PlayLimit::Mb256 => 256 << 20,
+            PlayLimit::Gb1 => crate::video_proto::MAX_FILE,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum NotifyMode {
     /// Every message in a channel you are in.
@@ -77,7 +102,7 @@ pub enum NotifyMode {
     Nothing,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 #[serde(default)] // a config file from an older version, or with a field missing, still loads
 pub struct Settings {
     #[serde(deserialize_with = "lenient")]
@@ -101,8 +126,14 @@ pub struct Settings {
     /// Do not keep unsent drafts on the disk (off by default: drafts are kept between runs, see `store::Drafts`).
     #[serde(deserialize_with = "lenient")]
     pub forget_drafts: bool,
+    /// Do not keep the last searches on the disk (off by default; they are never kept when drafts are not).
+    #[serde(deserialize_with = "lenient")]
+    pub forget_searches: bool,
     #[serde(deserialize_with = "lenient")]
     pub text_size: TextSize,
+    /// Inverted, so that the default is on: the system's text size (see `osprefs`) comes on top of the one above.
+    #[serde(deserialize_with = "lenient")]
+    pub ignore_system_text: bool,
     /// Show animated emoji and GIFs as their first frame only (off by default: they play).
     #[serde(deserialize_with = "lenient")]
     pub still_images: bool,
@@ -112,9 +143,14 @@ pub struct Settings {
     /// Off by default (so link pictures load by themselves): when the server has no image proxy, ask before loading a link picture straight from its site.
     #[serde(deserialize_with = "lenient")]
     pub ask_before_direct_pictures: bool,
+    /// Hosts whose pictures load without a click, as saved by `advanced_tab` (`picture_hosts`; empty by default).
+    #[serde(deserialize_with = "lenient")]
+    pub picture_hosts: String,
     /// Off by default (so lookups are on): do not ask X for previews of its links (see `social`).
     #[serde(deserialize_with = "lenient")]
     pub no_social_previews: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub play_limit: PlayLimit,
     /// Off by default: show the Admin console entry in the account menu (its pages are placeholders).
     #[serde(deserialize_with = "lenient")]
     pub show_admin_preview: bool,
@@ -338,50 +374,40 @@ pub fn system_lang() -> String {
     lang_from(|k| std::env::var(k).ok())
 }
 
-pub fn format_time(t: &impl Timelike, twelve: bool) -> String {
-    if twelve {
-        let (pm, h) = t.hour12();
-        format!("{h}:{:02} {}", t.minute(), if pm { "PM" } else { "AM" })
-    } else {
-        format!("{:02}:{:02}", t.hour(), t.minute())
-    }
+pub fn format_time(t: Time, twelve: bool) -> String {
+    t.strftime(if twelve { "%-I:%M %p" } else { "%H:%M" }).to_string()
 }
 
 /// The text of a day divider: "Today", "Yesterday", else weekday and date (with the year when it is not this one).
-pub fn day_label(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+pub fn day_label(day: Date, today: Date) -> String {
     if day == today {
         "Today".into()
-    } else if Some(day) == today.pred_opt() {
+    } else if today.yesterday().is_ok_and(|y| y == day) {
         "Yesterday".into()
     } else if day.year() == today.year() {
-        day.format("%a, %b %-d").to_string()
+        day.strftime("%a, %b %-d").to_string()
     } else {
-        day.format("%a, %b %-d, %Y").to_string()
+        day.strftime("%a, %b %-d, %Y").to_string()
     }
 }
 
 /// How long until the date changes in `now`'s time zone (a day with a clock change is not 24 hours long). An hour when the next midnight
 /// does not exist there (some zones jump over it), after which it is asked again.
-pub fn until_midnight<T: chrono::TimeZone>(now: &chrono::DateTime<T>) -> std::time::Duration {
-    let next = now.date_naive().succ_opt().and_then(|d| d.and_hms_opt(0, 0, 0)).and_then(|t| t.and_local_timezone(now.timezone()).earliest());
-    let left = next.and_then(|n| n.signed_duration_since(now.clone()).to_std().ok());
+pub fn until_midnight(now: &ZonedDateTime) -> std::time::Duration {
+    let next = now.date().tomorrow().ok().map(|d| now.time_zone().to_ambiguous_timestamp(d.at(0, 0, 0, 0)));
+    let next = next.filter(|t| !matches!(t.offset(), AmbiguousOffset::Gap { .. })).and_then(|t| t.earlier().ok());
+    let left = next.and_then(|n| std::time::Duration::try_from(n.duration_since(now.timestamp())).ok());
     left.map_or(std::time::Duration::from_secs(3600), |d| d + std::time::Duration::from_secs(1))
 }
 
 /// "Saturday, December 19, 2026 3:05 PM", for the hover text of a time.
-pub fn full_date<T: chrono::TimeZone>(t: &chrono::DateTime<T>, twelve: bool) -> String
-where
-    T::Offset: std::fmt::Display,
-{
-    format!("{} {}", t.format("%A, %B %-d, %Y"), format_time(t, twelve))
+pub fn full_date(t: &ZonedDateTime, twelve: bool) -> String {
+    format!("{} {}", t.strftime("%A, %B %-d, %Y"), format_time(t.time(), twelve))
 }
 
 /// "Dec 19, 2026 3:05 PM" (with the year) or "Dec 19 3:05 PM", for lists.
-pub fn format_date_time<T: Datelike + Timelike>(t: &T, twelve: bool, year: bool) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let month = MONTHS[t.month0() as usize % 12];
-    let date = if year { format!("{month} {}, {}", t.day(), t.year()) } else { format!("{month} {}", t.day()) };
-    format!("{date} {}", format_time(t, twelve))
+pub fn format_date_time(t: &ZonedDateTime, twelve: bool, year: bool) -> String {
+    format!("{} {}", t.strftime(if year { "%b %-d, %Y" } else { "%b %-d" }), format_time(t.time(), twelve))
 }
 
 /// Every color the UI draws with.
@@ -613,12 +639,47 @@ pub fn still() -> bool {
 }
 
 thread_local! {
-    static VIEW: Cell<(bool, bool, SendMode, bool)> = const { Cell::new((false, false, SendMode::Enter, false)) };
+    static VIEW: Cell<(bool, bool, SendMode, bool, PlayLimit)> = const { Cell::new((false, false, SendMode::Enter, false, PlayLimit::Mb256)) };
+    /// `Settings::picture_hosts`, and the hosts in it.
+    static PICTURE_HOSTS: std::cell::RefCell<(String, Vec<String>)> = const { std::cell::RefCell::new((String::new(), Vec::new())) };
+}
+
+/// Most hosts whose pictures load without a click, and the characters of the box they are typed in.
+const HOSTS_MAX: usize = 50;
+const HOSTS_CHARS: usize = 2000;
+
+/// The host names in a typed list, as addresses hold them (lower case, other alphabets as `xn--…`, so a look-alike shows), and the entries
+/// that are not one.
+fn picture_hosts(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut hosts, mut bad) = (vec![], vec![]);
+    for e in text.split([',', ';']).flat_map(str::split_whitespace) {
+        match url::Host::parse(e) {
+            Ok(url::Host::Domain(d)) if hosts.len() < HOSTS_MAX && d.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) => {
+                if !hosts.contains(&d) {
+                    hosts.push(d);
+                }
+            }
+            _ => bad.push(e.to_string()),
+        }
+    }
+    (hosts, bad)
+}
+
+/// Whether I chose to load pictures from this address's host without a click: exactly that host (no subdomains), on the usual port.
+pub fn picture_host(url: &str) -> bool {
+    PICTURE_HOSTS.with_borrow(|(_, hosts)| {
+        !hosts.is_empty() && url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.port().is_none() && u.host_str().is_some_and(|h| hosts.iter().any(|x| x == h)))
+    })
 }
 
 /// Mirrors the switches for the drawing code, like `set_still`.
 pub fn set_view(s: &Settings) {
-    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode, s.show_latex));
+    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode, s.show_latex, s.play_limit));
+    PICTURE_HOSTS.with_borrow_mut(|h| {
+        if h.0 != s.picture_hosts {
+            *h = (s.picture_hosts.clone(), picture_hosts(&s.picture_hosts).0);
+        }
+    });
     crate::spell::set_enabled(!s.no_spell_check);
 }
 
@@ -632,6 +693,11 @@ pub fn hide_inline_images() -> bool {
 
 pub fn show_latex() -> bool {
     VIEW.get().3
+}
+
+/// The largest video or sound file to play, in bytes.
+pub fn play_max() -> u64 {
+    VIEW.get().4.bytes()
 }
 
 /// The send key setting, for the editors that have no `Settings` at hand.
@@ -730,6 +796,7 @@ pub fn visuals_of(p: &Palette, light: bool) -> egui::Visuals {
     v.error_fg_color = p.error;
     v.weak_text_color = Some(p.faint); // placeholders (hint text) and weak labels: checked at 4.5:1 in a11y.rs
     v.selection.bg_fill = p.accent.gamma_multiply(0.35);
+    v.selection.stroke.color = p.text; // egui's is a blue of its own
     v.widgets.noninteractive.fg_stroke.color = p.text;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
     // egui grows a hovered or pressed button by a pixel all round: on the small reaction chips that reads as the layout shifting
@@ -785,25 +852,27 @@ pub struct Outcome {
 }
 
 fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, title: &str, value: &mut T, options: &[(T, &str)]) -> bool {
-    let mut changed = false;
-    ui.label(RichText::new(title).strong());
-    ui.horizontal_wrapped(|ui| {
-        for (v, label) in options {
-            changed |= ui.selectable_value(value, *v, *label).changed();
-        }
-    });
-    ui.add_space(8.0);
+    ui.label(RichText::new(title).color(pal().text));
+    let changed = kit::segmented(ui, value, options);
+    ui.add_space(kit::sp::S3);
+    changed
+}
+
+/// A switch for a setting that is kept as "do not": on means `off` is false.
+fn switch_not(ui: &mut egui::Ui, label: &str, desc: &str, off: &mut bool) -> bool {
+    let mut on = !*off;
+    let changed = kit::switch_row(ui, label, desc, &mut on).changed();
+    *off = !on;
     changed
 }
 
 fn note(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.0).color(pal().faint));
+    ui.label(kit::caption(text));
 }
 
 fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(4.0);
-    ui.label(RichText::new(text).size(14.0).strong().color(pal().text));
-    ui.add_space(4.0);
+    kit::section_header(ui, text);
+    ui.add_space(kit::sp::S1);
 }
 
 /// A setting of Mattermost's that this app does not have: shown greyed with the reason, never as a working control.
@@ -814,25 +883,22 @@ fn na(ui: &mut egui::Ui, title: &str, reason: &str) {
 }
 
 fn acct_choice(ui: &mut egui::Ui, a: &Account, title: &str, key: &'static str, default: &str, options: &[(&str, &str)], out: &mut Outcome) {
-    ui.label(RichText::new(title).strong());
     let cur = crate::serverprefs::notify_get(a.me, key, options.iter().map(|o| o.0), default);
+    let mut value = cur.as_str();
     ui.add_enabled_ui(a.me.is_some() && !a.saving, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (v, label) in options {
-                if ui.selectable_label(cur == *v, *label).clicked() && cur != *v {
-                    out.notify = Some((key, v.to_string()));
-                }
-            }
-        });
+        if choice(ui, title, &mut value, options) {
+            out.notify = Some((key, value.to_string()));
+        }
     });
-    ui.add_space(8.0);
 }
 
 fn acct_bool(ui: &mut egui::Ui, a: &Account, label: &str, key: &'static str, default: &str, out: &mut Outcome) {
     let mut on = crate::serverprefs::notify_get(a.me, key, ["true", "false"], default) == "true";
-    if ui.add_enabled(a.me.is_some() && !a.saving, egui::Checkbox::new(&mut on, label)).changed() {
-        out.notify = Some((key, on.to_string()));
-    }
+    ui.add_enabled_ui(a.me.is_some() && !a.saving, |ui| {
+        if kit::switch_row(ui, label, "", &mut on).changed() {
+            out.notify = Some((key, on.to_string()));
+        }
+    });
 }
 
 fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
@@ -851,32 +917,19 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     }
     *c |= choice(ui, "Message display (account)", &mut s.density, &[(Density::Standard, "Standard"), (Density::Compact, "Compact")]);
     *c |= choice(ui, "Text size", &mut s.text_size, &[(TextSize::Small, "Small"), (TextSize::Default, "Default"), (TextSize::Large, "Large"), (TextSize::ExtraLarge, "Extra large")]);
-    let mut previews = !s.hide_link_previews;
-    if ui.checkbox(&mut previews, "Website link previews (account)").on_hover_text("Cards for the links in messages. Off: no preview cards.").changed() {
-        s.hide_link_previews = !previews;
-        *c = true;
+    if cfg!(any(test, not(target_os = "macos"))) {
+        *c |= switch_not(ui, "Follow the system text size", "Adds the text size set in Windows, or in GNOME on Wayland, as far as the window has room. Off: only the size above.", &mut s.ignore_system_text);
     }
-    let mut pics = !s.hide_inline_images;
-    if ui.checkbox(&mut pics, "Show pictures that messages link to (account)").on_hover_text("Other Mattermost apps call this expanded image previews. Off: they are not shown here at all.").changed() {
-        s.hide_inline_images = !pics;
-        *c = true;
-    }
-    *c |= ui.checkbox(&mut s.show_latex, "Show LaTeX formulas (experimental)").on_hover_text("Where your server allows them. Off: formulas stay as typed. A separate small program with limits on memory and time draws them.").changed();
+    *c |= switch_not(ui, "Website link previews (account)", "Cards for the links in messages. Off: no preview cards.", &mut s.hide_link_previews);
+    *c |= switch_not(ui, "Show pictures that messages link to (account)", "Other Mattermost apps call this expanded image previews. Off: they are not shown here at all.", &mut s.hide_inline_images);
+    *c |= kit::switch_row(ui, "Show LaTeX formulas (experimental)", "Where your server allows them. Off: formulas stay as typed. A separate small program with limits on memory and time draws them.", &mut s.show_latex).changed();
     if let Some(why) = crate::latex::trouble(ui.ctx()).filter(|_| s.show_latex) {
-        ui.label(crate::kit::muted(why));
+        ui.label(kit::muted(why));
     }
-    let mut joins = !s.hide_join_leave;
-    if ui.checkbox(&mut joins, "Show join and leave messages (account)").on_hover_text("Off: who joined, left, was added or removed is not listed, except when it is about you.").changed() {
-        s.hide_join_leave = !joins;
-        *c = true;
-    }
-    let mut play = !s.still_images;
-    if ui.checkbox(&mut play, "Play animations").on_hover_text("Off: animated emoji and GIFs show their first frame only.").changed() {
-        s.still_images = !play;
-        *c = true;
-    }
-    *c |= ui.checkbox(&mut s.reduce_motion, "Reduce motion").on_hover_text("Off by default. On: screens, dialogs and lists change instantly instead of fading or sliding.").changed();
-    *c |= ui.checkbox(&mut s.always_timestamps, "Show the time on every message").changed();
+    *c |= switch_not(ui, "Show join and leave messages (account)", "Off: who joined, left, was added or removed is not listed, except when it is about you.", &mut s.hide_join_leave);
+    *c |= switch_not(ui, "Play animations", "Off: animated emoji and GIFs show their first frame only.", &mut s.still_images);
+    *c |= kit::switch_row(ui, "Reduce motion", "Off by default. On: screens, dialogs and lists change instantly instead of fading or sliding.", &mut s.reduce_motion).changed();
+    *c |= kit::switch_row(ui, "Show the time on every message", "", &mut s.always_timestamps).changed();
     ui.add_space(8.0);
     na(ui, "Teammate name display", "names are shown as usernames.");
     na(ui, "Time zone", "times use this computer's time zone.");
@@ -886,26 +939,15 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
 }
 
 fn sidebar_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
-    let mut group = !s.ungroup_unreads;
     let own = !s.server_categories;
-    if ui.add_enabled(own, egui::Checkbox::new(&mut group, "Group unread channels separately (account)")).on_hover_text("Off: an unread channel stays in its own section.").changed() {
-        s.ungroup_unreads = !group;
-        o.changed = true;
-    }
-    if !own {
-        note(ui, "Not used while your server's sidebar categories are on: they have their own folding and order.");
-    }
+    let desc = if own { "Off: an unread channel stays in its own section." } else { "Not used while your server's sidebar categories are on: they have their own folding and order." };
+    ui.add_enabled_ui(own, |ui| o.changed |= switch_not(ui, "Group unread channels separately (account)", desc, &mut s.ungroup_unreads));
     ui.add_space(8.0);
-    let mut art = !s.plain_sidebar;
-    if ui.checkbox(&mut art, "Show profile pictures and icons in the sidebar").on_hover_text("Off: the plain list with a dot or ring in front of each name.").changed() {
-        s.plain_sidebar = !art;
-        o.changed = true;
-    }
+    o.changed |= switch_not(ui, "Show profile pictures and icons in the sidebar", "Off: the plain list with a dot or ring in front of each name.", &mut s.plain_sidebar);
     ui.add_space(8.0);
-    o.changed |= ui.checkbox(&mut s.top_labels, "Show text labels on the top buttons").on_hover_text("Off: icons only (Jump to, Threads, Browse channels, Saved messages); hover one for its name.").changed();
+    o.changed |= kit::switch_row(ui, "Show text labels on the top buttons", "Off: icons only (Jump to, Threads, Browse channels, Saved messages); hover one for its name.", &mut s.top_labels).changed();
     ui.add_space(8.0);
-    o.changed |= ui.checkbox(&mut s.server_categories, "Use my server's sidebar categories (experimental)").changed();
-    note(ui, "Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.");
+    o.changed |= kit::switch_row(ui, "Use my server's sidebar categories (experimental)", "Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.", &mut s.server_categories).changed();
     ui.add_space(8.0);
     na(ui, "Number of direct messages to show", "every direct message conversation is listed.");
 }
@@ -913,7 +955,7 @@ fn sidebar_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
 fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome) {
     heading(ui, "In this app");
     o.changed |= choice(ui, "Desktop notifications for", &mut s.notify, &[(NotifyMode::All, "All messages"), (NotifyMode::Mentions, "As my account is set"), (NotifyMode::Nothing, "Nothing")]);
-    o.changed |= ui.checkbox(&mut s.sound, "Play a sound").changed();
+    o.changed |= kit::switch_row(ui, "Play a sound", "", &mut s.sound).changed();
     note(ui, "\"All\" never overrides a muted channel or a channel's own level; \"Nothing\" overrides everything. The Alerts switch in the sidebar is a master switch on top.");
     ui.add_space(8.0);
     heading(ui, "My account (saved on the server)");
@@ -925,22 +967,18 @@ fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut O
     acct_choice(ui, a, "Desktop notifications (\"As my account is set\" above)", "desktop", "all", &[("all", "All messages"), ("mention", "Mentions, direct messages"), ("none", "Nothing")], o);
     acct_bool(ui, a, "My first name triggers a mention", "first_name", "false", o);
     acct_bool(ui, a, "@channel, @all and @here trigger a mention", "channel", "true", o);
-    ui.add_space(4.0);
-    ui.label(RichText::new("Other words that trigger mentions").strong());
-    note(ui, "Separate them with commas. Your @username always counts.");
+    ui.add_space(kit::sp::S1);
     let id = ui.make_persistent_id(("mention_keys_buf", a.me.map_or("", |m| m.id.as_str())));
     let mut buf: String = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| crate::serverprefs::notify_get(a.me, "mention_keys", [], ""));
-    let r = ui.add_enabled(a.me.is_some() && !a.saving, egui::TextEdit::singleline(&mut buf).desired_width(320.0).char_limit(crate::serverprefs::KEYS_CHARS).hint_text("for example: deploy, oncall"));
-    crate::a11y::name(&r, "Other words that trigger mentions");
-    let edited = r.changed();
-    if edited {
+    let field = kit::Field::new("Other words that trigger mentions", &mut buf).help("Separate them with commas. Your @username always counts.").hint("for example: deploy, oncall");
+    if field.max(crate::serverprefs::KEYS_CHARS).enabled(a.me.is_some() && !a.saving).show(ui).changed() {
         ui.data_mut(|d| d.insert_temp(id, buf.clone()));
     }
     let saved = crate::serverprefs::notify_get(a.me, "mention_keys", [], "");
     if buf == saved {
         ui.data_mut(|d| d.remove_temp::<String>(id)); // saved (or never edited): show the server's value again, also after a refused save
     }
-    if ui.add_enabled(a.me.is_some() && !a.saving && buf != saved, egui::Button::new("Save words")).clicked() {
+    if kit::secondary(ui, "Save words", a.me.is_some() && !a.saving && buf != saved) {
         o.notify = Some(("mention_keys", buf)); // the text stays until the server has taken it
     }
     ui.add_space(8.0);
@@ -961,59 +999,75 @@ fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut O
     na(ui, "Automatic replies", "an enterprise feature of the server.");
 }
 
+/// The hosts whose pictures load without a click. Saved with a button: a half-typed name is another site.
+fn picture_hosts_box(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
+    ui.add_space(4.0);
+    ui.label(RichText::new("Always load pictures from these hosts").strong());
+    note(ui, "Exact host names, separated by commas (img.example.com does not include example.com). Pictures from them load without a click, through your server if it has an image proxy; if not, those sites see your address.");
+    let id = ui.make_persistent_id("picture_hosts_buf");
+    let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| s.picture_hosts.clone());
+    let r = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(320.0).char_limit(HOSTS_CHARS).hint_text("for example: img.example.com"));
+    crate::a11y::name(&r, "Always load pictures from these hosts");
+    if r.changed() {
+        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+    }
+    let (hosts, bad) = picture_hosts(&buf);
+    if !bad.is_empty() {
+        note(ui, &format!("Not a host name, or more than {HOSTS_MAX}: {}", crate::clean_to(&bad.join(", "), 120)));
+    }
+    if ui.add_enabled(bad.is_empty() && buf != s.picture_hosts, egui::Button::new("Save hosts")).clicked() {
+        s.picture_hosts = hosts.join(", ");
+        o.changed = true;
+        ui.data_mut(|d| d.remove_temp::<String>(id)); // shows what was saved: the names as addresses hold them
+    }
+    ui.add_space(4.0);
+}
+
 fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     o.changed |= choice(ui, "Send messages on (account)", &mut s.send_mode, &[(SendMode::Enter, "Enter"), (SendMode::CtrlEnter, "Ctrl+Enter (Cmd+Enter on a Mac)"), (SendMode::CtrlEnterInCode, "Enter, but Ctrl+Enter inside a code block")]);
     note(ui, "Shift+Enter is always a new line.");
     ui.add_space(8.0);
-    let mut direct = !s.ask_before_direct_pictures;
-    if ui.checkbox(&mut direct, "Load link pictures straight from their sites when my server has no image proxy").on_hover_text("Like the official web app. Those sites see your address. Off: each picture waits for a click. With an image proxy your server always fetches them, after a click.").changed() {
-        s.ask_before_direct_pictures = !direct;
-        o.changed = true;
-    }
-    let mut social = !s.no_social_previews;
-    if ui.checkbox(&mut social, "Ask X for previews of its links").on_hover_text("X gives your server nothing to preview, so this computer asks X. X sees your address. Off, or with the setting above off: the link stays plain.").changed() {
-        s.no_social_previews = !social;
-        o.changed = true;
-    }
-    o.changed |= ui.checkbox(&mut s.show_admin_preview, "Show the admin console preview").on_hover_text("Adds Admin console… to your account menu if your server account may use it. It can change users, teams, channels and server settings. A few pages are still placeholders.").changed();
-    let mut keep = !s.forget_drafts;
-    if ui.checkbox(&mut keep, "Keep drafts between runs").on_hover_text("Unsent text is saved in your settings file. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.").changed() {
-        s.forget_drafts = !keep;
+    o.changed |= switch_not(ui, "Load link pictures straight from their sites when my server has no image proxy", "Like the official web app. Those sites see your address. Off: each picture waits for a click. With an image proxy your server always fetches them, after a click.", &mut s.ask_before_direct_pictures);
+    picture_hosts_box(ui, s, o);
+    o.changed |= switch_not(ui, "Ask X for previews of its links", "X gives your server nothing to preview, so this computer asks X. X sees your address. Off, or with the setting above off: the link stays plain.", &mut s.no_social_previews);
+    o.changed |= kit::switch_row(ui, "Show the admin console preview", "Adds Admin console… to your account menu if your server account may use it. It can change users, teams, channels and server settings. A few pages are still placeholders.", &mut s.show_admin_preview).changed();
+    o.changed |= switch_not(ui, "Keep drafts between runs", "Unsent text is saved in your settings file, as plain text that only your user account can read. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.", &mut s.forget_drafts);
+    let keep = !s.forget_drafts;
+    let mut searches = !s.forget_searches && keep;
+    if ui.add_enabled_ui(keep, |ui| kit::switch_row(ui, "Keep recent searches between runs", "Your last 10 searches are saved in your settings file, as plain text like the drafts. Off, or with drafts not kept: they are forgotten when you quit.", &mut searches).changed()).inner {
+        s.forget_searches = !searches;
         o.changed = true;
     }
     ui.add_space(8.0);
-    let mut sync = !s.local_drafts_only;
-    if ui.checkbox(&mut sync, "Sync drafts with the server (account)").on_hover_text("Unsent text follows you to your other devices, when the server allows it. Burn-on-read text is never sent. Off: drafts stay on this computer.").changed() {
-        s.local_drafts_only = !sync;
-        o.changed = true;
-    }
+    o.changed |= switch_not(ui, "Sync drafts with the server (account)", "Unsent text follows you to your other devices, when the server allows it. Burn-on-read text is never sent. Off: drafts stay on this computer.", &mut s.local_drafts_only);
     ui.add_space(8.0);
+    if crate::video::helper_path().is_some() {
+        o.changed |= choice(ui, "Play videos and sound files up to", &mut s.play_limit, &[(PlayLimit::Mb16, "16 MB"), (PlayLimit::Mb64, "64 MB"), (PlayLimit::Mb256, "256 MB"), (PlayLimit::Gb1, "1 GB")]);
+        note(ui, "A file above 16 MB is downloaded to a temporary file while the player is open. Pictures of videos in messages are only made up to 16 MB, whatever is chosen here.");
+        ui.add_space(8.0);
+    }
     na(ui, "Scroll position when viewing an unread channel", "a channel opens at its newest message.");
     na(ui, "Unread count on the tab", "the window title and the Dock show the unread count already.");
     heading(ui, "This app");
-    let mut check = !s.no_update_check;
-    if ui.checkbox(&mut check, "Check for updates").on_hover_text("About once a day, asks github.com for a small signed file that names the newest version. It sends no server address, name or token, and installs nothing. You can also check from About.").changed() {
-        s.no_update_check = !check;
-        o.changed = true;
-    }
+    o.changed |= switch_not(ui, "Check for updates", "About once a day, asks github.com for a small signed file that names the newest version. It sends no server address, name or token, and installs nothing. You can also check from About.", &mut s.no_update_check);
     let icon = if cfg!(target_os = "macos") { "Show an icon in the menu bar" } else { "Show an icon in the tray" };
-    o.changed |= ui.checkbox(&mut s.tray, icon).on_hover_text("Off by default. The icon shows unread messages and mentions, and its menu opens or quits the app.").changed();
+    o.changed |= kit::switch_row(ui, icon, "Off by default. The icon shows unread messages and mentions, and its menu opens or quits the app.", &mut s.tray).changed();
     let hides = crate::tray::can_hide_windows();
     ui.indent("close_to_tray", |ui| {
-        let box_ = egui::Checkbox::new(&mut s.close_to_tray, "Closing the window keeps the app running there");
-        o.changed |= ui.add_enabled(s.tray && hides, box_).on_hover_text("Off by default. On: the close button hides the window; quit from the icon's menu.").on_disabled_hover_text(if hides { "Needs the icon." } else { "Not possible on Wayland: a hidden window cannot be brought back." }).changed();
+        let desc = match (hides, s.tray) {
+            (false, _) => "Not possible on Wayland: a hidden window cannot be brought back.",
+            (true, false) => "Needs the icon.",
+            (true, true) => "Off by default. On: the close button hides the window; quit from the icon's menu.",
+        };
+        ui.add_enabled_ui(s.tray && hides, |ui| o.changed |= kit::switch_row(ui, "Closing the window keeps the app running there", desc, &mut s.close_to_tray).changed());
     });
-    o.changed |= ui.checkbox(&mut s.start_at_login, "Start at login").on_hover_text("Off by default. Starts matterless when you sign in to this computer.").changed();
+    o.changed |= kit::switch_row(ui, "Start at login", "Off by default. Starts matterless when you sign in to this computer.", &mut s.start_at_login).changed();
     ui.add_space(8.0);
     na(ui, "Flash the taskbar or bounce the Dock icon", "not built yet.");
     match crate::spell::unavailable() {
         Some(why) => na(ui, "Spell check", why),
         None => {
-            let mut spell = !s.no_spell_check;
-            if ui.checkbox(&mut spell, "Check spelling in message boxes").on_hover_text("Uses this computer's spell checker; what you type is not sent anywhere. Right-click an underlined word (or Cmd+; with the cursor on it) for suggestions.").changed() {
-                s.no_spell_check = !spell;
-                o.changed = true;
-            }
+            o.changed |= switch_not(ui, "Check spelling in message boxes", "Uses this computer's spell checker; what you type is not sent anywhere. Right-click an underlined word (or Cmd+; with the cursor on it) for suggestions.", &mut s.no_spell_check);
             ui.add_space(8.0);
         }
     }
@@ -1024,7 +1078,7 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
 fn security_tab(ui: &mut egui::Ui) -> bool {
     ui.label("Change your password, email address or username, set up multi-factor authentication, see where you are signed in, and manage personal access tokens.");
     ui.add_space(8.0);
-    let open = crate::kit::primary(ui, "Open security settings…", true);
+    let open = kit::primary(ui, "Open security settings…", true);
     ui.add_space(8.0);
     note(ui, "Passwords and new tokens are never saved by this app. Your session key is kept in the system keychain, and the Sign out button removes it.");
     open
@@ -1132,27 +1186,120 @@ mod tests {
 
     use super::*;
 
+    /// Every switch of the Settings pages, pressed as a screen reader does: only the field it names changes (or, for the account's
+    /// notification settings, only that key is sent), and it changes back.
+    #[test]
+    fn each_settings_switch_changes_its_own_field_only() {
+        use egui::accesskit::{Action, ActionRequest, NodeId, Role, Toggled, TreeId};
+        let me: crate::api::Me = serde_json::from_value(serde_json::json!({"id": "u", "username": "me"})).unwrap();
+        let start = Settings { tray: true, ..Default::default() }; // (the row under it is greyed out without)
+        let frame = |ctx: &egui::Context, s: &mut Settings, tab: Tab, press: Option<NodeId>| {
+            ctx.enable_accesskit();
+            let events = press.map(|target_node| egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None })).into_iter().collect();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))), events, ..Default::default() };
+            let (mut o, mut tab) = (Outcome::default(), tab);
+            let mut out = ctx.run_ui(input, |ui| o = show(ui, s, &mut tab, &Account { me: Some(&me), saving: false, no_push: false, no_email: false }));
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            let switches: Vec<(NodeId, String, bool)> = nodes.iter().filter(|(_, n)| n.role() == Role::Switch && !n.is_disabled()).map(|(id, n)| (*id, n.label().unwrap_or_default().to_string(), n.toggled() == Some(Toggled::True))).collect();
+            (o, switches)
+        };
+        let json = |s: &Settings| serde_json::to_value(s).unwrap().as_object().unwrap().clone();
+        let mut found = vec![];
+        for (tab, _) in TABS {
+            let ctx = egui::Context::default();
+            let mut s = start.clone();
+            let switches = (0..3).map(|_| frame(&ctx, &mut s, tab, None).1).last().unwrap();
+            for (id, label, on) in switches {
+                let (o, _) = frame(&ctx, &mut s, tab, Some(id));
+                let (old, new) = (json(&start), json(&s));
+                let mut changed: Vec<String> = new.iter().filter(|(k, v)| old[*k] != **v).map(|(k, _)| k.clone()).collect();
+                assert_eq!(o.changed, !changed.is_empty(), "{label}");
+                changed.extend(o.notify.map(|(k, v)| {
+                    assert_eq!(v, (!on).to_string(), "{label}");
+                    format!("account {k}")
+                }));
+                assert_eq!(changed.len(), 1, "{label}: {changed:?}");
+                if o.changed {
+                    let (_, now) = frame(&ctx, &mut s, tab, None);
+                    assert!(now.iter().any(|(i, _, now)| *i == id && *now != on), "{label} shows its new state");
+                    frame(&ctx, &mut s, tab, Some(id));
+                    assert_eq!(json(&s), old, "{label} turns back");
+                }
+                found.push((label, changed.remove(0)));
+            }
+        }
+        let want = [
+            ("Follow the system text size", "ignore_system_text"),
+            ("Website link previews (account)", "hide_link_previews"),
+            ("Show pictures that messages link to (account)", "hide_inline_images"),
+            ("Show LaTeX formulas (experimental)", "show_latex"),
+            ("Show join and leave messages (account)", "hide_join_leave"),
+            ("Play animations", "still_images"),
+            ("Reduce motion", "reduce_motion"),
+            ("Show the time on every message", "always_timestamps"),
+            ("Group unread channels separately (account)", "ungroup_unreads"),
+            ("Show profile pictures and icons in the sidebar", "plain_sidebar"),
+            ("Show text labels on the top buttons", "top_labels"),
+            ("Use my server's sidebar categories (experimental)", "server_categories"),
+            ("Play a sound", "sound"),
+            ("My first name triggers a mention", "account first_name"),
+            ("@channel, @all and @here trigger a mention", "account channel"),
+            ("Email notifications", "account email"),
+            ("Load link pictures straight from their sites when my server has no image proxy", "ask_before_direct_pictures"),
+            ("Ask X for previews of its links", "no_social_previews"),
+            ("Show the admin console preview", "show_admin_preview"),
+            ("Keep drafts between runs", "forget_drafts"),
+            ("Keep recent searches between runs", "forget_searches"),
+            ("Sync drafts with the server (account)", "local_drafts_only"),
+            ("Check for updates", "no_update_check"),
+            (if cfg!(target_os = "macos") { "Show an icon in the menu bar" } else { "Show an icon in the tray" }, "tray"),
+            ("Closing the window keeps the app running there", "close_to_tray"),
+            ("Start at login", "start_at_login"),
+            ("Check spelling in message boxes", "no_spell_check"),
+        ];
+        // two rows depend on the computer: a hidden window (not on Wayland) and a spell checker
+        let here = |field: &str| (field != "close_to_tray" || crate::tray::can_hide_windows()) && (field != "no_spell_check" || crate::spell::unavailable().is_none());
+        let mut want: Vec<_> = want.iter().filter(|w| here(w.1)).map(|(l, f)| (l.to_string(), f.to_string())).collect();
+        found.sort();
+        want.sort();
+        assert_eq!(found, want);
+    }
+
+    #[test]
+    fn a_switch_for_a_do_not_setting_turns_it_the_right_way() {
+        let (ctx, mut off) = (egui::Context::default(), false);
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let mut frame = |events| {
+            let mut changed = false;
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| changed |= switch_not(ui, "Play animations", "", &mut off)).textures_delta.clear();
+            (changed, off)
+        };
+        assert_eq!(frame(vec![key(egui::Key::Tab)]), (false, false));
+        assert_eq!(frame(vec![key(egui::Key::Space)]), (true, true));
+        assert_eq!(frame(vec![]), (false, true));
+        assert_eq!(frame(vec![key(egui::Key::Space)]), (true, false));
+    }
+
     #[test]
     fn the_wait_for_midnight_follows_the_clock_change() {
-        use chrono::TimeZone;
         // the day Paris puts its clocks back is 25 hours long
-        let now = chrono_tz::Europe::Paris.with_ymd_and_hms(2026, 10, 25, 0, 30, 0).unwrap();
+        let now = "2026-10-25T00:30[Europe/Paris]".parse().unwrap();
         assert_eq!(until_midnight(&now).as_secs(), 24 * 3600 + 1800 + 1);
     }
 
     #[test]
     fn day_labels_and_full_dates() {
-        let d = |y, m, day| chrono::NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        let d = |y, m, day| jiff::civil::date(y, m, day);
         let today = d(2026, 1, 1);
         assert_eq!(day_label(today, today), "Today");
         assert_eq!(day_label(d(2025, 12, 31), today), "Yesterday");
         assert_eq!(day_label(d(2025, 12, 30), today), "Tue, Dec 30, 2025");
         assert_eq!(day_label(d(2026, 12, 19), d(2026, 12, 21)), "Sat, Dec 19");
-        let t = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 12, 19, 15, 5, 0).unwrap();
+        let t = "2026-12-19T15:05[UTC]".parse().unwrap();
         assert_eq!(full_date(&t, true), "Saturday, December 19, 2026 3:05 PM");
         assert_eq!(full_date(&t, false), "Saturday, December 19, 2026 15:05");
     }
-    use chrono::NaiveTime;
 
     #[test]
     fn the_window_is_the_same_size_in_every_section() {
@@ -1222,17 +1369,17 @@ mod tests {
 
     #[test]
     fn clock_formats() {
-        let t = |h, m| NaiveTime::from_hms_opt(h, m, 0).unwrap();
-        assert_eq!(format_time(&t(15, 5), true), "3:05 PM");
-        assert_eq!(format_time(&t(0, 7), true), "12:07 AM");
-        assert_eq!(format_time(&t(12, 0), true), "12:00 PM");
-        assert_eq!(format_time(&t(15, 5), false), "15:05");
-        assert_eq!(format_time(&t(0, 7), false), "00:07");
+        let t = |h, m| jiff::civil::time(h, m, 0, 0);
+        assert_eq!(format_time(t(15, 5), true), "3:05 PM");
+        assert_eq!(format_time(t(0, 7), true), "12:07 AM");
+        assert_eq!(format_time(t(12, 0), true), "12:00 PM");
+        assert_eq!(format_time(t(15, 5), false), "15:05");
+        assert_eq!(format_time(t(0, 7), false), "00:07");
     }
 
     #[test]
     fn list_dates_follow_the_clock() {
-        let t = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap().and_hms_opt(15, 5, 0).unwrap();
+        let t = "2026-12-19T15:05[UTC]".parse().unwrap();
         assert_eq!(format_date_time(&t, false, true), "Dec 19, 2026 15:05");
         assert_eq!(format_date_time(&t, true, false), "Dec 19 3:05 PM");
     }
@@ -1264,6 +1411,24 @@ mod tests {
     fn unknown_values_from_a_newer_version_do_not_break_the_file() {
         let s: Settings = serde_json::from_str(r#"{"theme":"Sepia","clock":7,"sound":true,"notify":"All"}"#).unwrap();
         assert!(s.theme == Theme::Dark && s.clock == Clock::System && s.sound && s.notify == NotifyMode::All);
+    }
+
+    #[test]
+    fn pictures_load_without_a_click_only_from_exactly_the_listed_hosts() {
+        assert!(!picture_host("https://img.example.com/a.png"), "none by default");
+        let (hosts, bad) = picture_hosts("IMG.Example.com, img.example.com; b\u{fc}cher.example https://x.example/ a.example:8443 *.example.org 10.0.0.1");
+        assert_eq!(hosts, ["img.example.com", "xn--bcher-kva.example"]);
+        assert_eq!(bad, ["https://x.example/", "a.example:8443", "*.example.org", "10.0.0.1"]);
+        assert_eq!(picture_hosts(&(0..99).map(|n| format!("h{n}.example ")).collect::<String>()).0.len(), HOSTS_MAX);
+        set_view(&Settings { picture_hosts: hosts.join(", "), ..Default::default() });
+        for ok in ["https://img.example.com/a.png", "http://IMG.example.com/", "https://img.example.com:443/a", "https://b\u{fc}cher.example/a"] {
+            assert!(picture_host(ok), "{ok}");
+        }
+        for no in ["https://example.com/a", "https://a.img.example.com/", "https://img.example.com.evil.example/", "https://img.example.com@evil.example/", "https://img.example.com:8443/", "https://img.example.com./", "https://\u{456}mg.example.com/", "ftp://img.example.com/a", ""] {
+            assert!(!picture_host(no), "{no}");
+        }
+        set_view(&Settings::default());
+        assert!(!picture_host("https://img.example.com/a.png"));
     }
 
     #[test]

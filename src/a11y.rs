@@ -263,9 +263,15 @@ pub mod tests {
     }
 
     #[test]
-    fn egui_hyperlink_color_is_the_accent() {
+    fn egui_hyperlinks_and_selections_take_our_colours() {
         assert_eq!(crate::settings::visuals(false).hyperlink_color, DARK.accent);
         assert_eq!(crate::settings::visuals(true).hyperlink_color, LIGHT.accent);
+        // what is selected is written in the text colour, not in egui's blue, and stays readable
+        for (light, p) in [(false, DARK), (true, LIGHT)] {
+            let s = crate::settings::visuals(light).selection;
+            assert_eq!(s.stroke.color, p.text);
+            assert!(contrast(p.text, p.panel.blend(s.bg_fill)) >= 4.5);
+        }
     }
 
     /// Every control of every demo scene has a name a screen reader can say. (The admin console's scenes are left to its own work.)

@@ -93,7 +93,8 @@ pub fn cards(ui: &mut egui::Ui, list: &[Att], compact: bool) -> Option<CardAct> 
                 if a.up == Up::Uploading {
                     p.rect_filled(tr, 6, Color32::from_black_alpha(110));
                     // a spinning arc drawn by hand: egui::Spinner asks for a repaint every frame, this one every 66 ms (see below)
-                    let t = ui.input(|i| i.time) as f32;
+                    let moving = !crate::motion::reduced();
+                    let t = if moving { ui.input(|i| i.time) as f32 } else { 0.7 }; // still: the arc, and the bar in the middle
                     let (c, r_arc) = (tr.center(), th.min(18.0) / 2.0);
                     let arc = (0..=12).map(|k| { let a = t * 6.0 + k as f32 * 0.4; c + vec2(a.cos(), a.sin()) * r_arc }).collect();
                     ui.painter().add(egui::Shape::line(arc, Stroke::new(2.0, Color32::WHITE)));
@@ -102,7 +103,9 @@ pub fn cards(ui: &mut egui::Ui, list: &[Att], compact: bool) -> Option<CardAct> 
                     let seg = bar.width() * 0.3;
                     let x = bar.left() + (bar.width() + seg) * ((t * 0.9) % 1.0) - seg;
                     ui.painter().with_clip_rect(bar).rect_filled(egui::Rect::from_min_size(egui::pos2(x, bar.top()), vec2(seg, bar.height())), 1, pal().accent);
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
+                    if moving {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
+                    }
                 }
                 if let Up::Failed(e) = &a.up {
                     r.clone().on_hover_text(e);

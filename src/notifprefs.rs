@@ -264,6 +264,7 @@ impl App {
 
     /// My settings for a channel changed (live). A change of mine still in flight wins: its answer settles it.
     pub(crate) fn on_member_props(&mut self, id: &str, user: &str, p: ChannelProps) {
+        self.team_muted.clear(); // the event does not name the team: read again when it matters
         if user != self.my_id() {
             return;
         }
@@ -305,7 +306,7 @@ impl App {
         let Some((since, before)) = self.missed.take() else { return };
         let found = ms
             .iter()
-            .filter(|m| !(self.window_focused && !self.chat_hidden() && self.current.as_deref() == Some(&m.channel_id)))
+            .filter(|m| !(self.window_focused && self.on_screen(&m.channel_id)))
             .filter_map(|m| {
                 let c = self.channels.iter().find(|c| c.id == m.channel_id)?;
                 let n = self.missed_in(&m.channel_id, (c.total_msg_count, m.msg_count, m.mention_count), since, &before);
@@ -530,7 +531,7 @@ impl App {
                 crate::kit::section_header(ui, "Desktop notifications");
                 for l in [Level::Default, Level::All, Level::Mention, Level::Nothing] {
                     let text = if l == Level::Default { format!("Default ({global})") } else { level_name(l).to_string() };
-                    ui.radio_value(&mut d.draft.desktop, l, text);
+                    crate::kit::outlined(ui, |ui| ui.radio_value(&mut d.draft.desktop, l, text));
                 }
                 crate::kit::section_header(ui, "Mark the channel unread for");
                 crate::kit::segmented(ui, &mut d.draft.mark_mentions_only, &[(false, "All new messages"), (true, "Only mentions (muted)")]);
@@ -873,6 +874,21 @@ mod tests {
         assert_eq!(n(&app), 9);
         app.notif.member.insert(c.id.clone(), ChannelProps { desktop: Level::Mention, ..Default::default() });
         assert_eq!(n(&app), 0);
+    }
+
+    #[test]
+    fn the_summary_leaves_out_the_open_channel_only_while_its_latest_messages_show() {
+        let mut app = two_teams();
+        let id = app.channels.iter().find(|c| c.kind == "O").unwrap().id.clone();
+        let m: Member = serde_json::from_value(json!({"channel_id": id, "msg_count": 0, "mention_count": 3})).unwrap();
+        (app.current, app.window_focused) = (Some(id), true);
+        for (window, n) in [(None, 0), (Some(Default::default()), 1)] {
+            (app.window, app.missed) = (window, Some((app.now, HashMap::new())));
+            app.last_notified.clear();
+            app.notif.found.clear();
+            app.notify_missed(std::slice::from_ref(&m));
+            assert_eq!(app.notif.found.len(), n);
+        }
     }
 
     #[test]

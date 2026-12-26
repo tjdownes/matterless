@@ -32,7 +32,12 @@ impl App {
                 Evt::SendFailed { channel, root, msg, error, send_id } => self.on_send_failed(channel, root, msg, error, send_id),
                 Evt::Resync => self.on_resync(),
                 Evt::DraftsFetched { team, result } => self.on_drafts_fetched(team, result),
-                Evt::DraftSaved { key, sent, error } => self.on_draft_saved(key, sent, error),
+                Evt::DraftSaved { key, sent, result } => {
+                    if let Ok(at) = result {
+                        self.dsync.stamps.insert(key.clone(), at);
+                    }
+                    self.on_draft_saved(key, sent, result.err());
+                }
                 Evt::DraftLive(deleted, d) => self.on_draft_live(deleted, *d),
                 Evt::Retry(n) => self.on_retry(n),
                 Evt::OpenChannel { user, channel, root } => self.on_open_channel(user, channel, root),
@@ -43,7 +48,7 @@ impl App {
                 Evt::Animation(id, anim) => self.on_animation(id, anim),
                 Evt::Picture(key, picture) => self.on_picture(key, picture),
                 Evt::PictureLater(key) => self.on_picture_later(key),
-                Evt::VideoBytes(id, bytes) => self.on_video_bytes(id, bytes),
+                Evt::VideoMedia(id, media) => self.on_video_media(id, media),
                 Evt::CustomEmoji(r) if self.logged_in => {
                     self.custom.set_list(r);
                     self.prepared.borrow_mut().clear(); // which `:name:`s are pictures has changed
@@ -78,6 +83,7 @@ impl App {
                     }
                     (self.burn.secs, self.caps, self.crt_owed) = (c.burn_secs, c, None);
                 }
+                Evt::BurnOffered(on, secs) => (self.caps.burn, self.caps.burn_secs, self.burn.secs) = (on, secs, secs),
                 Evt::BurnInfo { channel, members, server_now } => self.on_burn_info(channel, members, server_now),
                 Evt::BurnRead(id, who) => self.on_burn_read(&id, &who),
                 Evt::BurnAllRead(id, at) => self.on_burn_all_read(&id, at),
@@ -111,7 +117,7 @@ impl App {
                 Evt::Teams(t) => self.on_teams(t),
                 Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => self.on_channels(c),
                 Evt::CommandList(team, list) => self.on_command_list(team, list),
-                Evt::CommandDone(team, channel, trigger, out) => self.on_command_done(team, channel, trigger, out),
+                Evt::CommandDone(team, place, trigger, out) => self.on_command_done(team, place, trigger, out),
                 Evt::Dialog(r) if self.logged_in => self.interact.arrived(*r),
                 Evt::ActionDone(click, result) if self.logged_in => self.on_action_done(*click, result),
                 Evt::DialogAnswer(seq, result) => self.on_dialog_answer(seq, result),
@@ -119,6 +125,9 @@ impl App {
                 // Only the answer to the request we are waiting for: a late page from before a channel switch would leave a hole.
                 Evt::Older(ch, before, p) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => self.on_older(p),
                 Evt::OlderFailed(ch, before, error) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => self.on_older_failed(error),
+                Evt::Around { channel, post, result } => self.on_around(&channel, &post, result),
+                Evt::Newer { channel, after, result } => self.on_newer(&channel, &after, result),
+                Evt::ThreadPage { root, from, result } => self.on_thread_page(&root, from, result),
                 Evt::ThreadPosts(root, cap, fetch) => self.on_thread_posts(root, cap, fetch),
                 Evt::ThreadFailed(root, error) => self.on_thread_failed(root, error),
                 Evt::Members(team, ms) if self.team_id() == Some(team.as_str()) => self.on_members(ms),
@@ -130,10 +139,11 @@ impl App {
                 Evt::Posted(p, send_id) => self.on_post_sent(p, send_id),
                 Evt::PostedLive(p, kind) => self.on_posted(p, Some(kind)),
                 Evt::People(q, users) => self.on_people(q, users),
-                Evt::Completed { seq, first, second } => self.on_completed(seq, first, second),
+                Evt::Completed { seq, found } => self.on_completed(seq, found),
                 Evt::SuggestedPeople(prefix, users) => self.on_suggested_people(prefix, users),
                 Evt::SearchResults { team, terms, all, page, result } => self.on_search_results(team, terms, all, page, result),
                 Evt::Names(ns) => self.names.extend(ns),
+                Evt::Deactivated(ids) => self.deactivated.extend(ids),
                 Evt::CustomStatuses(l) => l.into_iter().for_each(|(id, c)| self.cstat.note(&id, Some(c))),
                 Evt::Err(e) => self.on_err(e),
                 other => self.on_window_event(other),

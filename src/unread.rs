@@ -161,9 +161,10 @@ impl App {
         }
     }
 
-    /// Esc: the open channel is read, even one I marked unread. Nothing is sent when there is nothing to clear.
+    /// Esc: the open channel is read, even one I marked unread (not while the list shows the past: what is new was not seen). Nothing is sent
+    /// when there is nothing to clear.
     pub fn mark_current_read(&mut self) {
-        let Some(channel) = self.current.clone() else { return };
+        let Some(channel) = self.current.clone().filter(|_| self.window.is_none()) else { return };
         if self.unread_state.dismiss() | self.unread.remove(&channel).is_some() {
             self.cmd(Cmd::Read(channel));
         }
@@ -191,9 +192,15 @@ impl App {
         }
     }
 
-    /// Mark the channel read, unless I marked it unread and have not left it.
+    /// The channel's latest messages are shown: what arrives there is seen (not under the console or in the tray, and not while the list
+    /// is a window on the past, see `around`).
+    pub(crate) fn on_screen(&self, channel: &str) -> bool {
+        !self.chat_hidden() && self.window.is_none() && self.current.as_deref() == Some(channel)
+    }
+
+    /// Mark the channel read, unless I marked it unread and have not left it, or its latest messages are not shown.
     pub fn auto_read(&mut self, channel: &str) {
-        if self.chat_hidden() || self.unread_state.hold && self.current.as_deref() == Some(channel) {
+        if self.chat_hidden() || (self.unread_state.hold || self.window.is_some()) && self.current.as_deref() == Some(channel) {
             return;
         }
         self.cmd(Cmd::Read(channel.to_string()));
@@ -203,6 +210,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_channel_is_on_screen_only_while_open_and_not_covered() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        assert!(!app.on_screen("") && !app.on_screen("c"), "nothing is open");
+        app.current = Some("c".into());
+        assert!(app.on_screen("c") && !app.on_screen("d"));
+        app.tray.hidden = true;
+        assert!(!app.on_screen("c"), "`chat_hidden` (the Admin console, too: see its tests)");
+    }
 
     fn post(id: &str, user: &str, at: i64) -> Post {
         serde_json::from_value(serde_json::json!({"id": id, "user_id": user, "channel_id": "c", "message": id, "create_at": at})).unwrap()

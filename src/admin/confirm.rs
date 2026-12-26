@@ -195,7 +195,7 @@ mod tests {
         let key = |k, pressed| egui::Event::Key { key: k, physical_key: Some(k), pressed, repeat: false, modifiers: Default::default() };
         assert_eq!(run(vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)]), Answer::Pending);
         assert_eq!(run(vec![key(egui::Key::Escape, true), key(egui::Key::Escape, false)]), Answer::Cancelled);
-        // Tab to Cancel, Tab to the Confirm button, then Enter confirms
+        // Tab to Close, Cancel and the Confirm button, then Enter confirms
         let mut c2 = Confirm::new("s", "Delete", "user bob", "gone");
         let ctx2 = egui::Context::default();
         let step = |c: &mut Confirm, events: Vec<egui::Event>| {
@@ -206,7 +206,7 @@ mod tests {
             a
         };
         step(&mut c2, vec![]);
-        for _ in 0..2 {
+        for _ in 0..3 {
             step(&mut c2, vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)]);
         }
         assert_eq!(step(&mut c2, vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)]), Answer::Confirmed);

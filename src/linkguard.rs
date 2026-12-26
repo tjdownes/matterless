@@ -14,6 +14,12 @@ impl App {
     /// Rebuild the names `markdown::prepare` styles when something that feeds them changed (cheap test each frame). Bumping `known_gen`
     /// makes the prepared messages that were drawn with the old names redo themselves.
     pub fn refresh_known(&mut self) {
+        // nothing was touched: no hashing. (A touched list may still hold the same names, as after every new message: then only the hash is redone.)
+        let at = (self.names.stamp(), self.channels.stamp(), self.team, self.server.len(), self.my_id().len());
+        if at == self.known_at {
+            return;
+        }
+        self.known_at = at;
         // names are hashed (not just counted) so that a rename shows too; the sum does not depend on the map's order
         let fp = |names: &mut dyn Iterator<Item = &str>| {
             use std::hash::{Hash, Hasher};
@@ -35,6 +41,7 @@ impl App {
             me: self.me.as_ref().map_or(String::new(), |m| m.username.to_ascii_lowercase()),
             channels: self.channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P")).map(|c| c.name.to_ascii_lowercase()).collect(),
             server: self.server.clone(),
+            named: vec![],
             team: self.teams.get(self.team).map(|t| t.name.clone()).unwrap_or_default(),
         };
     }
@@ -61,43 +68,66 @@ impl App {
         if self.link_ask.is_none() {
             self.link_ask = asked;
         }
+        if let Some(e) = permalink::take_elsewhere(ctx, &self.servers.others, confirmed.as_deref()) {
+            self.ask_elsewhere(e);
+        }
     }
 
     /// "This link goes somewhere else than it says": shows both and opens only on a click on Open.
     pub fn link_confirm_ui(&mut self, ui: &mut egui::Ui) {
         let Some((shown, dest)) = self.link_ask.clone() else { return };
-        let mut decision = None;
         let site = url::Url::parse(&dest).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
         let from_command = shown == COMMAND_ASK;
-        let out = crate::dialog::Dialog::new("confirm_link", if from_command { COMMAND_ASK } else { "This link goes somewhere else than it says" }).actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                if !from_command {
-                    ui.label(RichText::new("The link shows:").color(pal().muted));
-                    ui.label(RichText::new(clean_to(&shown, 120)).color(pal().body));
-                    ui.add_space(4.0);
-                }
-                ui.label(RichText::new(if from_command { "It would open this site in your browser:" } else { "But it opens this site:" }).color(pal().muted));
-                ui.label(RichText::new(crate::kit::middle(&clean_to(&site, 400), 60)).strong().color(pal().warn_text));
-                ui.add(egui::Label::new(RichText::new(clean_to(&dest, 400)).size(12.0).color(pal().faint)).wrap());
-            });
-            dlg.footer(ui, |ui| {
-                if crate::kit::danger(ui, "Open anyway", true) {
-                    decision = Some(true);
-                }
-                if crate::kit::secondary(ui, "Cancel", true) {
-                    decision = Some(false);
-                }
-            });
-        });
-        match decision {
-            Some(true) => {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(dest.clone())); // `guard_links` lets this one through, then the usual filter checks it
-                self.link_ok = Some(dest);
-                self.link_ask = None;
+        let title = if from_command { COMMAND_ASK } else { "This link goes somewhere else than it says" };
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_link", title), "Open anyway", true, |ui| {
+            if !from_command {
+                ui.label(RichText::new("The link shows:").color(pal().muted));
+                ui.label(RichText::new(clean_to(&shown, 120)).color(pal().body));
+                ui.add_space(4.0);
             }
-            Some(false) => self.link_ask = None,
-            None if out.close => self.link_ask = None,
-            None => {}
+            ui.label(RichText::new(if from_command { "It would open this site in your browser:" } else { "But it opens this site:" }).color(pal().muted));
+            ui.label(RichText::new(kit::middle(&clean_to(&site, 400), 60)).strong().color(pal().warn_text));
+            ui.add(egui::Label::new(RichText::new(clean_to(&dest, 400)).size(12.0).color(pal().faint)).wrap());
+            true
+        });
+        if answer.is_some() {
+            self.link_ask = None;
         }
+        if answer == Some(true) {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(dest.clone())); // `guard_links` lets this one through, then the usual filter checks it
+            self.link_ok = Some(dest);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_known_names_follow_every_change_and_nothing_else_redoes_the_messages() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        (app.me, *app.channels, app.teams) = (Some(demo::me()), demo::channels(), demo::teams());
+        app.names.insert("u1".into(), "ann".into());
+        let refreshed = |app: &mut App| {
+            let was = app.known_gen;
+            app.refresh_known();
+            app.known_gen - was
+        };
+        assert_eq!((refreshed(&mut app), refreshed(&mut app)), (1, 0));
+        assert!(app.known.users.contains("ann"));
+        app.names.insert("u1".into(), "ann.new".into());
+        assert_eq!(refreshed(&mut app), 1);
+        assert!(app.known.users.contains("ann.new") && !app.known.users.contains("ann"));
+        app.channels.iter_mut().find(|c| c.kind == "O").unwrap().name = "renamed".into();
+        assert_eq!(refreshed(&mut app), 1);
+        assert!(app.known.channels.contains("renamed"));
+        app.channels[0].last_post_at += 1; // a new message: no name changed
+        assert_eq!(refreshed(&mut app), 0);
+        app.team = 1;
+        assert_eq!(refreshed(&mut app), 1);
+        app.channels.retain(|c| c.name != "renamed");
+        assert_eq!(refreshed(&mut app), 1);
+        assert!(!app.known.channels.contains("renamed"));
     }
 }

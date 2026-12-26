@@ -106,7 +106,7 @@ fn thread_panel(app: &mut App, replies: usize) {
     let ch = id("c", 1);
     let root = app.posts[0].id.clone();
     let posts = (0..replies).map(|i| serde_json::from_value(post_json(i, &ch, 50, &root, true)).unwrap()).collect();
-    app.thread = Some(Thread { root, channel: ch, posts, draft: String::new(), attachments: vec![], error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false });
+    app.thread = Some(Thread { root, channel: ch, posts, draft: String::new(), attachments: vec![], error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false, filling: None });
 }
 
 
@@ -469,6 +469,32 @@ fn a_row_brought_into_view_stays_put() {
             assert!(ys[1..].iter().all(|y| (y - ys[5]).abs() < 6.0 && (0.0..800.0).contains(y)), "{action:?}, step {step}: {ys:?}");
         }
     }
+}
+
+/// "Load earlier messages" brings the last older ones: what is on screen stays where it is, although rows and then the channel's
+/// introduction (in place of the button) appear above it.
+#[test]
+fn older_messages_and_the_introduction_do_not_move_what_is_read() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = app_with(&ctx, 200);
+    app.more_history = true;
+    let older = app.posts.drain(..40).collect::<Vec<_>>();
+    let mut t = 1.0;
+    for _ in 0..4 {
+        articles(&ctx, &mut app, &mut t, vec![]);
+    }
+    let first = articles(&ctx, &mut app, &mut t, vec![])[0].0;
+    articles(&ctx, &mut app, &mut t, ask_node(egui::accesskit::Action::ScrollIntoView, first));
+    let y = |app: &mut App, t: &mut f64| articles(&ctx, app, t, vec![]).iter().find(|a| a.0 == first).unwrap().2.y0;
+    let before = (0..8).map(|_| y(&mut app, &mut t)).last().unwrap();
+    assert!((0.0..800.0).contains(&before), "{before}");
+    app.on_older(older); // less than a page: this is where the channel begins
+    assert!(!app.more_history);
+    let after: Vec<f64> = (0..8).map(|_| y(&mut app, &mut t)).collect();
+    // (it was the oldest message: the day divider above it, 40 high, goes to an older one)
+    // shortcut: a picture above, taller than estimated, may push it down in the first frame; the next one puts it back
+    assert!(after[1..].iter().all(|y| (y - before).abs() <= 41.0), "{before} {after:?}");
 }
 
 /// A list too long to be named in full: each step to the oldest message in the tree brings in older ones.
@@ -1193,7 +1219,7 @@ fn perf_drafts() {
     for (n, len) in [(10, 200), (50, 2_000), (500, 2_000), (500, 4_000), (500, 16_000), (100, 262_000)] {
         let (mut app, _rx) = fresh();
         let team = app.team_id().unwrap().to_string();
-        let list = (0..n).map(|k| draftsync::ServerDraft { channel: id("c", k + 2), root: String::new(), copy: draftsync::Remote { text: "x".repeat(len), ..Default::default() }, burn: false }).collect();
+        let list = (0..n).map(|k| draftsync::ServerDraft { channel: id("c", k + 2), root: String::new(), copy: draftsync::Remote { text: "x".repeat(len), ..Default::default() }, ..Default::default() }).collect();
         let t0 = Instant::now();
         app.on_drafts_fetched(team, Ok(list));
         step(&mut app);
@@ -1226,4 +1252,87 @@ fn perf_drafts() {
         let mut t = 1.0;
         println!("threads window, {rows} rows, {channels} channels: {:.2} ms/frame", steady(&ctx, &mut app, &mut t, 100));
     }
+}
+
+/// The per-frame costs of the lists (audit backlog): the message list with replies in it, the names check, the Scheduled list, the Files and
+/// Threads windows, thread drafts, and the frame after a burned message.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_lists() {
+    let ctx = egui::Context::default();
+    let mut t = 1.0;
+    let plain = |posts| app_with(&ctx, posts);
+    // every third post answers the one before it: with its root loaded it lives in the thread
+    let replies = |app: &mut App| {
+        for i in (1..app.posts.len()).filter(|i| i % 3 == 2) {
+            app.posts[i].root_id = app.posts[i - 1].id.clone();
+        }
+    };
+    for posts in [500usize, 3000, 10_000] {
+        for with_replies in [false, true] {
+            let mut app = plain(posts);
+            if with_replies {
+                replies(&mut app);
+            }
+            let ms = steady(&ctx, &mut app, &mut t, 200);
+            let one = median((0..200).map(|_| { let t0 = Instant::now(); std::hint::black_box(channel_posts(&app.posts, None)); t0.elapsed().as_secs_f64() * 1e3 }).collect());
+            println!("message list, {posts} posts, replies {with_replies}: {ms:.3} ms/frame, channel_posts {one:.4} ms");
+        }
+    }
+    for channels in [800usize, 3500] {
+        let mut app = plain(10);
+        many_channels(&mut app, 800, channels);
+        for n in 800..5000 {
+            app.names.insert(id("u", n), format!("user{n}"));
+        }
+        app.refresh_known();
+        let one = median((0..200).map(|_| { let t0 = Instant::now(); app.refresh_known(); t0.elapsed().as_secs_f64() * 1e3 }).collect());
+        println!("refresh_known, 5000 names, {channels} channels, nothing changed: {one:.4} ms");
+    }
+    for n in [0usize, 200] {
+        let mut app = plain(500);
+        many_channels(&mut app, 800, 3500);
+        let last: Vec<String> = app.channels.iter().rev().take(100).map(|c| c.id.clone()).collect();
+        if n > 0 {
+            scheduled::tests::fill(&mut app, n, &last);
+        }
+        println!("Scheduled list, {n} rows: {:.3} ms/frame", steady(&ctx, &mut app, &mut t, 200));
+    }
+    for posts in [500usize, 3000] {
+        let mut app = plain(posts);
+        println!("Files window closed, {posts} posts: {:.3} ms/frame", steady(&ctx, &mut app, &mut t, 200));
+        app.open_files();
+        app.demo_files((0..500).map(|n| files::Row { id: id("f", n), raw_name: format!("report {n}.pdf"), name: format!("report {n}.pdf"), size: 12_345, user_id: id("u", n), create_at: 1_700_000_000_000, thumb: false }).collect());
+        println!("Files window, 500 rows, {posts} posts: {:.3} ms/frame", steady(&ctx, &mut app, &mut t, 200));
+    }
+    for channels in [800usize, 3500] {
+        let mut app = plain(10);
+        many_channels(&mut app, 800, channels);
+        let end = app.channels.len();
+        let rows = (0..200).map(|i| threads::Row { id: id("p", i), channel: app.channels[end - 1 - i % 100].id.clone(), author: id("u", i), text: LONG.into(), replies: 3, last_reply_at: 1_700_000_000_000, unread: 1, mentions: 0 }).collect();
+        app.threads.open = true;
+        app.demo_threads(threads::Page { rows, ..Default::default() });
+        println!("Threads window, 200 unread rows, {channels} channels: {:.3} ms/frame", steady(&ctx, &mut app, &mut t, 200));
+    }
+    for n in [0usize, 50, 500] {
+        let mut app = plain(10);
+        (app.stay, app.server) = (true, "https://x.test".into());
+        for k in 0..n {
+            app.thread_drafts.insert(id("r", k), "x".repeat(2000));
+        }
+        app.sync_drafts();
+        let one = median((0..200).map(|_| { let t0 = Instant::now(); app.sync_drafts(); t0.elapsed().as_secs_f64() * 1e3 }).collect());
+        println!("sync_drafts, {n} thread drafts, nothing changed: {one:.4} ms");
+    }
+    // a burned message among heavy ones: what the next frame costs
+    let mut app = plain(500);
+    let after: Vec<f64> = (0..60).map(|k| {
+        steady(&ctx, &mut app, &mut t, 1);
+        let mut p = app.posts[0].clone();
+        (p.id, p.kind) = (format!("burn{k}"), "burn_on_read".into());
+        app.scrub_burn(&p);
+        t += 0.016;
+        frame(&ctx, &mut app, t, 1280.0)
+    }).collect();
+    println!("frame after a burn: {}; steady {:.3} ms", stats(&after), steady(&ctx, &mut app, &mut t, 60));
 }

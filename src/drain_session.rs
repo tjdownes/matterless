@@ -151,6 +151,7 @@ impl App {
         self.bookmarks_resync();
         self.cmd(Cmd::TeamsRefresh);
         self.team_unread_asked = -1000.0;
+        self.team_muted.clear();
         self.cats_request();
         self.retry_commands();
         self.custom.reconnected();
@@ -162,9 +163,10 @@ impl App {
         }
         if let Some(ch) = self.current.clone() {
             self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
-            // before the page, whose reply counts are without the deleted replies already (0: the channel had no posts)
-            if self.history_known && self.deletes_known > 0 {
-                self.cmd(Cmd::Deleted { channel: ch.clone(), since: self.deletes_known, drops: self.drops });
+            // before the page, whose reply counts are without the deleted replies already (0: the channel had no posts, so everything
+            // held came since; the server takes a `since` of 0 for none)
+            if self.history_known {
+                self.cmd(Cmd::Deleted { channel: ch.clone(), since: self.deletes_known.max(1), drops: self.drops });
             } else {
                 self.drops_healed = self.drops; // nothing to ask
             }
@@ -172,9 +174,7 @@ impl App {
         } else {
             self.drops_healed = self.drops;
         }
-        if let Some(th) = &self.thread {
-            self.cmd(Cmd::Thread(th.root.clone(), th.cap));
-        }
+        self.fetch_thread();
     }
 
     pub(crate) fn on_open_channel(&mut self, user: String, channel: String, root: String) {
@@ -199,7 +199,11 @@ impl App {
                     self.go_to_channel(channel.clone());
                 }
             }
-            // collapsed reply threads: the reply is only in its thread
+            // the message is among the latest ones, which a window on the past does not show
+            if same && !self.chat_hidden() && !(self.caps.crt && !root.is_empty()) {
+                self.show_latest();
+            }
+            // collapsed reply threads: the reply is only in its thread (which shows beside such a window too: not `on_screen`)
             if self.caps.crt && !root.is_empty() && !self.chat_hidden() && self.current.as_deref() == Some(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
                 self.open_thread(root);
                 self.thread_jump = true;
@@ -274,6 +278,9 @@ impl App {
     pub(crate) fn on_err(&mut self, e: String) {
         self.busy = false;
         self.loading_older = None; // the request may have failed before reaching the server
+        if let Some(w) = &mut self.window {
+            w.asked = None;
+        }
         self.status = e; // (cleaned and cut with every other status text at the start of `logic`)
     }
 }

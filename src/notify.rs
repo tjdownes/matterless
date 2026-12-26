@@ -627,7 +627,7 @@ mod tests {
         };
         assert!(told(json!({})) && told(json!({"props": {"silent_notification": false}})));
         assert!(!told(json!({"props": {"silent_notification": true}})));
-        assert!(!told(json!({"props": {"silent_notification": true, "force_notification": "x"}})));
+        assert!(told(json!({"props": {"silent_notification": true, "force_notification": "x"}})), "an ordinary message again");
         assert!(!told(json!({"type": "system_auto_responder"})));
     }
 

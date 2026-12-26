@@ -6,7 +6,7 @@
 //! nothing is retried. Just before writing, the worker reads the target again: if it changed since it was shown, nothing is sent. Archiving is
 //! always the server's soft delete (never `permanent=true`).
 //! Routes and permissions were read in the server source (`channels/api4/team.go`, `channel.go`); the server has the last word.
-//! shortcut: a member is added by typing the exact username (no search box), and the member list is not searchable; add one if paging is not enough.
+//! shortcut: a member is added by typing the exact username (the search box is for the members only); offer people by name if that is asked for.
 use super::confirm::Confirm;
 use super::list::{self, PER_PAGE, cl, friendly, title};
 use super::{channels, teams};
@@ -52,11 +52,13 @@ const TYPE: usize = 2;
 const OPEN_INVITE: usize = 3;
 const DOMAINS: usize = 4;
 const DELETED: usize = 5;
+const SYNCED: usize = 6;
 
-/// What a team or channel on the server looked like, raw: title, web name, type, open invite, allowed domains, whether archived.
+/// What a team or channel on the server looked like, raw: title, web name, type, open invite, allowed domains, whether archived,
+/// whether its members come from linked groups.
 pub fn stamp(v: &Value) -> Vec<String> {
     let s = |k: &str| v[k].as_str().unwrap_or("").chars().take(STAMP_MAX).collect::<String>();
-    vec![s("display_name"), s("name"), s("type"), (v["allow_open_invite"].as_bool() == Some(true)).to_string(), s("allowed_domains"), (list::ms(&v["delete_at"]) > 0).to_string()]
+    vec![s("display_name"), s("name"), s("type"), (v["allow_open_invite"].as_bool() == Some(true)).to_string(), s("allowed_domains"), (list::ms(&v["delete_at"]) > 0).to_string(), (v["group_constrained"].as_bool() == Some(true)).to_string()]
 }
 
 /// The team or channel on screen.
@@ -71,6 +73,11 @@ pub struct Target<'a> {
 impl Target<'_> {
     fn archived(&self) -> bool {
         self.stamp[DELETED] == "true"
+    }
+
+    /// Its members come from linked groups: the server refuses to remove one (a bot excepted) and to add anyone outside those groups.
+    fn synced(&self) -> bool {
+        self.stamp[SYNCED] == "true"
     }
 
     /// Anyone may join (team) or it is public (channel); `None` when the server's type is not one of the two.
@@ -106,6 +113,7 @@ pub struct Member {
     pub name: String,
     pub admin: bool,
     pub guest: bool,
+    pub bot: bool,
 }
 
 /// One change to one team or channel.
@@ -149,7 +157,7 @@ fn allowed(t: &Target, me: &str, act: &Act) -> bool {
         Act::Privacy(open) => t.open() == Some(!open) && (*open || !t.is_default()),
         Act::Domains(_) => t.space == Space::Team,
         Act::Add(u) => username(u).is_some_and(|x| x == *u),
-        Act::Remove(m) => m.id != me && !t.is_default(),
+        Act::Remove(m) => m.id != me && !t.is_default() && (!t.synced() || m.bot),
         Act::Role(m, admin) => m.id != me && !m.guest && m.admin != *admin,
     }
 }
@@ -159,6 +167,14 @@ fn username(typed: &str) -> Option<String> {
     let u = typed.trim().trim_start_matches('@').to_ascii_lowercase();
     let ok = u.len() <= USERNAME_MAX && u.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && u.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b));
     ok.then_some(u)
+}
+
+/// The user with this (typed) name, as the server has them; the answer has a valid id.
+pub(super) fn user_named(c: &Client, typed: &str) -> Result<Value, String> {
+    let name = username(typed).ok_or("That is not a username. Nothing was changed.")?;
+    let u = c.get_value(&format!("/users/username/{name}")).map_err(|x| if x.to_string().starts_with("404") { format!("There is no user @{name}. Nothing was changed.") } else { x.to_string() })?;
+    let ok = u["username"].as_str() == Some(name.as_str()) && u["id"].as_str().is_some_and(|i| safe_id(i).is_ok());
+    if ok { Ok(u) } else { Err("unexpected answer".into()) }
 }
 
 /// The one request of a change. `user` is the id of the person it is about, empty when it is about nobody.
@@ -206,9 +222,7 @@ fn send(c: &Client, w: &Write) -> Result<String, String> {
     }
     let user = match &w.act {
         Act::Add(name) => {
-            let name = username(name).ok_or("That is not a username.")?;
-            let u = c.get_value(&format!("/users/username/{name}")).map_err(|x| if x.to_string().starts_with("404") { format!("There is no user @{name}. Nothing was changed.") } else { x.to_string() })?;
-            u["id"].as_str().filter(|_| u["username"].as_str() == Some(name.as_str())).ok_or("unexpected answer")?.to_string()
+            user_named(c, name)?["id"].as_str().unwrap_or_default().to_string()
         }
         Act::Remove(m) | Act::Role(m, _) => {
             if c.me().map_err(e)?.id == m.id {
@@ -257,11 +271,12 @@ pub fn write(c: &Client, w: Write) -> (Result<String, String>, Option<Fresh>) {
     (r, reread(c, w.space, &w.id))
 }
 
-/// One page of the members of a team or channel.
+/// One page of the members of a team or channel, or (with a `term`) the first ones it finds.
 pub struct Req {
     pub space: Space,
     pub id: String,
     pub page: u32,
+    pub term: String,
 }
 
 pub struct Ans {
@@ -281,17 +296,34 @@ fn members_of(members: &Value, users: &Value) -> Vec<Member> {
         let text = |k: &str| u.map_or_else(String::new, |u| cl(&u[k], 64));
         let name = [text("first_name"), text("last_name")].join(" ").trim().to_string();
         let username = Some(text("username")).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
-        Some(Member { username, name, admin: m["scheme_admin"].as_bool() == Some(true), guest: m["scheme_guest"].as_bool() == Some(true), id })
+        Some(Member { username, name, admin: m["scheme_admin"].as_bool() == Some(true), guest: m["scheme_guest"].as_bool() == Some(true), bot: u.is_some_and(|u| u["is_bot"].as_bool() == Some(true)), id })
     };
     members.as_array().into_iter().flatten().take(PER_PAGE).filter_map(one).collect()
+}
+
+/// The search among the members; deactivated ones are found too, as the list shows them.
+fn search_body(space: Space, id: &str, term: &str) -> Value {
+    let within = if space == Space::Team { "team_id" } else { "in_channel_id" };
+    json!({"term": term, within: id, "allow_inactive": true, "limit": PER_PAGE})
 }
 
 /// Runs on a worker thread.
 pub fn fetch(c: &Client, q: Req) -> Result<Ans, String> {
     let err = |e: Box<dyn std::error::Error>| friendly(&e.to_string(), FORBIDDEN);
     let id = safe_id(&q.id).map_err(|e| e.to_string())?;
-    let v = c.get_value(&format!("/{}/{id}/members?page={}&per_page={PER_PAGE}", q.space.base(), q.page)).map_err(err)?;
-    let ids: Vec<&str> = v.as_array().into_iter().flatten().take(PER_PAGE).filter_map(|m| m["user_id"].as_str()).filter(|i| safe_id(i).is_ok()).collect();
+    let ids_in = |v: &Value, key: &str| -> Vec<String> {
+        let ids = v.as_array().into_iter().flatten().take(PER_PAGE).filter_map(|m| m[key].as_str());
+        ids.filter(|i| safe_id(i).is_ok()).map(String::from).collect()
+    };
+    let at = format!("/{}/{id}/members", q.space.base());
+    if !q.term.is_empty() {
+        let users = c.post_value("/users/search", search_body(q.space, id, &q.term)).map_err(err)?;
+        let ids = ids_in(&users, "id");
+        let members = if ids.is_empty() { json!([]) } else { c.post_value(&format!("{at}/ids"), json!(ids)).map_err(err)? };
+        return Ok(Ans { rows: members_of(&members, &users), more: users.as_array().is_some_and(|a| a.len() >= PER_PAGE) });
+    }
+    let v = c.get_value(&format!("{at}?page={}&per_page={PER_PAGE}", q.page)).map_err(err)?;
+    let ids = ids_in(&v, "user_id");
     let users = if ids.is_empty() { json!([]) } else { c.post_value("/users/ids", json!(ids)).map_err(err)? };
     Ok(Ans { rows: members_of(&v, &users), more: v.as_array().is_some_and(|a| a.len() >= PER_PAGE) })
 }
@@ -305,6 +337,9 @@ pub struct State {
     seq: u64,
     members: Option<Result<Ans, String>>,
     add: String,
+    /// The search box, and what the list was last searched for ("": all members, by page).
+    find: String,
+    term: String,
     domains: String,
     /// A change is on its way: no second one until it has been answered.
     pub busy: bool,
@@ -356,7 +391,7 @@ impl State {
     /// Fixture members for the screenshot harness.
     pub fn demo(&mut self, t: &Target) {
         let rows = [("tj", "TJ Downes", true), ("ivy", "Ivy Chen", false), ("bob", "Bob Marsh", false)];
-        let rows = rows.iter().enumerate().map(|(i, (u, n, a))| Member { id: format!("u{i}"), username: u.to_string(), name: n.to_string(), admin: *a, guest: false }).collect();
+        let rows = rows.iter().enumerate().map(|(i, (u, n, a))| Member { id: format!("u{i}"), username: u.to_string(), name: n.to_string(), admin: *a, guest: false, bot: false }).collect();
         (self.for_id, self.domains, self.members) = (t.id.to_string(), t.stamp[DOMAINS].clone(), Some(Ok(Ans { rows, more: false })));
     }
 }
@@ -405,7 +440,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut State, can_write: bool, me: &str, t: 
     let fresh = st.for_id != t.id;
     if fresh {
         st.for_id = t.id.to_string();
-        (st.page, st.add, st.members) = (0, String::new(), None);
+        (st.page, st.add, st.find, st.term, st.members) = (0, String::new(), String::new(), String::new(), None);
         st.domains = cl(&json!(t.stamp[DOMAINS]), DOMAINS_MAX);
     }
     let mut read = fresh;
@@ -460,6 +495,22 @@ pub fn section(ui: &mut egui::Ui, st: &mut State, can_write: bool, me: &str, t: 
             }
         });
     }
+    if t.synced() {
+        let what = t.space.what();
+        ui.label(RichText::new(format!("Members of this {what} come from its linked groups. Only people in those groups can be added, and only bots can be removed by hand.")).color(pal().muted));
+    }
+    ui.horizontal_wrapped(|ui| {
+        let box_size = egui::vec2(240.0, crate::kit::CONTROL_H);
+        let r = ui.allocate_ui(box_size, |ui| crate::kit::search_field(ui, egui::Id::unique("space-members"), &mut st.find, "Find a member", USERNAME_MAX)).inner;
+        let find = crate::kit::entered_keep(ui, &r) | crate::kit::secondary(ui, "Find", !st.find.trim().is_empty());
+        let all = !st.term.is_empty() && crate::kit::secondary(ui, "Show all", true);
+        if all {
+            st.find.clear();
+        }
+        if (find || all) && st.find.trim() != st.term {
+            (st.term, st.page, read) = (st.find.trim().to_string(), 0, true);
+        }
+    });
     let mut to = None;
     match &st.members {
         None => {
@@ -471,7 +522,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut State, can_write: bool, me: &str, t: 
         }
         Some(Ok(a)) => {
             if a.rows.is_empty() {
-                ui.label(RichText::new("No members on this page.").color(pal().muted));
+                ui.label(RichText::new(if st.term.is_empty() { "No members on this page." } else { "No member matches." }).color(pal().muted));
             }
             for m in &a.rows {
                 ui.horizontal_wrapped(|ui| {
@@ -488,7 +539,11 @@ pub fn section(ui: &mut egui::Ui, st: &mut State, can_write: bool, me: &str, t: 
                     }
                 });
             }
-            if st.page > 0 || a.more {
+            if !st.term.is_empty() {
+                if a.more {
+                    ui.label(RichText::new(format!("Only the first {PER_PAGE} matches are shown: type more of the name.")).color(pal().muted));
+                }
+            } else if st.page > 0 || a.more {
                 ui.horizontal_wrapped(|ui| {
                     if ui.add_enabled(st.page > 0, egui::Button::new("‹ Previous members")).clicked() {
                         to = Some(st.page - 1);
@@ -510,7 +565,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut State, can_write: bool, me: &str, t: 
     } else if read {
         st.seq += 1;
         st.members = None;
-        out = Some(Out::Members(st.seq, Req { space: t.space, id: t.id.to_string(), page: st.page }));
+        out = Some(Out::Members(st.seq, Req { space: t.space, id: t.id.to_string(), page: st.page, term: st.term.clone() }));
     }
     out
 }
@@ -528,7 +583,7 @@ mod tests {
     }
 
     fn member(id: &str, admin: bool) -> Member {
-        Member { id: id.into(), username: "bob".into(), name: String::new(), admin, guest: false }
+        Member { id: id.into(), username: "bob".into(), name: String::new(), admin, guest: false, bot: false }
     }
 
     #[test]
@@ -554,6 +609,38 @@ mod tests {
         assert!(allowed(&team, "me", &Act::Role(member("u1", false), true)) && !allowed(&team, "me", &Act::Role(member("u1", true), true)));
         assert!(!allowed(&team, "me", &Act::Remove(member("me", false))) && !allowed(&team, "me", &Act::Role(member("me", true), false)), "never myself");
         assert!(!allowed(&team, "me", &Act::Role(Member { guest: true, ..member("u1", false) }, true)));
+    }
+
+    #[test]
+    fn a_synced_team_or_channel_keeps_its_people() {
+        for space in [Space::Team, Space::Channel] {
+            let t = target(space, json!({"group_constrained": true}));
+            assert!(!allowed(&t, "me", &Act::Remove(member("u1", false))));
+            assert!(allowed(&t, "me", &Act::Remove(Member { bot: true, ..member("u1", false) })), "bots are in no group");
+            assert!(allowed(&t, "me", &Act::Role(member("u1", false), true)) && allowed(&t, "me", &Act::Add("bob".into())));
+        }
+    }
+
+    #[test]
+    fn a_search_stays_in_its_team_or_channel() {
+        assert_eq!(search_body(Space::Team, "x1", "bo"), json!({"term": "bo", "team_id": "x1", "allow_inactive": true, "limit": PER_PAGE}));
+        assert_eq!(search_body(Space::Channel, "x1", "bo")["in_channel_id"], "x1");
+        let ctx = egui::Context::default();
+        let t = target(Space::Team, json!({}));
+        let mut st = State { for_id: "x1".into(), page: 3, find: " bo ".into(), ..Default::default() };
+        let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        let mut asked = Vec::new();
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("space-members")));
+        for events in [vec![], vec![enter(true)], vec![enter(false)], vec![enter(true)]] {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                if let Some(Out::Members(_, q)) = section(ui, &mut st, true, "me", &t) {
+                    asked.push((q.page, q.term));
+                }
+            })
+            .textures_delta
+            .clear();
+        }
+        assert_eq!(asked, [(0, "bo".to_string())], "from the first page, and once for the same words");
     }
 
     #[test]

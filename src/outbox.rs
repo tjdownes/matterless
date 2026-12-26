@@ -2,8 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Optimistic send: a message is shown as pending at once and keeps its text and files here until the server has it. A failed one offers
-//! Retry (same `pending_post_id`; the server only recognises it for 30 s, so a later retry of a message that did arrive posts it twice)
-//! and Delete. Pending rows are never part of `App::posts`.
+//! Retry (same `pending_post_id`; `Client::send` first looks whether an earlier try arrived) and Delete. Pending rows are never part of `App::posts`.
 
 use super::*;
 
@@ -66,7 +65,10 @@ pub fn rows<'a>(ui: &mut egui::Ui, list: impl Iterator<Item = &'a Unsent>, act: 
 impl App {
     /// Show the message as pending and hand it to the worker.
     pub(crate) fn post_message(&mut self, channel: String, root: String, msg: String, files: Vec<Att>, opts: priority::SendOpts) {
-        let pending_id = format!("{}:{}:{}", self.my_id(), chrono::Utc::now().timestamp_millis(), self.send.next_id);
+        let pending_id = format!("{}:{}:{}", self.my_id(), jiff::Timestamp::now().as_millisecond(), self.send.next_id);
+        if opts.burn {
+            self.dsync.burned_here.insert(pending_id.clone());
+        }
         self.send.unsent.push(Unsent { channel, root, msg, files, opts, pending_id, send_id: 0, error: None });
         self.dispatch(self.send.unsent.len() - 1);
         // the sender sees the pending row, also from further up
@@ -113,12 +115,12 @@ impl App {
         }
     }
 
-    /// The server has this post (the answer to the send, or the live event, whichever is first): its pending row goes.
-    pub(crate) fn delivered(&mut self, p: &Post) {
+    /// The server has this post (the answer to the send, or the live event, whichever is first): its pending row goes (`true`: there was one).
+    pub(crate) fn delivered(&mut self, p: &Post) -> bool {
         if p.pending_post_id.is_empty() || p.user_id != self.my_id() {
-            return;
+            return false;
         }
-        let Some(i) = self.send.unsent.iter().position(|u| u.pending_id == p.pending_post_id) else { return };
+        let Some(i) = self.send.unsent.iter().position(|u| u.pending_id == p.pending_post_id) else { return false };
         let u = self.send.unsent.remove(i);
         // A missing burn-on-read is certain, and a failed send gets no answer any more. A missing priority waits for the answer: the
         // server reads it for the event from a database copy that can be behind.
@@ -128,6 +130,7 @@ impl App {
         } else if let Some(warn) = priority::unapplied(&u.opts, p) {
             self.send.echo_warn.insert(u.send_id, warn);
         }
+        true
     }
 }
 

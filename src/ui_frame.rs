@@ -9,6 +9,8 @@ use super::*;
 /// inside a panel) and applied afterwards, in the order of `main_ui`.
 #[derive(Default)]
 pub(crate) struct FrameActs {
+    /// The line about a draft changed on another device: its key, and whether to restore my text (else it was dismissed).
+    pub draft_note: Option<(String, bool)>,
     pub pick_team: Option<usize>,
     pub team_menu_act: Option<(usize, teams::MenuAct)>,
     pub ask_role: Option<usize>,
@@ -52,8 +54,10 @@ pub(crate) struct FrameActs {
     pub close_thread: bool,
     pub toggle_follow: Option<String>,
     pub load_older: bool,
+    pub load_newer: bool,
+    pub to_latest: bool,
     pub reply: Option<(String, String, String, Vec<Att>)>,
-    pub earlier_replies: Option<(String, usize)>,
+    pub earlier_replies: bool,
     /// Thread reply box: the choice taken from the list, the word at the cursor, the box's id and whether it has the focus.
     pub th_accept: Option<usize>,
     pub th_word: Option<Word>,
@@ -121,7 +125,7 @@ impl App {
         self.applied_theme = Some((look, schemes));
         settings::set_scheme(schemes[(ui.ctx().theme() == egui::Theme::Light) as usize]);
         settings::set_still(self.settings.still_images);
-        motion::set_reduced(self.settings.reduce_motion);
+        motion::set_reduced(self.settings.reduce_motion || osprefs::reduced());
         motion::apply_style(ui.ctx());
         // The screen being shown fades in when it changes (splash -> main, login <-> main).
         let screen = if self.boot.splash() { 0 } else if !self.logged_in { 1 } else { 2 };
@@ -131,9 +135,11 @@ impl App {
         embeds::set_direct_auto(!self.settings.ask_before_direct_pictures);
         // "ask before loading from other sites" switches the lookups off too
         social::set_on(!self.settings.no_social_previews && !self.settings.ask_before_direct_pictures);
-        // The setting is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
-        if (ui.ctx().zoom_factor() - self.settings.text_size.zoom()).abs() > 1e-3 {
-            ui.ctx().set_zoom_factor(self.settings.text_size.zoom());
+        // The setting (with the system's text size) is the only zoom (egui's Cmd+/- zoom is off, see `setup`), so it is compared with what egui has, not with the last choice.
+        let system = if self.settings.ignore_system_text { 1.0 } else { osprefs::text_scale() };
+        let zoom = osprefs::zoom(self.settings.text_size.zoom(), system, ui.ctx().content_rect().size() * ui.ctx().zoom_factor());
+        if (ui.ctx().zoom_factor() - zoom).abs() > 1e-3 {
+            ui.ctx().set_zoom_factor(zoom);
         }
         if let Some(sso::Step::Waiting(a)) = &self.sso {
             let now = std::time::Instant::now();
@@ -284,7 +290,7 @@ impl App {
                     });
                 });
         }
-        if !self.chat_hidden() && self.current.as_deref() == Some(self.announce.0.as_str()) {
+        if self.on_screen(&self.announce.0) {
             a11y::announce(ui, &self.announce.1); // (only for the channel that is open: a stale line is never read after a switch)
         }
     }

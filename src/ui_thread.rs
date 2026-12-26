@@ -37,6 +37,7 @@ impl App {
         let typing = self.typing_text(self.thread.as_ref().map(|t| typing_scope(&t.channel, &t.root)).as_deref());
         // worked out here: inside the panel the thread is borrowed
         let mass_on = self.thread.as_ref().is_some_and(|t| self.mass_applies(&t.channel, ""));
+        let mut note_did = Default::default();
         if let Some(th) = self.thread.as_mut() {
             egui::Panel::right("thread").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
                 ui.multiply_opacity(motion::enter_with(ui.ctx(), egui::Id::NULL.with("m_thread"), motion::key(&th.root), motion::BASE, true));
@@ -63,6 +64,8 @@ impl App {
                         ui.colored_label(pal().error, &th.error);
                     }
                     crate::ui_compose::typing_row(ui, &typing);
+                    note_did = self.cmdst.draw(ui, &crate::view_of!(self, any_modal, false, None), |n| n.in_thread(Some(&th.root)));
+                    draftsync::note_ui(ui, &self.dsync, &format!("t:{}", th.root), &mut fa.draft_note);
                     let boxed = egui::Frame::new().fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
                         let id = ui.make_persistent_id("thread_composer");
                         fa.th_id = Some(id);
@@ -153,7 +156,7 @@ impl App {
                             ui.vertical_centered(|ui| {
                                 if ui.button("Load earlier replies").clicked() {
                                     th.cap += THREAD_CAP;
-                                    fa.earlier_replies = Some((th.root.clone(), th.cap));
+                                    fa.earlier_replies = true;
                                 }
                             });
                         }
@@ -167,7 +170,7 @@ impl App {
                         }
                         let named = th.posts.len() < a11y::KEEP_ALL_ROWS && a11y::tree_on(ui.ctx());
                         let margin = if th_heights.begin(ui.available_width()) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
-                        let scroll_to = self.jump.as_ref().and_then(|j| j.scroll(self.now));
+                        let scroll_to = self.jump.as_ref().and_then(|j| j.thread_scroll(self.now));
                         let mut scrolled = false;
                         for p in visible() {
                             let row_top = ui.cursor().top();
@@ -185,7 +188,7 @@ impl App {
                                 scrolled = true;
                             }
                             ui.add_space(self.settings.density.gap(grouped, 12.0));
-                            th_heights.insert(p.id.clone(), ui.cursor().top() - row_top);
+                            th_heights.insert(&p.id, ui.cursor().top() - row_top);
                             prev = Some(p);
                         }
                         crate::outbox::rows(ui, self.send.unsent.iter().filter(|u| u.root == th.root), &mut fa.unsent);
@@ -196,5 +199,6 @@ impl App {
                 });
             });
         }
+        self.note_did(note_did);
     }
 }

@@ -6,6 +6,9 @@ description = "The Linux single sign-on window of matterless (a separate process
 license = "GPL-3.0-or-later"
 publish = false
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "matterless-signin"
 path = "src/main.rs"

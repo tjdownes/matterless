@@ -42,9 +42,15 @@ pub fn can_view(f: &FileInfo) -> bool {
     is_picture(f) || can_text(f) || crate::pdf::can_pdf(f)
 }
 
-/// A sound file for the player (where the video helper runs): by its name, up to the size a video may have.
+/// Is this one for the player (where the video helper runs)? A `burn`-on-read file is never put on the disk, so there only what fits in memory.
+pub fn can_play(f: &FileInfo, burn: bool) -> bool {
+    let max = if burn { video::MAX_PREVIEW_BYTES } else { crate::settings::play_max() };
+    (1..=max as i64).contains(&f.size) && (is_sound(f) || f.mime_type.starts_with("video/"))
+}
+
+/// A sound file, by its name.
 pub fn is_sound(f: &FileInfo) -> bool {
-    (1..=video::MAX_PREVIEW_BYTES as i64).contains(&f.size) && ["mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac"].contains(&files::ext_of(&files::safe_name(&f.name)).as_str())
+    ["mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac"].contains(&files::ext_of(&files::safe_name(&f.name)).as_str())
 }
 
 /// The lines to draw: bounded in number and length, without control or reordering characters. A zero byte means it is not text.
@@ -112,8 +118,9 @@ impl App {
         }
         match result {
             Ok(link) => {
+                let host = embeds::host_of(&link); // the server chose the address: say whose it is
                 self.ctx.copy_text(link);
-                self.note(format!("Public link copied. {LINK_HINT}."), None);
+                self.note(format!("Public link to {host} copied. {LINK_HINT}."), None);
             }
             Err(e) => self.note(format!("Could not get a public link: {}", clean_to(&e, 200)), None),
         }
@@ -308,7 +315,10 @@ mod tests {
     fn sound_files_are_known_by_name_and_bounded() {
         assert!(is_sound(&file("a", "Song.MP3", "", false)) && is_sound(&file("a", "x.opus", "text/plain", false)));
         assert!(!is_sound(&file("a", "x.mp3.exe", "audio/mpeg", false)) && !is_sound(&file("a", "x.mid", "audio/midi", false)));
-        assert!(!is_sound(&FileInfo { size: video::MAX_PREVIEW_BYTES as i64 + 1, ..file("a", "x.mp3", "", false) }) && !is_sound(&FileInfo { size: 0, ..file("a", "x.mp3", "", false) }));
+        let can = |name, mime, size, burn| can_play(&FileInfo { size, ..file("a", name, mime, false) }, burn);
+        assert!(can("x.mp3", "", 9, true) && can("x.mov", "video/quicktime", 9, true) && !can("x.mp3", "", 0, false) && !can("x.txt", "text/plain", 9, false));
+        let (memory, all) = (video::MAX_PREVIEW_BYTES as i64, crate::settings::play_max() as i64);
+        assert!(can("x.mp3", "", all, false) && !can("x.mp3", "", all + 1, false) && can("x.mp3", "", memory, true) && !can("x.mp3", "", memory + 1, true));
     }
 
     #[test]
@@ -369,6 +379,8 @@ mod tests {
         assert_eq!(app.fl.note.as_ref().map(|n| n.text().to_string()), waiting);
         app.on_public_link(app.fl.life, app.fl.link_seq, Err("refused".into()));
         assert!(app.fl.note.as_ref().is_some_and(|n| n.text().contains("refused")));
+        app.on_public_link(app.fl.life, app.fl.link_seq, Ok("https://files.example.net/files/x/public?h=1".into()));
+        assert!(app.fl.note.as_ref().is_some_and(|n| n.text().contains("to files.example.net copied")));
     }
 
     #[test]

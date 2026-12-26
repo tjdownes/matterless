@@ -8,10 +8,19 @@
 //! to bots, new users and sessions (`accounts.rs`), to the server's configuration (`config.rs`), to roles and channel moderation
 //! (`schemes_edit.rs`), to team override schemes (`schemes_team.rs`), to OAuth apps and plugins (`oauth_apps.rs`, `plugins.rs`), and the user report
 //! export (`reports.rs`).
+//!
+//! Rules for every change made to the server (security audit 2026-12-20, finding 17). What the app shows follows from what the server says
+//! about your roles, so it protects nothing: the server decides. What the app owes the user:
+//! - an id from the server goes into a path only through `api::safe_id`, so a hostile one cannot turn the request into another;
+//! - a `Confirm` names the server, the object and the effect before anything is sent; what destroys something or gives power away also
+//!   asks for a typed word (`Confirm::typed`).
 mod accounts;
 mod accounts_ui;
 mod actions;
+mod brand;
 mod channels;
+mod charts;
+mod checks;
 mod config;
 mod config_fields;
 mod config_ui;
@@ -33,6 +42,7 @@ mod schemes_team;
 mod screen;
 mod spaces;
 mod stats;
+mod system_roles;
 mod teams;
 #[cfg(test)]
 pub(crate) mod testserver;
@@ -116,6 +126,7 @@ pub struct AdminState {
     spaces: spaces::State,
     /// The Users page: one page of rows at most, dropped when the console closes.
     users: users::UsersState,
+    system_roles: system_roles::State,
     /// The Teams page: the same, dropped when the console closes.
     teams: teams::TeamsState,
     /// The Channels page: the same.
@@ -155,6 +166,7 @@ impl AdminState {
 
     fn reset_pages(&mut self) {
         self.users.reset();
+        self.system_roles.reset();
         self.user_actions.reset();
         self.teams.reset();
         self.spaces.reset();
@@ -208,8 +220,12 @@ impl App {
     }
 
     pub fn on_admin_users(&mut self, epoch: u64, seq: u64, r: Result<UsersAns, String>) {
-        if epoch == self.admin.epoch {
-            self.admin.users.apply(seq, r);
+        if epoch != self.admin.epoch {
+            return;
+        }
+        match seq & system_roles::MINE {
+            0 => self.admin.users.apply(seq, r),
+            mine => self.admin.system_roles.apply(seq ^ mine, r),
         }
     }
 
@@ -219,6 +235,7 @@ impl App {
             return;
         }
         self.admin.users.refreshed(&id, d, &r);
+        self.admin.system_roles.list.restart_list();
         if r.as_ref().is_err_and(|e| e.starts_with("403")) {
             self.load_admin_access(); // my permissions may have changed
         }
@@ -277,9 +294,16 @@ impl App {
         if self.admin.config.apply(seq, r) {
             self.load_admin_access(); // my permissions may have changed
         }
-        // nobody may be looking at the settings any more (Plugin Management folds them, or shows a plugin instead): say how it went in the status line
-        if save && !self.admin.open.is_some_and(|p| config_ui::draws(p) && p != "plugins") && let Some(o) = self.admin.config.outcome() {
+        // nobody may be looking at the settings any more (some pages fold them, or show an open entry instead): say how it went in the status line
+        if save && !self.admin.open.is_some_and(|p| config_ui::draws(p) && !config_ui::folded(p)) && let Some(o) = self.admin.config.outcome() {
             self.status = format!("Server settings: {o}");
+        }
+    }
+
+    /// A file was chosen for the brand image: ask before it is sent, unless the page was left meanwhile.
+    pub fn brand_picked(&mut self, path: std::path::PathBuf) {
+        if self.admin.open == Some("customization") {
+            self.admin.config.brand_picked(&self.server, path);
         }
     }
 
@@ -288,7 +312,8 @@ impl App {
         if self.demo.is_some() {
             let answer = match req {
                 ConfigReq::Load => Ok(ConfigAns::Loaded(Box::new(config::demo()))),
-                ConfigReq::Save(_) | ConfigReq::Run(_) | ConfigReq::CountTokens | ConfigReq::RevokeTokens(_) => Err("Demo mode: nothing was sent.".into()),
+                ConfigReq::Brand(brand::Req::Load) => Ok(ConfigAns::Brand(Ok(brand::demo()))),
+                ConfigReq::Save(_) | ConfigReq::Brand(_) | ConfigReq::Run(_) | ConfigReq::CountTokens | ConfigReq::RevokeTokens(_) => Err("Demo mode: nothing was sent.".into()),
             };
             self.admin.config.apply(seq, answer);
         } else {
@@ -414,6 +439,7 @@ impl App {
     }
 
     /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo_admin(&mut self, page: &'static str) {
         self.open_admin();
         self.admin.open = Some(match page {
@@ -445,7 +471,7 @@ impl App {
             "oauth_apps" => self.admin.oauth.page.demo(oauth_apps::demo_answer),
             "plugins" => self.admin.plugins.page.demo(plugins::demo_answer),
             "logs" => self.admin.reports.demo(),
-            "permissions" => {} // asked for and answered over its first frames
+            "permissions" | "system_roles" => {} // asked for and answered over its first frames
             _ if config_ui::draws(page) => {}
             _ => self.admin.stats.demo(),
         }

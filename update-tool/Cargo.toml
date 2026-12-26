@@ -7,6 +7,9 @@ rust-version = "1.96"
 license = "GPL-3.0-or-later"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 getrandom = "0.4.4"
 sha2 = "0.11.3"

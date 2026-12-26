@@ -94,6 +94,7 @@ impl App {
         match (&picture, &key) {
             (Ok(_), _) => _ = self.picture_retry.remove(&key),
             (Err(why), Key::Picture(id)) if embeds::is_link_key(id) => embeds::note_failure(id, why), // shown on the link's card
+            (Err(why), Key::Video(id)) if why == crate::video_proto::NOT_STARTED => embeds::note_failure(id, why), // shown on the file's line
             (Err(why), Key::Emoji(id)) => embeds::note_failure(&format!("emoji:{id}"), why),
             _ => {}
         }
@@ -126,9 +127,9 @@ impl App {
         }
     }
 
-    pub(crate) fn on_video_bytes(&mut self, id: String, bytes: Result<Arc<Vec<u8>>, String>) {
+    pub(crate) fn on_video_media(&mut self, id: String, media: Result<video::Media, String>) {
         if let Some(p) = self.player.as_mut().filter(|p| p.file_id() == id) {
-            p.on_bytes(&self.ctx, bytes);
+            p.on_media(&self.ctx, media);
         }
     }
 

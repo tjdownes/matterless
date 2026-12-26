@@ -42,8 +42,6 @@ A click is kept in one slot that outlives the switch: the app switches (or says 
 
 A server that was unreachable gives one summary after the reconnect (`Live::sum_up`): the rise of the mention count, muted channels left out.
 
-Not done (beads): opening a `mattermost://` link that belongs to another listed server.
-
 ## Tests
 `src/servers.rs`: the config moves (park, switch, adopt, remove), a single-server file loads unchanged, the backup has no drafts; a switch leaves no posts, drafts, pictures, names, undo history or pending link behind, a late event from the old worker's channel is not seen, drafts come back on return; refused switches; the app badge; which notifications show; a click's switch and message.
 

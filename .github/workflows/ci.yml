@@ -2,7 +2,7 @@
 # Copyright (C) 2026 TJ Downes
 # Tests, lints, a release build and dependency checks on every pull request and every push to next or main, on macOS, Windows and Linux. No secrets are used.
 # Actions are pinned by full commit SHA (read from the actions' public repositories on 2026-12-20: the tip of the v4 tag and of dtolnay's
-# `stable` branch). To update, look up the new SHA the same way and change the comment too. No build cache is used (it would need its own pin).
+# `stable` branch). To update, look up the new SHA the same way and change the comment too. No workflow uses a build cache (docs/releasing.md, "Pinned tools").
 name: ci
 on:
   push:
@@ -42,6 +42,11 @@ jobs:
         run: tools/check-secrets.sh --all
       - name: No merge leftovers in the documents
         run: tools/check-docs.sh
+      - name: No unused dependencies
+        run: tools/check-deps.sh
+      - name: The release scripts, against a stand-in for GitHub
+        if: runner.os == 'Linux' # where they run in a release
+        run: tools/test-release.sh
       - name: FFmpeg for the video helper
         if: runner.os == 'macOS'
         run: brew install ffmpeg pkgconf
@@ -54,6 +59,9 @@ jobs:
         run: cargo clippy --all-targets ${{ matrix.ws }} -- -D warnings
       - name: Release build
         run: cargo build --release ${{ matrix.ws }}
+        env: # this one is only checked, not shipped: skip the slow whole-program optimisation (the package workflows do it)
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
       - name: The demo and screenshot variables are not in a release build
         run: |
           exe=target/release/matterless; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe

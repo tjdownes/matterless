@@ -162,6 +162,7 @@ impl TeamsState {
     }
 
     /// Screenshot scene: the first fixture team, open.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo_open(&mut self) {
         let Some(row) = self.rows.first().cloned() else { return };
         let v = json!({"id": row.id, "display_name": row.display_name, "name": row.name, "type": "O", "allow_open_invite": true, "create_at": 1_750_000_000_000i64});
@@ -170,6 +171,7 @@ impl TeamsState {
     }
 
     /// Fixture rows for the screenshot harness (demo mode sends no requests).
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self) {
         let teams = [("Engineering", "engineering", "O", "Everything we build and ship", 0), ("Design", "design", "O", "Product design and research", 0), ("Leadership", "leadership", "I", "", 0), ("Support", "support", "I", "Customer questions and escalations", 0), ("Old project", "old-project", "I", "Closed in 2025", 1_797_000_000_000i64)];
         self.fill(teams.iter().enumerate().filter_map(|(i, (d, n, t, desc, off))| row(&json!({"id": format!("t{i}"), "display_name": d, "name": n, "type": t, "description": desc, "delete_at": off}))).collect());

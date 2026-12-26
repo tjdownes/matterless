@@ -11,7 +11,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::{collections::HashSet, ops::Range};
 
 /// What the app knows, so that `@name` and `~channel` are styled only when they are real. Names are lower case.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Known {
     pub users: HashSet<String>,
     /// My own username: a mention of me is drawn stronger.
@@ -21,6 +21,8 @@ pub struct Known {
     /// Server address and team URL name, to build the link a `~channel` opens (empty: channels are left alone).
     pub server: String,
     pub team: String,
+    /// Channels I am not in that this one message names, by its own `props` (see `PostProps::channels`): (name, team URL name).
+    pub named: Vec<(String, String)>,
 }
 
 /// Link target of an `@user` mention. It is not a web address: `take_mentions` takes it out of the frame's output, and
@@ -57,6 +59,19 @@ pub(crate) const MAX_RICH: usize = 8_000;
 /// The same parser options the viewer uses (egui_commonmark_backend::parser_options).
 pub(crate) fn opts() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES | Options::ENABLE_DEFINITION_LIST
+}
+
+/// The text of a Markdown message without its marks: "Build" of "[**Build**](https://...)".
+pub fn text_of(text: &str) -> String {
+    let mut out = String::new();
+    for e in Parser::new_ext(text, opts()) {
+        match e {
+            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => out.push_str(&t),
+            Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell) => out.push(' '),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// True when `text` should be drawn as a plain label: nothing in it could be markdown or an emoji shortcode, or it is too long.
@@ -114,16 +129,32 @@ fn hard_breaks(text: &str) -> String {
 /// Rewrite every image in `text` as a link, so nothing is ever loaded because of a message and a message cannot make this computer
 /// read a file or call a URL. Done on what the parser actually sees as an image (not by looking for "!["), repeated because
 /// removing one `!` can expose another image (`!![a](u)`). An empty alt text would give an invisible link, so it becomes "image".
-fn images_to_links(text: &str) -> String {
+/// The link goes to the image's own address, not to the server's image proxy (see `unproxied`).
+fn images_to_links(text: &str, server: &str) -> String {
     let mut current = text.to_string();
     for _ in 0..4 {
         let mut edits: Vec<(Range<usize>, String)> = vec![];
-        for (ev, r) in Parser::new_ext(&current, opts()).into_offset_iter() {
-            if !matches!(ev, Event::Start(Tag::Image { .. })) || edits.last().is_some_and(|(p, _)| r.start < p.end) {
-                continue; // not an image, or nested inside one already rewritten
+        let mut events = Parser::new_ext(&current, opts()).into_offset_iter();
+        while let Some((ev, r)) = events.next() {
+            let Event::Start(Tag::Image { dest_url, .. }) = ev else { continue };
+            if edits.last().is_some_and(|(p, _)| r.start < p.end) {
+                continue; // nested inside one already rewritten
             }
             let src = &current[r.clone()];
             let lead = if current[..r.start].ends_with('!') { " " } else { "" }; // "!" + "[a](u)" would be an image again
+            if let Some(Some(to)) = unproxied(&dest_url, server) {
+                let mut alt = String::new();
+                let inside = events.by_ref().take_while(|(_, e)| e.end < r.end); // (its own end event spans all of it)
+                inside.for_each(|(ev, _)| match ev {
+                    Event::Text(t) | Event::Code(t) => alt.push_str(&t),
+                    Event::SoftBreak | Event::HardBreak => alt.push(' '),
+                    _ => {}
+                });
+                let alt = if alt.trim().is_empty() { "image".into() } else { escaped(alt.trim()).replace('<', "\\<").replace('&', "\\&") };
+                let to = to.replace('\\', "%5C").replace('(', "%28").replace(')', "%29").replace('&', "&amp;");
+                edits.push((r, format!("{lead}[{alt}]({to})")));
+                continue;
+            }
             let new = match src.strip_prefix("![]") {
                 Some(rest) => format!("{lead}[image]{rest}"),
                 None => match src.strip_prefix("![") {
@@ -150,12 +181,24 @@ fn images_to_links(text: &str) -> String {
     current.replace("![", "! [")
 }
 
+/// The original address in an image proxy address (`…/api/v4/image?url=…`), which a server with an image proxy writes in place of every
+/// image's own (`Some(None)`: it is no web address). None for any other address, one of the same shape on another site included.
+/// shortcut: a server that calls itself by another address than the one I use is not recognised; ask it for its `SiteURL` if that is met
+fn unproxied(dest: &str, server: &str) -> Option<Option<String>> {
+    let (u, s) = (url::Url::parse(dest).ok()?, url::Url::parse(server).ok()?);
+    if u.origin() != s.origin() || u.path().strip_prefix(s.path().trim_end_matches('/')) != Some("/api/v4/image") {
+        return None;
+    }
+    let (_, original) = u.query_pairs().find(|(k, _)| k == "url")?;
+    Some(crate::embeds::web(&original))
+}
+
 /// Most pictures offered under one message.
 const MAX_IMAGES: usize = 5;
 
 /// The web addresses of the images written in a message, for the click-to-load pictures under it (the text itself only gets links, see
-/// `images_to_links`). A server with an image proxy rewrites them to its own `/api/v4/image?url=…`: the original address is taken out.
-pub fn image_urls(text: &str) -> Vec<String> {
+/// `images_to_links`), never the server's image proxy address (see `unproxied`).
+pub fn image_urls(text: &str, server: &str) -> Vec<String> {
     let mut found: Vec<String> = vec![];
     let text = crate::text::clean(text);
     if !text.contains('!') || text.chars().count() > MAX_RICH || too_complex(&text) {
@@ -163,8 +206,7 @@ pub fn image_urls(text: &str) -> Vec<String> {
     }
     for ev in Parser::new_ext(&text, opts()) {
         let Event::Start(Tag::Image { dest_url, .. }) = ev else { continue };
-        let original = url::Url::parse(&dest_url).ok().filter(|u| u.path().ends_with("/api/v4/image")).and_then(|u| u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned()));
-        if let Some(u) = crate::embeds::web(original.as_deref().unwrap_or(&dest_url))
+        if let Some(u) = unproxied(&dest_url, server).unwrap_or_else(|| crate::embeds::web(&dest_url))
             && !found.contains(&u)
         {
             found.push(u);
@@ -365,7 +407,7 @@ pub fn prepare(text: &str, known: &Known) -> String {
     // Names are rewritten before the image pass, which is LAST on purpose: any later change to the text (an emoji replacing `:name:`, a
     // mention becoming a link: `!@bob` would become the image `![@bob](..)`) could change how it parses and bring an image back
     // (`[ref]:pizza:![a](u)` is a reference definition until the emoji breaks it).
-    images_to_links(&styled_names(&emoji_outside_code(&hard_breaks(&text)), known))
+    images_to_links(&styled_names(&emoji_outside_code(&hard_breaks(&text)), known), &known.server)
 }
 
 /// True where `pos` is just after the start of the text, whitespace, or an opening `(`, `"`, `'`, `*`, `_`: a name stands alone there
@@ -384,11 +426,12 @@ fn escaped(s: &str) -> String {
     s.chars().flat_map(|c| if matches!(c, '_' | '*' | '~' | '`' | '[' | ']' | '\\') { vec!['\\', c] } else { vec![c] }).collect()
 }
 
-/// Rewrite `@user` (a user I know, or `@channel` `@all` `@here`) and `~channel` (one I am in) as links, so they are drawn highlighted.
+/// Rewrite `@user` (a user I know, or `@channel` `@all` `@here`) and `~channel` (one I am in, or that the server names with the message) as
+/// links, so they are drawn highlighted.
 /// A mention of me is bold, and it and `@channel` `@all` `@here` are highlighted. Only text is touched: code, links, images, HTML and reference definitions are left exactly as they are
 /// (found with the parser, as for emoji). A click on a user opens their card and on a channel opens it (see `take_mentions`, `permalink`).
 fn styled_names(text: &str, k: &Known) -> String {
-    if !text.contains('#') && (!text.contains(['@', '~']) || (k.users.is_empty() && k.channels.is_empty())) {
+    if !text.contains('#') && (!text.contains(['@', '~']) || (k.users.is_empty() && k.channels.is_empty() && k.named.is_empty())) {
         return text.to_string();
     }
     let skip = protected(text);
@@ -491,10 +534,11 @@ fn name_link(text: &str, i: usize, marker: char, k: &Known) -> Option<(usize, St
     }
     let name = &rest[..rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))).unwrap_or(rest.len())];
     let lower = name.to_ascii_lowercase();
-    if name.is_empty() || rest[name.len()..].starts_with('~') || !k.channels.contains(&lower) {
-        return None; // not a channel I am in, or `~word~` (struck through)
+    if name.is_empty() || rest[name.len()..].starts_with('~') {
+        return None; // `~word~` (struck through)
     }
-    let url = crate::permalink::channel_link(&k.server, &k.team, &lower)?;
+    let team = if k.channels.contains(&lower) { &k.team } else { &k.named.iter().find(|(n, _)| *n == lower)?.1 };
+    let url = crate::permalink::channel_link(&k.server, team, &lower)?;
     Some((name.len() + 1, format!("[{}]({url})", escaped(&format!("~{name}")))))
 }
 
@@ -685,6 +729,12 @@ mod tests {
     }
 
     #[test]
+    fn a_header_is_reduced_to_its_text() {
+        assert_eq!(text_of("Status: [**Build** ok](https://ci.example/a_b) | `v1.2`\n- one\n- two").split_whitespace().collect::<Vec<_>>().join(" "), "Status: Build ok | v1.2 one two");
+        assert_eq!(text_of("a_b <b> 5 < 6 https://x.example/a_b").trim(), "a_b <b> 5 < 6 https://x.example/a_b", "nothing typed is lost");
+    }
+
+    #[test]
     fn plain_text_skips_markdown() {
         assert!(is_plain("just a normal message, with punctuation. Really?"));
         assert!(!is_plain("some *bold* text"));
@@ -802,15 +852,38 @@ mod tests {
 
     #[test]
     fn image_addresses_are_found_for_click_to_load() {
-        assert_eq!(image_urls("![a](https://x.example/a.png) [![b](https://y.example/b.png)](https://y.example)"), ["https://x.example/a.png", "https://y.example/b.png"]);
-        assert_eq!(image_urls("![r][i]\n\n[i]: https://x.example/r.png"), ["https://x.example/r.png"]);
+        assert_eq!(image_urls("![a](https://x.example/a.png) [![b](https://y.example/b.png)](https://y.example)", "https://chat.example.com/sub"), ["https://x.example/a.png", "https://y.example/b.png"]);
+        assert_eq!(image_urls("![r][i]\n\n[i]: https://x.example/r.png", "https://chat.example.com/sub"), ["https://x.example/r.png"]);
         // as a server with an image proxy rewrites it
-        assert_eq!(image_urls("![a](https://chat.example.com/sub/api/v4/image?url=https%3A%2F%2Fx.example%2Fa.png%3Fs%3D1)"), ["https://x.example/a.png?s=1"]);
-        for t in ["`![a](https://x.example/a.png)`", "```\n![a](https://x.example/a.png)\n```", "[a](https://x.example/a.png)", "![a](file:///etc/passwd)", "![a](data:image/png;base64,AA==)", "![a](/api/v4/files/x)", "![a](https://u@x.example/a.png)", "![a](https://c.example/api/v4/image?url=file%3A%2F%2F%2Fx)"] {
-            assert!(image_urls(t).is_empty(), "{t:?}");
+        assert_eq!(image_urls("![a](https://chat.example.com/sub/api/v4/image?url=https%3A%2F%2Fx.example%2Fa.png%3Fs%3D1)", "https://chat.example.com/sub"), ["https://x.example/a.png?s=1"]);
+        for t in ["`![a](https://x.example/a.png)`", "```\n![a](https://x.example/a.png)\n```", "[a](https://x.example/a.png)", "![a](file:///etc/passwd)", "![a](data:image/png;base64,AA==)", "![a](/api/v4/files/x)", "![a](https://u@x.example/a.png)", "![a](https://chat.example.com/sub/api/v4/image?url=file%3A%2F%2F%2Fx)"] {
+            assert!(image_urls(t, "https://chat.example.com/sub").is_empty(), "{t:?}");
         }
         let many: String = (0..20).map(|i| format!("![a](https://x.example/{i}.png) ![a](https://x.example/{i}.png)")).collect();
-        assert_eq!(image_urls(&many).len(), MAX_IMAGES);
+        assert_eq!(image_urls(&many, "").len(), MAX_IMAGES);
+    }
+
+    #[test]
+    fn an_image_link_goes_to_the_image_and_not_to_the_servers_proxy() {
+        let prep = |t: &str| prepare(t, &Known { server: "https://chat.example.com/sub/".into(), ..Default::default() });
+        let links = |t: &str| targets(&prep(t)).0;
+        // the same shape on another site, or elsewhere on this one, is a link like any other
+        for u in ["https://evil.example/sub/api/v4/image?url=https%3A%2F%2Fx.example%2F", "https://chat.example.com/x/sub/api/v4/image?url=https%3A%2F%2Fx.example%2F", "http://chat.example.com/sub/api/v4/image?url=https%3A%2F%2Fx.example%2F"] {
+            assert_eq!(links(&format!("![a]({u})")), [u]);
+        }
+        let proxied = |u: &str| format!("https://chat.example.com/sub/api/v4/image?url={}", url::form_urlencoded::byte_serialize(u.as_bytes()).collect::<String>());
+        for u in ["https://x.example/a.png", "https://x.example/a.png?s=1&lt=2&amp;b=3", "https://x.example/a_b_c*d*.png"] {
+            let m = proxied(u);
+            assert_eq!(links(&format!("see ![a cat]({m} \"title\") there")), [u]);
+            assert_eq!(links(&format!("![a cat][r]\n\n[r]: {m}")), [u], "by reference");
+        }
+        assert_eq!(links(&format!("![a]({})", proxied("https://x.example/a(1)\\b).png?q=\\)"))), ["https://x.example/a%281%29/b%29.png?q=%5C%29"], "cannot end the link early");
+        let odd = prep(&format!("![<b>x</b> `c` [y] ![in]({m}) z]({m}) ![]({m})", m = proxied("https://x.example/a.png")));
+        assert!(!has_image(&odd) && targets(&odd).0.len() == 2 && odd.ends_with("[image](https://x.example/a.png)"), "{odd}");
+        assert!(!odd.contains("api/v4/image"), "{odd}");
+        // the words are checked against the real site, and what is no web address stays as it came
+        assert_eq!(disguised_links(&prep(&format!("![https://bank.com]({})", proxied("https://evil.example/a.png")))).len(), 1);
+        assert!(links(&format!("![a]({})", proxied("javascript:alert(1)")))[0].starts_with("https://chat.example.com/"));
     }
 
     #[test]
@@ -927,7 +1000,7 @@ mod tests {
     }
 
     fn known() -> Known {
-        Known {
+        Known { named: vec![],
             users: ["tj", "bob", "ann_lee", "tj.smith"].map(String::from).into(),
             me: "tj".into(),
             channels: ["town-square", "dev_ops"].map(String::from).into(),
@@ -949,6 +1022,19 @@ mod tests {
             assert_eq!(styled_names(plain, &k), plain);
         }
         assert!(prepare("#bug", &k).contains("ml-tag:bug"));
+    }
+
+    #[test]
+    fn a_channel_the_server_names_with_the_message_is_a_link_to_this_server() {
+        let props = crate::priority::PostProps::from_json(&serde_json::json!({"channel_mentions": {
+            "plans": {"display_name": "Plans", "team_name": "ops"}, "bad": {"team_name": "../x"}, "odd": 7, "town-square": {"team_name": "other"}}}));
+        let k = Known { named: props.channels, users: HashSet::new(), channels: ["town-square".to_string()].into(), server: "https://chat.example.com".into(), team: "team".into(), me: String::new() };
+        assert_eq!(prepare("see ~Plans.", &k), "see [\\~Plans](https://chat.example.com/ops/channels/plans).");
+        assert_eq!(prepare("~town-square", &k), "[\\~town-square](https://chat.example.com/team/channels/town-square)", "the one I am in");
+        for t in ["~bad", "~odd", "~other", "`~plans`"] {
+            assert_eq!(prepare(t, &k), t);
+        }
+        assert_eq!(prepare("~plans", &Known { named: vec![], ..k }), "~plans");
     }
 
     #[test]

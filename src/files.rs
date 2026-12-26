@@ -307,6 +307,9 @@ pub(crate) const OPEN_COPY_MAX_AGE: std::time::Duration = std::time::Duration::f
 
 /// At startup: remove open folders in the temp folder that are over an hour old and half-written downloads in Downloads over a day old.
 pub fn sweep_stale() {
+    if cfg!(test) {
+        return; // a test run never cleans up the user's real temp folder or Downloads (tests call `sweep` with their own folder)
+    }
     let day = std::time::Duration::from_secs(24 * 3600);
     #[cfg(unix)]
     let uid = dirs::home_dir().and_then(|h| std::fs::metadata(h).ok()).map(|m| std::os::unix::fs::MetadataExt::uid(&m));
@@ -333,7 +336,7 @@ pub fn make_open_dir() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
+pub(crate) fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
     use std::process::Stdio;
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     thread::spawn(move || {
@@ -430,6 +433,9 @@ pub struct Row {
     pub thumb: bool,
 }
 
+/// Without a search engine the server does not page: whatever is asked, it answers with up to this many files, and nothing after them.
+const UNPAGED: usize = 100;
+
 /// A page of the answer: the rows (newest first) and how many files the server sent (a full page means there may be more).
 #[derive(Debug, Default)]
 pub struct Page {
@@ -499,6 +505,8 @@ struct Dlg {
     page: u32,
     loading: bool,
     more: bool,
+    /// The server lists no more than these, but there may be more.
+    cut: bool,
     error: Option<String>,
 }
 
@@ -588,7 +596,13 @@ impl App {
     /// Is this file attached to a burn-on-read post that is seen by this session (`burn_files`, which also covers the Files window, search and the lists) or on screen? Such files are view only: no Save, no
     /// Open, so no copy of one is ever written to Downloads or to the open folder.
     pub fn is_burn_file(&self, id: &str) -> bool {
-        self.burn_files.borrow().contains(id) || self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| crate::priority::is_burn(p) && p.metadata.files.iter().any(|f| f.id == id))
+        self.burn_files.borrow().contains(id) || self.burn_files_shown().any(|f| f == id)
+    }
+
+    /// Ids of the files of the burn-on-read posts loaded now.
+    fn burn_files_shown(&self) -> impl Iterator<Item = &str> {
+        let posts = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter()));
+        posts.filter(|p| crate::priority::is_burn(p)).flat_map(|p| p.metadata.files.iter().map(|f| f.id.as_str()))
     }
 
     /// Save a file to Downloads (`open` false) or put it in the private folder and open it with the system (`open` true, only for the
@@ -668,11 +682,12 @@ impl App {
         let (Some(channel), Some(team)) = (self.current.clone(), self.team_id().map(str::to_string)) else { return };
         let (title, name) = self.channels.iter().find(|c| c.id == channel).map_or_else(|| ("this channel".to_string(), String::new()), |c| (clean_name(&self.label(c)), c.name.clone()));
         self.fl.seq += 1;
-        self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), rows: Vec::new(), page: 0, loading: true, more: false, error: None });
+        self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), rows: Vec::new(), page: 0, loading: true, more: false, cut: false, error: None });
         self.cmd(Cmd::ChannelFiles { team, channel, name, page: 0, seq: self.fl.seq });
     }
 
     /// Screenshot scenes: the list as if the server had answered.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_files(&mut self, rows: Vec<Row>) {
         if let Some(c) = self.fl.dlg.as_ref().map(|d| d.channel.clone()) {
             let seq = self.fl.seq;
@@ -716,7 +731,9 @@ impl App {
                     }
                 }
                 d.rows.sort_by_key(|r| std::cmp::Reverse(r.create_at));
-                d.more = p.sent >= PER_PAGE && d.rows.len() < MAX_ROWS;
+                // more than was asked for: everything the server will ever list
+                d.more = p.sent == PER_PAGE && d.rows.len() < MAX_ROWS;
+                d.cut |= p.sent >= UNPAGED;
                 let who: Vec<String> = d.rows.iter().map(|r| r.user_id.clone()).filter(|u| !u.is_empty()).collect();
                 for u in who {
                     self.lookup(&u);
@@ -734,6 +751,7 @@ impl App {
         let public_link = self.caps.public_link;
         let (mut more, mut retry, mut show, mut close_note) = (false, false, false, false);
         let twelve = self.settings.is_12h(&self.lang);
+        let burning: HashSet<&str> = self.burn_files_shown().collect(); // one pass over the posts, not one per row
         let resp = crate::dialog::Dialog::new("files-list", &dlg.title).size(crate::dialog::Size::Large).show(ui, |ui, dlg_parts| {
             let first = dlg_parts.first_frame;
             dlg_parts.body(ui, |ui, _| {
@@ -752,7 +770,7 @@ impl App {
                 crate::kit::scroll_top(egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
                     for r in &dlg.rows {
                         crate::kit::list_row(ui, &r.name, 56.0, false, |ui, row| {
-                            let burn = self.is_burn_file(&r.id);
+                            let burn = burning.contains(r.id.as_str()) || self.burn_files.borrow().contains(&r.id);
                             row.actions(ui, |ui| {
                                 if burn {
                                     ui.label(RichText::new("view only").size(11.0).color(pal().faint));
@@ -761,7 +779,7 @@ impl App {
                                 let info = preview::row_info(r);
                                 if preview::can_view(&info) && crate::kit::secondary_tip(ui, "Preview", true, "See it here") {
                                     view = Some(info);
-                                } else if self.video_ok && preview::is_sound(&info) && crate::kit::secondary_tip(ui, "Play", true, "Listen to it here") {
+                                } else if self.video_ok && preview::can_play(&info, false) && crate::kit::secondary_tip(ui, "Play", true, "Play it here") {
                                     play = Some(info);
                                 }
                                 if public_link && crate::kit::secondary_tip(ui, "Copy public link", true, preview::LINK_HINT) {
@@ -796,9 +814,12 @@ impl App {
                                     None => self.want_files.borrow_mut().push((r.id.clone(), Want::Picture)),
                                     _ => {}
                                 }
+                            } else {
+                                icons::paint(ui.painter(), rect.shrink(12.0), Icon::File, pal().muted);
                             }
                             {
                                 ui.vertical(|ui| {
+                                    ui.add_space(8.0); // (a column starts at the top of the row: level with the picture)
                                     ui.add(egui::Label::new(RichText::new(&r.name).color(pal().text)).truncate());
                                     let who = if r.user_id.is_empty() { "someone".to_string() } else { self.names.get(&r.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)) };
                                     let date = when(r.create_at).map(|d| crate::settings::format_date_time(&d, twelve, true)).unwrap_or_default();
@@ -810,6 +831,9 @@ impl App {
                     }
                     if dlg.more && crate::kit::secondary(ui, if dlg.loading { "Loading…" } else { "Load more" }, !dlg.loading) {
                         more = true;
+                    }
+                    if dlg.cut {
+                        ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files here. Older ones are at their messages.")));
                     }
                 });
                 (show, close_note) = note_row(&self.fl.note, ui);
@@ -930,6 +954,29 @@ mod tests {
         for n in ["../../etc/passwd", "\u{202E}fdp.exe", long.as_str(), "CON", ".x"] {
             assert_eq!(safe_name(&safe_name(n)), safe_name(n));
         }
+    }
+
+    #[test]
+    fn the_window_offers_no_save_for_a_burn_file_loaded_or_only_recorded() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let frame = |app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.files_ui(ui));
+            out.textures_delta.clear();
+            out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "view only")).count()
+        };
+        (app.me, *app.channels, app.teams) = (Some(demo::me()), demo::channels(), demo::teams());
+        app.current = Some(app.channels[0].id.clone());
+        app.open_files();
+        app.demo_files(["f-1", "f-2", "f-3"].map(|id| Row { id: id.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: false }).into());
+        assert_eq!((frame(&mut app), frame(&mut app)), (0, 0));
+        app.posts = vec![serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "type": "burn_on_read", "metadata": {"files": [{"id": "f-1", "name": "a.png"}]}})).unwrap()];
+        assert_eq!(frame(&mut app), 1);
+        app.burn_files.borrow_mut().insert("f-2".into());
+        assert_eq!(frame(&mut app), 2);
+        app.posts.clear();
+        assert_eq!(frame(&mut app), 1);
     }
 
     #[test]
@@ -1072,6 +1119,17 @@ mod tests {
         let many: serde_json::Map<String, serde_json::Value> = (0..400).map(|i| (format!("f{i}"), json!({"name": "n", "create_at": i}))).collect();
         let order: Vec<String> = many.keys().cloned().collect();
         assert!(parse_page(&json!({"order": order, "file_infos": many}), "ch").rows.len() <= PER_PAGE * 2);
+    }
+
+    #[test]
+    fn a_server_that_does_not_page_is_not_asked_again_and_the_window_says_what_is_missing() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        for (sent, more, cut) in [(49, false, false), (50, true, false), (51, false, false), (100, false, true)] {
+            app.fl.dlg = Some(Dlg { channel: "ch".into(), title: String::new(), rows: Vec::new(), page: 0, loading: true, more: false, cut: false, error: None });
+            app.on_channel_files("ch".into(), 0, app.fl.seq, Ok(Page { rows: Vec::new(), sent }));
+            let d = app.fl.dlg.as_ref().unwrap();
+            assert_eq!((d.more, d.cut), (more, cut), "{sent}");
+        }
     }
 
     #[test]

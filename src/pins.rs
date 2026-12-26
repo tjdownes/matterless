@@ -394,7 +394,7 @@ impl App {
         let channel = |p: &Post| chans.get(p.channel_id.as_str()).cloned().unwrap_or_default();
         let (saved, flags) = (d.saved, &self.pins.flags);
         let keep = |p: &Post| !saved || flags.contains(&p.id);
-        let rows = savedlist::select(&d.posts, &d.f, Local::now().timestamp_millis(), |p| (author(p), channel(p)), keep);
+        let rows = savedlist::select(&d.posts, &d.f, jiff::Timestamp::now().as_millisecond(), |p| (author(p), channel(p)), keep);
         let mut channels = std::collections::BTreeMap::new();
         let mut people = std::collections::BTreeMap::new();
         let mut total = 0;

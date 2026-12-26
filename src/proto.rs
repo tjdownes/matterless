@@ -42,10 +42,15 @@ pub(crate) enum Cmd {
     Upload { uid: u64, attempt: u32, channel: String, path: std::path::PathBuf, name: String },
     /// A thread: the root id and how many posts to keep (root included, newest replies win).
     Thread(String, usize),
+    /// One page of a thread, after the post `from` (id, time).
+    ThreadPage { root: String, from: Option<(String, i64)> },
     Older { channel: String, before: String },
+    /// The messages around `post` (it included): `around`.
+    Around { channel: String, post: String },
+    Newer { channel: String, after: String },
     Media(Key),
     /// Fetch the whole video or sound file (or take it from the cache) for the player.
-    PlayVideo(String),
+    PlayVideo { id: String, size: u64, burn: bool, closed: Arc<crate::api::Cancel> },
     EditPost { id: String, message: String },
     DeletePost(String),
     /// Add or remove my reaction.
@@ -92,6 +97,8 @@ pub(crate) enum Cmd {
     SavedList { team: String, page: u32 },
     /// Unread counts of every team; my teams read again; the open teams I could join; join or leave a team (spec 053).
     TeamUnread,
+    /// Which channels of this team are muted.
+    TeamMuted(String),
     TeamsRefresh,
     /// Save my team order (my id, comma-separated team ids).
     TeamsOrder { me: String, order: String },
@@ -182,6 +189,8 @@ pub(crate) enum Cmd {
     SetPicture(String, std::path::PathBuf),
     /// When this person was last active (for the profile card).
     ProfileSeen(String),
+    /// In which channels of this team I may add members (for the card's "Add to channel").
+    MayAddTo(String),
     /// Open a direct message from the profile card (failures go to the card).
     Direct(String),
     /// Change my own profile (the body has only the changed fields).
@@ -240,11 +249,14 @@ pub(crate) enum Cmd {
     PublicLink { id: String, life: u64, seq: u64 },
 }
 
+/// Completion rows from the server: what is inserted, and the label.
+pub(crate) type CompRows = Vec<(String, String)>;
+
 pub(crate) enum Evt {
     /// The update check ended (spec 072): `manual` when the user asked from About. `Ok(None)`: this version is the newest. Needs no sign-in.
     Update { manual: bool, result: Result<Option<update_core::Offer>, String> },
     /// The download and checks of an update ended; the flag says which request (a cancelled one's answer is dropped).
-    UpdateStaged(std::sync::Arc<std::sync::atomic::AtomicBool>, Result<Box<crate::update_install::Staged>, String>),
+    UpdateStaged(std::sync::Arc<std::sync::atomic::AtomicBool>, Result<crate::update::Install, String>),
     Session { server: String, token: String },
     /// Another server (spec 077): its address, whether something is unread there, and the mentions.
     ServerUnread(String, (bool, i64)),
@@ -278,7 +290,7 @@ pub(crate) enum Evt {
     /// An animated custom emoji (by emoji id).
     EmojiAnim(String, media::Animation),
     /// The whole file of the video in the player (or why it could not be fetched).
-    VideoBytes(String, Result<Arc<Vec<u8>>, String>),
+    VideoMedia(String, Result<crate::video::Media, String>),
     /// A video's poster frame and length (the length is sent first, the poster follows as `Picture`).
     VideoLength(String, i64),
     /// The server's custom emoji list, or the server's reason it could not be read.
@@ -337,10 +349,17 @@ pub(crate) enum Evt {
     /// (channel, the post id the page was requested before, posts)
     Older(String, String, Vec<Post>),
     OlderFailed(String, String, String),
+    ThreadPage { root: String, from: Option<(String, i64)>, result: Result<Vec<Post>, String> },
+    /// The posts, and whether there are older ones.
+    Around { channel: String, post: String, result: Result<(Vec<Post>, bool), String> },
+    Newer { channel: String, after: String, result: Result<Vec<Post>, String> },
     /// The WebSocket came back after a gap: refetch what may have been missed.
     Resync,
+    /// Burn-on-read was switched on or off on the server: read before each draft list, whose gaps mean something else then.
+    BurnOffered(bool, u32),
     DraftsFetched { team: String, result: Result<Vec<crate::draftsync::ServerDraft>, String> },
-    DraftSaved { key: String, sent: Option<crate::draftsync::Remote>, error: Option<String> },
+    /// `result`: the server's time of the stored version.
+    DraftSaved { key: String, sent: Option<crate::draftsync::Remote>, result: Result<i64, String> },
     DraftLive(bool, Box<crate::draftsync::ServerDraft>),
     /// The live connection was refused by the server: the session is over.
     SessionEnded,
@@ -371,6 +390,9 @@ pub(crate) enum Evt {
     AdminPlugins { epoch: u64, seq: u64, result: Result<admin::PluginsAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
+    /// A message in a channel (not a direct or group message) as its event tells it, for the other teams' counts. Before its `PostedLive`.
+    TeamPost(teams::TeamPost),
+    TeamMuted(String, std::collections::HashSet<String>),
     TeamsNow(Vec<Team>, Option<String>),
     /// The saved team order as the server has it; None: it could not be read.
     TeamsOrderRead(Option<String>),
@@ -431,8 +453,8 @@ pub(crate) enum Evt {
     CatsStale(String),
     /// Message search answer for these terms.
     SuggestedPeople(String, Vec<Me>),
-    /// The server's answer to `Cmd::Complete`: rows (insert, label) for people in the channel / channels, and for people outside it. Empty when it failed.
-    Completed { seq: u64, first: Vec<(String, String)>, second: Vec<(String, String)> },
+    /// The server's answer to `Cmd::Complete`: rows (insert, label) for people in the channel / channels, and for people outside it. None when it failed.
+    Completed { seq: u64, found: Option<(CompRows, CompRows)> },
     SearchResults { team: String, terms: String, all: bool, page: u32, result: Result<(Vec<Post>, bool), String> },
     /// Public channels of `team` matching `term` ("" = the list), for the browse window.
     Browse { team: String, term: String, page: u32, seq: u64, result: Result<Vec<Channel>, String> },
@@ -444,7 +466,7 @@ pub(crate) enum Evt {
     Details { id: String, seq: u64, result: Result<Loaded, String> },
     Patched { id: String, win: u64, result: Result<Channel, String> },
     Converted { id: String, win: u64, result: Result<Channel, String> },
-    Archived { team: String, seq: u64, result: Result<Vec<Channel>, String> },
+    Archived { team: String, seq: u64, result: Result<(Vec<Channel>, Option<String>), String> },
     Restored { team: String, id: String, win: u64, result: Result<Channel, String> },
     /// The channel list is out of date; the user and team it names, if any (ignored when it names another user or team).
     ChannelsStale(Option<String>, Option<String>),
@@ -457,6 +479,8 @@ pub(crate) enum Evt {
     Profile { id: String, result: Result<Me, String> },
     ProfileDmFailed { id: String, error: String },
     ProfileSeen { id: String, at: i64 },
+    /// Where in the team I may add members (channel id, `profile::MayAdd`).
+    MayAddTo(String, Result<HashMap<String, crate::profile::MayAdd>, String>),
     Security(u64, crate::security::Reply),
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
@@ -474,7 +498,7 @@ pub(crate) enum Evt {
     /// A live event says some followed thread changed.
     ThreadsStale,
     /// A command ran: (team, channel, its trigger, what the server answered).
-    CommandDone(String, String, String, commands::Outcome),
+    CommandDone(String, (String, String), String, commands::Outcome),
     /// An integration asks for a form.
     Dialog(Box<crate::interact::Request>),
     ActionDone(Box<crate::interact::Click>, Result<serde_json::Value, String>),
@@ -484,6 +508,8 @@ pub(crate) enum Evt {
     /// A post from the live connection, with its channel type.
     PostedLive(Post, String),
     Names(Vec<(String, String)>),
+    /// Of the people just asked for by id: whose account is deactivated.
+    Deactivated(Vec<String>),
     /// The custom statuses that came with a name lookup (only people who have one).
     CustomStatuses(Vec<(String, crate::custom_status::CustomStatus)>),
     Err(String),

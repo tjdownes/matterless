@@ -6,6 +6,9 @@ description = "macOS Apple-event (kAEGetURL) receiver for matterless; one of fou
 license = "GPL-3.0-or-later"
 publish = false
 
+[lints]
+workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # both already in the tree through winit/eframe (MIT or Apache-2.0)
 objc2 = "0.6"

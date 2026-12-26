@@ -53,6 +53,7 @@ case "${1:-}" in
       seed
       trap - EXIT
     fi
+    mmctl user verify admin alice bob >/dev/null # one test makes the server ask for it (also for a server seeded before)
     echo "server.sh: up at $URL (users admin, alice, bob; passwords in $STATE/seed.json)"
     ;;
   test)
@@ -64,7 +65,10 @@ case "${1:-}" in
     # a fresh process each time: see GOGC in compose.yaml (about 1.3 GiB more per run, and slow once it reaches the limit)
     ./server.sh down
     ./server.sh up
-    cd ../.. && MATTERLESS_TEST_SERVER=$URL cargo test --bin matterless testserver:: -- --include-ignored --show-output --test-threads=4 # a failed clean-up is only printed
+    cd ../..
+    export MATTERLESS_NO_KEYCHAIN=1 # the tests sign in: never the owner's keychain
+    cargo build -p latex-helper # one test draws a formula with it
+    MATTERLESS_TEST_SERVER=$URL cargo test --bin matterless testserver:: -- --include-ignored --show-output --test-threads=4 # a failed clean-up is only printed
     ;;
   down) MMT_DB_PASSWORD=unused dc down ;;
   wipe) MMT_DB_PASSWORD=unused dc down -v && rm -f "$STATE/env" "$STATE/seed.json" ;;

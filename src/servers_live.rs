@@ -130,7 +130,7 @@ pub(crate) fn unread_total(v: &[Value], crt: bool) -> (bool, i64) {
 }
 
 /// Whether a list of the event (`mentions`: whom it names; `followers`: whom it is worth telling as followers of its thread) has me in it.
-fn lists_me(data: &Value, key: &str, me: &str) -> bool {
+pub fn lists_me(data: &Value, key: &str, me: &str) -> bool {
     data[key].as_str().and_then(|s| serde_json::from_str::<Vec<String>>(s).ok()).is_some_and(|l| l.iter().any(|u| u == me))
 }
 
@@ -323,7 +323,8 @@ impl Live {
             _ => return,
         };
         let asked = n > Some(0);
-        self.out.send(Evt::ServerPost(Box::new(Note { server: self.server.clone(), channel: String::new(), post: String::new(), title: "While you were offline".into(), body, asked })));
+        let note = Evt::ServerPost(Box::new(Note { server: self.server.clone(), channel: String::new(), post: String::new(), title: "While you were offline".into(), body, asked }));
+        self.out.offer(note, worker::LIVE_WAIT); // no room: it is lost; the count tells of the messages
     }
 
     /// The mentions waiting in channels that may notify; `None` when that cannot be read.
@@ -352,8 +353,9 @@ impl Live {
     }
 
     fn tell(&mut self, total: (bool, i64)) {
-        (self.total, self.told) = (total, true);
-        self.out.send(Evt::ServerUnread(self.server.clone(), total));
+        self.total = total;
+        self.told = self.out.offer(Evt::ServerUnread(self.server.clone(), total), worker::LIVE_WAIT);
+        self.dirty |= !self.told; // no room: with the next count
     }
 
     /// My settings for a channel, asked for once; `None` while they cannot be read.
@@ -424,7 +426,9 @@ impl Live {
         let who = Some(name("sender_name")).filter(|n| !n.is_empty()).unwrap_or_else(|| "Someone".into());
         let title = if incoming.direct { who } else { format!("{who} in # {}", name("channel_display_name")) };
         let body = priority::alert_text(&p).map_or_else(|| notify::preview(p.preview_text(), 120), String::from);
-        self.out.send(Evt::ServerPost(Box::new(Note { server: self.server.clone(), channel: p.channel_id, post: p.id, title, body, asked: v.desktop })));
+        // no room: this notification is lost; the count tells of the message
+        let note = Evt::ServerPost(Box::new(Note { server: self.server.clone(), channel: p.channel_id, post: p.id, title, body, asked: v.desktop }));
+        self.out.offer(note, worker::LIVE_WAIT);
     }
 }
 
@@ -496,10 +500,6 @@ pub(crate) mod tests {
                     }
                     let path = req.split(' ').nth(1).unwrap_or("");
                     let path = path.trim_start_matches("/api/v4");
-                    if let Some(answer) = special(path) {
-                        let _ = s.write_all(answer.as_bytes());
-                        return;
-                    }
                     let body = match path {
                         "/users/me" => r#"{"id":"me","username":"ann","notify_props":{"desktop":"mention"}}"#,
                         p if p.starts_with("/users/me/teams/unread") => r#"[{"team_id":"t","msg_count":0,"mention_count":2}]"#,
@@ -508,7 +508,11 @@ pub(crate) mod tests {
                         "/users/me/status" => r#"{"user_id":"me","status":"online"}"#,
                         _ => "{}",
                     };
-                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let usual = || format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = s.write_all(special(path).map_or_else(usual, String::from).as_bytes());
+                    // the body of a POST may be unread: closing now would reset the connection, and Windows then throws away the answer too
+                    let _ = s.shutdown(std::net::Shutdown::Write);
+                    let _ = std::io::copy(&mut s, &mut std::io::sink());
                 });
             }
         });
@@ -831,6 +835,25 @@ pub(crate) mod tests {
         l.up = false;
         l.on(WsEvent::Retry(1));
         assert!(l.before.is_none() && rx.try_iter().all(|e| !matches!(e, Evt::ServerPost(_))));
+    }
+
+    #[test]
+    fn a_window_that_does_not_listen_holds_up_no_other_server_and_gets_the_count_later() {
+        let (mut l, _, _count) = refused_at("/nothing", BUSY);
+        let (tx, rx) = mpsc::sync_channel(1);
+        l.out.0 = tx;
+        l.out.0.try_send(Evt::Retry(0)).unwrap(); // full
+        l.tell((true, 2));
+        assert!(l.dirty && !l.told, "it is not taken for told");
+        l.props.insert("c1".into(), ChannelProps::default());
+        let p: api::Post = serde_json::from_value(json!({"id": "p1", "channel_id": "c1", "user_id": "bob", "message": "hi", "create_at": 1})).unwrap();
+        (l.total, l.told) = ((true, 3), true);
+        l.on(WsEvent::Post(Box::new(p), "D".into(), json!({"sender_name": "@bob"})));
+        assert!(l.dirty && !l.told);
+        assert_eq!(rx.try_iter().count(), 1);
+        l.counted = Instant::now().checked_sub(RECOUNT_GAP);
+        l.on(WsEvent::Tick);
+        assert!(l.told && matches!(rx.try_recv(), Ok(Evt::ServerUnread(_, (true, 2)))));
     }
 
     #[test]

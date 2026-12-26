@@ -8,7 +8,7 @@
 //! when it comes near the view. The `Anchor` hides the shift. shortcut: an estimate is the height at the old width, not scaled, so the
 //! scroll bar length is approximate until rows are visited; scale by the width ratio if that ever shows.
 
-use eframe::egui;
+use eframe::egui::{self, Id, IdMap};
 use std::collections::HashMap;
 
 /// How far outside the visible area rows are still laid out, in points (so a fast scroll does not show gaps).
@@ -19,9 +19,10 @@ pub const MARGIN_RESIZING: f32 = 120.0;
 /// The kind of an estimate that is really an old measurement (not learned from).
 const EDITED: usize = usize::MAX;
 
+/// (Keyed by a hash of the post id, not by the id: every row is looked up every frame.)
 #[derive(Default)]
 pub struct Heights {
-    map: HashMap<String, f32>,
+    map: IdMap<f32>,
     width: f32,
     /// Join and leave notices are filtered out of the list these heights were measured in.
     hides_joins: bool,
@@ -31,7 +32,7 @@ pub struct Heights {
     pub total: usize,
     /// Estimates (kind, raw points, points used) of rows not measured yet. A row keeps the estimate it first got, so the space of the gaps above the view
     /// does not change from frame to frame as more is learned; cleared when the width moves.
-    est: HashMap<String, (usize, f32, f32)>,
+    est: IdMap<(usize, f32, f32)>,
     /// Per row kind (bits: grouped, files, code block, table, link preview, reactions): (measured, estimated) points and the count of rows learned from, so an estimate follows what this channel's rows really are.
     learned: HashMap<usize, (f32, f32, u32)>,
 }
@@ -50,16 +51,17 @@ impl Heights {
 
     /// The measured height of a row, else its estimate (`raw` gives the kind and the raw estimate, scaled by what rows of that kind measured so far).
     pub fn height(&mut self, id: &str, raw: impl FnOnce() -> (usize, f32)) -> f32 {
-        if let Some(h) = self.map.get(id) {
+        let id = Id::NULL.with(id);
+        if let Some(h) = self.map.get(&id) {
             return *h;
         }
-        if let Some(v) = self.est.get(id) {
+        if let Some(v) = self.est.get(&id) {
             return v.2;
         }
         let (kind, e) = raw();
         let (real, guess, n) = self.learned.get(&kind).copied().unwrap_or_default();
         let used = e * if n >= 3 && guess > 0.0 { (real / guess).clamp(0.5, 3.0) } else { 1.0 };
-        self.est.insert(id.to_string(), (kind, e, used));
+        self.est.insert(id, (kind, e, used));
         used
     }
 
@@ -77,10 +79,11 @@ impl Heights {
 
     #[cfg(test)]
     pub fn get(&self, id: &str) -> Option<f32> {
-        self.map.get(id).copied()
+        self.map.get(&Id::NULL.with(id)).copied()
     }
 
-    pub fn insert(&mut self, id: String, h: f32) {
+    pub fn insert(&mut self, id: &str, h: f32) {
+        let id = Id::NULL.with(id);
         self.laid += 1;
         self.total += 1;
         if let Some((kind, e, _)) = self.est.remove(&id).filter(|v| v.0 != EDITED) {
@@ -93,9 +96,10 @@ impl Heights {
     /// Forget a row's height because its content changed. The old height stays as its estimate until it is measured again, so the rows above
     /// the view that change do not make everything below jump by the difference between a guess and the old height.
     pub fn remove(&mut self, id: &str) {
-        self.est.remove(id);
-        if let Some(h) = self.map.remove(id) {
-            self.est.insert(id.to_string(), (EDITED, h, h));
+        let id = Id::NULL.with(id);
+        self.est.remove(&id);
+        if let Some(h) = self.map.remove(&id) {
+            self.est.insert(id, (EDITED, h, h));
         }
     }
 
@@ -183,6 +187,12 @@ impl Anchor {
         self.at = Some((id.to_string(), y));
     }
 
+    /// Rows are about to appear above the anchor row: it stays the anchor while they are measured, also when one of them turns out to reach
+    /// into the view.
+    pub fn keep(&mut self) {
+        self.hold = self.at.as_ref().map(|(id, _)| id.clone());
+    }
+
     pub fn reset(&mut self) {
         self.at = None;
         self.fix = None;
@@ -208,7 +218,7 @@ mod tests {
         let mut h = Heights::default();
         assert_eq!(h.gap("a", 0.0, clip, MARGIN, || (0, 50.0)), Some(50.0), "unmeasured rows far from the view are an estimate");
         assert_eq!(h.gap("a", 900.0, clip, MARGIN, || (0, 50.0)), None, "unmeasured rows near the view are laid out");
-        h.insert("a".into(), 50.0);
+        h.insert("a", 50.0);
         assert_eq!(h.gap("a", 0.0, clip, MARGIN, || (0, 99.0)), Some(50.0));
         assert_eq!(h.gap("a", 700.0, clip, MARGIN, || (0, 99.0)), None, "within the margin above the view");
         assert_eq!(h.gap("a", 2100.0, clip, MARGIN, || (0, 99.0)), Some(50.0));
@@ -219,7 +229,7 @@ mod tests {
     fn width_change_keeps_heights() {
         let mut h = Heights::default();
         assert!(h.begin(800.0));
-        h.insert("a".into(), 50.0);
+        h.insert("a", 50.0);
         assert!(!h.begin(800.5));
         assert!(h.begin(700.0));
         assert_eq!(h.get("a"), Some(50.0));
@@ -229,10 +239,10 @@ mod tests {
     #[test]
     fn an_edited_row_keeps_its_old_height_until_measured() {
         let mut h = Heights::default();
-        h.insert("a".into(), 80.0);
+        h.insert("a", 80.0);
         h.remove("a");
         assert_eq!(h.height("a", || (0, 20.0)), 80.0);
-        h.insert("a".into(), 95.0);
+        h.insert("a", 95.0);
         assert_eq!(h.height("a", || (0, 20.0)), 95.0);
         assert!(h.learned.is_empty(), "an old measurement is not a sample of the estimate");
     }
