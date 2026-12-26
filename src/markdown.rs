@@ -8,16 +8,17 @@
 //! (not from string matching), so the text we pass on is parsed the way we analysed it.
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use std::{collections::HashSet, ops::Range};
+use std::{collections::HashSet, ops::Range, rc::Rc};
 
 /// What the app knows, so that `@name` and `~channel` are styled only when they are real. Names are lower case.
 #[derive(Clone, Default)]
 pub struct Known {
-    pub users: HashSet<String>,
+    /// (Shared, so that a copy with the names of one message costs next to nothing.)
+    pub users: Rc<HashSet<String>>,
     /// My own username: a mention of me is drawn stronger.
     pub me: String,
     /// Names (not display names) of the public and private channels of this team that I am in.
-    pub channels: HashSet<String>,
+    pub channels: Rc<HashSet<String>>,
     /// Server address and team URL name, to build the link a `~channel` opens (empty: channels are left alone).
     pub server: String,
     pub team: String,
@@ -1011,9 +1012,9 @@ mod tests {
 
     fn known() -> Known {
         Known { named: vec![],
-            users: ["tj", "bob", "ann_lee", "tj.smith"].map(String::from).into(),
+            users: Rc::new(["tj", "bob", "ann_lee", "tj.smith"].map(String::from).into()),
             me: "tj".into(),
-            channels: ["town-square", "dev_ops"].map(String::from).into(),
+            channels: Rc::new(["town-square", "dev_ops"].map(String::from).into()),
             server: "https://chat.example.com".into(),
             team: "main".into(),
         }
@@ -1038,7 +1039,7 @@ mod tests {
     fn a_channel_the_server_names_with_the_message_is_a_link_to_this_server() {
         let props = crate::priority::PostProps::from_json(&serde_json::json!({"channel_mentions": {
             "plans": {"display_name": "Plans", "team_name": "ops"}, "bad": {"team_name": "../x"}, "odd": 7, "town-square": {"team_name": "other"}}}));
-        let k = Known { named: props.channels, users: HashSet::new(), channels: ["town-square".to_string()].into(), server: "https://chat.example.com".into(), team: "team".into(), me: String::new() };
+        let k = Known { named: props.channels, users: Rc::default(), channels: Rc::new(["town-square".to_string()].into()), server: "https://chat.example.com".into(), team: "team".into(), me: String::new() };
         assert_eq!(prepare("see ~Plans.", &k), "see [\\~Plans](https://chat.example.com/ops/channels/plans).");
         assert_eq!(prepare("~town-square", &k), "[\\~town-square](https://chat.example.com/team/channels/town-square)", "the one I am in");
         for t in ["~bad", "~odd", "~other", "`~plans`"] {

@@ -6,6 +6,7 @@
 //! (This module is a child of the crate root, so it can reach `App`'s private fields.)
 
 use super::*;
+use std::rc::Rc;
 
 /// The `shown` text of a `link_ask` that came from a slash command or a card's button (there is no link text to compare): the window words itself differently.
 pub const COMMAND_ASK: &str = "An integration asked to open this page";
@@ -37,9 +38,9 @@ impl App {
         self.known_gen += 1;
         let user_name = |n: &&String| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')); // "(unknown)" and odd names never match
         self.known = markdown::Known {
-            users: self.names.values().filter(user_name).map(|n| n.to_ascii_lowercase()).collect(),
+            users: Rc::new(self.names.values().filter(user_name).map(|n| n.to_ascii_lowercase()).collect()),
             me: self.me.as_ref().map_or(String::new(), |m| m.username.to_ascii_lowercase()),
-            channels: self.channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P")).map(|c| c.name.to_ascii_lowercase()).collect(),
+            channels: Rc::new(self.channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P")).map(|c| c.name.to_ascii_lowercase()).collect()),
             server: self.server.clone(),
             named: vec![],
             team: self.teams.get(self.team).map(|t| t.name.clone()).unwrap_or_default(),
