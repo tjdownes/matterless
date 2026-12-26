@@ -5,7 +5,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ## Unreleased
 
 - **Fixed: "While you were offline" could stay away** (bead mtl-ri2c) when the connection had dropped twice within a few seconds, as on a bad network. The unread counts were right, but nothing told you about the messages. What was known is now noted when the connection drops, not when it is back.
-- **Fixed: a sent message could stay in the message box of your other device** (bead mtl-tay3) when both devices had saved the same draft within the last 2 seconds.
+- **Fixed: a sent message could stay in the message box of your other device** (bead mtl-tay3) when both devices had saved the same draft within the last 2 seconds. It still stays if the server tells of the deleted draft before the message, or if a file you had just attached here was not sent with it.
 - **Scheduled messages can repeat every week** (bead mtl-1dl1): a switch in the Schedule window and when you edit one, where the server offers it. Not for messages with files or burn-on-read, which the server refuses.
 - **Settings: Use my Mattermost theme** (bead mtl-qwzp, under Display, off by default): draws the app with the theme set in your account, per team as in the web app, and follows a change there at once. It is only read.
 - **"Follow system" for the clock asks the system** (bead mtl-7h3): the 24-hour switch on macOS, the short time format on Windows, the clock format in GNOME. Before, it was guessed from the language, which an app started from the Dock does not even know. The Windows and Linux parts are only built in CI.

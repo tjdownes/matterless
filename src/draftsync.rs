@@ -233,9 +233,9 @@ pub struct SyncState {
     own: HashMap<BoxKey, String>,
     /// Never written to the server. One per draft, until it is sent, restored or dismissed.
     pub kept: HashMap<BoxKey, Kept>,
-    /// My last message in each place (the server's time, the text), by key: sent from another device, it ends the draft there and here. (Also where no draft is known: the
+    /// My last message in each place (the server's time, the text, the ids of its files), by key: sent from another device, it ends the draft there and here. (Also where no draft is known: the
     /// answer to its first write may still be on its way.)
-    posted: HashMap<BoxKey, (i64, String)>,
+    posted: HashMap<BoxKey, (i64, String, Vec<String>)>,
     /// The `pending_post_id` of what this device sent burn-on-read: its echo says nothing about the text typed since.
     pub burned_here: HashSet<String>,
     /// Text typed on in a draft that was deleted elsewhere, maybe to make it burn-on-read: the hash of a box that is not written to the server
@@ -579,7 +579,7 @@ impl App {
         if self.dsync.posted.len() >= MAX_NOTES {
             self.dsync.posted.clear(); // (a sent draft may then be offered once more)
         }
-        self.dsync.posted.insert(key, (p.create_at, p.message.clone()));
+        self.dsync.posted.insert(key, (p.create_at, p.message.clone(), p.metadata.files.iter().map(|f| f.id.clone()).collect()));
     }
 
     /// The burn-on-read text that a quit or a switch would lose: the key of its box.
@@ -647,7 +647,7 @@ impl App {
         }
         let base = self.dsync.base.remove(key);
         // (a message from before this version was stored has nothing to do with it)
-        let sent = self.dsync.posted.remove(key).filter(|(t, _)| base.as_ref().is_none_or(|b| *t >= b.at)).map_or_else(String::new, |p| p.1);
+        let (sent, sent_files) = self.dsync.posted.remove(key).filter(|p| base.as_ref().is_none_or(|b| p.0 >= b.at)).map(|p| (p.1, p.2)).unwrap_or_default();
         // Another device deletes the plain draft when burn-on-read is switched on, long before it is sent. So where the server offers that, no
         // text of a deleted draft is plain for sure.
         let burned = self.caps.burn;
@@ -660,8 +660,9 @@ impl App {
         }
         let mine = self.box_text(key).to_string();
         // deleted the moment I wrote: whoever did it had not seen that text (longer would bring back what was sent from the other device),
-        // unless all of it is in what they sent
-        let raced = base.mine.is_some_and(|t| self.now - t < DEBOUNCE) && !(sent.contains(mine.trim()) && !mine.is_empty());
+        // unless all of it is in what they sent, the files too
+        let all_sent = !mine.is_empty() && sent.contains(mine.trim()) && base.files.iter().all(|f| sent_files.contains(f));
+        let raced = base.mine.is_some_and(|t| self.now - t < DEBOUNCE) && !all_sent;
         if raced {
             return;
         }
@@ -1387,6 +1388,18 @@ mod tests {
         app.note_sent(&post);
         app.on_draft_live(true, at("hello, typed just now", 90_500));
         assert!(app.draft.is_empty());
+        // ... but not with a file that was attached here in that moment and is not in what was sent
+        for (t, sent, left) in [(92_000, vec!["other"], 1), (93_000, vec!["other", "mine"], 0)] {
+            app.draft = "hello, typed just now".into();
+            stored(&mut app, "hello, typed just now", t);
+            app.attachments = vec![attach::on_server("mine", "m.txt", 5, C)];
+            app.dsync.base.get_mut(&chan(C)).unwrap().files = vec!["mine".into()];
+            let mut post = Post { create_at: t + 500, ..post.clone() };
+            post.metadata.files = sent.iter().map(|id| crate::api::FileInfo { id: id.to_string(), ..Default::default() }).collect();
+            app.note_sent(&post);
+            app.on_draft_live(true, at("hello, typed just now", t));
+            assert_eq!((app.attachments.len(), app.draft.is_empty()), (left, left == 0), "{sent:?}");
+        }
         app.draft = "hello, typed just now".into();
         // seen there and sent a few seconds later: gone here too
         stored(&mut app, "hello, typed just now", 95_000);
