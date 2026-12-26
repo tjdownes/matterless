@@ -4,10 +4,12 @@
 //! The app's own client against a real Mattermost server on this computer (tools/testserver, docs/testing.md). Ignored by default and
 //! run only with `MATTERLESS_TEST_SERVER` set; no other host is ever contacted. Nothing here touches the keychain or the app's files.
 
+mod account;
 pub(crate) mod device;
 mod drafts;
 mod reading;
 mod security_window;
+mod sign_out;
 
 use crate::admin::testserver::{new_user, off, password, revoke_sessions, set};
 use crate::api::{Channel, Client, THREAD_CAP, WsEvent, ws_loop};

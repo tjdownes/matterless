@@ -13,6 +13,8 @@ pub(crate) struct Device {
     start: Instant,
     /// Added to the app's clock (seconds).
     pub(crate) skip: f64,
+    /// The window's (a tall one shows a long page without scrolling).
+    pub(crate) size: egui::Vec2,
 }
 
 impl Device {
@@ -24,25 +26,48 @@ impl Device {
     /// As after a start with this settings file.
     pub(crate) fn with(url: &str, c: &Client, cfg: Config) -> Device {
         assert!(local(url));
+        let mut d = Device::start(cfg);
+        // (the number of the newest sign-in is the process's: this one is never the older one)
+        (d.app.stay, d.app.logged_in) = (true, true);
+        d.app.cmd(Cmd::Resume { url: url.into(), token: c.token().into(), pat: false, attempt: u64::MAX });
+        d.ready();
+        d
+    }
+
+    /// Not signed in: at the login page.
+    pub(crate) fn start(cfg: Config) -> Device {
         let ctx = egui::Context::default();
         crate::theme(&ctx);
-        let mut app = App::with_config(ctx, Default::default(), cfg, true);
-        // (the number of the newest sign-in is the process's: this one is never the older one)
-        (app.stay, app.logged_in) = (true, true);
-        app.cmd(Cmd::Resume { url: url.into(), token: c.token().into(), pat: false, attempt: u64::MAX });
-        let mut d = Device { app, start: Instant::now(), skip: 0.0 };
-        while d.app.teams.is_empty() {
-            assert!(d.start.elapsed() < Duration::from_secs(60), "not signed in: {}", d.app.status);
-            d.app.drain();
+        Device { app: App::with_config(ctx, Default::default(), cfg, true), start: Instant::now(), skip: 0.0, size: egui::vec2(1280.0, 900.0) }
+    }
+
+    /// Signs in on the login page: with a password, or (no user name) an access token.
+    pub(crate) fn log_in(&mut self, url: &str, user: &str, secret: &str) {
+        assert!(local(url));
+        self.app.use_token = user.is_empty();
+        self.app.url = url.into();
+        if user.is_empty() {
+            self.app.pat = secret.into();
+        } else {
+            (self.app.user, self.app.pass) = (user.into(), secret.into());
+        }
+        self.click("Log in");
+        self.ready();
+    }
+
+    fn ready(&mut self) {
+        let start = Instant::now();
+        while self.app.teams.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(60), "not signed in: {}", self.app.status);
+            self.app.drain();
             std::thread::sleep(Duration::from_millis(5));
         }
-        until(std::slice::from_mut(&mut d), "channels, settings and connection", |d| !d[0].app.channels.is_empty() && d[0].app.dsync.prefs_known && d[0].app.notif.status_known);
-        d
+        until(std::slice::from_mut(self), "channels, settings and connection", |d| !d[0].app.channels.is_empty() && d[0].app.dsync.prefs_known && d[0].app.notif.status_known);
     }
 
     /// One frame of the window: what was drawn.
     pub(crate) fn frame(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
         let input = egui::RawInput { time: Some(self.start.elapsed().as_secs_f64() + self.skip), screen_rect: Some(rect), events, ..Default::default() };
         let app = &mut self.app;
         let mut out = app.ctx.clone().run_ui(input, |ui| app.main_ui(ui));
@@ -56,9 +81,27 @@ impl Device {
     }
 
     /// A click on this text.
+    #[track_caller]
     pub(crate) fn click(&mut self, text: &str) {
         let pos = self.all(text).pop().unwrap_or_else(|| panic!("no {text:?} in the window"));
         self.press(pos);
+    }
+
+    /// Every text in the window.
+    pub(crate) fn texts(&mut self) -> Vec<String> {
+        self.frame(vec![]).iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect()
+    }
+
+    /// Types into the (last drawn) box with this label, in place of what is there.
+    pub(crate) fn type_in(&mut self, label: &str, text: &str) {
+        crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+        self.frame(vec![]);
+        let at = crate::icons::SEEN.with(|s| s.borrow().iter().rev().find(|(l, _)| *l == format!("field {label}")).map(|s| s.1.center()));
+        self.press(at.unwrap_or_else(|| panic!("no box {label:?} in the window")));
+        let all = |pressed| egui::Event::Key { key: egui::Key::A, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        self.frame(vec![all(true), all(false)]);
+        self.frame(vec![egui::Event::Text(text.into())]);
+        self.frame(vec![]);
     }
 
     pub(crate) fn press(&mut self, pos: egui::Pos2) {
@@ -86,10 +129,12 @@ impl Device {
 }
 
 /// Runs the apps until this is so; fails after 40 s.
+#[track_caller]
 pub(crate) fn until(all: &mut [Device], what: &str, is: impl Fn(&[Device]) -> bool) {
     within(40, all, what, is);
 }
 
+#[track_caller]
 pub(crate) fn within(secs: u64, all: &mut [Device], what: &str, is: impl Fn(&[Device]) -> bool) {
     let start = Instant::now();
     while !is(all) {

@@ -4,6 +4,8 @@
 //! The Admin console's requests against the local test server (docs/testing.md): each change goes through the same question and worker
 //! function as in the app. Server-wide changes are made one test at a time and put back. "Revoke everyone" is left out: it would sign the
 //! other tests out.
+mod console;
+
 use super::accounts::{self, Bot};
 use super::actions::{self, Act, Secret, Want};
 use super::config::{self, Change, Loaded, PAGES};
@@ -695,27 +697,21 @@ fn oauth_app_round_trip() {
     write(Delete { id: id.clone(), stamp: stamp(&after) }).unwrap();
 }
 
-#[test]
-#[ignore = "needs the local test server"]
-fn plugins_are_off_and_the_page_says_so() {
-    let Some(s) = Server::get() else { return };
-    // tools/testserver/compose.yaml turns them off
-    let answer = plugins::fetch(&s.login("admin"), crud::Req::List(Default::default())).map(drop).map_err(|e| plugins::explain(&e));
-    assert!(refused(answer, "Plugins are turned off on this server"));
-}
-
-/// The server-wide switches of the Plugin Management page, each alone and put back. (No plugin runs, so none of them does anything here.)
+/// The server-wide switches of the Plugin Management page, each alone and put back.
 #[test]
 #[ignore = "needs the local test server"]
 fn plugin_switches() {
     let Some(s) = Server::get() else { return };
     let admin = s.login("admin");
     let _one = global();
+    // compose.yaml sets these two, so that nothing is ever downloaded
     let before = load(&admin).unwrap();
-    assert!(before.locked("PluginSettings.Enable") && typed(&before, "PluginSettings.Enable", "true").is_empty(), "set by the environment");
+    for path in ["PluginSettings.AutomaticPrepackagedPlugins", "PluginSettings.EnableRemoteMarketplace"] {
+        assert!(before.locked(path) && typed(&before, path, "true").is_empty(), "{path}");
+    }
     let raw = || admin.get_value("/config").unwrap()["PluginSettings"].clone();
     let was = raw();
-    for key in ["RestrictUnauthenticatedWebappPlugins", "RequirePluginSignature", "AutomaticPrepackagedPlugins", "EnableMarketplace", "EnableRemoteMarketplace"] {
+    for key in ["Enable", "RestrictUnauthenticatedWebappPlugins", "RequirePluginSignature", "EnableMarketplace"] {
         let path = PAGES.iter().flat_map(|p| p.1).map(|f| f.path).find(|p| p.strip_prefix("PluginSettings.") == Some(key)).unwrap();
         let on = was[key].as_bool().unwrap();
         {
