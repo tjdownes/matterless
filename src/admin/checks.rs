@@ -83,7 +83,7 @@ pub fn fetch(c: &Client) -> Result<Vec<Check>, String> {
     let get = |path| c.get_value(path).map_err(|e| e.to_string());
     let config = get("/config");
     if let Err(e) = &config
-        && e.starts_with("401")
+        && crate::api::status(e) == Some(401)
     {
         return Err(friendly(e, FORBIDDEN));
     }

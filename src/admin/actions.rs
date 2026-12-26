@@ -349,7 +349,7 @@ impl Actions {
             self.edit = None;
         }
         let team = std::mem::take(&mut self.sent_team);
-        if r.as_ref().is_err_and(|e| e.starts_with("403")) {
+        if r.as_ref().is_err_and(|e| crate::api::status(e) == Some(403)) {
             self.refused.insert((id.clone(), team));
         }
         let r = r.map_err(|e| list::friendly(&e, &format!("You do not have permission to do that. ({})", cl(&json!(e), 200))));

@@ -1021,3 +1021,17 @@ fn a_failing_server_or_gateway_leaves_the_outcome_unknown() {
         assert_eq!(super::may_have_happened(e.as_ref()), unknown, "{said}");
     }
 }
+
+#[test]
+fn the_status_of_a_refusal_is_read_from_its_words() {
+    use super::{Client, RateLimited, status};
+    let refusal = |line: &'static str| {
+        let base = scripted(move |_, _| Some(reply(line, 0, r#"{"message":"500 is not my status"}"#)));
+        status(&Client::from_token(&base, "t").unwrap().get_value("/x").unwrap_err().to_string())
+    };
+    assert_eq!(["403 Forbidden", "404 Not Found", "501 Not Implemented", "599 Odd"].map(refusal), [403, 404, 501, 599].map(Some));
+    assert_eq!(status(&RateLimited(std::time::Duration::from_secs(5)).to_string()), Some(429));
+    for other in ["", "timeout: global", "http status: 404", "é404", "4040 x", "40 x", "99999999 x", "the server said 404"] {
+        assert_eq!(status(other), None, "{other}");
+    }
+}

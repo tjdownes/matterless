@@ -197,7 +197,7 @@ pub fn is_client_error(e: &(dyn Error + 'static)) -> bool {
 
 /// A change that was answered by nothing readable, or by a failing server or gateway: it may have been carried out all the same.
 pub fn may_have_happened(e: &(dyn Error + 'static)) -> bool {
-    e.is::<ureq::Error>() || ["500", "502", "503", "504"].iter().any(|s| e.to_string().starts_with(s))
+    e.is::<ureq::Error>() || matches!(status(&e.to_string()), Some(500 | 502..=504))
 }
 
 /// How long `Client::send` goes on after a lost answer (the server knows a pending id for 30 s, and the ordered worker waits), and how long one
@@ -241,7 +241,10 @@ fn answer_lost(e: &(dyn Error + 'static), lost: bool) -> bool {
         Some(E::HostNotFound | E::ConnectionFailed | E::Tls(_) | E::Rustls(_) | E::Timeout(Timeout::Resolve | Timeout::Connect)) => lost,
         Some(E::Io(io)) if matches!(io.kind(), ConnectionRefused | HostUnreachable | NetworkUnreachable) => lost,
         Some(_) => true,
-        None => e.to_string().get(..3).is_some_and(|s| matches!(s, "502" | "503" | "504") || lost && s == "500"),
+        None => match status(&e.to_string()) {
+            Some(500) => lost,
+            s => matches!(s, Some(502..=504)),
+        },
     }
 }
 
@@ -274,6 +277,12 @@ impl std::fmt::Display for Refusal {
 }
 
 impl Error for Refusal {}
+
+/// The HTTP status of a refusal in words (`Refusal` and `RateLimited` begin with it), which is how errors reach the window. None for any other
+/// text, also for ureq's own ("http status: 404").
+pub fn status(error: &str) -> Option<u16> {
+    error.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok().filter(|n| (100..600).contains(n))
+}
 
 /// `Retry-After` (seconds or an HTTP date, read against the answer's `Date`), else `X-RateLimit-Reset`, else 5 s; 1..=`RETRY_AFTER_MAX`.
 fn retry_after(h: &ureq::http::HeaderMap) -> Duration {

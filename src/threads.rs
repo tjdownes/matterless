@@ -108,7 +108,7 @@ pub fn crt_on(server: &str, mine: Option<&str>) -> bool {
 
 /// A server with collapsed reply threads off answers the list with one of these (400 / 403 / 404 / 501): a feature that is absent, not an error to show.
 pub fn unsupported(error: &str) -> bool {
-    ["400", "403", "404", "501"].iter().any(|c| error.starts_with(c))
+    matches!(crate::api::status(error), Some(400 | 403 | 404 | 501))
 }
 
 /// Up / Down in the Threads window: the row to highlight next. It stops at the ends; with nothing (or a row that left) highlighted, the first.
@@ -523,7 +523,7 @@ impl App {
         };
         match error {
             // a thread I neither follow nor took part in has no read state to move
-            Some(e) if act == Act::Read && e.starts_with("404") => {}
+            Some(e) if act == Act::Read && crate::api::status(&e) == Some(404) => {}
             Some(e) => {
                 if act == Act::Unread && t.hold.as_ref() == Some(&id) {
                     t.hold = None; // nothing was marked

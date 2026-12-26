@@ -194,7 +194,7 @@ impl Client {
             let v = match self.call("GET", &format!("/emoji?page={page}&per_page={PER_PAGE}&sort=name"), None) {
                 Ok(v) => v,
                 // custom emoji switched off on the server (501) or no such endpoint: an empty list, not an error
-                Err(e) if page == 0 && (e.to_string().starts_with("501") || e.to_string().starts_with("404")) => return Ok(vec![]),
+                Err(e) if page == 0 && matches!(status(&e.to_string()), Some(404 | 501)) => return Ok(vec![]),
                 Err(e) if page == 0 => return Err(e),
                 Err(_) => break,
             };

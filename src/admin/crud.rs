@@ -233,7 +233,7 @@ impl<R: Item, W, D: Entry<R>> Page<R, W, D> {
             Ok(_) => {}
             Err(e) => {
                 self.notice = Some(Err(format!("{what}: {}", explain(&e))));
-                return Settled { close_form: false, refused: e.starts_with("403") };
+                return Settled { close_form: false, refused: crate::api::status(&e) == Some(403) };
             }
         }
         Settled { close_form: own_form, refused: false }

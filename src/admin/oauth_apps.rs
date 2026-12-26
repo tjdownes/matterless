@@ -96,9 +96,9 @@ pub type Ans = crud::Ans<Row>;
 
 /// A failure in words, keeping the server's reason for a refusal.
 pub(super) fn explain(e: &str) -> String {
-    if e.starts_with("501") {
+    if crate::api::status(e) == Some(501) {
         OFF.into()
-    } else if e.starts_with("403") {
+    } else if crate::api::status(e) == Some(403) {
         format!("{FORBIDDEN} ({})", cl(&json!(e), 200))
     } else {
         friendly(e, FORBIDDEN)
