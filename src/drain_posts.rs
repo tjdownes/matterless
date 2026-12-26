@@ -40,6 +40,7 @@ impl App {
             self.burn_chips_changed();
         }
         if here && !self.burn.burned.contains(&p.id) && self.start_burn(&p.id, left) {
+            self.burn.opened.insert(p.id.clone(), Post { message: String::new(), ..(*p).clone() });
             self.on_edited(*p);
         }
     }

@@ -57,7 +57,7 @@ impl App {
                     }
                 }
                 Evt::CustomEmoji(_) => {}
-                Evt::VideoLength(id, ms) => { self.video_len.insert(id, ms); }
+                Evt::VideoLength(id, ms) => self.on_video_length(id, ms),
                 Evt::PostEdited(p) => self.on_edited(p),
                 Evt::Ephemeral(p) => self.on_ephemeral(p),
                 Evt::PostDeleted(id, event_root) => self.drop_post(id, event_root),

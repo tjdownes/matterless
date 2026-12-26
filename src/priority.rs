@@ -662,6 +662,8 @@ impl SendState {
 pub struct BurnState {
     /// Messages I opened here: when each burns for me (a local monotonic deadline).
     pub burns: std::collections::HashMap<String, Deadline>,
+    /// The same messages without their text: what to forget when one burns while another channel is open.
+    pub opened: std::collections::HashMap<String, Post>,
     /// Messages burned or timed out this session: a refetch must not show them again.
     pub burned: std::collections::HashSet<String>,
     /// The posts whose acknowledge / reveal / burn request is still out (a second click is ignored).

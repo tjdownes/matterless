@@ -2346,14 +2346,15 @@ impl App {
             return;
         }
         let ids: HashSet<String> = list.iter().map(|(id, _)| id.clone()).collect();
-        // what is known of those held here: the root, and all of a burn-on-read message
         let held = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).filter(|p| ids.contains(&p.id));
-        let mut held: HashMap<String, (String, Option<Post>)> = held.map(|p| (p.id.clone(), (p.root_id.clone(), priority::is_burn(p).then(|| p.clone())))).collect();
+        let mut held: HashMap<String, Post> = held.map(|p| (p.id.clone(), p.clone())).collect();
         let mut fewer: HashMap<String, i64> = HashMap::new(); // replies gone, by root
         for (id, event_root) in list {
-            let (known_root, burn) = held.remove(&id).unwrap_or_default();
-            let was_open = self.burn.burns.remove(&id).is_some();
-            if let Some(p) = burn {
+            let post = held.remove(&id);
+            let known_root = post.as_ref().map_or(String::new(), |p| p.root_id.clone());
+            let was_open = self.burn.burns.remove(&id).is_some() && post.is_some();
+            let opened = self.burn.opened.remove(&id); // (always: it goes with the message)
+            if let Some(p) = post.or(opened).filter(priority::is_burn) {
                 if self.burn.burned.len() > 5000 {
                     self.burn.burned.clear();
                 }
@@ -2441,7 +2442,7 @@ impl App {
     /// Start the clock of a message I opened. False (and nothing shown) when too many are open: expired ones are cleared first.
     fn start_burn(&mut self, id: &str, left_ms: i64) -> bool {
         if self.burn.burns.len() >= 500 {
-            self.burn.burns.retain(|_, d| d.left_ms() > 0);
+            self.sweep_burns(&self.ctx.clone());
         }
         if self.burn.burns.len() >= 500 {
             self.status = "Too many burn-on-read messages are open: wait for some to burn.".into();
@@ -3609,6 +3610,41 @@ mod tests {
         app.announce = Default::default();
         app.drop_post("a".into(), String::new());
         assert!(app.announce.1.is_empty());
+    }
+
+    #[test]
+    fn a_picture_that_arrives_after_its_message_burned_is_dropped() {
+        let ctx = egui::Context::default();
+        // on the screen, or while another channel is open
+        for here in [true, false] {
+            let mut app = burn_app();
+            app.posts = vec![burn_post("a", "u-ann", "")];
+            let p = Post { metadata: api::Metadata { files: ["still", "gif", "video"].map(|id| api::FileInfo { id: id.into(), ..Default::default() }).into(), expire_at: 5, ..Default::default() }, ..burn_post("a", "u-ann", "secret") };
+            app.caps.burn_secs = 60;
+            app.on_revealed(Box::new(p), None);
+            assert!(app.burn.burns.contains_key("a") && app.burn.opened["a"].message.is_empty());
+            let rgba = || media::Rgba { width: 1, height: 1, data: vec![9; 4] };
+            let arrive = |app: &mut App| {
+                app.on_picture(Key::Picture("still".into()), Ok(rgba()));
+                app.on_animation("gif".into(), Ok(media::Animation { frames: vec![(rgba(), 50), (rgba(), 50)] }));
+                app.on_video_length("video".into(), 9);
+                app.on_picture(Key::Video("video".into()), Ok(rgba()));
+                ["still", "gif", "video"].iter().filter(|id| app.files.contains_key(**id)).count() + app.video_len.len()
+            };
+            let ask = |app: &mut App| ["still", "gif", "video"].iter().for_each(|id| drop(app.files.insert(id.to_string(), PicState::Loading)));
+            ask(&mut app);
+            assert_eq!(arrive(&mut app), 4);
+            assert!(matches!((&app.files["still"], &app.files["gif"]), (PicState::Ready(_), PicState::Animated(_))));
+            ask(&mut app);
+            if !here {
+                app.posts.clear();
+            }
+            app.burn.burns.insert("a".into(), priority::Deadline::after_ms(0));
+            app.sweep_burns(&ctx);
+            assert!(app.burn.burned.contains("a") && app.burn.opened.is_empty());
+            assert_eq!(app.announce.1.is_empty(), !here);
+            assert_eq!(arrive(&mut app), 0, "here: {here}");
+        }
     }
 
     /// After a real frame drew it: nothing of a burned message is left in any cache, and what other messages keep stays (unless a disguised
