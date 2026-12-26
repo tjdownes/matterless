@@ -990,6 +990,39 @@ fn ch_name(c: &Channel) -> String {
 mod tests {
     use super::*;
 
+    /// The window of a channel with all the members it lists, and a reload of them (at most every `RELOAD_EVERY`).
+    #[test]
+    #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+    fn perf_details() {
+        use crate::perfbench::{app_with, id, median, steady};
+        for reader in [false, true] {
+            let ctx = egui::Context::default();
+            if reader {
+                ctx.enable_accesskit();
+            }
+            let mut app = app_with(&ctx, 10);
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.tx = tx;
+            app.open_details();
+            let users: Vec<Me> = (0..5000).map(|n| Me { id: id("u", n), username: format!("user{n}"), ..Default::default() }).collect();
+            let ids: Vec<String> = users.iter().map(|u| u.id.clone()).collect();
+            let channel = app.channels.iter().find(|c| Some(&c.id) == app.current.as_ref()).unwrap().clone();
+            let (mut ask, mut answer) = (vec![], vec![]);
+            for _ in 0..9 {
+                let t0 = std::time::Instant::now();
+                app.load_details();
+                ask.push(t0.elapsed().as_secs_f64() * 1e3);
+                let l = Loaded { channel: channel.clone(), roster: Roster::new(&ids, users.clone(), 0, 5000), teams: None };
+                let (id, seq, t0) = (channel.id.clone(), app.details_seq, std::time::Instant::now());
+                app.on_details(id, seq, Ok(l));
+                answer.push(t0.elapsed().as_secs_f64() * 1e3);
+            }
+            rx.try_iter().count();
+            let mut t = 1.0;
+            println!("details, 5000 members, screen reader {reader}: window {:.2} ms/frame, reload asked {:.2} ms, answered {:.2} ms", steady(&ctx, &mut app, &mut t, 60), median(ask), median(answer));
+        }
+    }
+
     fn me(id: &str, name: &str) -> Me {
         Me { id: id.into(), username: name.into(), ..Default::default() }
     }
