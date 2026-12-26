@@ -140,12 +140,12 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - **Links, notification settings and what was missed** (`src/testserver/reading.rs`, the whole app): a link to a message far back in another channel loads the messages
   around it and shows it, one that arrives meanwhile is only counted, "Load newer messages" goes on to the newest without a gap, and Jump to latest goes
   straight there; a channel's notification level, mute and "Ignore @channel" from the dialog, read back from the server and seen by a second device; after a lost
-  connection one summary with the new mentions, without the muted channel, an older mention and messages that name nobody. Written, not run yet: missed
+  connection one summary with the new mentions, without the muted channel, an older mention and messages that name nobody; missed
   replies in a followed thread over two outages, each told once (`replies_missed_on_a_bad_connection_are_told_once`).
-- **The Admin console's questions** (`src/testserver/admin.rs`, the whole app; written, not run yet): team admin, an administrator role and the removal of the brand image
+- **The Admin console's questions** (`src/testserver/admin.rs`, the whole app): team admin, an administrator role and the removal of the brand image
   are not sent before the word is typed and the button pressed, Enter in the box included.
-- **What others change while I look** (`src/testserver/live.rs`, the whole app; written, not run yet): people added to and removed from a channel, and my own role in it,
-  in the open Channel details window; a custom status with the server's own emoji, drawn as its picture on two accounts;
+- **What others change while I look** (`src/testserver/live.rs`, the whole app): people added to and removed from a channel, and my own role in it,
+  in the open Channel details window; a custom status without an end and with the server's own emoji, drawn as its picture on two accounts;
   the server's sidebar categories as the default, and the app's own sections with them switched off.
 - **Security window** (`src/testserver/security_window.rs`, the whole app): a browser and this app in the list, the browser signed out from it (its session
   is refused at once), then this app itself; both apps find that out on their own, within about a minute since they ask twice, and are back

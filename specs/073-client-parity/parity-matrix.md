@@ -145,9 +145,9 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Do not disturb with duration, end time shown | have | `PUT /users/{u}/status` (dnd_end_time) | | | spec 021; help.md "Presence dots" |
 | Custom status: emoji, text, clear after | have | `PUT /users/{u}/status/custom`, `DELETE` | | | spec 051; `src/custom_status.rs` |
 | Custom status of others on their card | have | `GET /users/{u}` props | | | spec 051, 034 |
-| Custom status in sidebar rows and message headers | have | `POST /users/ids` props, `user_updated` | | | the server's own emoji as pictures (`mtl-q084`), not run against a server |
-| Custom status until a date and time, recent statuses of the account | have | `PUT /users/{u}/status/custom` (`date_and_time`), preference `custom_status` | | | `src/custom_status.rs`; not run against a server |
-| Custom status with a custom emoji | have | `GET /emoji/{e}/image` | | | `picture` in `src/custom_status.rs` (in the account menu its name); not run against a server |
+| Custom status in sidebar rows and message headers | have | `POST /users/ids` props, `user_updated` | | | the server's own emoji as pictures (`mtl-q084`); those in message headers not run against a server |
+| Custom status until a date and time, recent statuses of the account | have | `PUT /users/{u}/status/custom` (`date_and_time`), preference `custom_status` | | | `src/custom_status.rs` |
+| Custom status with a custom emoji | have | `GET /emoji/{e}/image` | | | `picture` in `src/custom_status.rs` (in the account menu its name) |
 | Automatic Away after inactivity | partial (system idle on macOS, Windows, GNOME, KDE and Wayland desktops with ext-idle-notify; other Linux desktops see input in the app window only) | `WS user_update_active_status` | | P3 | help.md "Presence dots"; `src/away.rs`; `mtl-2ehs` |
 | Do-not-disturb schedule | out | | | | not in the web app (durations only); not tested |
 | Out of office auto-replies | out | | | | enterprise; settings part in `specs/059-settings-parity` |
@@ -179,7 +179,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Change password | have | `PUT /users/{u}/password` | | | help.md "Your account's security"; `src/security.rs` |
 | Multi-factor setup and removal | have | `POST /users/{u}/mfa/generate`, `/mfa` | | | help.md "Your account's security"; `src/security.rs` |
 | Active sessions, revoke | have | `GET /users/{u}/sessions`, `POST .../sessions/revoke` | | | help.md "Your account's security"; `src/security.rs` |
-| Personal access tokens: create, revoke, new secret | have | `POST /users/{u}/tokens`, `/tokens/revoke`, `/tokens/rotate` | create_user_access_token | | help.md "Your account's security"; `src/security.rs`; the new secret not run against a server |
+| Personal access tokens: create, revoke, new secret | have | `POST /users/{u}/tokens`, `/tokens/revoke`, `/tokens/rotate` | create_user_access_token | | help.md "Your account's security"; `src/security.rs` |
 | Sign in with password and MFA code | have | `POST /users/login` | | | spec 005; help.md "Signing in" |
 | Sign in with a personal access token | have | | | | spec 005 |
 | Sign in through SSO in a browser (OAuth, SAML button) | have | `GET /oauth/{service}/login`, `/login/sso/saml`, `POST /users/login/desktop_token` | | P3 | `mtl-sgy`; `src/sso.rs`, `signin-helper/` (Linux window); not tried against a real server |
