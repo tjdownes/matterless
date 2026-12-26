@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::api::{safe_id, Client};
-use crate::forward::{reminder_time, when_field, PostDlg, MAX_POST};
+use crate::forward::{reminder_time, when_dialog, when_field, PostDlg, MAX_POST};
 use jiff::ZonedDateTime;
 use serde_json::{json, Value};
 
@@ -643,20 +643,11 @@ impl App {
         };
         let (mut go, mut cancel) = (false, false);
         let out = match d {
-            Dlg::New { when, weekly, .. } => dialog::Dialog::new("sched_new", "Schedule message").actions().show(ui, |ui, dlg| {
-                let first = dlg.first_frame;
-                dlg.body(ui, |ui, _| {
-                    if let Some(w) = warn {
-                        kit::banner(ui, kit::Tone::Info, w);
-                    }
-                    go = when_field(ui, when, first, at);
-                    repeats(ui, weekly);
-                });
-                dlg.footer(ui, |ui| {
-                    go |= kit::primary(ui, "Schedule", at.is_some());
-                    cancel = kit::secondary(ui, "Cancel", true);
-                });
-            }),
+            Dlg::New { when, weekly, .. } => {
+                let out;
+                (out, go, cancel) = when_dialog(ui, ("sched_new", "Schedule message", "Schedule"), when, at, warn, |ui| repeats(ui, weekly));
+                out
+            }
             Dlg::Edit { item, text, when, weekly, error, .. } => {
                 let ok = at.is_some() && (!text.trim().is_empty() || item.raw["file_ids"].as_array().is_some_and(|f| !f.is_empty()));
                 dialog::Dialog::new("sched_edit", "Edit scheduled message").actions().dirty(*text != item.message || *weekly != item.repeats().is_some()).show(ui, |ui, dlg| {

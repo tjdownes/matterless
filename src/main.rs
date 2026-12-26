@@ -625,8 +625,6 @@ struct App {
     /// The open team window (Create, Invite, Settings, Manage members), its counter, and which teams I manage (by id).
     team_dlg: Option<teamdlg::TeamDlg>,
     team_seq: u64,
-    /// Sent with a role request; constant since `App::start_over`: a sign-out drops the app with its channels, so no older answer arrives (bead mtl-wged).
-    team_epoch: u64,
     team_admin: HashMap<String, bool>,
     team_unread: HashMap<String, (i64, i64)>,
     team_unread_asked: f64,
@@ -646,11 +644,9 @@ struct App {
     attach_stash: HashMap<String, Vec<Att>>,
     /// Attachments of thread replies that are not open now (like `thread_drafts`), by root id.
     thread_attach: HashMap<String, Vec<Att>>,
-    /// Answers of the file picker and of picture pastes (spec 058), a number sent with
-    /// each (constant, like `team_epoch`), and the pickers still open (each is a modal).
+    /// Answers of the file picker and of picture pastes (spec 058), and the pickers still open (each is a modal).
     attach_tx: std::sync::mpsc::Sender<attach::Done>,
     attach_rx: Receiver<attach::Done>,
-    attach_gen: u64,
     pickers: usize,
     /// When I last chose a status myself (an answer that was already on its way must not undo it).
     my_status_set: Option<std::time::Instant>,
@@ -1034,7 +1030,6 @@ impl App {
             confirm_team: None,
             team_dlg: None,
             team_seq: 0,
-            team_epoch: 0,
             team_admin: HashMap::new(),
             team_unread: HashMap::new(),
             team_unread_asked: -1000.0,
@@ -1049,7 +1044,6 @@ impl App {
             thread_attach: HashMap::new(),
             attach_tx,
             attach_rx,
-            attach_gen: 0,
             pickers: 0,
             recent: Vec::new(),
             recent_top: recent::top(&[], 3),
@@ -2239,7 +2233,7 @@ impl App {
     /// Files chosen in the picker or made from a pasted picture arrive here (spec 058).
     fn drain_attach(&mut self) {
         while let Ok(d) = self.attach_rx.try_recv() {
-            if d.picker && d.epoch == self.attach_gen {
+            if d.picker {
                 self.pickers = self.pickers.saturating_sub(1);
             }
             let paths = match d.result {
@@ -2250,47 +2244,44 @@ impl App {
                 }
             };
             if d.dest == Dest::Avatar {
-                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                if let Some(p) = paths.into_iter().next() {
                     self.upload_picture(p);
                 }
                 continue;
             }
             if let Dest::TeamIcon(team) = &d.dest {
-                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                if let Some(p) = paths.into_iter().next() {
                     self.team_icon_picked(team, p);
                 }
                 continue;
             }
             if d.dest == Dest::Emoji {
-                if d.epoch == self.attach_gen && let Some(m) = &mut self.emoji_mgr {
+                if let Some(m) = &mut self.emoji_mgr {
                     m.file = paths.into_iter().next().or_else(|| m.file.take()); // cancelled: the earlier choice stays
                 }
                 continue;
             }
             if d.dest == Dest::Brand {
-                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                if let Some(p) = paths.into_iter().next() {
                     self.brand_picked(p);
                 }
                 continue;
             }
             if let Dest::Bookmark(channel) = &d.dest {
-                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                if let Some(p) = paths.into_iter().next() {
                     self.bookmark_file(channel.clone(), p);
                 }
                 continue;
             }
             if let Dest::Form { form, field, .. } = &d.dest {
-                if d.epoch == self.attach_gen {
-                    let room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
-                    self.interact.add_files(*form, field, &paths, room);
-                }
+                let room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
+                self.interact.add_files(*form, field, &paths, room);
                 continue;
             }
             // Where it belongs now: the composer it was started for, whichever is open at this moment.
             let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
-                _ if d.epoch != self.attach_gen => (None, String::new()),
                 Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::TeamIcon(_) | Dest::Bookmark(_) | Dest::Form { .. } => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),

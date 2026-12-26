@@ -148,7 +148,7 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert!(crate::launcher::bus().is_none());
         let (tx, rx) = std::sync::mpsc::channel();
-        attach::pick(&egui::Context::default(), &tx, attach::Dest::Emoji, 0);
+        attach::pick(&egui::Context::default(), &tx, attach::Dest::Emoji);
         assert_eq!(rx.recv().unwrap().result, Ok(vec![]), "no dialog");
     }
 
@@ -196,7 +196,7 @@ mod tests {
         assert!(matches!(&out.platform_output.commands[..], [egui::OutputCommand::CopyText(t)] if t == "copied"), "only eframe, which no test runs, puts it on the clipboard");
 
         let (tx, rx) = std::sync::mpsc::channel();
-        attach::paste(&ctx, &tx, attach::Dest::Emoji, 0, std::sync::Arc::new(egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK])));
+        attach::paste(&ctx, &tx, attach::Dest::Emoji, std::sync::Arc::new(egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK])));
         let pasted = rx.recv().unwrap().result.unwrap().remove(0);
         assert!(in_scratch(&pasted) && pasted.exists());
         attach::forget(&pasted);

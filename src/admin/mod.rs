@@ -111,8 +111,6 @@ pub fn load_access(c: &Client) -> Result<Access, String> {
 
 #[derive(Default)]
 pub struct AdminState {
-    /// Sent with every request; constant since `App::start_over`: a sign-out drops the app with its channels, so no older answer arrives (bead mtl-wged).
-    epoch: u64,
     /// What I may do, once known. Memory only.
     access: Option<Access>,
     asking: bool,
@@ -192,15 +190,11 @@ impl App {
     pub fn load_admin_access(&mut self) {
         if !self.admin.asking {
             self.admin.asking = true;
-            let epoch = self.admin.epoch;
-            self.cmd(Cmd::AdminAccess(epoch));
+            self.cmd(Cmd::AdminAccess);
         }
     }
 
-    pub fn on_admin_access(&mut self, epoch: u64, r: Result<Access, String>) {
-        if epoch != self.admin.epoch {
-            return; // (never: see `epoch`)
-        }
+    pub fn on_admin_access(&mut self, r: Result<Access, String>) {
         self.admin.asking = false;
         if let Ok(a) = r {
             self.admin.access = Some(a); // on an error keep what is known: the entry stays hidden until an answer arrives
@@ -214,10 +208,7 @@ impl App {
         }
     }
 
-    pub fn on_admin_users(&mut self, epoch: u64, seq: u64, r: Result<UsersAns, String>) {
-        if epoch != self.admin.epoch {
-            return;
-        }
+    pub fn on_admin_users(&mut self, seq: u64, r: Result<UsersAns, String>) {
         match seq & system_roles::MINE {
             0 => self.admin.users.apply(seq, r),
             mine => self.admin.system_roles.apply(seq ^ mine, r),
@@ -225,10 +216,7 @@ impl App {
     }
 
     /// A change to a user was answered.
-    pub fn on_admin_user_wrote(&mut self, epoch: u64, id: String, r: Result<String, String>, d: Option<Box<UserDetail>>) {
-        if epoch != self.admin.epoch {
-            return;
-        }
+    pub fn on_admin_user_wrote(&mut self, id: String, r: Result<String, String>, d: Option<Box<UserDetail>>) {
         self.admin.users.refreshed(&id, d, &r);
         self.admin.system_roles.list.restart_list();
         if r.as_ref().is_err_and(|e| crate::api::status(e) == Some(403)) {
@@ -237,17 +225,12 @@ impl App {
         self.admin.user_actions.wrote(id, r);
     }
 
-    pub fn on_admin_members(&mut self, epoch: u64, seq: u64, r: Result<MembersAns, String>) {
-        if epoch == self.admin.epoch {
-            self.admin.spaces.members(seq, r);
-        }
+    pub fn on_admin_members(&mut self, seq: u64, r: Result<MembersAns, String>) {
+        self.admin.spaces.members(seq, r);
     }
 
     /// A change to a team or channel was answered.
-    pub fn on_admin_space_wrote(&mut self, epoch: u64, space: Space, id: String, r: Result<String, String>, fresh: Option<SpaceFresh>) {
-        if epoch != self.admin.epoch {
-            return;
-        }
+    pub fn on_admin_space_wrote(&mut self, space: Space, id: String, r: Result<String, String>, fresh: Option<SpaceFresh>) {
         match (space, fresh) {
             (Space::Team, Some(SpaceFresh::Team(d))) => self.admin.teams.refreshed(&id, Some(d), &r),
             (Space::Team, _) => self.admin.teams.refreshed(&id, None, &r),
@@ -260,28 +243,21 @@ impl App {
         self.admin.spaces.wrote(id, r);
     }
 
-    pub fn on_admin_teams(&mut self, epoch: u64, seq: u64, r: Result<TeamsAns, String>) {
-        if epoch == self.admin.epoch {
-            self.admin.teams.apply(seq, r);
-        }
+    pub fn on_admin_teams(&mut self, seq: u64, r: Result<TeamsAns, String>) {
+        self.admin.teams.apply(seq, r);
     }
 
-    pub fn on_admin_channels(&mut self, epoch: u64, seq: u64, r: Result<ChannelsAns, String>) {
-        if epoch == self.admin.epoch {
-            self.admin.channels.apply(seq, r);
-        }
+    pub fn on_admin_channels(&mut self, seq: u64, r: Result<ChannelsAns, String>) {
+        self.admin.channels.apply(seq, r);
     }
 
-    pub fn on_admin_hooks(&mut self, epoch: u64, seq: u64, r: Result<HooksAns, String>) {
-        if epoch == self.admin.epoch && self.admin.hooks.apply(seq, r) {
+    pub fn on_admin_hooks(&mut self, seq: u64, r: Result<HooksAns, String>) {
+        if self.admin.hooks.apply(seq, r) {
             self.load_admin_access(); // my permissions may have changed
         }
     }
 
-    pub fn on_admin_config(&mut self, epoch: u64, seq: u64, r: Result<ConfigAns, String>) {
-        if epoch != self.admin.epoch {
-            return;
-        }
+    pub fn on_admin_config(&mut self, seq: u64, r: Result<ConfigAns, String>) {
         let save = self.admin.config.awaits_save(seq);
         if save {
             self.admin.plugins.page.pager.restart_list(); // plugins may just have been turned on or off
@@ -312,7 +288,7 @@ impl App {
             };
             self.admin.config.apply(seq, answer);
         } else {
-            self.cmd(Cmd::AdminConfig { epoch: self.admin.epoch, seq, req });
+            self.cmd(Cmd::AdminConfig { seq, req });
         }
     }
 
@@ -322,12 +298,12 @@ impl App {
             let answer = hooks::demo_answer(&req);
             self.admin.hooks.apply(seq, answer);
         } else {
-            self.cmd(Cmd::AdminHooks { epoch: self.admin.epoch, seq, req });
+            self.cmd(Cmd::AdminHooks { seq, req });
         }
     }
 
-    pub fn on_admin_oauth(&mut self, epoch: u64, seq: u64, r: Result<OauthAns, String>) {
-        if epoch == self.admin.epoch && self.admin.oauth.apply(seq, r) {
+    pub fn on_admin_oauth(&mut self, seq: u64, r: Result<OauthAns, String>) {
+        if self.admin.oauth.apply(seq, r) {
             self.load_admin_access(); // my permissions may have changed
         }
     }
@@ -337,12 +313,12 @@ impl App {
         if self.demo.is_some() {
             self.admin.oauth.apply(seq, oauth_apps::demo_answer(&req));
         } else {
-            self.cmd(Cmd::AdminOauth { epoch: self.admin.epoch, seq, req });
+            self.cmd(Cmd::AdminOauth { seq, req });
         }
     }
 
-    pub fn on_admin_plugins(&mut self, epoch: u64, seq: u64, r: Result<PluginsAns, String>) {
-        if epoch == self.admin.epoch && self.admin.plugins.apply(seq, r) {
+    pub fn on_admin_plugins(&mut self, seq: u64, r: Result<PluginsAns, String>) {
+        if self.admin.plugins.apply(seq, r) {
             self.load_admin_access(); // my permissions may have changed
         }
     }
@@ -352,14 +328,11 @@ impl App {
         if self.demo.is_some() {
             self.admin.plugins.apply(seq, plugins::demo_answer(&req));
         } else {
-            self.cmd(Cmd::AdminPlugins { epoch: self.admin.epoch, seq, req });
+            self.cmd(Cmd::AdminPlugins { seq, req });
         }
     }
 
-    pub fn on_admin_accounts(&mut self, epoch: u64, seq: u64, r: Result<AccountsAns, String>) {
-        if epoch != self.admin.epoch {
-            return;
-        }
+    pub fn on_admin_accounts(&mut self, seq: u64, r: Result<AccountsAns, String>) {
         if let Some(refused) = self.admin.accounts.apply(seq, r) {
             self.admin.users.restart_list();
             if refused {
@@ -374,24 +347,20 @@ impl App {
             let answer = accounts::demo_answer(&req);
             self.admin.accounts.apply(seq, answer);
         } else {
-            self.cmd(Cmd::AdminAccounts { epoch: self.admin.epoch, seq, req });
+            self.cmd(Cmd::AdminAccounts { seq, req });
         }
     }
 
-    pub fn on_admin_stats(&mut self, epoch: u64, seq: u64, r: Result<StatsAns, String>) {
-        if epoch == self.admin.epoch {
-            self.admin.stats.apply(seq, r);
-        }
+    pub fn on_admin_stats(&mut self, seq: u64, r: Result<StatsAns, String>) {
+        self.admin.stats.apply(seq, r);
     }
 
-    pub fn on_admin_reports(&mut self, epoch: u64, seq: u64, r: Result<ReportsAns, String>) {
-        if epoch == self.admin.epoch {
-            self.admin.reports.apply(seq, r);
-        }
+    pub fn on_admin_reports(&mut self, seq: u64, r: Result<ReportsAns, String>) {
+        self.admin.reports.apply(seq, r);
     }
 
-    pub fn on_admin_schemes(&mut self, epoch: u64, seq: u64, r: Result<SchemesAns, String>) {
-        if epoch == self.admin.epoch && self.admin.schemes.apply(seq, r) {
+    pub fn on_admin_schemes(&mut self, seq: u64, r: Result<SchemesAns, String>) {
+        if self.admin.schemes.apply(seq, r) {
             self.load_admin_access(); // my permissions may have changed
         }
     }
@@ -401,7 +370,7 @@ impl App {
         if self.demo.is_some() {
             self.admin.reports.apply(seq, reports::demo_answer(&req));
         } else {
-            self.cmd(Cmd::AdminReports { epoch: self.admin.epoch, seq, req });
+            self.cmd(Cmd::AdminReports { seq, req });
         }
     }
 
@@ -409,7 +378,7 @@ impl App {
         if self.demo.is_some() {
             self.admin.schemes.apply(seq, schemes::demo_answer(&req));
         } else {
-            self.cmd(Cmd::AdminSchemes { epoch: self.admin.epoch, seq, req });
+            self.cmd(Cmd::AdminSchemes { seq, req });
         }
     }
 
@@ -557,7 +526,7 @@ impl App {
             self.admin.user_actions.wrote(w.id, Err("Demo mode: nothing was sent.".into()));
             return;
         }
-        self.cmd(Cmd::AdminUserWrite { epoch: self.admin.epoch, write: Box::new(w) });
+        self.cmd(Cmd::AdminUserWrite(Box::new(w)));
     }
 
     fn send_admin_space_write(&mut self, w: spaces::Write) {
@@ -577,7 +546,7 @@ impl App {
             self.admin.spaces.wrote(w.id, Err("Demo mode: nothing was sent.".into()));
             return;
         }
-        self.cmd(Cmd::AdminSpaceWrite { epoch: self.admin.epoch, write: Box::new(w) });
+        self.cmd(Cmd::AdminSpaceWrite(Box::new(w)));
     }
 }
 

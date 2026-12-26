@@ -4,6 +4,11 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: the details of a group message showed an error to guests** ("Could not list the teams for a channel"), where turning it into a channel is simply not offered to them (bead mtl-c2o5).
+- **The worker's 786-line list of commands is split into one function per family (developers)** (bead mtl-8uld), in `src/worker/run.rs`. Which commands run in order, and which in the background, is unchanged.
+- **Four counters that no longer counted anything are gone (developers)** (bead mtl-wged): they told answers of an earlier sign-in apart, which cannot arrive any more since a sign-out builds a fresh app with its own channels.
+- **Set a reminder and Schedule message are drawn by one function (developers)** (part of bead mtl-kink), and the statistics pages of the demo have one source of figures.
+- **Single sign-on: the rule for which address is the server's answer is written once (developers)** (bead mtl-2kl5), for the app and the Linux sign-in window, with a test across both. What is accepted is unchanged.
 - **Parts of `src/main.rs` have files of their own (developers)** (beads mtl-zmt.6, mtl-zmt.7, mtl-1wmw, mtl-9fw): the delete question and the video and YouTube player windows are in `src/viewers.rs`, the quick switcher in `src/switcher.rs`, the sign-in page in `src/ui_login.rs` with tests for what the sign-in window can answer. The windows for channel details, browsing channels and picking an emoji are drawn by several short functions instead of one long one each. Nothing changes for users.
 - **Fixed: "While you were offline" could stay away** (bead mtl-ri2c) when the connection had dropped twice within a few seconds, as on a bad network. The unread counts were right, but nothing told you about the messages. What was known is now noted when the connection drops, not when it is back.
 - **Fixed: a sent message could stay in the message box of your other device** (bead mtl-tay3) when both devices had saved the same draft within the last 2 seconds. It still stays if the server tells of the deleted draft before the message, or if a file you had just attached here was not sent with it.
