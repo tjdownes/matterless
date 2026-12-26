@@ -2,9 +2,10 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Link previews (spec 036): the server fetches OpenGraph data for links in a message and puts it in `post.metadata.embeds`. Everything in
-//! it came from a third party, so it is parsed leniently, cleaned to plain text, capped, and only drawn as text. A preview image is never
-//! loaded by itself and never from the third party: on a click it is fetched through the signed-in server's own image proxy
-//! (`/api/v4/image?url=`), so the other site sees the server, not you. The pure rules are at the top, with tests; the drawing is below
+//! it came from a third party, so it is parsed leniently, cleaned to plain text, capped, and only drawn as text. A preview image is
+//! fetched on a click through the signed-in server's own image proxy (`/api/v4/image?url=`), so the other site sees the server, not you.
+//! Without a click: from the hosts listed in the settings, YouTube thumbnails, and link pictures when the server has no image proxy and the
+//! setting allows it. Straight from the site only without a proxy or after it failed (`plan`, `plan_no_proxy`). The pure rules are at the top, with tests; the drawing is below
 //! (this module is a child of the crate root, so it can reach `PostView` and the palette).
 
 use crate::botpost::BotProps;
@@ -19,7 +20,7 @@ pub const KEY_PREFIX: &str = "preview:";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Embed {
-    /// An OpenGraph card. `image` is the address of the preview picture (never fetched by us directly), with the size the server saw.
+    /// An OpenGraph card. `image` is the address of the preview picture, with the size the server saw.
     Card { site: String, title: String, text: String, url: Option<String>, image: Option<(String, i64, i64)> },
     /// A linked picture. `readable`: the server did not say that it is in a format this app cannot read (SVG, BMP, TIFF…).
     Image { url: String, width: i64, height: i64, readable: bool },

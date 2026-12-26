@@ -2,8 +2,9 @@
 // Copyright (C) 2026 TJ Downes
 
 //! YouTube links (spec 039): a preview card under a message and an in-window player. Finding the links and judging addresses is pure
-//! and tested here; the web view itself is in `webplayer`. Nothing in this file contacts YouTube or Google: the thumbnail goes through
-//! the signed-in server's image proxy, and the player only starts after a click.
+//! and tested here; the web view itself is in `webplayer`. Nothing in this file contacts YouTube or Google itself: the
+//! thumbnail loads by itself, through the signed-in server's image proxy, or straight from `i.ytimg.com` when the proxy is missing or fails (see
+//! `embeds::plan`); the player only starts after a click.
 
 use super::*;
 use crate::embeds::Embed;
@@ -131,7 +132,7 @@ pub fn card_text<'a>(id: &str, embeds: &'a [Embed]) -> Option<(&'a str, &'a str)
     })
 }
 
-/// The picture shown on the card. Fetched through the server's image proxy; directly only after an explicit click (see `embeds`).
+/// The picture shown on the card. It loads by itself: through the server's image proxy, or directly when that is missing or fails (see `embeds`).
 pub fn thumbnail(id: &str) -> String {
     format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
 }

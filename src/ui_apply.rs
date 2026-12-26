@@ -134,10 +134,8 @@ impl App {
         if let Some((channel, root)) = fa.thread_typing.take() {
             self.say_typing(channel, root);
         }
-        match fa.draft_note.take() {
-            Some((key, true)) => self.restore_mine(&key),
-            Some((key, false)) => self.dismiss_mine(&key),
-            None => {}
+        if let Some((key, act)) = fa.draft_note.take() {
+            self.note_act(&key, act);
         }
         if let Some((channel, root, msg, files)) = fa.reply.take() {
             self.send_post(channel, root, msg, files, Default::default()); // (priority and burn-on-read are the channel box's only)
