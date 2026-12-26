@@ -1065,7 +1065,9 @@ pub mod tests {
         let first = hold(&file);
         assert!(first.is_some() && hold(&file).is_none());
         drop(first);
-        assert!(hold(&file).is_some(), "it goes with the app that has it");
+        // (a program that another test starts at this moment shares the open file until it runs)
+        let free = (0..2000).any(|_| hold(&file).is_some() || { std::thread::sleep(std::time::Duration::from_millis(5)); false });
+        assert!(free, "it goes with the app that has it");
     }
 
     /// `cargo test --release perf_offline -- --ignored --nocapture`
