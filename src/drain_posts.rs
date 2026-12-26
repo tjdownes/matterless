@@ -158,6 +158,7 @@ impl App {
         if lost {
             self.status = format!("That channel was removed, archived or deleted.{}", if had_draft { " Your unsent text was dropped." } else { "" });
         }
+        self.dsync.left.retain(|id| !self.channels.iter().any(|c| &c.id == id));
         self.boot.channels();
         self.chan_rev = self.chan_rev.wrapping_add(1);
         self.cats_watch_channels();

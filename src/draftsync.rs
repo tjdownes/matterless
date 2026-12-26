@@ -190,6 +190,9 @@ pub struct SyncState {
     own: HashMap<String, String>,
     /// Never written to the server. One per draft, until it is sent, restored or dismissed.
     pub kept: HashMap<String, Kept>,
+    /// Channels I left since the start whose plain kept text waits for my return. It goes when drafts are not saved any more.
+    /// shortcut: not known after a restart; note it in `store::Drafts` if such a text ever stops a switch then.
+    pub left: HashSet<String>,
     /// My last message in each place (the server's time, the text), by key: sent from another device, it ends the draft there and here. (Also where no draft is known: the
     /// answer to its first write may still be on its way.)
     posted: HashMap<String, (i64, String)>,
@@ -459,7 +462,7 @@ impl App {
         let key = key_of(&p.channel_id, &p.root_id);
         // Sent burn-on-read elsewhere, with all of the draft as last synced: what was typed on here goes on from a burn-on-read text. (A text not
         // typed on is left to the deletion that follows.)
-        let base = self.dsync.base.get(&key).filter(|b| priority::is_burn(p) && !self.dsync.burned_here.contains(&p.pending_post_id) && p.create_at >= b.at);
+        let base = self.dsync.base.get(&key).filter(|b| priority::is_burn(p) && !self.dsync.burned_here.contains(&p.pending_post_id) && !self.sched.burns(p) && p.create_at >= b.at);
         if base.is_some_and(|b| b.text != hash(self.box_text(&key)) && b.full.as_ref().is_some_and(|t| merge3::holds_all(&p.message, t))) && !self.box_text(&key).is_empty() && !self.burns(&key) {
             self.set_burn(&key);
             self.heard(&key);
@@ -502,6 +505,9 @@ impl App {
         let keys: Vec<String> = self.dsync.kept.keys().chain(&self.dsync.unshared).filter(ends).filter(inside).cloned().collect();
         for key in keys {
             self.forget_kept(&key);
+        }
+        if self.dsync.kept.keys().any(|k| self.key_channel(k).as_deref() == Some(channel) || self.dsync.kept[k].draft.channel == channel) {
+            self.dsync.left.insert(channel.to_string());
         }
     }
 
@@ -664,6 +670,9 @@ impl App {
         if !theirs.root.is_empty() {
             self.dsync.threads.insert(theirs.root.clone(), theirs.channel.clone());
         }
+        if !late && merge3::holds_all(&c.text, &mine) {
+            self.dsync.held.remove(&key); // all of it is in a plain draft on the server: there is nothing to hold back
+        }
         let start = known[from];
         let text = if start.full.is_some() {
             start.full.as_deref()
@@ -815,6 +824,14 @@ impl App {
         }
     }
 
+    /// What the server says about burn-on-read. When that changed, what became of the drafts is asked again: a deletion means something else now.
+    pub(crate) fn on_burn_offered(&mut self, on: bool, secs: u32) {
+        if self.caps.burn != on {
+            self.drafts_stale();
+        }
+        (self.caps.burn, self.caps.burn_secs, self.burn.secs) = (on, secs, secs);
+    }
+
     /// The connection came back: events may have been missed.
     pub(crate) fn drafts_stale(&mut self) {
         (self.dsync.team, self.dsync.retry_at, self.dsync.again) = (None, 0.0, self.dsync.fetching);
@@ -895,8 +912,9 @@ impl App {
                 self.drafts_stale(); // nothing was read into that box: another device may have written meanwhile
             }
             let burn = self.burns(&key);
-            if self.dsync.held.get(&key).is_some_and(|h| self.box_text(&key).is_empty() || *h != hash(self.box_text(&key))) {
-                self.dsync.held.remove(&key); // changed here, or empty
+            // (`team_read`: only then is it known whether burn-on-read is offered)
+            if self.dsync.held.get(&key).is_some_and(|h| (team_read && !self.caps.burn) || self.box_text(&key).is_empty() || *h != hash(self.box_text(&key))) {
+                self.dsync.held.remove(&key); // changed here, empty, or no draft can be burn-on-read
                 self.drafts_fp = None;
             }
             let base = self.dsync.base.get(&key);
@@ -2194,6 +2212,69 @@ mod tests {
             app.sync_drafts();
             assert_eq!((kept(&app).is_some(), on_disk(&app, "Ann")), (!burns && saves, !burns && saves));
             assert_eq!(app.switch_blocker(), None);
+        }
+    }
+
+    #[test]
+    fn kept_text_of_a_left_channel_goes_when_drafts_are_not_saved_any_more() {
+        for back in [false, true] {
+            let (mut app, _rx) = overwritten();
+            let all: Vec<Channel> = app.channels.clone();
+            app.channels.retain(|c| c.id != C);
+            app.leave_current();
+            app.forget_channel(C);
+            app.sync_drafts();
+            assert!(kept(&app).is_some());
+            if back {
+                app.on_channels(all);
+            }
+            app.settings.forget_drafts = true;
+            app.sync_drafts();
+            assert_eq!(kept(&app).is_some(), back);
+            assert_eq!(app.switch_blocker().is_some(), back); // (I can open that box and choose)
+        }
+    }
+
+    #[test]
+    fn a_hold_ends_with_its_reason() {
+        let key = format!("c:{C}");
+        let held = || {
+            let (mut app, rx) = synced_secret();
+            app.draft.push_str(" and more");
+            app.on_draft_live(true, at("my secret plan", 9_000));
+            step(&mut app, 3.0);
+            step(&mut app, 3.0);
+            assert!(app.dsync.held.contains_key(&key) && writes(&rx).is_empty());
+            (app, rx)
+        };
+        // the server stops offering burn-on-read: known at once, and the list is read again first
+        let (mut app, rx) = held();
+        app.on_burn_offered(false, 600);
+        step(&mut app, 3.0);
+        assert!(app.dsync.held.contains_key(&key) && writes(&rx).is_empty());
+        fetched(&mut app, vec![]);
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert!(app.dsync.held.is_empty() && writes(&rx) == [(key.clone(), Some("my secret plan and more".to_string()))]);
+        // a plain draft from elsewhere with only a part of it, then with all of it
+        for (text, ends) in [("my secret plan", false), ("my secret plan and more, lunch?", true)] {
+            let (mut app, _rx) = held();
+            app.on_draft_live(false, at(text, 300_000));
+            assert_eq!(app.dsync.held.is_empty(), ends, "{text}");
+        }
+    }
+
+    #[test]
+    fn my_scheduled_burn_on_read_message_leaves_the_next_draft_plain() {
+        let key = format!("c:{C}");
+        for scheduled in [false, true] {
+            let (mut app, _rx) = synced_secret();
+            app.draft.push_str(" and more");
+            if scheduled {
+                app.sched.list_for_test(serde_json::json!({"id": "s1", "channel_id": C, "message": "my secret plan", "type": "burn_on_read"}));
+            }
+            app.on_posted(my_post(&app, "my secret plan", "burn_on_read"), Some("O".into()));
+            assert_eq!(app.burns(&key), !scheduled);
         }
     }
 

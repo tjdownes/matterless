@@ -292,6 +292,16 @@ impl State {
         self.busy.is_some() || self.edit.is_some()
     }
 
+    #[cfg(test)]
+    pub fn list_for_test(&mut self, item: Value) {
+        self.list.extend(Item::parse(&item));
+    }
+
+    /// Is this sent message one I scheduled as burn-on-read? (The server takes it off the list after it is sent.)
+    pub fn burns(&self, p: &Post) -> bool {
+        self.list.iter().any(|i| i.raw["type"] == "burn_on_read" && i.channel == p.channel_id && i.root == p.root_id && i.message == p.message)
+    }
+
     /// Is this box's text being scheduled right now? Then it must not also be sent.
     pub fn holds(&self, channel: &str, root: &str) -> bool {
         self.busy.as_ref().is_some_and(|(c, r)| c == channel && r == root)

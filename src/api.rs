@@ -974,7 +974,11 @@ impl Client {
                 && !p["id"].as_str().is_some_and(|id| sent.contains(id))
         };
         let found = v["posts"].as_object_mut().into_iter().flat_map(|m| m.values_mut()).find(same).map(Value::take);
-        Ok(found.map(serde_json::from_value).transpose()?)
+        let mut found: Option<Post> = found.map(serde_json::from_value).transpose()?;
+        if let Some(p) = &mut found {
+            p.pending_post_id = body["pending_post_id"].as_str().unwrap_or_default().into(); // it is known as mine by that
+        }
+        Ok(found)
     }
 
     /// What the server offers: message priority, acknowledgements, persistent notifications and burn-on-read (all off when unreadable).

@@ -66,6 +66,8 @@ pub enum WsEvent {
     ChannelMember(Option<String>, Option<String>),
     /// A team event (`added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`).
     Team(crate::teams::TeamEvent),
+    /// The server's settings changed (`config_changed`): whether burn-on-read is offered now, and its seconds.
+    BurnOffered(bool, u32),
     /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
     Reconnected,
     /// The token was rejected, by the server or by a gateway in front of it. `Retry` follows.
@@ -299,6 +301,12 @@ pub(super) fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if matches!(v["event"].as_str(), Some("scheduled_post_created" | "scheduled_post_updated" | "scheduled_post_deleted")) {
         return Some(WsEvent::Scheduled);
+    }
+    if v["event"] == "config_changed" {
+        let config = &v["data"]["config"];
+        config["EnableBurnOnRead"].as_str()?; // (a server that does not know it, or says nothing: what was read stands)
+        let caps = crate::priority::Caps::parse(config);
+        return Some(WsEvent::BurnOffered(caps.burn, caps.burn_secs));
     }
     if matches!(v["event"].as_str(), Some("thread_updated" | "thread_follow_changed" | "thread_read_changed")) {
         return Some(WsEvent::Threads);

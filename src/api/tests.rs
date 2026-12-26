@@ -447,6 +447,10 @@ fn post_change_events_are_parsed_and_junk_is_ignored() {
     for e in ["thread_updated", "thread_follow_changed", "thread_read_changed"] {
         assert!(matches!(super::post_change_event(&ev(e, r#"{}"#)), Some(super::WsEvent::Threads)), "{e}");
     }
+    let burn = |config: &str| super::post_change_event(&ev("config_changed", &format!(r#"{{"config":{config}}}"#)));
+    assert!(matches!(burn(r#"{"EnableBurnOnRead":"true","FeatureFlagBurnOnRead":"true","BurnOnReadDurationSeconds":"600"}"#), Some(super::WsEvent::BurnOffered(true, 600))));
+    assert!(matches!(burn(r#"{"EnableBurnOnRead":"false","FeatureFlagBurnOnRead":"true"}"#), Some(super::WsEvent::BurnOffered(false, _))));
+    assert!(burn("{}").is_none() && burn("null").is_none());
     for e in ["scheduled_post_created", "scheduled_post_updated", "scheduled_post_deleted"] {
         assert!(matches!(super::post_change_event(&ev(e, "{}")), Some(super::WsEvent::Scheduled)), "{e}");
     }
@@ -829,7 +833,8 @@ fn a_message_whose_answer_was_lost_is_posted_once() {
 fn a_late_retry_is_not_posted_again_when_the_first_try_arrived() {
     // the first try is a minute old: the server has forgotten its pending id
     let (c, server) = posting(vec![held("before", "hi", 90_000), held("mine", "hi", 59_000)], None);
-    assert_eq!(say(&c, "hi", 60_000).unwrap().id, "mine");
+    let p = say(&c, "hi", 60_000).unwrap();
+    assert!(p.id == "mine" && p.pending_post_id.starts_with("me:"), "{}", p.pending_post_id);
     assert!(server.lock().unwrap().tries.is_empty());
     // now that one is known: the same words again are another message
     assert_eq!(say(&c, "hi", 60_000).unwrap().id, "new2");

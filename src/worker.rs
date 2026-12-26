@@ -650,6 +650,7 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
             WsEvent::Dialog(r) => live(Evt::Dialog(r)),
             WsEvent::Threads => live(Evt::ThreadsStale),
             WsEvent::Scheduled => live(Evt::SchedStale),
+            WsEvent::BurnOffered(on, secs) => live(Evt::BurnOffered(on, secs)),
             WsEvent::Bookmarks(c) => live(Evt::BookmarksStale(c)),
             WsEvent::Team(t) => live(Evt::TeamEvent(t)),
             WsEvent::ChannelChanged => live(Evt::ChannelsStale(None, None)),
@@ -1129,10 +1130,11 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
         }
         Cmd::DraftsFetch(team) => {
             bg(c, out, fail!(team; |e| Evt::DraftsFetched { team, result: Err(e) }), move |c, out| {
-                if let Some((on, secs)) = c.burn_offered() {
+                // without the setting it is not known what a missing draft means: then no list either (asked again later)
+                let result = c.burn_offered().ok_or_else(|| "the server's settings could not be read".to_string()).and_then(|(on, secs)| {
                     out.send(Evt::BurnOffered(on, secs));
-                }
-                let result = c.drafts(&team).map_err(|e| e.to_string());
+                    c.drafts(&team).map_err(|e| e.to_string())
+                });
                 out.send(Evt::DraftsFetched { team, result });
             });
         }
@@ -1774,6 +1776,12 @@ mod tests {
         let got = until(&rx, "drafts", |e| matches!(e, Evt::DraftsFetched { .. }));
         // somewhere before the list: an event of another request may come between them
         assert!(got.iter().any(|e| matches!(e, Evt::BurnOffered(true, 600))));
+        // a setting that cannot be read gives no list
+        let base = scripted(|what, body| if what.contains("/config/client") { Some(reply("500 Internal Server Error", 0, "{}")) } else { echo(what, body) });
+        let (cmds, rx) = on(&base);
+        cmds.send(Cmd::DraftsFetch("t1".into())).unwrap();
+        let got = until(&rx, "drafts", |e| matches!(e, Evt::DraftsFetched { .. }));
+        assert!(got.iter().any(|e| matches!(e, Evt::DraftsFetched { result: Err(_), .. })));
     }
 
     #[test]
