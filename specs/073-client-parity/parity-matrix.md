@@ -233,7 +233,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 |---|---|---|---|---|---|
 | Dark, Light, follow system | have | | | | spec 045, 059; `src/settings.rs` (`Theme`) |
 | Mattermost preset themes (Denim, Sapphire, Quartz, Indigo, Onyx) and custom colours (paste a theme) | have | | | | `src/settings.rs`, `src/custom_theme.rs`; `mtl-v3dq` |
-| Use the theme set in the account | have | `GET /users/me/preferences` (theme) | | P3 | `src/serverprefs.rs` (`look`); `mtl-qwzp`; light and dark pair of newer servers `mtl-27yj` |
+| Use the theme set in the account | have | `GET /users/me/preferences` (theme, light_theme, dark_theme) | | P3 | `src/serverprefs.rs` (`looks`); `mtl-qwzp`; light and dark pair of newer servers `mtl-27yj` |
 | Compact and standard message display | have | preference | | | `specs/059-settings-parity` |
 
 ## 12. Teams and servers

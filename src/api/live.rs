@@ -194,8 +194,8 @@ fn prefs_event(v: &Value) -> Option<WsEvent> {
     let parsed: Value = serde_json::from_str(text).ok()?;
     let items = if one { vec![parsed] } else { parsed.as_array()?.iter().take(PREFS_LIVE_MAX).cloned().collect() };
     let wanted = |p: &Value| match p["category"].as_str() {
-        Some("direct_channel_show" | "group_channel_show" | "favorite_channel" | "flagged_post" | "sidebar_settings" | "emoji" | "teams_order" | "theme") => true,
-        Some("display_settings") => p["name"] == "collapsed_reply_threads",
+        Some("direct_channel_show" | "group_channel_show" | "favorite_channel" | "flagged_post" | "sidebar_settings" | "emoji" | "teams_order" | "theme" | "light_theme" | "dark_theme") => true,
+        Some("display_settings") => p["name"] == "collapsed_reply_threads" || p["name"] == "sync_theme_with_os",
         _ => false,
     };
     let keep: Vec<Value> = items.into_iter().filter(wanted).collect();

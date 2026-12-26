@@ -9,7 +9,7 @@
 use super::*;
 use crate::forms::Source;
 use crate::forms_ui::Menu;
-use crate::settings::{Account, Clock, Density, Look, Outcome, SendMode, Settings};
+use crate::settings::{Account, Clock, Density, Look, Outcome, SendMode, Settings, Theme};
 use serde_json::Value;
 
 /// Longest list of mention words (characters) we send or show.
@@ -287,6 +287,9 @@ pub struct PrefsState {
     pub notify_busy: bool,
     /// The themes set in my account, by team ("": every other team); None until my preferences are here.
     themes: Option<HashMap<String, Look>>,
+    /// My theme follows the system, and the dark and the light one for that (newer servers).
+    follow_system: bool,
+    pair: [Option<Look>; 2],
     /// My preferences are being read.
     asked: bool,
     /// The categories written since then: that answer may be older than the write.
@@ -295,9 +298,31 @@ pub struct PrefsState {
     pub epoch: u64,
 }
 
+/// The categories of the dark and the light theme.
+const PAIR: [&str; 2] = ["dark_theme", "light_theme"];
+
+/// Whether a preference is for `PrefsState::note_theme`.
+pub fn is_theme(p: &Value) -> bool {
+    p["category"] == "theme" || PAIR.iter().any(|c| p["category"] == *c) || (p["category"] == "display_settings" && p["name"] == "sync_theme_with_os")
+}
+
+fn is_dark(look: &Look) -> bool {
+    look.1.map_or(look.0.preference() == egui::ThemePreference::Dark, |c| c.is_dark())
+}
+
 impl PrefsState {
-    /// A `theme` preference, from the list at sign-in or live. One that is not a theme counts as not set, as in the web app.
+    /// A preference about my theme (`is_theme`), from the list at sign-in or live. One that is not a theme counts as not set, as in the web app.
     pub fn note_theme(&mut self, p: &Value, deleted: bool) {
+        if let Some(slot) = PAIR.iter().position(|c| p["category"] == *c) {
+            if p["name"] == "" {
+                self.pair[slot] = p["value"].as_str().filter(|_| !deleted).and_then(crate::custom_theme::of_account);
+            }
+            return;
+        }
+        if p["category"] == "display_settings" {
+            self.follow_system = !deleted && p["value"] == "true";
+            return;
+        }
         let (Some(themes), Some(team)) = (self.themes.as_mut(), p["name"].as_str().filter(|n| n.is_empty() || safe_id(n).is_ok())) else { return };
         if themes.len() >= THEMES_MAX && !themes.contains_key(team) {
             return;
@@ -330,8 +355,8 @@ impl App {
             (self.dsync.prefs_known, self.dsync.dirty) = (true, true);
             let lost = self.rows.adopt(closed_conversations(&list));
             self.note_lost(lost);
-            self.sp.themes = Some(HashMap::new());
-            list.iter().take(SCAN_MAX).filter(|p| p["category"] == "theme").for_each(|p| self.sp.note_theme(p, false));
+            (self.sp.themes, self.sp.follow_system, self.sp.pair) = (Some(HashMap::new()), false, [None; 2]);
+            list.iter().take(SCAN_MAX).filter(|p| is_theme(p)).for_each(|p| self.sp.note_theme(p, false));
             let mut skip = inflight(&self.sp);
             skip.extend(&self.sp.wrote);
             let new = merged(&self.settings, &list, &skip);
@@ -342,15 +367,41 @@ impl App {
         }
     }
 
-    /// What to draw with: the theme in Settings, or with "Use my Mattermost theme" the one my account has for the open team, else for all teams,
+    /// What to draw with on a dark and on a light system: the same twice, unless the account's theme follows the system.
+    pub fn looks(&self) -> [Look; 2] {
+        if self.settings.account_theme && self.sp.themes.is_some() && self.sp.follow_system && !self.caps.theme_rules.no_choice {
+            [true, false].map(|dark| self.paired(dark))
+        } else {
+            [self.look(); 2]
+        }
+    }
+
+    /// The account's theme for a dark or a light system (`getSyncedDarkTheme`, `getSyncedLightTheme` in the web app): the one chosen for it, else
+    /// the common one if that is dark (light), else the server's default; and only what the server allows.
+    fn paired(&self, dark: bool) -> Look {
+        let (slot, rules) = (usize::from(!dark), &self.caps.theme_rules);
+        let fits = |t: &Theme| is_dark(&(*t, None)) == dark;
+        let default = rules.defaults[slot].filter(fits).or(self.caps.default_theme.filter(fits)).unwrap_or(if dark { Theme::Onyx } else { Theme::Denim });
+        let common = self.sp.themes.as_ref().and_then(|t| t.get("")).filter(|l| is_dark(l) == dark);
+        let look = self.sp.pair[slot].as_ref().or(common).copied().unwrap_or((default, None));
+        let allowed = |t: &Theme| rules.allowed.is_empty() || rules.allowed.contains(t);
+        let ok = if look.1.is_some() { rules.custom } else { allowed(&look.0) };
+        if ok {
+            return look;
+        }
+        // (a server that allows only dark or only light ones: the first of those)
+        let theme = Some(default).filter(allowed).or(rules.allowed.iter().copied().find(fits)).or(rules.allowed.first().copied());
+        (theme.unwrap_or(default), None)
+    }
+
+    /// The theme when it does not follow the system: the theme in Settings, or with "Use my Mattermost theme" the one my account has for the open team, else for all teams,
     /// else the server's default (`getTheme` in the web app). The one in Settings also serves until I am signed in and my preferences are here.
-    /// shortcut: newer servers can keep a light and a dark theme that follow the system (`sync_theme_with_os`); bead mtl-27yj.
     pub fn look(&self) -> Look {
         let Some(themes) = self.sp.themes.as_ref().filter(|_| self.settings.account_theme) else {
             return (self.settings.theme, self.settings.custom_theme);
         };
         let own = self.team_id().and_then(|t| themes.get(t));
-        own.or_else(|| themes.get("")).copied().unwrap_or((self.caps.default_theme.unwrap_or(crate::settings::Theme::Denim), None))
+        own.or_else(|| themes.get("")).copied().unwrap_or((self.caps.default_theme.unwrap_or(Theme::Denim), None))
     }
 
     pub fn save_settings(&mut self) {
@@ -588,7 +639,7 @@ mod tests {
 
     #[test]
     fn the_accounts_theme_is_the_open_teams_else_the_common_one_else_the_servers() {
-        use crate::settings::{ONYX, Theme, pal};
+        use crate::settings::{ONYX, pal};
         let mut app = demo::app(&egui::Context::default(), "main");
         demo::frame(&mut app, vec![]);
         let team = app.team_id().unwrap().to_string();
@@ -623,10 +674,59 @@ mod tests {
         assert_eq!(app.look(), (Theme::Dark, None));
     }
 
+    #[test]
+    fn a_theme_that_follows_the_system_is_a_pair_within_the_servers_rules() {
+        let mut app = demo::app(&egui::Context::default(), "main");
+        demo::frame(&mut app, vec![]);
+        app.settings.account_theme = true;
+        let rules = |app: &mut App, v: Value| app.caps = crate::priority::Caps::parse(&v);
+        let names = |app: &App| app.looks().map(|l| l.0);
+        rules(&mut app, serde_json::json!({"AllowCustomThemes": "true"}));
+        let team = app.team_id().unwrap().to_string();
+        let sync = || pref("display_settings", "sync_theme_with_os", "true".into());
+        let onyx = |cat: &str, name: &str| pref(cat, name, r#"{"type":"Onyx"}"#.into());
+        app.on_prefs(Ok(vec![onyx("theme", &team), onyx("dark_theme", "")]));
+        assert_eq!(names(&app), [Theme::Onyx; 2], "not switched on: the open team's");
+        app.on_prefs(Ok(vec![sync(), onyx("theme", &team)]));
+        assert_eq!(names(&app), [Theme::Onyx, Theme::Denim], "a team's theme does not count here");
+        app.on_prefs(Ok(vec![sync(), pref("theme", "", r#"{"type":"Indigo"}"#.into())]));
+        assert_eq!(names(&app), [Theme::Indigo, Theme::Denim], "the common one serves where it fits");
+        app.on_prefs_live(vec![pref("light_theme", "", r##"{"centerChannelBg":"#fefefe"}"##.into()), pref("light_theme", &team, r#"{"type":"Quartz"}"#.into()), onyx("dark_theme", "")], false);
+        assert_eq!(names(&app), [Theme::Onyx, Theme::Custom]);
+        // the system decides between them, while the app runs
+        for (system, ground) in [(egui::Theme::Light, egui::Color32::from_rgb(0xfe, 0xfe, 0xfe)), (egui::Theme::Dark, crate::settings::ONYX.ground)] {
+            let ctx = app.ctx.clone();
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(egui::RawInput { system_theme: Some(system), ..Default::default() }, |ui| app.main_ui(ui));
+                out.textures_delta.clear();
+            }
+            assert_eq!(crate::settings::pal().ground, ground, "{system:?}");
+        }
+        // the server's rules
+        rules(&mut app, serde_json::json!({}));
+        assert_eq!(names(&app), [Theme::Onyx, Theme::Denim], "no colours of one's own");
+        for (json, want) in [
+            (serde_json::json!({"AllowedThemes": "quartz, INDIGO"}), [Theme::Indigo, Theme::Quartz]),
+            (serde_json::json!({"AllowedThemes": "sapphire"}), [Theme::Sapphire; 2]),
+            (serde_json::json!({"AllowedThemes": "nonsense,<b>", "DefaultTheme": "quartz"}), [Theme::Quartz; 2]),
+            (serde_json::json!({"AllowedThemes": ",", "DefaultLightTheme": "sapphire", "DefaultDarkTheme": 7}), [Theme::Onyx, Theme::Sapphire]),
+            (serde_json::json!({"DefaultLightTheme": "onyx", "DefaultTheme": "quartz"}), [Theme::Onyx, Theme::Quartz]),
+        ] {
+            rules(&mut app, json.clone());
+            assert_eq!(names(&app), want, "{json}");
+        }
+        rules(&mut app, serde_json::json!({"EnableThemeSelection": "false"}));
+        assert_eq!(names(&app), [Theme::Indigo; 2]);
+        rules(&mut app, serde_json::json!({}));
+        app.on_prefs_live(vec![onyx("dark_theme", "")], true);
+        assert_eq!(names(&app), [Theme::Indigo, Theme::Denim], "deleted: the common one again");
+        app.on_prefs_live(vec![sync()], true);
+        assert_eq!(names(&app), [Theme::Indigo; 2]);
+    }
+
     /// What changed while the connection was down is read again: one request for a reconnect, which does not undo what I set meanwhile.
     #[test]
     fn a_reconnect_reads_the_preferences_again() {
-        use crate::settings::Theme;
         let mut app = demo::app(&egui::Context::default(), "main");
         demo::frame(&mut app, vec![]);
         app.on_prefs(Ok(vec![]));

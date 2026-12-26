@@ -224,14 +224,18 @@ fn theme(ctx: &egui::Context) {
     let _ = egui_commonmark_backend::misc::HANG.set(latex::hang_of);
     let _ = egui_commonmark_backend::misc::LINK_STYLE.set(markdown::mention_style);
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
-    set_visuals(ctx, &Settings::default());
+    set_visuals(ctx, &[Settings::default(), Settings::default()]);
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
 }
 
-/// Installs both of egui's looks for a theme; which one is used follows `ctx.theme()` (see `main_ui`).
-/// Returns the palettes for the dark and the light one.
-fn set_visuals(ctx: &egui::Context, s: &Settings) -> [settings::Scheme; 2] {
-    [(egui::Theme::Dark, false), (egui::Theme::Light, true)].map(|(slot, light)| {
+/// Installs both of egui's looks, for a dark and a light system (usually of the same theme); which one is used follows `ctx.theme()` (see
+/// `main_ui`). Returns the palettes of the two.
+fn set_visuals(ctx: &egui::Context, of: &[Settings; 2]) -> [settings::Scheme; 2] {
+    [(egui::Theme::Dark, &of[0]), (egui::Theme::Light, &of[1])].map(|(slot, s)| {
+        let light = match s.theme_preference() {
+            egui::ThemePreference::System => slot == egui::Theme::Light,
+            fixed => fixed == egui::ThemePreference::Light,
+        };
         let scheme = s.scheme(light);
         ctx.set_visuals_of(slot, scheme.visuals(light));
         scheme
@@ -481,7 +485,7 @@ struct App {
     settings_open: Option<settings::Tab>,
     admin: admin::AdminState,
     /// Which theme egui was last set up for, and its palettes (dark, light).
-    applied_theme: Option<(settings::Look, [settings::Scheme; 2])>,
+    applied_theme: Option<([settings::Look; 2], [settings::Scheme; 2])>,
     /// The locale as the environment gives it, read once.
     lang: String,
     /// Where I was when the app was last used (see `Config`), and whether the next channel list should reopen it.

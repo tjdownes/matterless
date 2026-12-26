@@ -307,9 +307,12 @@ impl Theme {
             Theme::Dark | Theme::Light | Theme::System if light => (LIGHT, LIGHT, true),
             Theme::Dark | Theme::Light | Theme::System | Theme::Custom => (DARK, DARK, false),
         };
-        Scheme { main, side, side_light, link: None }
+        Scheme { main, side, side_light, link: None, extra: Default::default() }
     }
 }
+
+/// Mattermost's presets: the light ones, then the dark ones.
+pub const PRESETS: [Theme; 5] = [Theme::Denim, Theme::Sapphire, Theme::Quartz, Theme::Indigo, Theme::Onyx];
 
 /// What decides the palettes: `Settings::theme` and `custom_theme`, or the theme of my account in the same form.
 pub type Look = (Theme, Option<crate::custom_theme::Custom>);
@@ -716,6 +719,22 @@ pub struct Scheme {
     pub side_light: bool,
     /// Custom colours only: the colour of links in messages (elsewhere the accent).
     pub link: Option<Color32>,
+    pub extra: Extra,
+}
+
+/// Colours that only some custom themes have; without one, what is drawn in it has the usual colour.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct Extra {
+    /// The "New messages" line.
+    pub new_line: Option<Color32>,
+    /// A mention of me, on `warn_bg`.
+    pub mention: Option<Color32>,
+    /// The name of an unread channel.
+    pub unread: Option<Color32>,
+}
+
+pub fn extra() -> Extra {
+    SCHEME.get().extra
 }
 
 impl Scheme {
