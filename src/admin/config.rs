@@ -235,6 +235,9 @@ pub(super) fn value(input: &Input, text: &str) -> Option<Value> {
     })
 }
 
+/// The edit of a secret that is to be emptied: an empty box leaves it as it is.
+pub(super) const CLEAR: &str = "\0";
+
 /// What differs from the server's values in the typed ones. Locked, fixed and unread settings are never part of it.
 pub fn changes(loaded: &Loaded, fields: &'static [Field], edits: &HashMap<&'static str, Secret>) -> Result<Vec<Change>, String> {
     let mut out = Vec::new();
@@ -243,7 +246,7 @@ pub fn changes(loaded: &Loaded, fields: &'static [Field], edits: &HashMap<&'stat
         let Some(was) = loaded.text(field).filter(|_| !loaded.locked(field.path)) else { continue };
         let same = match field.input {
             Input::Fixed => true,
-            Input::Secret => typed.is_empty(), // empty leaves it as it is
+            Input::Secret => typed.is_empty() || (typed == CLEAR && was.is_empty()),
             Input::Int => typed.trim() == was,
             _ => value(&field.input, typed) == value(&field.input, &was),
         };
@@ -256,7 +259,7 @@ pub fn changes(loaded: &Loaded, fields: &'static [Field], edits: &HashMap<&'stat
         if value(&field.input, typed).is_none() {
             return Err(format!("{}: enter a whole number.", field.label));
         }
-        out.push(Change { field, was, to: Secret(typed.to_string()) });
+        out.push(Change { field, was, to: Secret(typed.replace(CLEAR, "")) });
     }
     Ok(out)
 }
@@ -312,7 +315,7 @@ pub fn diff_line(c: &Change) -> String {
     // shortcut: a value longer than this is cut in the question; show added and removed entries if such long lists turn up
     let short = |s: &str| if s.is_empty() { "(empty)".to_string() } else { clean_to(&s.replace('\n', ", "), DIFF_MAX) };
     match c.field.input {
-        Input::Secret => format!("{}: changed", c.field.path),
+        Input::Secret => format!("{}: {}", c.field.path, if c.to.0.is_empty() { "emptied" } else { "changed" }),
         _ => format!("{}: {} -> {}", c.field.path, short(&c.was), short(&c.to.0)),
     }
 }
@@ -358,11 +361,11 @@ fn outdated(now: &Loaded, changes: &[Change]) -> Option<String> {
 }
 
 /// The labels of the changes the server did not apply: still the old value (a value the server tidied, such as a trailing slash, counts as
-/// applied). Secrets cannot be compared.
+/// applied). Secrets cannot be compared, only whether there is one.
 fn ignored(after: &Loaded, changes: &[Change]) -> Vec<&'static str> {
     let bare = |s: &str| s.trim().trim_end_matches('/').to_string();
     // asking only for what the server tidies away (a trailing slash) is not a refusal
-    let kept = |c: &&Change| !matches!(c.field.input, Input::Secret) && after.text(c.field).as_ref() == Some(&c.was) && bare(&c.to.0) != bare(&c.was);
+    let kept = |c: &&Change| (!matches!(c.field.input, Input::Secret) || c.to.0.is_empty()) && after.text(c.field).as_ref() == Some(&c.was) && bare(&c.to.0) != bare(&c.was);
     changes.iter().filter(kept).map(|c| c.field.label).collect()
 }
 
@@ -543,6 +546,20 @@ mod tests {
         assert_eq!(patch(&cfg, &c), json!({"RateLimitSettings": {"PerSec": 20, "VaryByHeader": ""}}));
         assert!(needs_restart(&c));
         assert!(changes(&l, smtp, &edits(&[("EmailSettings.SMTPServerTimeout", "ten")])).is_err());
+    }
+
+    #[test]
+    fn a_secret_is_emptied_only_when_asked_and_a_server_that_kept_it_is_told_on() {
+        let l = Loaded::new(json!({"EmailSettings": {"SMTPPassword": "hunter2"}}), Value::Null);
+        let clear = edits(&[("EmailSettings.SMTPPassword", CLEAR)]);
+        let c = changes(&l, page("smtp"), &clear).unwrap();
+        assert_eq!(patch(&l.cfg, &c), json!({"EmailSettings": {"SMTPPassword": ""}}));
+        assert_eq!(c.iter().map(diff_line).collect::<Vec<_>>(), ["EmailSettings.SMTPPassword: emptied"]);
+        let empty = Loaded::new(json!({"EmailSettings": {"SMTPPassword": ""}}), Value::Null);
+        assert_eq!((ignored(&l, &c), ignored(&empty, &c)), (vec!["SMTP password"], vec![]));
+        assert!(changes(&empty, page("smtp"), &clear).unwrap().is_empty(), "there is none");
+        let locked = Loaded::new(l.cfg.clone(), json!({"EmailSettings": {"SMTPPassword": true}}));
+        assert!(changes(&locked, page("smtp"), &clear).unwrap().is_empty());
     }
 
     #[test]
