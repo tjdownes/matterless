@@ -44,10 +44,12 @@ fn giving_someone_power_asks_for_their_name() {
     let mut d = console(&s, "Users");
     d[0].press_below(PAGE, "Search name, username or email");
     d[0].frame(vec![egui::Event::Text(who.name.clone())]);
+    d[0].click("Search"); // (the first page alone may not have them)
     d[0].press_below(PAGE, &format!("{}@example.com", who.name));
 
     let team_admin = || admin.get_value(&format!("/teams/{team}/members/{}", who.id)).unwrap()["scheme_admin"] == true;
     confirm(&mut d, "Make team admin…", "Make team admin", &who.name, team_admin);
+    d[0].press_below(PAGE, "Test (team admin)"); // the app has its answer too: before it no role can be chosen
     // (the one delegated role that a server without a licence accepts)
     d[0].press_below(PAGE, "Choose a role");
     d[0].press_below(PAGE, "Custom group manager");

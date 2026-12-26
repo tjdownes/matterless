@@ -404,15 +404,16 @@ fn roles_section(ui: &mut egui::Ui, st: &mut Actions, d: &Detail, on: bool) -> O
         return act;
     }
     free.insert(0, ("", "Choose a role")); // none is preselected
-    ui.horizontal_wrapped(|ui| {
+    // (the answer to a change puts the choice back to none)
+    ui.add_enabled_ui(on, |ui| ui.horizontal_wrapped(|ui| {
         let mut pick = st.role.filter(|r| free.iter().any(|f| f.0 == *r)).unwrap_or("");
         if list::combo(ui, "admin_user_role", "Role to give", &mut pick, &free) {
             st.role = Some(pick);
         }
-        if crate::kit::secondary(ui, "Give role…", on && !pick.is_empty()) {
+        if crate::kit::secondary(ui, "Give role…", !pick.is_empty()) {
             act = Some(Act::SetRole(pick));
         }
-    });
+    }));
     let note = "Without a licence for delegated administration the server accepts only System admin and Custom group manager.";
     ui.add(egui::Label::new(RichText::new(note).color(pal().muted)).wrap());
     act
@@ -694,6 +695,27 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drop(section(ui, &mut Actions::default(), &admin_access(), "me", "s", &d)));
         out.textures_delta.clear();
         assert!(format!("{:?}", out.shapes).contains("Choose a role"));
+    }
+
+    /// The answer to a change puts the choice back to none, so nothing can be chosen before it.
+    #[test]
+    fn a_role_is_chosen_only_while_no_change_is_on_its_way() {
+        for busy in [true, false] {
+            let ctx = egui::Context::default();
+            let (d, mut st) = (det(json!({})), Actions { busy, ..Default::default() });
+            let mut texts = |events| {
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| drop(section(ui, &mut st, &admin_access(), "me", "s", &d)));
+                out.textures_delta.clear();
+                out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect().center())) } else { None }).collect::<Vec<_>>()
+            };
+            texts(vec![]);
+            let pos = texts(vec![]).into_iter().find(|t| t.0 == "Choose a role").unwrap().1;
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![]] {
+                texts(events);
+            }
+            assert_eq!(texts(vec![]).iter().any(|t| t.0 == "Custom group manager"), !busy);
+        }
     }
 
     #[test]
