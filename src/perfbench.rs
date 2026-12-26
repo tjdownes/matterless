@@ -693,7 +693,7 @@ fn perf_dialogs() {
     dialog(
         "admin console",
         |a| {
-            a.on_admin_access(0, Ok(admin::Access::from_roles(&["system_admin".to_string()], &serde_json::json!([]))));
+            a.on_admin_access(Ok(admin::Access::from_roles(&["system_admin".to_string()], &serde_json::json!([]))));
             a.open_admin();
         },
         none,

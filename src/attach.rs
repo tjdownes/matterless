@@ -115,10 +115,9 @@ impl Drop for Slot {
     }
 }
 
-/// The answer of a picker or a paste job. `epoch` is `App::attach_gen`, which no longer changes: the channel of a session that ended is closed.
+/// The answer of a picker or a paste job. The channel of a session that ended is closed.
 pub struct Done {
     pub dest: Dest,
-    pub epoch: u64,
     pub result: Result<Vec<PathBuf>, String>,
     /// Files made by us (pasted images): deleted again when nobody takes them.
     pub ours: bool,
@@ -367,7 +366,7 @@ fn save_png(dir: &Path, stamp: &str, write: impl FnOnce(&mut File) -> Result<(),
 
 /// Open the system's file picker on its own thread (it blocks); the chosen files (none when cancelled) come back as a `Done`.
 #[allow(clippy::disallowed_methods)] // a test run opens no dialog: as if it was closed
-pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
+pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest) {
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         // an answer is always sent, even if the dialog panics: the window counts open pickers
@@ -391,7 +390,7 @@ pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
         .ok()
         .flatten()
         .unwrap_or_default();
-        let _ = tx.send(Done { dest, epoch, result: Ok(files), ours: false, picker: true });
+        let _ = tx.send(Done { dest, result: Ok(files), ours: false, picker: true });
         ctx.request_repaint();
     });
 }
@@ -415,7 +414,7 @@ fn only_absolute(list: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// Turn a pasted picture into a PNG file on its own thread (encoding a large one takes a moment).
-pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64, img: Arc<egui::ColorImage>) {
+pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, img: Arc<egui::ColorImage>) {
     if crate::store::demo() {
         return; // demo mode writes nothing but its screenshot
     }
@@ -426,7 +425,7 @@ pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64, img
         let result = paste_dir()
             .ok_or_else(|| "No place to keep the picture.".to_string())
             .and_then(|dir| save_png(&dir, &stamp, |f| encode_png(img.pixels(), w, h, std::io::BufWriter::new(f))));
-        if let Err(e) = tx.send(Done { dest, epoch, result: result.map(|p| vec![p]), ours: true, picker: false }) {
+        if let Err(e) = tx.send(Done { dest, result: result.map(|p| vec![p]), ours: true, picker: false }) {
             e.0.result.iter().flatten().for_each(|p| forget(p)); // signed out meanwhile: nobody takes it
         }
         ctx.request_repaint();

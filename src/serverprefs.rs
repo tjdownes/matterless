@@ -294,8 +294,6 @@ pub struct PrefsState {
     asked: bool,
     /// The categories written since then: that answer may be older than the write.
     wrote: HashSet<&'static str>,
-    /// Sent with a change; constant since `App::start_over`: a sign-out drops the app with its channels, so no older answer arrives (bead mtl-wged).
-    pub epoch: u64,
 }
 
 /// The categories of the dark and the light theme.
@@ -466,12 +464,12 @@ impl App {
         }
         if self.me.is_some() && notify_value(key, value).is_some() {
             self.sp.notify_busy = true;
-            self.cmd(Cmd::NotifyPatch { key: key.to_string(), value: value.to_string(), epoch: self.sp.epoch });
+            self.cmd(Cmd::NotifyPatch { key: key.to_string(), value: value.to_string() });
         }
     }
 
-    pub fn on_notify_patched(&mut self, epoch: u64, r: Result<crate::api::Me, String>) {
-        if epoch != self.sp.epoch || !std::mem::take(&mut self.sp.notify_busy) {
+    pub fn on_notify_patched(&mut self, r: Result<crate::api::Me, String>) {
+        if !std::mem::take(&mut self.sp.notify_busy) {
             return;
         }
         match r {

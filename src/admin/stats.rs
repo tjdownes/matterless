@@ -251,19 +251,10 @@ impl StatsState {
         }
     }
 
-    /// Fixture values for the screenshot harness.
+    /// Fixture charts for the screenshot harness: they wait for a button, all else is asked for and answered over the first frames.
     #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self) {
-        let done = |req| match demo_answer(&req) {
-            Ans::Lines(l) => Slot { seq: u64::MAX, data: Some(Ok(l)) },
-            _ => Slot::default(),
-        };
-        (self.edition, self.site, self.team) = (done(Req::Edition), done(Req::Site), done(Req::Team("t0".into())));
-        if let Ans::Teams(t, more) = demo_answer(&Req::Teams) {
-            self.teams = Slot { seq: u64::MAX, data: Some(Ok((t, more))) };
-        }
-        self.pick = "t0".into();
-        self.checks = Slot { seq: u64::MAX, data: Some(Ok(checks::demo())) };
+        self.pick = "t0".into(); // (choosing a team drops its charts)
         self.charts = [(); 2].map(|()| Slot { seq: u64::MAX, data: Some(Ok(charts::demo())) });
     }
 }
@@ -489,6 +480,26 @@ mod tests {
         s.demo();
         for page in [edition, site, team, workspace] {
             assert!(run(&mut s, page).is_none());
+        }
+    }
+
+    #[test]
+    fn the_screenshot_scenes_show_figures_and_charts() {
+        let ctx = egui::Context::default();
+        for scene in ["adminedition", "adminstats", "adminteamstats", "adminworkspace"] {
+            let mut app = crate::demo::app(&ctx, scene);
+            for _ in 0..16 {
+                crate::demo::frame(&mut app, vec![]);
+                app.demo_tick(&ctx);
+            }
+            let s = &app.admin.stats;
+            let full = match scene {
+                "adminedition" => matches!(s.edition.data, Some(Ok(_))),
+                "adminstats" => matches!((&s.site.data, &s.charts[0].data), (Some(Ok(_)), Some(Ok(_)))),
+                "adminteamstats" => matches!((&s.team.data, &s.charts[1].data), (Some(Ok(_)), Some(Ok(_)))),
+                _ => matches!(s.checks.data, Some(Ok(_))),
+            };
+            assert!(full, "{scene}");
         }
     }
 }

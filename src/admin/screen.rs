@@ -344,7 +344,7 @@ impl App {
         }
         let (seq, _) = a.users.ask_detail(row.clone());
         let me = self.me.as_ref().map_or("", |m| m.id.as_str());
-        Some(Cmd::AdminUsers { epoch: a.epoch, seq, req: UsersReq::Detail(row.id, actions::want(access, me)) })
+        Some(Cmd::AdminUsers { seq, req: UsersReq::Detail(row.id, actions::want(access, me)) })
     }
 
     /// Draws one page and sends what it asks for.
@@ -352,7 +352,7 @@ impl App {
         let at = page.id;
         let draft = self.drafts_behind_back(at);
         ui.data_mut(|d| d.insert_temp(list::draft_id(), draft));
-        let (twelve, epoch) = (self.settings.is_12h(&self.lang), self.admin.epoch);
+        let twelve = self.settings.is_12h(&self.lang);
         let can_write = access.can_write(page);
         let (me, server) = (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str());
         let a = &mut self.admin;
@@ -375,11 +375,11 @@ impl App {
                     if let UsersReq::Detail(_, want) = &mut req {
                         *want = actions::want(access, me);
                     }
-                    Cmd::AdminUsers { epoch, seq, req }
+                    Cmd::AdminUsers { seq, req }
                 });
             }
             "system_roles" => match system_roles::view(ui, &mut a.system_roles, access, pages::find("users").is_some_and(|p| access.can_read(p))) {
-                Some(system_roles::Out::Fetch(seq, req)) => ask = Some(Cmd::AdminUsers { epoch, seq, req }),
+                Some(system_roles::Out::Fetch(seq, req)) => ask = Some(Cmd::AdminUsers { seq, req }),
                 Some(system_roles::Out::Open(row)) => holder = Some(row),
                 None => {}
             },
@@ -395,12 +395,12 @@ impl App {
             "teams" => {
                 let spaces = &mut a.spaces;
                 let below = |ui: &mut egui::Ui, d: &teams::Detail| space_out = spaces::section(ui, spaces, can_write, me, &team_target(d));
-                ask = teams::view(ui, &mut a.teams, twelve, below).map(|(seq, req)| Cmd::AdminTeams { epoch, seq, req });
+                ask = teams::view(ui, &mut a.teams, twelve, below).map(|(seq, req)| Cmd::AdminTeams { seq, req });
             }
             "channels" => {
                 let spaces = &mut a.spaces;
                 let below = |ui: &mut egui::Ui, r: &channels::Row| space_out = spaces::section(ui, spaces, can_write, me, &channel_target(r));
-                ask = channels::view(ui, &mut a.channels, twelve, below).map(|(seq, req)| Cmd::AdminChannels { epoch, seq, req });
+                ask = channels::view(ui, &mut a.channels, twelve, below).map(|(seq, req)| Cmd::AdminChannels { seq, req });
             }
             "logs" => reports_ask = reports::view(ui, &mut a.reports, access.is_admin()),
             "permissions" => {
@@ -415,7 +415,7 @@ impl App {
                     "workspace" => stats::workspace,
                     _ => stats::team,
                 };
-                ask = view(ui, &mut a.stats).map(|(seq, req)| Cmd::AdminStats { epoch, seq, req });
+                ask = view(ui, &mut a.stats).map(|(seq, req)| Cmd::AdminStats { seq, req });
             }
             _ => {
                 if let Some(kind) = hooks::Kind::from_page(at) {
@@ -444,7 +444,7 @@ impl App {
             self.admin.ask_leave = Some(Leave::Back);
         }
         match space_out {
-            Some(spaces::Out::Members(seq, req)) if self.demo.is_none() => self.cmd(Cmd::AdminMembers { epoch, seq, req }),
+            Some(spaces::Out::Members(seq, req)) if self.demo.is_none() => self.cmd(Cmd::AdminMembers { seq, req }),
             Some(out) => {
                 // the target of the page that drew the section
                 let shown = if at == "teams" { self.admin.teams.shown().map(team_target) } else { self.admin.channels.shown().map(channel_target) };
@@ -464,7 +464,7 @@ impl App {
         }
         if std::mem::take(&mut self.admin.config.brand.pick) {
             self.pickers += 1;
-            crate::attach::pick(ui.ctx(), &self.attach_tx, crate::attach::Dest::Brand, self.attach_gen);
+            crate::attach::pick(ui.ctx(), &self.attach_tx, crate::attach::Dest::Brand);
         }
         if let Some(row) = holder {
             ask = self.open_user(row, access);
@@ -481,7 +481,7 @@ impl App {
             if self.demo.is_some()
                 && let Cmd::AdminUsers { seq, req: UsersReq::Holders(q), .. } = &cmd
             {
-                self.on_admin_users(epoch, *seq, Ok(system_roles::demo_answer(q)));
+                self.on_admin_users(*seq, Ok(system_roles::demo_answer(q)));
             }
             self.cmd(cmd);
         }
@@ -574,7 +574,7 @@ mod tests {
             frame(&mut app, ctx, (1280.0, 800.0), vec![]);
         }
         app.settings.show_admin_preview = true;
-        app.on_admin_access(0, Ok(Access::from_roles(&["system_admin".to_string()], &serde_json::Value::Null)));
+        app.on_admin_access(Ok(Access::from_roles(&["system_admin".to_string()], &serde_json::Value::Null)));
         app.demo_admin(page);
         for _ in 0..4 {
             frame(&mut app, ctx, (1280.0, 800.0), vec![]);
@@ -697,8 +697,8 @@ mod tests {
         app.admin.config.type_draft("ServiceSettings.EnableBotAccountCreation", "false");
         assert_eq!(app.admin.config.edited_pages(), ["bots"]);
         // saved with a bot open: told in the status line
-        let (epoch, seq) = (app.admin.epoch, app.admin.config.sent());
-        app.on_admin_config(epoch, seq, Ok(ConfigAns::Saved(None, Vec::new())));
+        let seq = app.admin.config.sent();
+        app.on_admin_config(seq, Ok(ConfigAns::Saved(None, Vec::new())));
         assert!(app.status.starts_with("Server settings: Saved"), "{}", app.status);
     }
 
@@ -729,8 +729,8 @@ mod tests {
         app.admin.plugins.page.pager.rows.clear();
         frame(&mut app, &ctx, (1280.0, 800.0), vec![]);
         assert!(app.admin.plugins.page.pager.rows.is_empty(), "not read again by itself");
-        let (epoch, seq) = (app.admin.epoch, app.admin.config.sent());
-        app.on_admin_config(epoch, seq, Ok(ConfigAns::Saved(None, Vec::new())));
+        let seq = app.admin.config.sent();
+        app.on_admin_config(seq, Ok(ConfigAns::Saved(None, Vec::new())));
         assert!(app.status.starts_with("Server settings: Saved"), "{}", app.status);
         frame(&mut app, &ctx, (1280.0, 800.0), vec![]);
         assert!(!app.admin.plugins.page.pager.rows.is_empty());

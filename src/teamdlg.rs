@@ -812,7 +812,7 @@ impl App {
         if let Some(t) = self.teams.get(i) {
             let (team, me) = (t.id.clone(), self.my_id().to_string());
             if !me.is_empty() {
-                self.cmd(Cmd::TeamReq { seq: self.team_epoch, team, req: TeamReq::MyRole { me } });
+                self.cmd(Cmd::TeamReq { seq: 0, team, req: TeamReq::MyRole { me } });
             }
         }
     }
@@ -843,8 +843,8 @@ impl App {
 
     pub fn on_team_ans(&mut self, seq: u64, team: String, req: TeamReq, result: Result<Value, String>) {
         if matches!(req, TeamReq::MyRole { .. }) {
-            // `seq` is `team_epoch` (constant). A failed read hides the entries.
-            if seq == self.team_epoch && self.teams.iter().any(|t| t.id == team) {
+            // no window asked, so `seq` says nothing. A failed read hides the entries.
+            if self.teams.iter().any(|t| t.id == team) {
                 match result {
                     Ok(v) => drop(self.team_admin.insert(team, v["admin"] == true)),
                     Err(_) => drop(self.team_admin.remove(&team)),
@@ -1037,7 +1037,7 @@ impl App {
                 let o = settings_ui(ui, d, &name, has_icon, icon);
                 if o.pick_icon && self.pickers == 0 {
                     self.pickers += 1;
-                    attach::pick(ui.ctx(), &self.attach_tx, attach::Dest::TeamIcon(t.team.clone()), self.attach_gen);
+                    attach::pick(ui.ctx(), &self.attach_tx, attach::Dest::TeamIcon(t.team.clone()));
                 }
                 if let Some(req) = o.icon.filter(|_| !d.busy) {
                     (d.busy, d.error, d.note, send) = (true, String::new(), "Changing the icon…".into(), Some(req));
@@ -1407,16 +1407,14 @@ mod tests {
     }
 
     #[test]
-    fn role_answers_belong_to_the_sign_in_and_a_failure_hides_the_entries() {
+    fn a_role_answer_counts_for_my_teams_and_a_failure_hides_the_entries() {
         let mut a = app();
         let role = |me: &str| TeamReq::MyRole { me: me.into() };
-        a.on_team_ans(a.team_epoch, "t1".into(), role("m"), Ok(json!({"admin": true})));
+        a.on_team_ans(0, "t1".into(), role("m"), Ok(json!({"admin": true})));
         assert_eq!(a.team_admin.get("t1"), Some(&true));
-        a.on_team_ans(a.team_epoch + 1, "t1".into(), role("m"), Ok(json!({"admin": false})));
-        assert_eq!(a.team_admin.get("t1"), Some(&true), "an answer from another sign-in is ignored");
-        a.on_team_ans(a.team_epoch, "gone".into(), role("m"), Ok(json!({"admin": true})));
+        a.on_team_ans(0, "gone".into(), role("m"), Ok(json!({"admin": true})));
         assert!(!a.team_admin.contains_key("gone"), "only my teams are remembered");
-        a.on_team_ans(a.team_epoch, "t1".into(), role("m"), Err("500".into()));
+        a.on_team_ans(0, "t1".into(), role("m"), Err("500".into()));
         assert!(!a.team_admin.contains_key("t1"), "a failed read clears a stale yes");
     }
 

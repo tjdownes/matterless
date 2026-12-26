@@ -622,7 +622,7 @@ impl App {
             Did::Pick(at) => {
                 let Some((name, Kind::File { multi })) = d.req.form.fields.get(at).map(|f| (f.name.clone(), &f.kind)) else { return };
                 self.pickers += 1;
-                attach::pick(&self.ctx, &self.attach_tx, Dest::Form { form: d.id, field: name, multi: *multi }, self.attach_gen);
+                attach::pick(&self.ctx, &self.attach_tx, Dest::Form { form: d.id, field: name, multi: *multi });
             }
             Did::File(composer::CardAct::Remove(uid)) => d.files.values_mut().for_each(|l| l.retain(|a| a.uid != uid)),
             Did::File(composer::CardAct::Retry(uid)) => d.files.values_mut().flatten().filter(|a| a.uid == uid && matches!(a.up, attach::Up::Failed(_))).for_each(|a| a.up = attach::Up::Waiting),

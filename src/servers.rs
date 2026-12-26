@@ -870,9 +870,9 @@ mod tests {
         want_files, video_len, video_ok, seen_files, preview_ok, viewer, player, video_prefs, yt, web, inline, placed, editing, confirm_post, post_dlg,
         sched, history, unburned, burn_files, picker, search, about, logo, chans, dm, details, details_seq, chan_owed, crt_owed, server_chans,
         converting, chan_fetched_at, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump,
-        thread_jump, last_thread, visits, focus_reply, confirm_chan, teams_dlg, confirm_team, team_dlg, team_seq, team_epoch, team_admin, team_unread,
+        thread_jump, last_thread, visits, focus_reply, confirm_chan, teams_dlg, confirm_team, team_dlg, team_seq, team_admin, team_unread,
         team_unread_asked, team_unread_soon, team_unread_moved, team_muted, team_order, order_pending, open_team_after, attachments, attach_stash,
-        thread_attach, attach_tx, attach_rx, attach_gen, pickers, my_status_set, cstat, recent, recent_top, recent_loaded, recent_dirty, drafts_fp,
+        thread_attach, attach_tx, attach_rx, pickers, my_status_set, cstat, recent, recent_top, recent_loaded, recent_dirty, drafts_fp,
         drafts_open, recent_saved_at, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, mass_focus, mass_counts, comp,
         comp_dismissed, comp_remote, comp_sent, comp_due, comp_seq, comp_click, comp_rect, custom, emoji_mgr, emoji_busy, cmdst, interact, preview,
         box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops,
@@ -968,7 +968,7 @@ mod tests {
             let (pasted, mine) = (folder.join(format!("LEAK{on_purpose}.png")), crate::userdirs::cache().unwrap().join(format!("LEAK{on_purpose}.png")));
             for (file, ours) in [(&pasted, true), (&mine, false)] {
                 std::fs::write(file, "x").unwrap();
-                app.attach_tx.send(attach::Done { dest: Dest::Channel(t()), epoch: 0, result: Ok(vec![file.clone()]), ours, picker: !ours }).unwrap();
+                app.attach_tx.send(attach::Done { dest: Dest::Channel(t()), result: Ok(vec![file.clone()]), ours, picker: !ours }).unwrap();
             }
             app.ext_pending.push("mattermost://a.test/t/channels/leak", std::time::Instant::now());
             let undo = egui::Id::NULL.with("box");
@@ -985,7 +985,7 @@ mod tests {
             for e in [Evt::Notice(t()), Evt::PostedLive(post.clone(), "O".into()), Evt::Teams(demo::teams()), Evt::OpenChannel { user: t(), channel: t(), root: t() }] {
                 events.send(e);
             }
-            assert!(picked.send(attach::Done { dest: Dest::Channel(t()), epoch: 0, result: Err(t()), ours: false, picker: false }).is_err());
+            assert!(picked.send(attach::Done { dest: Dest::Channel(t()), result: Err(t()), ours: false, picker: false }).is_err());
             app.drain();
             app.logged_in = false;
 

@@ -22,6 +22,9 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::Value;
 use url::Url;
 
+#[path = "../signin-helper/src/answer.rs"]
+mod answer;
+
 /// Sign in inside a window of our own instead of the system browser.
 pub const IN_APP: bool = cfg!(target_os = "linux");
 
@@ -89,20 +92,10 @@ impl Attempt {
     pub fn accept(&self, link: &str, now: Instant) -> Option<String> {
         let server = Url::parse(&self.server).ok()?;
         let u = Url::parse(&format!("{}://{}", server.scheme(), after_scheme(link)?)).ok()?;
-        let one = |key: &str| {
-            let mut all = u.query_pairs().filter(|(k, _)| k == key);
-            let v = all.next()?.1.into_owned();
-            all.next().is_none().then_some(v)
-        };
-        let same = u.host_str() == server.host_str()
-            && u.port_or_known_default() == server.port_or_known_default()
-            && u.username().is_empty()
-            && u.password().is_none()
-            && u.path() == format!("{}/login/desktop", server.path().trim_end_matches('/'));
-        if !same || self.expired(now, SystemTime::now()) || one("client_token")? != self.state {
+        if self.expired(now, SystemTime::now()) {
             return None;
         }
-        one("server_token").filter(|c| !c.is_empty() && c.len() <= 128 && c.bytes().all(|b| b.is_ascii_alphanumeric()))
+        answer::code(&u, &server, server.path().trim_end_matches('/'), &self.state).filter(|c| !c.is_empty() && c.len() <= 128 && c.bytes().all(|b| b.is_ascii_alphanumeric()))
     }
 }
 
@@ -125,9 +118,67 @@ pub enum Step {
 }
 
 #[cfg(test)]
+#[allow(clippy::duplicate_mod)] // the window's code as it is, its copy of `answer` included
+#[path = "../signin-helper/src/lib.rs"]
+mod signin_helper;
+
+#[cfg(test)]
 mod tests {
+    use super::signin_helper::{Nav, nav};
     use super::*;
     use serde_json::json;
+
+    /// The page the app opens, what the Linux window makes of the server's redirect after it, and what the app then takes.
+    #[test]
+    fn the_sign_in_window_and_the_app_agree_on_the_answer() {
+        let t = Instant::now();
+        for server in ["https://chat.example.com", "https://chat.example.com/mm", "https://chat.example.com:8443/a/oauth/b", "http://localhost:8065"] {
+            let a = Attempt::new(server, t).unwrap();
+            let s = a.state.clone();
+            for path in ["/oauth/gitlab/login", "/oauth/google/login", "/oauth/office365/login", "/oauth/openid/login", "/login/sso/saml"] {
+                let start = Url::parse(&a.page(&Provider { label: "x".into(), path })).unwrap();
+                // (what follows the server's address, the code the app takes, whether the window ends with it)
+                let good = format!("/login/desktop?client_token={s}&server_token=abc123");
+                for (rest, code, ends) in [
+                    (good.clone(), Some("abc123"), true),
+                    (format!("/login/desktop?server_token=abc123&client_token={s}&x=1#y"), Some("abc123"), true), // # secret-ok
+                    (good.replace("abc123", "a%2Fb"), None, true), // the app alone judges the code
+                    (good.replace("abc123", ""), None, true),
+                    (good.replace("abc123", &"a".repeat(129)), None, true),
+                    (good.replace(&s, "x"), None, false),
+                    (good.replace(&s, &format!("{s}0")), None, false),
+                    (good.replace(&s, ""), None, false),
+                    (format!("{good}&server_token=b"), None, false), // # secret-ok
+                    (format!("{good}&client_token={s}"), None, false),
+                    (format!("/login/desktop?client_token={s}"), None, false),
+                    (format!("/login/desktop?server_token={s}"), None, false),
+                    (good.replace("/login/desktop", "/login/desktop/"), None, false),
+                    (good.replace("/login/desktop", "/other/login/desktop"), None, false),
+                    (good.replace("/login/desktop", "/login"), None, false),
+                ] {
+                    let web = format!("{server}{rest}");
+                    let link = web.replacen(start.scheme(), "mattermost", 1);
+                    for address in [&web, &link] {
+                        let shown = address.replace(&s, "<state>");
+                        match nav(address, &start) {
+                            Nav::Answer(l) => assert!(ends && a.accept(&l, t).as_deref() == code, "{shown}"),
+                            _ => assert!(!ends, "{shown}"),
+                        }
+                    }
+                    assert_eq!(a.accept(&link, t).as_deref(), code, "{}", link.replace(&s, "<state>"));
+                }
+                // another server, port, scheme or user
+                for other in ["https://evil.example", "https://chat.example.com.evil.example", "https://u@chat.example.com", "https://:p@chat.example.com", "https://chat.example.com:1", "http://chat.example.com"] {
+                    let web = format!("{other}{}{good}", Url::parse(server).unwrap().path().trim_end_matches('/'));
+                    assert!(!matches!(nav(&web, &start), Nav::Answer(_)), "{other}");
+                    if other != "http://chat.example.com" { // (a `mattermost://` link says no scheme)
+                        let link = web.replacen("https", "mattermost", 1);
+                        assert!(!matches!(nav(&link, &start), Nav::Answer(_)) && a.accept(&link, t).is_none(), "{other}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn only_the_services_that_are_on_are_offered() {

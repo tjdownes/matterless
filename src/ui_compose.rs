@@ -163,7 +163,7 @@ impl App {
                     }
                     if bar.attach && let Some(ch) = self.current.clone() {
                         self.pickers += 1;
-                        attach::pick(ui.ctx(), &self.attach_tx, Dest::Channel(ch), self.attach_gen);
+                        attach::pick(ui.ctx(), &self.attach_tx, Dest::Channel(ch));
                     }
                     if bar.emoji {
                         fa.emoji_into = Some(false);
@@ -207,7 +207,7 @@ impl App {
             if full {
                 self.status = format!("At most {MAX_ATTACH} files go with one message.");
             } else {
-                attach::paste(ui.ctx(), &self.attach_tx, dest, self.attach_gen, img);
+                attach::paste(ui.ctx(), &self.attach_tx, dest, img);
             }
         }
         if fa.toggle_format {

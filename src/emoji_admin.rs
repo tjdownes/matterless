@@ -265,7 +265,7 @@ impl App {
         }
         if choose {
             self.pickers += 1;
-            attach::pick(ui.ctx(), &self.attach_tx, attach::Dest::Emoji, self.attach_gen);
+            attach::pick(ui.ctx(), &self.attach_tx, attach::Dest::Emoji);
         }
         if upload && let Some(path) = m.file.clone() {
             self.send_emoji(&mut m, Cmd::EmojiAdd { me: me.clone(), name: wanted, path });
@@ -323,7 +323,7 @@ mod tests {
             a.me = serde_json::from_value(json!({"id": "u1", "username": "tj"})).ok();
             a.custom.set_list(Ok(vec![Emoji { id: "e1".into(), name: "party".into(), creator_id: "u1".into() }]));
             a.open_emoji_manage();
-            a.on_admin_access(0, Ok(access(perms)));
+            a.on_admin_access(Ok(access(perms)));
             // the window-wide keys are its own while it is open (bead mtl-govl)
             let key = egui::Event::Key { key: egui::Key::K, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
             ctx.run_ui(egui::RawInput { events: vec![key], ..Default::default() }, |ui| a.shortcuts(ui)).textures_delta.clear();

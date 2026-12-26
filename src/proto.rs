@@ -113,37 +113,37 @@ pub(crate) enum Cmd {
     TeamReq { seq: u64, team: String, req: crate::teamdlg::TeamReq },
     /// The ids of my saved messages.
     Flags,
-    /// Read my roles and what they allow in the Admin console (the number of the sign-in that asked).
-    AdminAccess(u64),
+    /// Read my roles and what they allow in the Admin console.
+    AdminAccess,
     /// My rights over other people's messages in a channel (`team` is "" for a direct or group message).
     Rights { user: String, team: String, channel: String },
     /// Earlier versions of a post of mine.
     History { seq: u64, post: String },
-    /// A read of the Admin console's Users page (`AdminState::epoch`, request number, what to read).
-    AdminUsers { epoch: u64, seq: u64, req: admin::UsersReq },
-    /// A confirmed change to a user (`AdminState::epoch`, the change).
-    AdminUserWrite { epoch: u64, write: Box<admin::Write> },
-    /// A read of the Admin console's Edition or Statistics pages (the same numbers).
-    AdminStats { epoch: u64, seq: u64, req: admin::StatsReq },
-    /// The Server Logs page, its downloads and the user report export (the same numbers).
-    AdminReports { epoch: u64, seq: u64, req: admin::ReportsReq },
-    /// A read of the Permissions page (the same numbers).
-    AdminSchemes { epoch: u64, seq: u64, req: admin::SchemesReq },
-    AdminConfig { epoch: u64, seq: u64, req: admin::ConfigReq },
-    /// A read of the Admin console's Teams page (the same numbers).
-    AdminTeams { epoch: u64, seq: u64, req: admin::TeamsReq },
-    /// A read of the Admin console's Channels page (the same numbers).
-    AdminChannels { epoch: u64, seq: u64, req: admin::ChannelsReq },
-    AdminMembers { epoch: u64, seq: u64, req: admin::MembersReq },
+    /// A read of the Admin console's Users page (request number, what to read).
+    AdminUsers { seq: u64, req: admin::UsersReq },
+    /// A confirmed change to a user.
+    AdminUserWrite(Box<admin::Write>),
+    /// A read of the Admin console's Edition or Statistics pages (request number, what to read).
+    AdminStats { seq: u64, req: admin::StatsReq },
+    /// The Server Logs page, its downloads and the user report export (request number, what to read).
+    AdminReports { seq: u64, req: admin::ReportsReq },
+    /// A read of the Permissions page (request number, what to read).
+    AdminSchemes { seq: u64, req: admin::SchemesReq },
+    AdminConfig { seq: u64, req: admin::ConfigReq },
+    /// A read of the Admin console's Teams page (request number, what to read).
+    AdminTeams { seq: u64, req: admin::TeamsReq },
+    /// A read of the Admin console's Channels page (request number, what to read).
+    AdminChannels { seq: u64, req: admin::ChannelsReq },
+    AdminMembers { seq: u64, req: admin::MembersReq },
     /// A confirmed change to a team or channel.
-    AdminSpaceWrite { epoch: u64, write: Box<admin::SpaceWrite> },
+    AdminSpaceWrite(Box<admin::SpaceWrite>),
     /// A read or a confirmed change of the Admin console's webhook and slash command pages.
-    AdminHooks { epoch: u64, seq: u64, req: admin::HooksReq },
+    AdminHooks { seq: u64, req: admin::HooksReq },
     /// A read or a confirmed change of bot accounts, or of a new user or everyone's sessions.
-    AdminAccounts { epoch: u64, seq: u64, req: admin::AccountsReq },
+    AdminAccounts { seq: u64, req: admin::AccountsReq },
     /// A read or a confirmed change of the Admin console's OAuth apps, or of its plugins.
-    AdminOauth { epoch: u64, seq: u64, req: admin::OauthReq },
-    AdminPlugins { epoch: u64, seq: u64, req: admin::PluginsReq },
+    AdminOauth { seq: u64, req: admin::OauthReq },
+    AdminPlugins { seq: u64, req: admin::PluginsReq },
     /// Favorite or unfavorite a channel (my id, channel id, on).
     Favorite { me: String, id: String, on: bool },
     /// Mute or unmute a channel (channel id, on).
@@ -166,7 +166,7 @@ pub(crate) enum Cmd {
     /// Write preferences of one category.
     PrefsPut { me: String, cat: &'static str, items: Vec<serverprefs::Item> },
     /// Save my notification settings (the whole `notify_props`).
-    NotifyPatch { key: String, value: String, epoch: u64 },
+    NotifyPatch { key: String, value: String },
     /// My sidebar categories in a team (my id, team id).
     Cats { me: String, team: String, life: u64 },
     /// Change my sidebar categories (own thread, own result event).
@@ -377,24 +377,24 @@ pub(crate) enum Evt {
     /// A batch of name lookups failed (offline, timeout): ask again later.
     NamesFailed(Vec<String>),
     Me(Me),
-    AdminAccess { epoch: u64, result: Result<admin::Access, String> },
+    AdminAccess(Result<admin::Access, String>),
     Rights { user: String, channel: String, result: Result<history::Rights, String> },
     History { seq: u64, result: Result<Vec<history::Version>, String> },
-    AdminUsers { epoch: u64, seq: u64, result: Result<admin::UsersAns, String> },
-    AdminStats { epoch: u64, seq: u64, result: Result<admin::StatsAns, String> },
-    AdminReports { epoch: u64, seq: u64, result: Result<admin::ReportsAns, String> },
-    AdminSchemes { epoch: u64, seq: u64, result: Result<admin::SchemesAns, String> },
-    AdminConfig { epoch: u64, seq: u64, result: Result<admin::ConfigAns, String> },
+    AdminUsers { seq: u64, result: Result<admin::UsersAns, String> },
+    AdminStats { seq: u64, result: Result<admin::StatsAns, String> },
+    AdminReports { seq: u64, result: Result<admin::ReportsAns, String> },
+    AdminSchemes { seq: u64, result: Result<admin::SchemesAns, String> },
+    AdminConfig { seq: u64, result: Result<admin::ConfigAns, String> },
     /// A change to user `id` ended; `detail` is the user read afterwards.
-    AdminUserWrote { epoch: u64, id: String, result: Result<String, String>, detail: Option<Box<admin::UserDetail>> },
-    AdminTeams { epoch: u64, seq: u64, result: Result<admin::TeamsAns, String> },
-    AdminChannels { epoch: u64, seq: u64, result: Result<admin::ChannelsAns, String> },
-    AdminMembers { epoch: u64, seq: u64, result: Result<admin::MembersAns, String> },
-    AdminSpaceWrote { epoch: u64, space: admin::Space, id: String, result: Result<String, String>, fresh: Option<admin::SpaceFresh> },
-    AdminHooks { epoch: u64, seq: u64, result: Result<admin::HooksAns, String> },
-    AdminAccounts { epoch: u64, seq: u64, result: Result<admin::AccountsAns, String> },
-    AdminOauth { epoch: u64, seq: u64, result: Result<admin::OauthAns, String> },
-    AdminPlugins { epoch: u64, seq: u64, result: Result<admin::PluginsAns, String> },
+    AdminUserWrote { id: String, result: Result<String, String>, detail: Option<Box<admin::UserDetail>> },
+    AdminTeams { seq: u64, result: Result<admin::TeamsAns, String> },
+    AdminChannels { seq: u64, result: Result<admin::ChannelsAns, String> },
+    AdminMembers { seq: u64, result: Result<admin::MembersAns, String> },
+    AdminSpaceWrote { space: admin::Space, id: String, result: Result<String, String>, fresh: Option<admin::SpaceFresh> },
+    AdminHooks { seq: u64, result: Result<admin::HooksAns, String> },
+    AdminAccounts { seq: u64, result: Result<admin::AccountsAns, String> },
+    AdminOauth { seq: u64, result: Result<admin::OauthAns, String> },
+    AdminPlugins { seq: u64, result: Result<admin::PluginsAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
     /// A message in a channel (not a direct or group message) as its event tells it, for the other teams' counts. Before its `PostedLive`.
@@ -437,7 +437,7 @@ pub(crate) enum Evt {
     Flags(Result<Vec<String>, String>),
     Prefs(Result<Vec<serde_json::Value>, String>),
     PrefsPut { cat: &'static str, items: Vec<serverprefs::Item>, error: Option<String> },
-    NotifyPatched { epoch: u64, result: Result<api::Me, String> },
+    NotifyPatched(Result<api::Me, String>),
     /// A favorite or mute request ended: `error` is the server's reason when it was refused.
     /// `ConvShow` ended (`name`, `show` as asked; `error` is the server's reason when it was refused).
     ConvShow { name: String, show: bool, seq: u64, error: Option<String> },

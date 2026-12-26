@@ -1358,7 +1358,8 @@ impl Client {
 
     /// The teams every member of a group message belongs to (where it can become a channel). Guests are refused (403).
     pub fn common_teams(&self, channel: &str) -> R<Value> {
-        self.get(&format!("/channels/{}/common_teams", safe_id(channel)?))
+        // not `call`: it takes an unreadable answer for an empty one, which would say that no team has everyone in it
+        Ok(self.request("GET", &format!("/channels/{}/common_teams", safe_id(channel)?), None, USUAL)?.body_mut().read_json()?)
     }
 
     /// Turn a group message into a private channel of `team`.

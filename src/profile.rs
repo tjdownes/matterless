@@ -610,7 +610,7 @@ impl App {
         }
         if choose {
             self.pickers += 1;
-            attach::pick(ui.ctx(), &self.attach_tx, Dest::Avatar, self.attach_gen);
+            attach::pick(ui.ctx(), &self.attach_tx, Dest::Avatar);
         }
         if save && let Some(body) = patch_body(&me, &d.first, &d.last, &d.nickname, &d.position) {
             d.saving = true;

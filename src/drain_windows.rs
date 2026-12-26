@@ -23,7 +23,7 @@ impl App {
             Evt::Flags(r) => self.on_flags(r),
             Evt::Prefs(r) => self.on_prefs(r),
             Evt::PrefsPut { cat, items, error } => self.on_prefs_put(cat, items, error),
-            Evt::NotifyPatched { epoch, result } => self.on_notify_patched(epoch, result),
+            Evt::NotifyPatched(result) => self.on_notify_patched(result),
             Evt::ThreadsList { team, seq, before, result } => self.on_threads_list(team, seq, before, result),
             Evt::ThreadInfo { team, id, following } => self.on_thread_info(team, id, following),
             Evt::ThreadDone { team, act, id, error } => self.on_thread_done(team, act, id, error),

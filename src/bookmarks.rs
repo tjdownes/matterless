@@ -309,7 +309,7 @@ impl App {
         let Some(channel) = self.current.clone() else { return };
         if file {
             self.pickers += 1;
-            attach::pick(ctx, &self.attach_tx, Dest::Bookmark(channel), self.attach_gen);
+            attach::pick(ctx, &self.attach_tx, Dest::Bookmark(channel));
         } else {
             self.bm.dlg = Some(Dlg::new(channel, What::AddLink, String::new()));
         }
@@ -547,7 +547,7 @@ impl App {
         }
         if pick_file {
             self.pickers += 1;
-            attach::pick(ui.ctx(), &self.attach_tx, Dest::Bookmark(d.channel.clone()), self.attach_gen);
+            attach::pick(ui.ctx(), &self.attach_tx, Dest::Bookmark(d.channel.clone()));
         }
         if go && ok && !picking {
             let emoji = d.emoji;
