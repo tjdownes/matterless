@@ -53,6 +53,13 @@ case "${1:-}" in
       seed
       trap - EXIT
     fi
+    # a new server prepares its permission schemes in a job after a minute or more, which every saved setting puts off again; some tests need them
+    tries=0
+    until [ -n "$(dc exec -T postgres psql -U mmuser -d mattermost -tAc "select 1 from systems where name = 'migration_advanced_permissions_phase_2'")" ]; do
+      tries=$((tries + 1))
+      [ $tries -lt 120 ] || { echo "server.sh: the server did not finish its permission migration in 10 minutes" >&2; exit 1; }
+      sleep 5
+    done
     mmctl user verify admin alice bob >/dev/null # one test makes the server ask for it (also for a server seeded before)
     echo "server.sh: up at $URL (users admin, alice, bob; passwords in $STATE/seed.json)"
     ;;

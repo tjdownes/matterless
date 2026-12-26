@@ -44,7 +44,7 @@ Needs Docker with Compose, `curl`, `openssl` and `python3`.
 
 ```bash
 tools/testserver/server.sh pull   # once: downloads the images (the only command that downloads anything)
-tools/testserver/server.sh up     # start at http://127.0.0.1:18065 and seed it
+tools/testserver/server.sh up     # start at http://127.0.0.1:18065 and seed it (a new one takes 1 to 2 minutes until it is ready)
 tools/testserver/server.sh test   # restart the server (its data stays) and run the tests
 tools/testserver/server.sh down   # stop, keep the data
 tools/testserver/server.sh wipe   # stop and delete the data and passwords

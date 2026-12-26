@@ -543,11 +543,11 @@ fn thread_unread_counts_and_marks() {
     let (team, channel) = room(&alice, &bob);
     let root = send(&bob, &channel.id, "", "a question");
     let first = send(&alice, &channel.id, &root.id, "an answer");
-    send(&alice, &channel.id, &root.id, "@bob another");
+    let last = send(&alice, &channel.id, &root.id, "@bob another");
     // (replies, unread, mentions) of the thread in bob's list
     let mine = |unread: bool| crate::threads::parse(&bob.threads_page(&team, "", unread).unwrap()).rows.into_iter().find(|r| r.id == root.id).map(|r| (r.replies, r.unread, r.mentions));
     assert_eq!(mine(false), Some((2, 2, 1)));
-    bob.thread_read(&team, &root.id, now_ms()).unwrap();
+    bob.thread_read(&team, &root.id, now_ms().max(last.create_at)).unwrap(); // (the server's clock may be ahead: `read_at` in threads.rs)
     assert_eq!((mine(false), mine(true)), (Some((2, 0, 0)), None));
     bob.thread_unread(&team, &root.id, &first.id).unwrap();
     assert_eq!(mine(true), Some((2, 2, 1)));
