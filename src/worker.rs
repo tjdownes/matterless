@@ -557,7 +557,13 @@ fn load_inner(c: &Client, fresh: bool, pat: bool, attempt: u64) -> Result<Signed
         }
     })?;
     go_on()?;
-    let teams = c.teams().map_err(|e| if c.wants_mfa() { NEEDS_MFA.into() } else { e })?;
+    let teams = match c.teams() {
+        Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(403))) => {
+            go_on()?;
+            return Err(if c.wants_mfa() { NEEDS_MFA.into() } else { e });
+        }
+        r => r?,
+    };
     go_on()?;
     let order = c.teams_order().ok();
     let caps = c.caps();
@@ -1565,15 +1571,17 @@ mod tests {
 
     #[test]
     fn a_sign_in_without_the_multi_factor_a_server_requires_says_so() {
-        for (id, said) in [("api.context.mfa_required.app_error", true), ("api.context.permissions.app_error", false)] {
+        for (status, id, said, times) in [("403 Forbidden", "api.context.mfa_required.app_error", true, 2), ("403 Forbidden", "api.context.permissions.app_error", false, 2), ("500 Internal Server Error", "x", false, 1)] {
             let (tx, asked) = channel();
             let base = scripted(move |what, _| {
                 let _ = tx.send(what.to_string());
-                if what == "GET /api/v4/users/me/teams" { Some(reply("403 Forbidden", 0, &format!(r#"{{"id":"{id}"}}"#))) } else { account(what) }
+                if what == "GET /api/v4/users/me/teams" { Some(reply(status, 0, &format!(r#"{{"id":"{id}"}}"#))) } else { account(what) }
             });
             let Err(e) = sign_in(login(&base, ATTEMPT)) else { panic!("signed in") };
             assert!(matches!(*e, Evt::Err(e) if (e == NEEDS_MFA) == said), "{id}");
-            assert!(asked.try_iter().any(|a| a == LOGOUT), "no session is left behind");
+            let asked: Vec<_> = asked.try_iter().collect();
+            assert!(asked.iter().any(|a| a == LOGOUT), "no session is left behind");
+            assert_eq!(asked.iter().filter(|a| *a == "GET /api/v4/users/me/teams").count(), times, "{status}");
         }
     }
 

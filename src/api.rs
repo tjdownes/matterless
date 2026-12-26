@@ -778,9 +778,9 @@ impl Client {
     }
 
     /// Whether the server refuses everything (but `/users/me`) because it requires multi-factor authentication and my account has none
-    /// (`MFARequired` in its `app/authentication.go`).
+    /// (`MFARequired` in its `app/authentication.go`, a 403). Asks for the teams again, because that error had no words.
     pub fn wants_mfa(&self) -> bool {
-        self.call("GET", "/users/me/teams", None).is_err_and(|e| matches!(e.downcast_ref(), Some(Refusal { id, .. }) if id == "api.context.mfa_required.app_error"))
+        self.request("GET", "/users/me/teams", None, Duration::from_secs(SIGN_IN_SECS)).is_err_and(|e| matches!(e.downcast_ref(), Some(Refusal { id, .. }) if id == "api.context.mfa_required.app_error"))
     }
 
     /// My `teams_order` preference (comma-separated ids; "" when unset). Read only.

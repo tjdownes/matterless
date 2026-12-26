@@ -31,10 +31,10 @@ impl App {
         self.admin.open.is_some()
     }
 
-    /// The console has taken the chat's place, or the window is hidden to the tray: nothing in the open channel or thread is being
+    /// The console has taken the chat's place, or the window is hidden to the tray or not being drawn: nothing in the open channel or thread is being
     /// read. What to draw goes by `admin.open` alone.
     pub fn chat_hidden(&self) -> bool {
-        self.admin_open() || self.tray.hidden
+        self.admin_open() || self.tray.hidden || self.tray.withheld
     }
 
     /// A dialog, picker or other window is open over the console (its own questions included).

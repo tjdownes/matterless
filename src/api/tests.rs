@@ -398,6 +398,8 @@ fn live_preference_events_keep_only_the_sidebar_ones_and_are_bounded() {
     for event in ["preferences_changed", "preferences_deleted"] {
         assert!(matches!(super::post_change_event(&ev(event, "preferences", list.into())), Some(super::WsEvent::Prefs(l, d)) if l.len() == 2 && d == (event == "preferences_deleted")));
     }
+    let recent = r#"[{"category":"custom_status","name":"recent_custom_statuses","value":"[]"},{"category":"custom_status","name":"custom_status_modal_viewed","value":"1"}]"#;
+    assert!(matches!(super::post_change_event(&ev("preferences_changed", "preferences", recent.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1 && l[0]["name"] == "recent_custom_statuses"));
     let added = |e: &str| super::post_change_event(&ev("emoji_added", "emoji", e.into()));
     assert!(matches!(added(r#"{"id":"e1","name":"party"}"#), Some(super::WsEvent::EmojiAdded(e)) if e.name == "party"));
     assert!(added(r#"{"id":"../x","name":"party"}"#).is_none() && added("nope").is_none());

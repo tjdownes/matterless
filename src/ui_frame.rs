@@ -342,6 +342,65 @@ mod tests {
         drawn(&mut app);
     }
 
+    /// egui runs a frame again after `request_discard`, with the time of the first pass.
+    #[test]
+    fn a_second_pass_of_a_drawn_frame_is_not_a_withheld_one() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        frame(&mut app, &ctx, vec![]);
+        let mut passes = 0;
+        for time in [5.0, 6.0] {
+            app.events.send(Evt::Names(vec![("n".into(), "x".into())]));
+            ctx.run_ui(egui::RawInput { time: Some(time), focused: true, ..Default::default() }, |ui| {
+                app.window_focused = true;
+                app.unseen_tick(ui.ctx());
+                assert!(!app.names.contains_key("n") && app.window_focused && !app.tray.withheld);
+                passes += 1;
+                if ui.ctx().current_pass_index() == 0 {
+                    ui.ctx().request_discard("test");
+                }
+            }).textures_delta.clear();
+        }
+        assert_eq!(passes, 4);
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.unseen_tick(ctx));
+        assert!(app.names.contains_key("n") && app.tray.withheld);
+    }
+
+    #[test]
+    fn what_arrives_while_the_frame_is_withheld_is_told_and_read_when_one_is_drawn() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        frame(&mut app, &ctx, vec![]);
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.alerts = true;
+        app.unread.remove(demo::MAIN);
+        app.last_notified.clear();
+        let reads = || sent.try_iter().filter(|c| matches!(c, Cmd::Read(ch) if ch == demo::MAIN)).count();
+        let logic = |app: &mut App| {
+            app.unseen_tick(&ctx);
+            app.tray_tick(&ctx);
+        };
+        let input = || egui::RawInput { focused: true, ..Default::default() };
+        let drawn = |app: &mut App| ctx.run_ui(input(), |_| logic(app)).textures_delta.clear();
+        let withheld = |app: &mut App| drop(ctx.run_logic(&input(), |_| logic(app)));
+        drawn(&mut app);
+        withheld(&mut app);
+        drawn(&mut app);
+        assert_eq!(reads(), 0, "nothing came");
+        let mut post: Post = serde_json::from_value(serde_json::json!({"id": "new1", "user_id": "u9", "channel_id": demo::MAIN, "message": "hello", "create_at": i64::MAX})).unwrap();
+        post.names = vec![app.my_id().into()];
+        app.events.send(Evt::PostedLive(post, "O".into()));
+        withheld(&mut app);
+        withheld(&mut app);
+        assert_eq!((reads(), app.unread.get(demo::MAIN).copied()), (0, Some((1, 1))));
+        assert!(app.last_notified.contains_key(demo::MAIN), "also with the keyboard in the window");
+        drawn(&mut app);
+        assert_eq!((reads(), app.unread.get(demo::MAIN)), (1, None));
+        drawn(&mut app);
+        assert_eq!(reads(), 0);
+    }
+
     #[test]
     fn closing_a_window_returns_the_keyboard_to_the_message_box() {
         use egui::{Key, Modifiers as M};

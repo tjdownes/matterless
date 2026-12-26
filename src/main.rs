@@ -2323,18 +2323,26 @@ impl App {
     fn unseen_tick(&mut self, ctx: &egui::Context) {
         let dt = self.last_tick.elapsed().as_secs_f64();
         self.last_tick = std::time::Instant::now();
-        let (hidden, at, focused) = ctx.input(|i| (i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true), i.time, i.raw.focused));
+        let (hidden, at) = ctx.input(|i| (i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true), i.time));
         let hidden = hidden || self.tray.hidden;
-        let undrawn = std::mem::replace(&mut self.last_tick_at, at) == at;
+        // (a second pass of a drawn frame, after `request_discard`, has the time of the first)
+        let undrawn = std::mem::replace(&mut self.last_tick_at, at) == at && ctx.current_pass_index() == 0;
+        // a window that is said to be hidden keeps its rule: its open channel is read as messages come. One that was withheld before waits.
+        self.tray.withheld = undrawn && (!hidden || self.tray.withheld);
         if !hidden && !undrawn {
             return;
         }
         self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
-        self.hidden_tick(ctx, focused && !hidden); // nobody looks at a hidden window: notify even for the open channel
+        let newest = |a: &App| (a.posts.last().map(|p| p.id.clone()), a.thread.as_ref().and_then(|t| Some((t.root.clone(), t.posts.last()?.id.clone()))));
+        let before = newest(self);
+        self.hidden_tick(ctx);
+        if self.tray.withheld && !self.admin_open() && newest(self) != before {
+            self.tray.back = Some(self.current.clone()); // read by `read_after_show`, once a frame is drawn
+        }
     }
 
-    fn hidden_tick(&mut self, ctx: &egui::Context, focused: bool) {
-        self.window_focused = focused;
+    fn hidden_tick(&mut self, ctx: &egui::Context) {
+        self.window_focused = false; // nobody is looking: notify even for the open channel
         self.drain();
         latex::tick(ctx, true);
         self.update_badge(ctx);
