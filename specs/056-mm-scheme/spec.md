@@ -1,5 +1,7 @@
 # Feature Specification: Open `mattermost://` links from outside the app (macOS)
 
+**Status**: Implemented on macOS; Windows and Linux came with spec 072 (written, not run there).
+
 Follow-up of spec 043 (FR-003, FR-004 and its Known limit).
 
 ## User story

@@ -683,7 +683,7 @@ mod tests {
     fn draft(owner: &str, text: &str) -> store::Drafts {
         let mut d = store::Drafts::default();
         d.owner = owner.into();
-        d.items = vec![store::Draft { key: "c:c1".into(), text: text.into(), at: store::unix_now(), channel: String::new() }];
+        d.items = vec![store::Draft { key: "c:c1".into(), text: text.into(), at: store::unix_now(), channel: String::new(), plain: true }];
         d
     }
 
