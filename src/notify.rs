@@ -337,6 +337,12 @@ pub fn escape_markup(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test run would have shown: (title, text).
+    pub static SHOWN: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// A function to run when the user clicks the notification (see `show`).
 pub type OnClick = Box<dyn FnOnce() + Send + 'static>;
 
@@ -351,6 +357,8 @@ pub type OnClick = Box<dyn FnOnce() + Send + 'static>;
 pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + Send + 'static) -> bool {
     use std::sync::{OnceLock, mpsc};
     if cfg!(test) {
+        #[cfg(test)]
+        SHOWN.with(|s| s.borrow_mut().push((title, body)));
         return false; // a test run shows nothing on the developer's desktop
     }
     static TX: OnceLock<mpsc::Sender<(String, String, bool, OnClick)>> = OnceLock::new();
