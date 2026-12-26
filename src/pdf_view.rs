@@ -821,4 +821,49 @@ mod tests {
         }
         assert_eq!(zoom(Key::Plus).0, 842 * 12);
     }
+
+    /// The fullest page the helper may send: hovering, everything selected; and a letter typed in the search with the most text kept.
+    #[test]
+    #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+    fn perf_pdf_text() {
+        use crate::pdf_proto::WORDS_MAX;
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
+        for n in [600, WORDS_MAX] {
+            let (ctx, mut v) = open();
+            frame(&ctx, &mut v, vec![]);
+            let ask = v.next_job().unwrap();
+            let Ok(Answer::Page { pages, size, image, .. }) = page(ask, 1, A4, "") else { panic!() };
+            let words = (0..n).map(|i| Word { gap: Gap::Space, at: [(i % 100) as u16 * 650, (i / 100) as u16 * 300, (i % 100) as u16 * 650 + 600, (i / 100) as u16 * 300 + 250], text: format!("word{i}") }).collect();
+            v.on_answer(&ctx, ask, Ok(Answer::Page { pages, size, image, words }));
+            let run = |v: &mut View, k: f32| {
+                let t = std::time::Instant::now();
+                let out = frame(&ctx, v, vec![Event::PointerMoved(pos2(300.0 + k, 300.0))]);
+                ctx.tessellate(out.shapes, out.pixels_per_point);
+                ms(t)
+            };
+            let mid = |v: &mut View| {
+                let mut t: Vec<f64> = (0..21).map(|k| run(v, k as f32)).collect();
+                t.sort_by(f64::total_cmp);
+                (t[10], t[20])
+            };
+            let hover = mid(&mut v);
+            v.select_all();
+            println!("PDF page of {n} words: hovering {hover:.2?} ms, all selected {:.2?} ms (median, worst)", mid(&mut v));
+        }
+        let (ctx, mut v) = open();
+        v.pages = PAGES_MAX;
+        (v.find.query, v.waiting) = ("zebra".into(), Some(Ask::Text(0)));
+        let mut answers = vec![];
+        while v.find.over.is_none() {
+            let from = v.find.texts.len();
+            v.waiting = Some(Ask::Text(from));
+            let pages: Vec<Vec<Word>> = (0..210).map(|p| (0..1000).map(|i| Word { gap: Gap::Space, at: [0; 4], text: format!("word{}", p * i) }).collect()).collect(); // about RUN_BYTES
+            let t = std::time::Instant::now();
+            v.on_answer(&ctx, Ask::Text(from), Ok(read(pages)));
+            answers.push(ms(t));
+        }
+        let t = std::time::Instant::now();
+        v.find.look(0);
+        println!("PDF search in {} pages ({} MB): each answer of the helper {:.1} ms at most, one look at all of it {:.1} ms", v.find.texts.len(), v.find.texts.iter().map(Text::bytes).sum::<usize>() >> 20, answers.into_iter().fold(0.0, f64::max), ms(t));
+    }
 }

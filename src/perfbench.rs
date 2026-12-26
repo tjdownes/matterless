@@ -614,7 +614,7 @@ fn many_channels(app: &mut App, from: usize, to: usize) {
 #[test]
 #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
 fn perf_scenes_idle() {
-    const ALLOWED_BUSY: [(&str, &str); 3] = [("splash", "the boot splash animates until the sign-in answers"), ("priority2", "a burn-on-read countdown ticks once a second"), ("card", "the profile card's local time and last online are redrawn every 30 s")];
+    const ALLOWED_BUSY: [(&str, &str); 4] = [("splash", "the boot splash animates until the sign-in answers"), ("priority2", "a burn-on-read countdown ticks once a second"), ("card", "the profile card's local time and last online are redrawn every 30 s"), ("cardadd", "the same card")];
     let mut bad = vec![];
     for scene in demo::SCENES {
         let mut line = format!("scene {scene:<12}");
@@ -1335,4 +1335,122 @@ fn perf_lists() {
         frame(&ctx, &mut app, t, 1280.0)
     }).collect();
     println!("frame after a burn: {}; steady {:.3} ms", stats(&after), steady(&ctx, &mut app, &mut t, 60));
+}
+
+// Ninth audit (2026-12-25): work that came with the features since the eighth.
+
+/// The first member list and the list of all my channels after a reconnect (what arrived meanwhile, `notifprefs`), and the commands sent.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_reconnect() {
+    for (channels, away) in [(800usize, 0usize), (3500, 0), (3500, 5000), (5000, 5000)] {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, 500);
+        app.alerts = false; // no desktop notifications from a test
+        many_channels(&mut app, 800, channels);
+        for n in 1..200 {
+            app.teams.push(serde_json::from_value(serde_json::json!({"id": id("t", n + 1), "name": format!("team{n}"), "display_name": format!("Team {n}")})).unwrap());
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let list = || -> HashMap<String, notifprefs::Away> {
+            let (cs, ms) = (0..away).map(|n| {
+                let c: Channel = serde_json::from_value(serde_json::json!({"id": id("a", n), "team_id": id("t", 2), "display_name": format!("Away {n}"), "name": format!("aw{n}"), "type": "O", "total_msg_count": 9})).unwrap();
+                let m: Member = serde_json::from_value(serde_json::json!({"channel_id": id("a", n), "msg_count": 3, "mention_count": 1})).unwrap();
+                (c, m)
+            }).unzip();
+            notifprefs::Away::join(cs, ms)
+        };
+        app.ask_away();
+        app.on_away(1, Some(list()));
+        rx.try_iter().count();
+        app.on_resync();
+        let cmds = rx.try_iter().count();
+        let ms: Vec<Member> = app.channels.iter().map(|c| serde_json::from_value(serde_json::json!({"channel_id": c.id, "msg_count": 0, "mention_count": 1})).unwrap()).collect();
+        let t0 = Instant::now();
+        app.on_members(ms);
+        let members = t0.elapsed().as_secs_f64() * 1e3;
+        let all = list();
+        let t0 = Instant::now();
+        app.on_away(2, Some(all));
+        println!("reconnect, {channels} channels, {away} in other teams, 200 teams: {cmds} commands, on_members {members:.2} ms, on_away {:.2} ms", t0.elapsed().as_secs_f64() * 1e3);
+    }
+}
+
+/// The search window with all the results it can hold, and typing in it.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_search() {
+    for rows in [60usize, searchq::MAX_RESULTS] {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, 500);
+        many_channels(&mut app, 800, 3500);
+        let asked = (id("t", 1), "message".to_string(), false);
+        app.search = Some(PostSearch { query: "message".into(), asked: asked.clone(), marks: searchq::terms("message"), ..Default::default() });
+        let posts = (0..rows).map(|i| serde_json::from_value(post_json(i, &id("c", i % 300), 50, "", false)).unwrap()).collect();
+        app.on_search_results(asked.0, asked.1, false, 0, Ok((posts, false)));
+        let mut t = 1.0;
+        let calm = steady(&ctx, &mut app, &mut t, 60);
+        let typed: Vec<f64> = " in:channel 12".chars().map(|c| { t += 0.016; frame_ev(&ctx, &mut app, t, 1280.0, vec![egui::Event::Text(c.to_string())]).0 }).collect();
+        println!("search window, {rows} results: steady {calm:.2} ms; typing {}", stats(&typed));
+    }
+}
+
+/// An integration's menu of people or channels, open: it lists what the app holds, in every frame.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_form_menu() {
+    for (source, what) in [(forms::Source::Users, "people"), (forms::Source::Channels, "channels")] {
+        for n in [800usize, 5000] {
+            let ctx = egui::Context::default();
+            let mut app = app_with(&ctx, 0);
+            many_channels(&mut app, 800, n);
+            (800..n).for_each(|k| drop(app.names.insert(id("u", k), format!("user{k}"))));
+            let mut t = 1.0;
+            let mut draw = |events: Vec<egui::Event>| {
+                t += 0.016;
+                let mut i = input(t, 1280.0);
+                i.events = events;
+                let t0 = Instant::now();
+                let mut out = ctx.run_ui(i, |ui| _ = forms_ui::Menu { salt: egui::Id::NULL.with("m"), hint: "Choose", chosen: &[], multi: false, source: &source, known: &[] }.show(ui, (&app.names, &app.channels)));
+                out.textures_delta.clear();
+                (t0.elapsed().as_secs_f64() * 1e3, out.shapes.len())
+            };
+            draw(vec![]);
+            let at = egui::pos2(60.0, 12.0);
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            draw(vec![egui::Event::PointerMoved(at)]);
+            draw(vec![button(true)]);
+            draw(vec![button(false)]);
+            let runs: Vec<_> = (0..60).map(|_| draw(vec![])).collect();
+            assert!(runs[59].1 > 10, "the menu is open");
+            println!("open menu, {n} {what}: {} ms/frame", stats(&runs.iter().map(|r| r.0).collect::<Vec<_>>()));
+        }
+    }
+}
+
+/// The first frame of a channel whose messages all name a channel I am not in (`post_view::markdown_body` copies the known names for each).
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_named_channels() {
+    for named in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, 0);
+        many_channels(&mut app, 800, 3500);
+        (800..5000).for_each(|k| drop(app.names.insert(id("u", k), format!("user{k}"))));
+        app.posts = (0..500).map(|i| {
+            let mut v = post_json(0, &id("c", 1), 50, "", false);
+            (v["id"], v["message"]) = (id("p", i).into(), format!("see ~elsewhere for number {i}").into());
+            if named {
+                v["props"] = serde_json::json!({"channel_mentions": {"elsewhere": {"display_name": "Elsewhere", "team_name": "team"}}});
+            }
+            serde_json::from_value(v).unwrap()
+        }).collect();
+        let mut t = 1.0;
+        let cold = frame(&ctx, &mut app, t, 1280.0);
+        let calm = steady(&ctx, &mut app, &mut t, 20);
+        app.names.insert(id("u", 9999), "someone".into()); // a name arrived: every message in view is prepared again
+        t += 0.016;
+        println!("500 messages that name a channel, of mine: {}: first frame {cold:.1} ms, steady {calm:.2}, after a new name {:.1} ms, prepared {}", !named, frame(&ctx, &mut app, t, 1280.0), app.prepared.borrow().len());
+    }
 }
