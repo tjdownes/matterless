@@ -24,14 +24,16 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, kinds: &[Kind], d: &Detail, 
                     if st.refused(&d.row.id, &t.id) {
                         return;
                     }
-                    if let Some(admin) = t.admin.filter(|_| has(Kind::TeamRole))
-                        && button(ui, if admin { "Make member…" } else { "Make team admin…" })
-                    {
-                        act = Some(Act::TeamAdmin(t.clone(), !admin));
-                    }
-                    if has(Kind::LeaveTeam) && button(ui, "Remove from team…") {
-                        act = Some(Act::LeaveTeam(t.clone()));
-                    }
+                    crate::kit::in_row(ui, &t.name, |ui| {
+                        if let Some(admin) = t.admin.filter(|_| has(Kind::TeamRole))
+                            && button(ui, if admin { "Make member…" } else { "Make team admin…" })
+                        {
+                            act = Some(Act::TeamAdmin(t.clone(), !admin));
+                        }
+                        if has(Kind::LeaveTeam) && button(ui, "Remove from team…") {
+                            act = Some(Act::LeaveTeam(t.clone()));
+                        }
+                    });
                 });
             });
         }
@@ -40,7 +42,7 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, kinds: &[Kind], d: &Detail, 
             ui.horizontal_wrapped(|ui| {
                 ui.label("Add to");
                 let mut at = free.iter().find(|f| d.all_teams[f.0].0 == st.add_team).unwrap_or(&free[0]).0;
-                if list::combo(ui, "admin_user_team", &mut at, &free) {
+                if list::combo(ui, "admin_user_team", "Team to add to", &mut at, &free) {
                     st.add_team.clone_from(&d.all_teams[at].0);
                 }
                 if button(ui, "Add to team…") {
@@ -63,9 +65,11 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, kinds: &[Kind], d: &Detail, 
                             let last = list::day(s.active);
                             ui.label(format!("{}, last active {last}", s.label));
                             // signing out an access token's session does not stop the token
-                            if !s.token && button(ui, "Revoke…") {
-                                act = Some(Act::RevokeSession(s.id.clone(), format!("{}, last active {last}", s.label)));
-                            }
+                            crate::kit::in_row(ui, &format!("{}, last active {last}", s.label), |ui| {
+                                if !s.token && button(ui, "Revoke…") {
+                                    act = Some(Act::RevokeSession(s.id.clone(), format!("{}, last active {last}", s.label)));
+                                }
+                            });
                         });
                     });
                 }

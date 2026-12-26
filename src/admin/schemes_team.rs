@@ -285,6 +285,7 @@ fn teams_list(ui: &mut egui::Ui, st: &mut State, all: &[Scheme], shown: &Scheme,
     });
     ui.horizontal_wrapped(|ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut st.term).hint_text("Find a team to add").char_limit(100).desired_width(220.0));
+        crate::a11y::name(&r, "Find a team to add");
         if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Find team").clicked() {
             act = Some(Act::Find(st.term.trim().to_string()));
         }

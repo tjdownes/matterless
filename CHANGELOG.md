@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **The admin console by keyboard and screen reader** (bead mtl-6xom): its lists of choices and search boxes have names, repeated buttons say whose they are ("Revoke token…, CI server", "Remove…, @ann"), a table row says its place in the table and a cell its column, and a question that asks for a typed word opens with the focus in its box (Enter there still does not confirm). The tests over all demo scenes cover the console's pages as well.
 - **Keyboard and screen reader pass over the client** (bead mtl-3ax). A test now goes with Tab through all 90 demo scenes: the focus must come round, stay in view and be visible, reach every control of a window, and Esc must close the window. What it found and what changed:
   - Tab into something out of view scrolls to it, in the sidebar, the messages, Settings, the lists of windows and the admin console; before, the focus went on out of sight. A row of **Browse channels** and of the member lists keeps the focus while its list scrolls.
   - The focus is now visible on sidebar rows and section titles, team and server icons, avatars, code blocks and their copy button, the channel's purpose, PDF pages, failed attachments, the priority choices and the clear button of search boxes.

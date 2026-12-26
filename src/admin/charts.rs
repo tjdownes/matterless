@@ -103,7 +103,7 @@ impl Chart {
             r.on_hover_text_at_pointer(format!("{}: {}", days[i].0, days[i].1));
         }
         ui.add(egui::Label::new(kit::caption(&self.summary)).wrap());
-        egui::CollapsingHeader::new("Numbers").id_salt(self.title).show(ui, |ui| {
+        let r = egui::CollapsingHeader::new("Numbers").id_salt(self.title).show(ui, |ui| {
             egui::Grid::new(self.title).num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
                 for (day, n) in days.iter().rev() {
                     ui.label(day.to_string());
@@ -112,6 +112,7 @@ impl Chart {
                 }
             });
         });
+        crate::a11y::name(&r.header_response, &format!("Numbers, {}", self.title));
     }
 }
 

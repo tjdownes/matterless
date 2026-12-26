@@ -529,14 +529,16 @@ pub fn section(ui: &mut egui::Ui, st: &mut State, can_write: bool, me: &str, t: 
                     ui.label(format!("@{}", m.username));
                     let tag = if m.guest { "Guest" } else if m.admin { "Admin" } else { "" };
                     ui.label(RichText::new(format!("{} {tag}", m.name)).color(pal().muted));
-                    let role = Act::Role(m.clone(), !m.admin);
-                    if may(&role) && button(ui, if m.admin { "Remove admin…" } else { "Make admin…" }) {
-                        act = Some(role);
-                    }
-                    let remove = Act::Remove(m.clone());
-                    if may(&remove) && button(ui, "Remove…") {
-                        act = Some(remove);
-                    }
+                    crate::kit::in_row(ui, &format!("@{}", m.username), |ui| {
+                        let role = Act::Role(m.clone(), !m.admin);
+                        if may(&role) && button(ui, if m.admin { "Remove admin…" } else { "Make admin…" }) {
+                            act = Some(role);
+                        }
+                        let remove = Act::Remove(m.clone());
+                        if may(&remove) && button(ui, "Remove…") {
+                            act = Some(remove);
+                        }
+                    });
                 });
             }
             if !st.term.is_empty() {

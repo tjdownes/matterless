@@ -359,6 +359,16 @@ pub mod tests {
         (ctx, app, nodes)
     }
 
+    /// What `f` finds wrong in each demo scene (six at a time: there are 90).
+    fn every_scene(f: impl Fn(&'static str) -> Vec<String> + Sync) -> Vec<String> {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || std::iter::from_fn(|| crate::demo::SCENES.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))).flat_map(|s| f(s)).collect::<Vec<_>>();
+        std::thread::scope(|t| {
+            let all: Vec<_> = (0..6).map(|_| t.spawn(work)).collect();
+            all.into_iter().flat_map(|h| h.join().expect("no scene panics")).collect()
+        })
+    }
+
     fn is_control(n: &egui::accesskit::Node) -> bool {
         use egui::accesskit::{Action, Role};
         (n.supports_action(Action::Click) || n.supports_action(Action::Focus)) && !matches!(n.role(), Role::Label | Role::ScrollBar)
@@ -370,28 +380,38 @@ pub mod tests {
         use egui::accesskit::{Action, Role};
         let names = |nodes: &Nodes| nodes.iter().filter_map(|(_, n)| n.label().or(n.value()).map(str::to_string)).collect::<std::collections::BTreeSet<_>>();
         let main = names(&scene("main").2);
-        let (mut bad, mut plain) = (std::collections::BTreeSet::new(), vec![]);
-        for s in crate::demo::SCENES {
+        let bad = every_scene(|s| {
             let nodes = scene(s).2;
-            for (_, n) in nodes.iter().filter(|(_, n)| is_control(n) && n.label().is_none_or(|l| l.trim().is_empty()) && n.labelled_by().is_empty()) {
-                bad.insert(format!("{s}: {:?} {:?} {:?}", n.role(), n.value(), n.bounds()));
-            }
+            let mut bad = vec![];
+            let mut buttons = std::collections::HashSet::new();
             for (_, n) in &nodes {
                 let (click, focus) = (n.supports_action(Action::Click), n.supports_action(Action::Focus));
+                if is_control(n) && n.label().is_none_or(|l| l.trim().is_empty()) && n.labelled_by().is_empty() {
+                    bad.push(format!("{s}: no name: {:?} {:?} {:?}", n.role(), n.value(), n.bounds()));
+                }
                 if n.role() == Role::Dialog && n.label().is_none() || n.role() == Role::Label && click && focus {
-                    bad.insert(format!("{s}: a window without a title, or a button that says it is text: {:?} {:?}", n.role(), n.value().or(n.label())));
+                    bad.push(format!("{s}: a window without a title, or a button that says it is text: {:?} {:?}", n.role(), n.value().or(n.label())));
+                }
+                // in the admin console a button that repeats says whose it is
+                if s.starts_with("admin") && is_control(n) && n.label().is_some_and(|l| l != "Refresh" && !buttons.insert(l)) {
+                    bad.push(format!("{s}: two controls are called {:?}", n.label()));
                 }
             }
-            // (what the admin console's scenes lack is mtl-6xom)
-            if s.starts_with("admin") {
-                bad.retain(|b: &String| !b.starts_with(s));
-            }
             if s != "main" && names(&nodes).is_subset(&main) {
-                plain.push(s);
+                bad.push(format!("{s}: shows only the main window"));
             }
-        }
-        assert!(plain.is_empty(), "scenes that show only the main window: {plain:?}");
-        assert!(bad.is_empty(), "{} controls with no name:\n{}", bad.len(), bad.into_iter().collect::<Vec<_>>().join("\n"));
+            bad
+        });
+        assert!(bad.is_empty(), "{} problems:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    #[test]
+    fn a_table_cell_says_its_column_and_a_row_its_place() {
+        let nodes = scene("adminusers").2;
+        assert!(nodes.iter().any(|(_, n)| n.value().is_some_and(|v| v.starts_with("Email: ") && v.contains('@'))));
+        let row = nodes.iter().find(|(_, n)| n.label().is_some_and(|l| l.ends_with("Opens the user"))).expect("a row");
+        let (at, of) = (row.1.position_in_set().expect("a place"), row.1.size_of_set().expect("a size"));
+        assert!((1..=of).contains(&at) && of > 1, "{at} of {of}");
     }
 
     /// The look of what is painted near `at`, without its text: to see whether the focus shows.
@@ -496,15 +516,9 @@ pub mod tests {
     #[test]
     fn the_keyboard_goes_round_every_demo_scene_in_view_and_escape_closes_its_window() {
         let known = Default::default();
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let work = || std::iter::from_fn(|| crate::demo::SCENES.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))).flat_map(|s| walk(s, &known)).collect::<Vec<_>>();
-        let bad: Vec<String> = std::thread::scope(|t| {
-            let all: Vec<_> = (0..6).map(|_| t.spawn(work)).collect();
-            all.into_iter().flat_map(|h| h.join().expect("no scene panics")).collect()
-        });
+        let bad = every_scene(|s| walk(s, &known));
         assert!(bad.is_empty(), "{} problems:\n{}", bad.len(), bad.join("\n"));
     }
-
 
     /// The text of a burn-on-read message is in the tree only between opening it and its end, in view or not, whatever the server sent.
     #[test]

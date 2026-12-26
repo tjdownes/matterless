@@ -418,7 +418,7 @@ impl State {
     pub fn export_bar(&mut self, ui: &mut egui::Ui, server: &str, filter: &users::Query) {
         let busy = self.export.seq != 0 && self.export.data.is_none();
         ui.horizontal_wrapped(|ui| {
-            combo(ui, "admin_export_range", &mut self.range, &Range::ITEMS);
+            combo(ui, "admin_export_range", "Period of the user report", &mut self.range, &Range::ITEMS);
             if ui.add_enabled(!busy, egui::Button::new("Export user report…")).clicked() {
                 self.ask_export(server, self.range, filter.clone(), false);
             }
@@ -546,11 +546,12 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, is_admin: bool) -> Option<(u64, R
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut st.typed).hint_text("Search the whole log").char_limit(TERM_MAX).desired_width(220.0_f32.min(ui.available_width())));
+        crate::a11y::name(&r, "Search the whole log");
         let search = (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Search").clicked();
         if search {
             st.term = st.typed.trim().to_string();
         }
-        if combo(ui, "admin_log_level", &mut st.level, &Level::ITEMS) || search {
+        if combo(ui, "admin_log_level", "Level", &mut st.level, &Level::ITEMS) || search {
             st.page = 0;
             out = Some(st.ask_logs());
         }

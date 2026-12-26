@@ -243,7 +243,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, kind: Kind, server: &str, can_wri
     // picking another team drops the form, so not while something is typed in it
     ui.add_enabled_ui(!st.drafts(), |ui| ui.horizontal_wrapped(|ui| {
         ui.label("Team");
-        picked |= list::combo(ui, "admin_hooks_team", &mut at, &items);
+        picked |= list::combo(ui, "admin_hooks_team", "Team", &mut at, &items);
     }));
     if picked {
         let team = teams[at].0.clone();
@@ -362,7 +362,7 @@ fn form_view(ui: &mut egui::Ui, st: &mut State, server: &str, can_write: bool) {
                     ui.label(f.label);
                     let mut cur = c.iter().position(|x| x.0 == v).unwrap_or(0);
                     let items: Vec<(usize, &str)> = c.iter().enumerate().map(|(n, x)| (n, x.1)).collect();
-                    if list::combo(ui, f.key, &mut cur, &items) {
+                    if list::combo(ui, f.key, f.label, &mut cur, &items) {
                         *v = c[cur].0.to_string();
                     }
                 });

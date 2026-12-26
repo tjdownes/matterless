@@ -380,11 +380,12 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
     let system = system_scheme();
     let shown = overrides.iter().find(|s| s.id == st.pick).unwrap_or(&system);
     let mut pick = shown.id.clone();
-    egui::ComboBox::from_id_salt("admin_scheme").selected_text(&shown.title).width(260.0).show_ui(ui, |ui| {
+    let r = egui::ComboBox::from_id_salt("admin_scheme").selected_text(&shown.title).width(260.0).show_ui(ui, |ui| {
         for s in std::iter::once(&system).chain(overrides) {
             ui.selectable_value(&mut pick, s.id.clone(), &s.title);
         }
     });
+    crate::a11y::name(&r.response, "Permission scheme");
     match &st.schemes.data {
         Some(Ok(s)) if s.is_empty() => {
             ui.label(RichText::new("No team override schemes (creating them needs a licence).").color(pal().muted));
@@ -434,7 +435,8 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str) -> Option
             ui.add(egui::Label::new(team::teams_line(teams)).wrap());
         }
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("Filter permissions").char_limit(60).desired_width(220.0));
+            let r = ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("Filter permissions").char_limit(60).desired_width(220.0));
+            crate::a11y::name(&r, "Filter permissions");
             if can_edit {
                 ui.toggle_value(&mut st.editing, "Edit permissions");
             }
@@ -598,6 +600,7 @@ fn moderation_section(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str,
     let mut out = None;
     ui.horizontal_wrapped(|ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut st.term).hint_text("Find a channel").char_limit(100).desired_width(220.0));
+        crate::a11y::name(&r, "Find a channel");
         if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Find").clicked() {
             (st.channel, st.channel_id, st.moderation) = (String::new(), String::new(), Slot::default());
             st.mod_changes.clear();
