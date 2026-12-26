@@ -400,21 +400,12 @@ struct App {
     /// Demo mode (`MATTERLESS_DEMO`): offline, fixture data, nothing stored (see `demo`).
     demo: Option<demo::Run>,
     thread: Option<Thread>,
-    /// Earlier history may exist (the last page was full) / a page is being fetched / the first page has been seen.
-    more_history: bool,
-    /// The `before` post id of the page being fetched (the answer is matched to it, not to whatever is oldest by then).
-    loading_older: Option<String>,
-    history_known: bool,
-    /// The list shows the messages around a linked one, not the latest (see `around`).
-    window: Option<around::Window>,
-    /// How many posts to keep in memory for the open channel; grows when the user loads earlier messages.
-    post_cap: usize,
+    /// What the message list holds of the open channel, and how it is laid out.
+    list: around::List,
     /// Unsent thread replies by root id, kept when the panel is closed.
     thread_drafts: drafts::DraftMap,
     /// Messages I sent, for Ctrl+Up / Ctrl+Down (memory only).
     recall: recall::Recall,
-    /// Ids of replies already counted in a root post's `reply_count`.
-    counted_replies: HashSet<String>,
     /// Desktop notifications on/off (saved in the config).
     alerts: bool,
     settings: Settings,
@@ -567,16 +558,8 @@ struct App {
     drops: u32,
     drops_healed: u32,
     frame: u64,
-    /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
-    row_heights: rowcache::Heights,
     /// The same for the thread panel's replies.
     thread_heights: rowcache::Heights,
-    /// Keeps the first visible message in place when rows above it are re-measured.
-    anchor: rowcache::Anchor,
-    /// The channel list ended last frame at its bottom (a cold list then lays out its newest rows first).
-    list_at_bottom: bool,
-    /// The one post that just arrived at the bottom, for its fade-in (`motion::Fresh`).
-    fresh: motion::Fresh,
     /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
     ws_fails: u32,
     /// Last new message in the open channel, read out by screen readers (`a11y::announce`).
@@ -703,14 +686,9 @@ impl App {
             ctx,
             demo: None,
             thread: None,
-            more_history: false,
-            loading_older: None,
-            history_known: false,
-            window: None,
-            post_cap: MAX_POSTS,
+            list: around::List { cap: MAX_POSTS, at_bottom: true, ..Default::default() },
             thread_drafts: Default::default(),
             recall: Default::default(),
-            counted_replies: HashSet::new(),
             md: Default::default(),
             prepared: Default::default(),
             links: Default::default(),
@@ -789,11 +767,7 @@ impl App {
             drops: 0,
             drops_healed: 0,
             frame: 0,
-            row_heights: Default::default(),
             thread_heights: Default::default(),
-            anchor: Default::default(),
-            list_at_bottom: true,
-            fresh: motion::Fresh::default(),
             ws_fails: 0,
             announce: Default::default(),
             announce_flip: false,
@@ -966,7 +940,7 @@ impl App {
         let in_channel = apply_reaction(&mut self.posts, r, add);
         let in_thread = self.thread.as_mut().is_some_and(|t| apply_reaction(&mut t.posts, r, add));
         if in_channel || in_thread {
-            self.row_heights.remove(&r.post_id); // chips change the row's height
+            self.list.heights.remove(&r.post_id); // chips change the row's height
         }
     }
 
@@ -1219,7 +1193,7 @@ impl App {
         self.pins.close_lists();
         self.fl.close();
         self.fl.note = None;
-        self.counted_replies.clear();
+        self.list.counted.clear();
         self.comp.open = None;
         (self.comp.remote, self.comp.sent, self.comp.due) = (None, None, None);
         if let Some(cur) = self.current.take() {
@@ -1399,7 +1373,7 @@ impl App {
             apply_edit(&mut t.posts, &p, locked)
         });
         if in_channel || in_thread {
-            self.row_heights.remove(&p.id);
+            self.list.heights.remove(&p.id);
         }
         self.pins.live_edit(&p);
         self.cmdst.edited(&p);
@@ -1450,13 +1424,13 @@ impl App {
             }
             self.edit.stash.remove(&id);
             self.edit.backup.remove(&id);
-            self.row_heights.remove(&id);
+            self.list.heights.remove(&id);
             self.prepared.borrow_mut().remove(&id);
             // a deleted reply lowers its root's reply count (the event carries the root even when the reply is not loaded)
             let root = if event_root.is_empty() { known_root } else { event_root };
             // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
             if self.deleted.insert(id.clone()) && !root.is_empty() {
-                self.counted_replies.remove(&id);
+                self.list.counted.remove(&id);
                 *fewer.entry(root).or_default() += 1;
             }
         }
@@ -1610,7 +1584,7 @@ impl App {
                 embeds::forget(u, &mut self.pics.files, &mut self.pics.preview_ok.borrow_mut());
             }
         }
-        self.row_heights.remove(&p.id);
+        self.list.heights.remove(&p.id);
     }
 
     /// A file of a burned message: its row, pictures and windows go, and it is not asked for again.
@@ -1728,7 +1702,7 @@ impl App {
             if self.current.as_deref() == Some(&p.channel_id) && !self.in_past() && !self.posts.iter().any(|x| x.id == p.id) {
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
-                if self.posts.len() > self.post_cap {
+                if self.posts.len() > self.list.cap {
                     self.posts.remove(0);
                 }
             }
@@ -1762,7 +1736,7 @@ impl App {
             if threaded && !mine && self.thread.as_ref().is_some_and(|t| t.root == p.root_id) {
                 self.thread_seen(&p.root_id);
             }
-            apply_reply(&mut self.posts, &mut self.counted_replies, &p);
+            apply_reply(&mut self.posts, &mut self.list.counted, &p);
             if threaded && mine {
                 // I am part of this thread now ("notify me of replies to threads I took part in")
                 self.threads.joined(&p.root_id);
@@ -1790,7 +1764,7 @@ impl App {
                     // the zero-width mark makes two identical messages in a row different text, so both are read
                     self.announce = (p.channel_id.clone(), format!("{who}: {}{}", priority::alert_text(&p).map_or_else(|| clean_to(p.preview_text(), 200), String::from), if self.announce_flip { "\u{200b}" } else { "" }));
                 }
-                if let Some(w) = self.window.as_mut().filter(|w| !w.seeking) {
+                if let Some(w) = self.list.window.as_mut().filter(|w| !w.seeking) {
                     // it belongs after messages that are not loaded; one I sent here leads back to the latest (not one from my phone)
                     w.missed += usize::from(!mine);
                     if mine && sent_here {
@@ -1801,9 +1775,9 @@ impl App {
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
                 self.unread_state.jump |= mine; // sending jumps to the bottom, even from further up (others' posts only stick when already there)
-                if self.posts.len() > self.post_cap {
+                if self.posts.len() > self.list.cap {
                     self.posts.remove(0);
-                    self.more_history = true; // the channel's beginning is no longer loaded
+                    self.list.more = true; // the channel's beginning is no longer loaded
                 }
             }
         } else if !mine && !threaded && v.unread {
@@ -2951,22 +2925,22 @@ mod tests {
             assert!(shown, "no full date when the pointer rests at {pos:?}");
         }
         // join and leave messages off: the notice goes, and the row after it (grouped now) is measured again
-        let tall = app.row_heights.height("after", || (0, 0.0));
+        let tall = app.list.heights.height("after", || (0, 0.0));
         app.settings.hide_join_leave = true;
         for _ in 0..4 {
             secs += 0.1;
             demo_texts(&ctx, &mut app, secs, Some(egui::pos2(1.0, 1.0)));
         }
         assert!(!demo_texts(&ctx, &mut app, secs, None).iter().any(|t| t.0.contains("zed left")));
-        let short = app.row_heights.height("after", || (0, 0.0));
+        let short = app.list.heights.height("after", || (0, 0.0));
         assert!(short < tall, "the row after the notice kept its old height: {tall} then {short}");
         // another zone: a day begins at another row, so every row is measured again
-        app.row_heights.insert("out of view", 77.0);
+        app.list.heights.insert("out of view", 77.0);
         demo_texts(&ctx, &mut app, secs, None);
-        assert_eq!(app.row_heights.get("out of view"), Some(77.0));
+        assert_eq!(app.list.heights.get("out of view"), Some(77.0));
         app.me.as_mut().unwrap().timezone = serde_json::from_value(serde_json::json!({"useAutomaticTimezone": "false", "manualTimezone": "Pacific/Kiritimati"})).unwrap();
         demo_texts(&ctx, &mut app, secs, None);
-        assert_eq!(app.row_heights.get("out of view"), None, "an old height was kept");
+        assert_eq!(app.list.heights.get("out of view"), None, "an old height was kept");
     }
 
     /// The whole window, as `MATTERLESS_DEMO` shows it, drawn headlessly: the sidebar's top row must clear the header's divider. A toy `Ui`

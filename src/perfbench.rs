@@ -78,9 +78,9 @@ fn app_with(ctx: &egui::Context, posts: usize) -> App {
     }
     let ch = id("c", 1);
     app.current = Some(ch.clone());
-    app.history_known = true;
+    app.list.known = true;
     app.posts = (0..posts).map(|i| serde_json::from_value(post_json(i, &ch, 50, "", false)).unwrap()).collect();
-    app.post_cap = usize::MAX;
+    app.list.cap = usize::MAX;
     app
 }
 
@@ -225,12 +225,12 @@ fn resize_lays_out_only_nearby_rows() {
         t += 0.016;
         frame(&ctx, &mut app, t, 1280.0);
     }
-    assert!(app.row_heights.laid < 400, "after the first pass rows far from the view are skipped, laid {}", app.row_heights.laid);
+    assert!(app.list.heights.laid < 400, "after the first pass rows far from the view are skipped, laid {}", app.list.heights.laid);
     for w in [1250.0, 1210.0, 1300.0] {
         t += 0.016;
         frame(&ctx, &mut app, t, w);
-        assert!(app.row_heights.laid > 0, "the list was not drawn at all");
-        assert!(app.row_heights.laid <= 60, "width {w}: {} of 400 rows laid out", app.row_heights.laid);
+        assert!(app.list.heights.laid > 0, "the list was not drawn at all");
+        assert!(app.list.heights.laid <= 60, "width {w}: {} of 400 rows laid out", app.list.heights.laid);
     }
 }
 
@@ -241,12 +241,12 @@ fn cold_channel_lays_out_only_the_newest_rows() {
         let ctx = egui::Context::default();
         let mut app = app_with(&ctx, posts);
         frame(&ctx, &mut app, 1.0, 1280.0);
-        assert!(app.row_heights.total <= 70, "{posts} posts: {} rows laid out in the first frame", app.row_heights.total);
+        assert!(app.list.heights.total <= 70, "{posts} posts: {} rows laid out in the first frame", app.list.heights.total);
         for k in 1..4 {
             frame(&ctx, &mut app, 1.0 + 0.016 * k as f64, 1280.0);
         }
         let last = app.posts.last().unwrap().id.clone();
-        assert!(app.row_heights.get(&last).is_some(), "the newest post is on screen");
+        assert!(app.list.heights.get(&last).is_some(), "the newest post is on screen");
         let (rect, off, h): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).expect("the list was drawn");
         assert!(off + rect.height() >= h - 8.0, "{posts} posts: the list ends at the bottom ({off} + {} of {h})", rect.height());
     }
@@ -299,7 +299,7 @@ fn scroll_up(scale: f32) -> (f32, f32) {
         let now = rows(&ctx);
         // no blank band: a row spans the top of the view and the rows in view follow each other without a hole
         let (r, rect, _) = &now;
-        let h = |id: &str| app.row_heights.get(id).unwrap_or(0.0);
+        let h = |id: &str| app.list.heights.get(id).unwrap_or(0.0);
         assert!(r.iter().any(|(id, y)| *y <= rect.top() + 1.0 && y + h(id) >= rect.top()), "scale {scale}: nothing is drawn at the top of the view");
         for w in r.windows(2).filter(|w| w[0].1 >= rect.top() - 50.0 && w[1].1 <= rect.bottom()) {
             let hole = w[1].1 - (w[0].1 + h(&w[0].0));
@@ -387,7 +387,7 @@ fn a_screen_reader_reaches_every_message_without_laying_them_all_out() {
             thread_panel(&mut app, 400);
             app.posts.clear();
         }
-        let laid = |app: &App| if thread { app.thread_heights.laid } else { app.row_heights.laid };
+        let laid = |app: &App| if thread { app.thread_heights.laid } else { app.list.heights.laid };
         let mut t = 1.0;
         for _ in 0..4 {
             articles(&ctx, &mut app, &mut t, vec![]);
@@ -437,13 +437,13 @@ fn a_notice_stays_the_same_node_when_it_is_drawn() {
         notice(&mut app, vec![]);
     }
     let before = notice(&mut app, vec![]);
-    assert!(before.2.y1 < 0.0 && app.row_heights.get(&app.posts[3].id).is_none(), "not drawn yet");
+    assert!(before.2.y1 < 0.0 && app.list.heights.get(&app.posts[3].id).is_none(), "not drawn yet");
     notice(&mut app, ask_node(egui::accesskit::Action::ScrollIntoView, before.0));
     for _ in 0..4 {
         notice(&mut app, vec![]);
     }
     let after = notice(&mut app, vec![]);
-    assert!(app.row_heights.get(&app.posts[3].id).is_some() && after.2.y0 >= 0.0 && after.2.y1 <= 800.0, "drawn, in view: {:?}", after.2);
+    assert!(app.list.heights.get(&app.posts[3].id).is_some() && after.2.y0 >= 0.0 && after.2.y1 <= 800.0, "drawn, in view: {:?}", after.2);
     assert_eq!((before.0, before.1), (after.0, after.1));
 }
 
@@ -478,7 +478,7 @@ fn older_messages_and_the_introduction_do_not_move_what_is_read() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let mut app = app_with(&ctx, 200);
-    app.more_history = true;
+    app.list.more = true;
     let older = app.posts.drain(..40).collect::<Vec<_>>();
     let mut t = 1.0;
     for _ in 0..4 {
@@ -490,7 +490,7 @@ fn older_messages_and_the_introduction_do_not_move_what_is_read() {
     let before = (0..8).map(|_| y(&mut app, &mut t)).last().unwrap();
     assert!((0.0..800.0).contains(&before), "{before}");
     app.on_older(older); // less than a page: this is where the channel begins
-    assert!(!app.more_history);
+    assert!(!app.list.more);
     let after: Vec<f64> = (0..8).map(|_| y(&mut app, &mut t)).collect();
     // (it was the oldest message: the day divider above it, 40 high, goes to an older one)
     // shortcut: a picture above, taller than estimated, may push it down in the first frame; the next one puts it back
@@ -807,7 +807,7 @@ fn load_earlier_stops_at_the_history_cap() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = app_with(&ctx, posts);
-        app.more_history = true;
+        app.list.more = true;
         let text = labels(&ctx, &mut app, 1.0);
         assert_eq!(text.contains("Load earlier messages"), offered, "{posts} posts");
         assert_eq!(text.contains("Older messages are loaded"), !offered, "{posts} posts");
@@ -852,7 +852,7 @@ fn perf_motion() {
         // channel switch (the content fades in): 20 frames
         app.open_channel(id("c", 2));
         app.posts = (0..500).map(|i| serde_json::from_value(post_json(i, &id("c", 2), 50, "", false)).unwrap()).collect();
-        app.history_known = true;
+        app.list.known = true;
         let sw: Vec<f64> = (0..20).map(|_| { t += 1.0 / 60.0; frame_ev(&ctx, &mut app, t, 1280.0, vec![]).0 }).collect();
         // thread panel opens (slides/fades)
         thread_panel(&mut app, 200);
@@ -941,7 +941,7 @@ fn perf_priority_burn() {
         priority::seal_if_burn(p, &me, &app.burn.burns);
     }
     app.posts = posts;
-    app.history_known = true;
+    app.list.known = true;
     let mut t = 1.0;
     let base = steady(&ctx, &mut app, &mut t, 30);
     let t0 = Instant::now();
@@ -987,7 +987,7 @@ fn perf_events() {
     let ctx = egui::Context::default();
     let mut app = app_with(&ctx, 500);
     app.alerts = false; // no desktop notifications from a test
-    app.post_cap = MAX_POSTS; // the app's own cap while a channel is simply open (the other benchmarks lift it)
+    app.list.cap = MAX_POSTS; // the app's own cap while a channel is simply open (the other benchmarks lift it)
     let mut t = 1.0;
     steady(&ctx, &mut app, &mut t, 10);
     let before = rss_mb();
@@ -1042,7 +1042,7 @@ fn perf_memory() {
     }
     println!("rss: start {start:.0} MB, data built {built:.0}, after cold frame ({cold:.0} ms) {first:.0}, after 60 frames {:.0}", rss_mb());
     app.posts.truncate(500);
-    app.row_heights = Default::default();
+    app.list.heights = Default::default();
     for _ in 0..30 {
         t += 0.016;
         frame_ev(&ctx, &mut app, t, 1280.0, vec![]);
@@ -1111,9 +1111,9 @@ fn perf_cold_rows() {
         let ctx = egui::Context::default();
         let mut app = app_with(&ctx, posts);
         let ms = frame(&ctx, &mut app, 1.0, 1280.0);
-        let first = app.row_heights.total;
+        let first = app.list.heights.total;
         let ms2 = frame(&ctx, &mut app, 1.016, 1280.0);
-        println!("cold channel of {posts} posts: first frame {ms:.1} ms laid out {first} rows; second {ms2:.1} ms laid out {}", app.row_heights.laid);
+        println!("cold channel of {posts} posts: first frame {ms:.1} ms laid out {first} rows; second {ms2:.1} ms laid out {}", app.list.heights.laid);
     }
 }
 
@@ -1128,13 +1128,13 @@ fn drawing_posts_leaves_no_per_post_state_in_egui_memory() {
     for n in 1..4usize {
         app.open_channel(id("c", n));
         app.posts = (0..560).filter(|i| i % 10 != 3).map(|i| serde_json::from_value(post_json(i + n * 1000, &id("c", n), 50, "", false)).unwrap()).collect(); // no tables: egui's own grid state is one small entry each
-        app.history_known = true;
+        app.list.known = true;
         for k in 0..6 {
             let mut tall = input(1.0 + (n * 10 + k) as f64 * 0.016, 1280.0);
             tall.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 100_000.0)));
             ctx.run_ui(tall, |ui| app.main_ui(ui)).textures_delta.clear();
         }
-        assert!(app.row_heights.laid >= 450, "all posts were drawn ({})", app.row_heights.laid);
+        assert!(app.list.heights.laid >= 450, "all posts were drawn ({})", app.list.heights.laid);
         counts.push(ctx.data(|d| d.len() - d.count::<egui::scroll_area::State>() - d.count::<egui::text_edit::TextEditState>())); // shortcut: a code block's scroll area and text box keep one small egui entry each per block viewed (types private to egui widgets, not ours to trim); revisit if it shows in RSS
     }
     assert!(counts[2] <= counts[0] + 30 && counts[2] < 150, "egui temp entries after channel 1, 2, 3: {counts:?} (was 700 more per channel)");
@@ -1176,7 +1176,7 @@ fn perf_state_by_shape() {
         for n in 1..4usize {
             app.open_channel(id("c", n));
             app.posts = (0..500).map(|i| serde_json::from_value(post_json(i * 10 + k + n * 10_000, &id("c", n), 50, "", false)).unwrap()).collect();
-            app.history_known = true;
+            app.list.known = true;
             for _ in 0..6 {
                 t += 0.016;
                 frame_ev(&ctx, &mut app, t, 1280.0, vec![]);

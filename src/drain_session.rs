@@ -137,7 +137,7 @@ impl App {
             self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
             // before the page, whose reply counts are without the deleted replies already (0: the channel had no posts, so everything
             // held came since; the server takes a `since` of 0 for none)
-            if self.history_known {
+            if self.list.known {
                 self.cmd(Cmd::Deleted { channel: ch.clone(), since: self.deletes_known.max(1), drops: self.drops });
             } else {
                 self.drops_healed = self.drops; // nothing to ask
@@ -249,8 +249,8 @@ impl App {
 
     pub(crate) fn on_err(&mut self, e: String) {
         self.login.busy = false;
-        self.loading_older = None; // the request may have failed before reaching the server
-        if let Some(w) = &mut self.window {
+        self.list.loading_older = None; // the request may have failed before reaching the server
+        if let Some(w) = &mut self.list.window {
             w.asked = None;
         }
         self.status = e; // (cleaned and cut with every other status text at the start of `logic`)

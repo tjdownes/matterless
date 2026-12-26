@@ -591,7 +591,7 @@ impl App {
         if self.status == LOADING {
             self.status.clear();
         }
-        self.row_heights.remove(&post);
+        self.list.heights.remove(&post);
         self.jump = Some(Jump::Reveal { scroll: post.clone(), post, started: self.now });
     }
 
@@ -776,7 +776,7 @@ impl App {
             }
             Jump::Seeking { post, .. } if self.posts.iter().any(|p| p.id == post) => self.reveal(post),
             Jump::Seeking { started, .. } if self.now - started > TIMEOUT => self.fail("it took too long"),
-            Jump::Seeking { channel, post, asked: false, started } if self.history_known => {
+            Jump::Seeking { channel, post, asked: false, started } if self.list.known => {
                 self.cmd(Cmd::Around { channel: channel.clone(), post: post.clone() });
                 self.jump = Some(Jump::Seeking { channel, post, asked: true, started });
             }

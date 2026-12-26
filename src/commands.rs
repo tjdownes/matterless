@@ -436,7 +436,7 @@ mod tests {
         for i in 0..4 {
             if i == 1 {
                 app.posts = vec![post("p1", "Build failed")]; // after the demo scene has filled its own
-                app.more_history = true; // (the channel's introduction would push the card out of view)
+                app.list.more = true; // (the channel's introduction would push the card out of view)
                 app.on_ephemeral(post("e1", "Connect your account"));
             }
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), egui::vec2(1280.0, 900.0))), ..Default::default() };

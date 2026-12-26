@@ -70,7 +70,7 @@ impl Device {
 
     pub(crate) fn open(&mut self, channel: &str) {
         self.app.open_channel(channel.into());
-        until(std::slice::from_mut(self), "messages", |d| d[0].app.history_known);
+        until(std::slice::from_mut(self), "messages", |d| d[0].app.list.known);
     }
 
     /// Enter in the message box (`thread`: the reply box).

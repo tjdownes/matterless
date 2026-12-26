@@ -36,7 +36,7 @@ fn a_link_to_an_old_message_shows_it_among_its_neighbours() {
     assert!(h.contains(&69) && h.contains(&71) && !h.contains(&199) && h.windows(2).all(|w| w[1] == w[0] + 1), "{h:?}");
     // what arrives meanwhile is counted, not put after a gap
     let new = send(&bob, &channel.id, "", "news");
-    until(&mut d, "count of new messages", |d| d[0].app.window.as_ref().is_some_and(|w| w.missed == 1));
+    until(&mut d, "count of new messages", |d| d[0].app.list.window.as_ref().is_some_and(|w| w.missed == 1));
     assert!(d[0].app.posts.iter().all(|p| p.id != new.id));
     // on to the end, page by page
     for _ in 0..10 {

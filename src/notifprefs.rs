@@ -1029,7 +1029,7 @@ mod tests {
         let m: Member = serde_json::from_value(json!({"channel_id": id, "msg_count": 0, "mention_count": 3})).unwrap();
         (app.current, app.window_focused) = (Some(id), true);
         for (window, n) in [(None, 0), (Some(Default::default()), 1)] {
-            (app.window, app.missed) = (window, Some((app.now, HashMap::new())));
+            (app.list.window, app.missed) = (window, Some((app.now, HashMap::new())));
             app.last_notified.clear();
             app.notif.found.clear();
             app.notify_missed(std::slice::from_ref(&m));

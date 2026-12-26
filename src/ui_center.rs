@@ -273,7 +273,7 @@ impl App {
             let my_name = self.me.as_ref().map_or("", |m| m.username.as_str()).to_string();
             let shown = channel_posts(&self.posts, self.settings.hide_join_leave.then_some(my_name.as_str()));
             let now = jiff::Timestamp::now().to_zoned_datetime(dates::here());
-            self.row_heights.filter(self.settings.hide_join_leave, now.time_zone());
+            self.list.heights.filter(self.settings.hide_join_leave, now.time_zone());
             // "Today" and "Yesterday" change at midnight, also in a window nobody touches
             if !shown.is_empty() {
                 ui.ctx().request_repaint_after(settings::until_midnight(&now));
@@ -283,7 +283,7 @@ impl App {
             if line_id != self.unread_state.line_id {
                 // the line is part of its row's height: only the two rows it leaves and joins are measured again
                 for old in [self.unread_state.line_id.take(), line_id.clone()].into_iter().flatten() {
-                    self.row_heights.remove(&old);
+                    self.list.heights.remove(&old);
                 }
                 self.unread_state.line_id = line_id;
             }
@@ -296,21 +296,21 @@ impl App {
             if self.unread_state.scroll && line_at.is_some() {
                 ui.multiply_opacity(0.0); // the list is not shown while it searches for the unread line (a few frames): it would jump about
             }
-            if let Some(y) = self.anchor.fix.take() {
+            if let Some(y) = self.list.anchor.fix.take() {
                 area = area.vertical_scroll_offset(y); // rows above the first visible one were re-measured last frame: put it back
             }
             let (mut shift, mut jumped, mut comp) = (0.0f32, false, 0.0f32);
             let mut line_at_y: Option<(f32, f32)> = None; // (where the unread line was drawn, where the content starts), to scroll there
             // the newest page is in and nothing older is left: this is where the channel begins
-            let begins = self.current.as_ref().filter(|_| self.history_known && !self.more_history).and_then(|id| self.channels.iter().find(|c| &c.id == id)).map(|c| (c, clean_to(&self.label(c), 64)));
+            let begins = self.current.as_ref().filter(|_| self.list.known && !self.list.more).and_then(|id| self.channels.iter().find(|c| &c.id == id)).map(|c| (c, clean_to(&self.label(c), 64)));
             let scroll = area.show(ui, |ui| {
                 let origin = ui.cursor().top();
                 if let Some((c, name)) = &begins {
                     fa.open_details |= channel_intro(ui, c, name, &view);
                 }
-                if self.more_history {
+                if self.list.more {
                     ui.vertical_centered(|ui| {
-                        if self.loading_older.is_some() {
+                        if self.list.loading_older.is_some() {
                             ui.label(RichText::new("Loading…").color(pal().faint));
                         } else if self.posts.len() >= HISTORY_MAX {
                             ui.label(RichText::new("Older messages are loaded. Open the channel again to start from the latest.").color(pal().faint));
@@ -324,14 +324,14 @@ impl App {
                 let mut clip = ui.clip_rect();
                 let width = ui.available_width();
                 // A cold list that sticks to the bottom (a channel just opened) starts from its newest rows, with the rest estimated.
-                let cold = self.row_heights.is_empty() && self.list_at_bottom && !shown.is_empty(); // an empty or loading channel has nothing to lay out
+                let cold = self.list.heights.is_empty() && self.list.at_bottom && !shown.is_empty(); // an empty or loading channel has nothing to lay out
                 if cold {
                     clip = rowcache::bottom_window(clip, ui.cursor().top(), shown.iter().copied(), width);
                     ui.ctx().request_repaint(); // this frame was laid out before the scroll area went to the bottom: the next one follows at once
                 }
                 // A width change keeps the old heights as estimates: only rows near the view are measured again (see `rowcache`).
                 let named = shown.len() < a11y::KEEP_ALL_ROWS && a11y::tree_on(ui.ctx());
-                let margin = if self.row_heights.begin(ui.available_width()) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
+                let margin = if self.list.heights.begin(ui.available_width()) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
                 #[cfg(test)]
                 ui.ctx().data_mut(|d| d.remove::<Vec<(String, f32)>>(egui::Id::NULL.with("t_rows"))); // one pass's rows only
                 let mut first_visible: Option<(String, f32)> = None;
@@ -339,16 +339,16 @@ impl App {
                 let mut tops = Vec::with_capacity(shown.len()); // where each row starts, from the top of the content
                 let scroll_to = self.jump.as_ref().and_then(|j| j.scroll(self.now));
                 let ids = (shown.last().map(|p| p.id.as_str()), shown.len().checked_sub(2).map(|i| shown[i].id.as_str()));
-                self.fresh.see(self.current.as_deref().unwrap_or(""), ids.0, ids.1, ui.input(|i| i.time));
+                self.list.fresh.see(self.current.as_deref().unwrap_or(""), ids.0, ids.1, ui.input(|i| i.time));
                 // Rows above the view that were estimated and are now measured change the height of everything below them. The change is taken out
                 // of the space in front of the next row that starts above the view (the overlap or hole it makes is out of sight), so nothing on screen
                 // moves this frame, and the scroll offset follows next frame.
                 let wanted_jump = scroll_to.is_some() || self.unread_state.scroll;
-                let steady = !cold && !self.list_at_bottom && !wanted_jump;
+                let steady = !cold && !self.list.at_bottom && !wanted_jump;
                 let mut drift = 0.0f32;
                 for (n, p) in shown.iter().copied().enumerate() {
                     let mut row_top = ui.cursor().top();
-                    let old = self.row_heights.height(&p.id, || rowcache::raw(p, prev, width));
+                    let old = self.list.heights.height(&p.id, || rowcache::raw(p, prev, width));
                     let pending = drift - comp;
                     if steady && pending != 0.0 {
                         // a hole (negative) may reach only up to the top of the view; an overlap (positive) needs the row to start above it
@@ -359,12 +359,12 @@ impl App {
                             (comp, row_top) = (comp + amount, ui.cursor().top());
                         }
                     }
-                    if let Some(d) = self.anchor.shift(&p.id, row_top - origin + comp) {
+                    if let Some(d) = self.list.anchor.shift(&p.id, row_top - origin + comp) {
                         shift = d;
                     }
                     tops.push(row_top - origin + comp);
                     let wanted = scroll_to == Some(p.id.as_str()) || (line_at == Some(n) && self.unread_state.scroll); // a jump needs its row drawn
-                    if !wanted && self.row_heights.culled(old, row_top, clip, margin) {
+                    if !wanted && self.list.heights.culled(old, row_top, clip, margin) {
                         skip_row(ui, p, old, named, &view, &mut fa.ask);
                         prev = Some(p);
                         continue;
@@ -391,7 +391,7 @@ impl App {
                     }
                     let grouped = !new_day && line_at != Some(n) && rowcache::grouped(prev, p);
                     // a stable id per post, so widget state (code-block scrolling, copy buttons) does not shift when rows are culled
-                    let (open, fade) = (ui.opacity(), self.fresh.alpha(ui.ctx(), &p.id, ui.input(|i| i.time)));
+                    let (open, fade) = (ui.opacity(), self.list.fresh.alpha(ui.ctx(), &p.id, ui.input(|i| i.time)));
                     ui.set_opacity(open * fade);
                     if p.is_system() {
                         draw_notice(ui, p, &view);
@@ -403,7 +403,7 @@ impl App {
                     let h = ui.cursor().top() - row_top;
                     #[cfg(test)]
                     ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<(String, f32)>>(egui::Id::NULL.with("t_rows")).push((p.id.clone(), row_top))); // the scroll-jolt test reads it
-                    self.row_heights.insert(&p.id, h);
+                    self.list.heights.insert(&p.id, h);
                     if steady && ui.cursor().top() <= clip.top() {
                         drift += h - old; // entirely above the view
                     }
@@ -416,7 +416,7 @@ impl App {
                     }
                     prev = Some(p);
                 }
-                if let Some(w) = self.window.as_ref().filter(|w| !w.seeking && self.posts.len() < HISTORY_MAX) {
+                if let Some(w) = self.list.window.as_ref().filter(|w| !w.seeking && self.posts.len() < HISTORY_MAX) {
                     ui.vertical_centered(|ui| {
                         if w.asked.is_some() {
                             ui.label(RichText::new("Loading…").color(pal().faint));
@@ -438,11 +438,11 @@ impl App {
                 // this frame and the next, since egui scrolls one frame later (for a control outside the rows: the row nearest to it)
                 let near = a11y::reveal(ui).and_then(|y| shown.get(tops.partition_point(|t| *t <= y - origin).saturating_sub(1))).map(|p| p.id.clone());
                 let asked = asked.or_else(|| a11y::focused_now(ui.ctx())).and_then(|node| shown.iter().find(|p| row_id(ui, p).accesskit_id() == node)).map(|p| p.id.clone()).or(near);
-                let hold = std::mem::replace(&mut self.anchor.hold, asked.clone());
+                let hold = std::mem::replace(&mut self.list.anchor.hold, asked.clone());
                 let held = asked.or(hold).and_then(|id| shown.iter().position(|p| p.id == id)).map(|n| (shown[n].id.clone(), tops[n]));
                 match held.or(first_visible) {
-                    Some((id, y)) if !jumped => self.anchor.set(&id, y),
-                    _ => self.anchor.reset(), // a jump moves the view on purpose: no correction against the old place
+                    Some((id, y)) if !jumped => self.list.anchor.set(&id, y),
+                    _ => self.list.anchor.reset(), // a jump moves the view on purpose: no correction against the old place
                 }
             });
             #[cfg(test)]
@@ -450,7 +450,7 @@ impl App {
             // with a "New messages" line, a way back down once the list is not at the bottom
             let at_bottom = scroll.state.unclamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 8.0;
             let latest = !self.in_past();
-            self.list_at_bottom = at_bottom && latest;
+            self.list.at_bottom = at_bottom && latest;
             if let Some((y, origin)) = line_at_y {
                 // done when the line was drawn at the top (egui leaves it 4 points below), is too near the end of the list to get there, or after
                 // 30 tries
@@ -465,7 +465,7 @@ impl App {
                 shift = comp; // no anchor row to compare (just after a jump): the measured rows above are the whole change
             }
             if shift.abs() > 0.5 && !at_bottom && !jumped {
-                self.anchor.fix = Some((scroll.state.unclamped_offset().y + shift).max(0.0));
+                self.list.anchor.fix = Some((scroll.state.unclamped_offset().y + shift).max(0.0));
                 ui.ctx().request_repaint();
             }
             if line_at.is_some() && !at_bottom || !latest {
@@ -564,7 +564,7 @@ mod tests {
         let id = app.current.clone().unwrap();
         let c = app.channels.iter_mut().find(|c| c.id == id).unwrap();
         (c.header, c.purpose) = ("about ![x](https://evil.example/p.png) [bank.com](https://evil.example/)".into(), "**bold**".into());
-        app.more_history = true; // no intro any more
+        app.list.more = true; // no intro any more
         app.prepared.borrow_mut().clear();
         let seen = frames(&mut app, vec![]);
         assert!(!app.prepared.borrow().contains_key(&format!("Header:{id}")), "intro shown with older messages left");
@@ -575,8 +575,8 @@ mod tests {
         assert!(app.links.guard.borrow().contains_key("https://evil.example/"));
         // the oldest message is loaded: the intro draws the texts with the popup closed
         app.prepared.borrow_mut().clear();
-        app.more_history = false;
-        app.history_known = true;
+        app.list.more = false;
+        app.list.known = true;
         app.current = None; // (closes the popup's channel)
         frames(&mut app, vec![]);
         app.current = Some(id.clone());
@@ -595,7 +595,7 @@ mod tests {
         app.demo_tick(&ctx);
         let id = app.current.clone().unwrap();
         app.channels.iter_mut().find(|c| c.id == id).unwrap().header = "Build\n\nstatus [docs](https://docs.example/) and [bank.com](https://evil.example/)".into();
-        app.more_history = true; // no intro
+        app.list.more = true; // no intro
         frames(&mut app, vec![]);
         let mut nodes = || ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).platform_output.accesskit_update.unwrap().nodes;
         nodes();

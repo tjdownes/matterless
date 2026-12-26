@@ -201,7 +201,7 @@ impl App {
         }
         let changed = if on { self.pins.flags.len() < FLAGS_MAX && self.pins.flags.insert(id.to_string()) } else { self.pins.flags.remove(id) };
         if changed {
-            self.row_heights.remove(id);
+            self.list.heights.remove(id);
             self.pins.rev += 1;
         }
         changed && on && self.pins.saved.as_ref().is_some_and(|d| d.posts.iter().all(|p| p.id != id))
@@ -223,7 +223,7 @@ impl App {
         let in_channel = apply_pinned(&mut self.posts, id, pinned);
         let in_thread = self.thread.as_mut().is_some_and(|t| apply_pinned(&mut t.posts, id, pinned));
         if in_channel || in_thread {
-            self.row_heights.remove(id);
+            self.list.heights.remove(id);
         }
     }
 
@@ -274,7 +274,7 @@ impl App {
         } else {
             self.pins.flags.remove(&id);
         }
-        self.row_heights.remove(&id);
+        self.list.heights.remove(&id);
         self.pins.rev += 1;
         self.cmd(Cmd::Flag { me, id, on });
         true
@@ -284,7 +284,7 @@ impl App {
         if !self.pins.busy.remove(&format!("save:{id}")) {
             return;
         }
-        self.row_heights.remove(&id);
+        self.list.heights.remove(&id);
         self.pins.rev += 1;
         if let Some(e) = error {
             if on {
@@ -307,7 +307,7 @@ impl App {
             if flags != self.pins.flags {
                 self.pins.flags = flags;
                 self.pins.rev += 1;
-                self.row_heights.clear(); // markers may have changed
+                self.list.heights.clear(); // markers may have changed
             }
         }
     }

@@ -91,11 +91,11 @@ impl App {
     /// Older messages, the thread and its reply box, the send of a reply, name lookups and the presence of my direct-message partners.
     pub(crate) fn apply_requests(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
         if fa.load_older
-            && self.loading_older.is_none()
+            && self.list.loading_older.is_none()
             && let (Some(channel), Some(before)) = (self.current.clone(), oldest_id(&self.posts).map(String::from))
         {
-            self.loading_older = Some(before.clone());
-            self.post_cap = usize::MAX; // live posts must not trim the oldest one while we wait: the answer is matched to it
+            self.list.loading_older = Some(before.clone());
+            self.list.cap = usize::MAX; // live posts must not trim the oldest one while we wait: the answer is matched to it
             self.cmd(Cmd::Older { channel, before });
         }
         if fa.load_newer {

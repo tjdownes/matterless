@@ -52,7 +52,7 @@ impl App {
         let a = self.posts.iter_mut().filter(mine).map(&f).count();
         let b = self.thread.as_mut().map_or(0, |t| t.posts.iter_mut().filter(mine).map(&f).count());
         if a + b > 0 {
-            self.row_heights.remove(id);
+            self.list.heights.remove(id);
         }
         a + b > 0
     }
@@ -79,7 +79,7 @@ impl App {
         let me = self.my_id().to_string();
         let ids: Vec<String> = self.posts.iter().filter(|p| p.user_id == me && priority::is_burn(p)).map(|p| p.id.clone()).collect();
         for id in ids {
-            self.row_heights.remove(&id);
+            self.list.heights.remove(&id);
         }
     }
 
@@ -94,7 +94,7 @@ impl App {
         let in_channel = posts::apply_ack(&mut self.posts, &a, add);
         let in_thread = self.thread.as_mut().is_some_and(|t| posts::apply_ack(&mut t.posts, &a, add));
         if in_channel || in_thread {
-            self.row_heights.remove(&a.post_id);
+            self.list.heights.remove(&a.post_id);
         }
     }
 
@@ -186,10 +186,10 @@ impl App {
         }
         // shortcut: with collapsed threads a page has no replies, so one that races the fetch is counted twice until the next load
         // The server's reply_count already includes the replies it sent us; don't count them again when they echo live.
-        self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
-        if !self.history_known {
-            self.history_known = true;
-            self.more_history = p.len() >= PAGE;
+        self.list.counted.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
+        if !self.list.known {
+            self.list.known = true;
+            self.list.more = p.len() >= PAGE;
             self.deletes_known = p.iter().map(|x| x.create_at).max().unwrap_or(0);
         }
         if !self.posts.is_empty() {
@@ -199,18 +199,18 @@ impl App {
         // "Load earlier" (which pages back from the oldest loaded post) could never fill it. Start over from the new page.
         if let Some(keep) = gap_survivors(&self.posts, &p) {
             self.posts = keep;
-            self.more_history = p.len() >= PAGE;
-            self.loading_older = None;
-            self.post_cap = MAX_POSTS;
-            self.row_heights.clear();
+            self.list.more = p.len() >= PAGE;
+            self.list.loading_older = None;
+            self.list.cap = MAX_POSTS;
+            self.list.heights.clear();
         }
         // posts deleted meanwhile (and the replies of such a root) must not come back from a fetch that started before the delete
         let mut p = p;
         apply_delete(&mut p, &self.deleted);
         // keep live posts that arrived while the list was loading, drop ones the page no longer has
         let held = reconcile(std::mem::take(&mut self.posts), &p);
-        self.posts = merge_posts(p, held, self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
-        self.more_history |= self.posts.len() >= self.post_cap; // the merge may have trimmed the oldest
+        self.posts = merge_posts(p, held, self.list.cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
+        self.list.more |= self.posts.len() >= self.list.cap; // the merge may have trimmed the oldest
         self.unread_posts_in();
         let me = self.my_id().to_string();
         let mine: Vec<String> = self.posts.iter().filter(|p| p.user_id == me && priority::is_burn(p)).map(|p| p.channel_id.clone()).take(1).collect();
@@ -227,27 +227,27 @@ impl App {
         }
         // shortcut: the root's count may have been read after this delete, so it is lowered only for a reply known here; for another
         // one it can stay too high until the root is loaded again (a held reply knows its root itself)
-        let list = list.into_iter().map(|(id, root)| if self.counted_replies.contains(&id) { (id, root) } else { (id, String::new()) }).collect();
+        let list = list.into_iter().map(|(id, root)| if self.list.counted.contains(&id) { (id, root) } else { (id, String::new()) }).collect();
         self.drop_posts(list);
     }
 
     pub(crate) fn on_older(&mut self, p: Vec<Post>) {
-        self.loading_older = None;
-        self.more_history = p.len() >= PAGE;
-        self.anchor.keep();
-        self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
+        self.list.loading_older = None;
+        self.list.more = p.len() >= PAGE;
+        self.list.anchor.keep();
+        self.list.counted.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
         let hide = self.me.as_ref().filter(|_| self.settings.hide_join_leave).map(|m| m.username.as_str());
         if let Some(first) = channel_posts(&self.posts, hide).first() {
-            self.row_heights.remove(&first.id); // it may have gained or lost a day divider or its grouping
+            self.list.heights.remove(&first.id); // it may have gained or lost a day divider or its grouping
         }
-        self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
+        self.list.cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
         let mut p = p;
         apply_delete(&mut p, &self.deleted);
-        self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
+        self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.list.cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
     }
 
     pub(crate) fn on_older_failed(&mut self, error: String) {
-        self.loading_older = None;
+        self.list.loading_older = None;
         self.status = format!("Could not load earlier messages: {error}");
     }
 
@@ -400,7 +400,7 @@ mod tests {
         let mut app = demo::app(&egui::Context::default(), "main");
         let post = |id: &str, root: &str, replies: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "someone", "channel_id": "c", "message": "hi", "create_at": 1, "root_id": root, "reply_count": replies})).unwrap() };
         app.posts = vec![post("root", "", 3), post("held", "root", 0)];
-        app.counted_replies.insert("counted".into());
+        app.list.counted.insert("counted".into());
         let gone = |id: &str| (id.to_string(), "root".to_string());
         app.on_deleted(0, vec![gone("unknown")]);
         assert_eq!(app.posts[0].reply_count, 3, "the count was read without it");
@@ -415,7 +415,7 @@ mod tests {
         app.posts = vec![post("root", "", 5), post("r1", "root", 0), post("r2", "root", 0), post("other", "", 1), post("o1", "other", 0), post("kept", "", 0)];
         *app.edit.open.borrow_mut() = Some(("r2".into(), "text".into(), false));
         let gone = |id: &str, root: &str| (id.to_string(), root.to_string());
-        app.counted_replies.insert("r1".into()); // so that its second entry reaches the guard against counting twice
+        app.list.counted.insert("r1".into()); // so that its second entry reaches the guard against counting twice
         // a reply twice, and a root whose loaded reply is not named
         app.on_deleted(0, vec![gone("r1", "root"), gone("r2", "root"), gone("r1", "root"), gone("other", "")]);
         assert_eq!(app.posts.iter().map(|p| (p.id.as_str(), p.reply_count)).collect::<Vec<_>>(), [("root", 3), ("kept", 0)]);

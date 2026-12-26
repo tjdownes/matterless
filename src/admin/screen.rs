@@ -136,7 +136,7 @@ impl App {
     pub fn read_shown(&mut self) {
         if let Some(channel) = self.current.clone()
             && !self.unread_state.hold
-            && self.window.is_none()
+            && self.list.window.is_none()
         {
             // always: what arrived may have added no local count (system messages, a muted channel)
             self.unread.remove(&channel);
@@ -877,7 +877,7 @@ mod tests {
         for _ in 0..4 {
             after = frame(&mut app, &ctx, size, vec![]);
         }
-        assert!(!app.list_at_bottom, "the wheel did not scroll the list");
+        assert!(!app.list.at_bottom, "the wheel did not scroll the list");
         let list = |t: &[(String, egui::Pos2)]| t.iter().filter(|t| t.1.x > 340.0 && t.1.y > 80.0 && t.1.y < 640.0).map(|t| (t.0.clone(), t.1.y.round() as i32)).collect::<Vec<_>>();
         assert_eq!(list(&before), list(&after));
     }
