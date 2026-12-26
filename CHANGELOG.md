@@ -7,7 +7,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - **The PDF helper's 768 MB limit also counts what the system adds to each small block** (bead mtl-6s69), so a hostile PDF of millions of tiny parts cannot take more.
 - **Faster first look at messages that name channels you are not in** (bead mtl-hmae): the names the app knows are shared, not copied for each such message.
 - **Searching a PDF full of text no longer makes slow frames** (bead mtl-7acs): its text is made ready on the thread that reads it.
-- **Faster after a reconnect with thousands of channels** (bead mtl-pr1r): the summary of missed messages looks each channel up instead of searching the whole list for it.
+- **Faster after a reconnect with thousands of channels** (bead mtl-pr1r): the unread counts and the summary of missed messages look each channel up instead of searching the whole list for it.
 - **Fixed: a large text box that an integration marks as a password was shown in clear** and sent before **Submit** when a field asked for the form again (bead mtl-pkrs). It is now masked and left out, as one-line password fields are.
 - **Fixed: a video stayed in memory after its message burned or was deleted** (bead mtl-vsfb), until two other videos were loaded. It is now forgotten at once; a message deleted while another channel is open is the exception.
 - **Fixed: a picture of a burn-on-read message could stay in memory after the message burned** (bead mtl-2pd6): when it was still loading, or when you had gone to another channel. It is now dropped.
