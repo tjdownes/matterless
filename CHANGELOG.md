@@ -4,7 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **The server client is split by topic, and its requests are built in one place (developers)** (bead mtl-glhg): `src/api.rs` keeps the requests; files and pictures, the live connection and the data types are in `src/api/`. No change of behavior intended.
+- **The server client is split by topic, and its requests are built in one place (developers)** (bead mtl-glhg): `src/api.rs` keeps the requests; files and pictures, the live connection and the data types are in `src/api/`. No change of behavior intended, except that setting a status, deleting a message and reacting now wait for the server's whole answer.
 - **The HTTP status of a refusal is read by one tested function (developers)** (bead mtl-1gch), `api::status`, instead of comparing the start of the error text in about 30 places. The texts are the same.
 - **Fixed (developers): a test run no longer touches anything of the person who runs it** (bead mtl-l2oy). Tests that build the app outside demo mode swept the real temp, Downloads and pasted-picture folders for old leftovers, so they could delete what a running app had left there. Folders, clipboard, dialogs, notifications, Dock badge, tray icon, login item, single-instance lock, sign-in window and updater are now a scratch copy or switched off in a test build, `clippy.toml` refuses the usual direct calls, and a test compares the real folders before and after a whole session. See docs/testing.md.
 - **Tests share one HTTP server and one way to build the demo app (developers)** (bead mtl-q96r), instead of 4 and about 100 copies.
