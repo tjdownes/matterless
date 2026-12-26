@@ -64,7 +64,9 @@ fn cert(name: &str, key: &Key, issuer: &str, signer: &Key, host: Option<&str>) -
 /// Serve one connection with `chain`; the thread returns what a client sent through the finished handshake.
 fn serve(chain: &[CertificateDer<'static>], key: &Key) -> (u16, std::thread::JoinHandle<Vec<u8>>) {
     let provider = CryptoProvider::get_default().unwrap().clone();
-    let config = ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(chain.to_vec(), PrivateKeyDer::Pkcs8(key.0.clone().into())).unwrap();
+    let mut config = ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(chain.to_vec(), PrivateKeyDer::Pkcs8(key.0.clone().into())).unwrap();
+    // no session tickets: a client that leaves without reading them resets the connection, and Windows then discards what it had sent
+    config.send_tls13_tickets = 0;
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let thread = std::thread::spawn(move || {

@@ -2600,7 +2600,15 @@ pub(crate) mod tests {
         // ureq builds its own on the first https request: get as far as an answer that is not TLS
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("https://{}", l.local_addr().unwrap());
-        std::thread::spawn(move || std::io::Write::write_all(&mut l.accept().unwrap().0, b"HTTP/1.1 400 Bad Request\r\n\r\n"));
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut c = l.accept().unwrap().0;
+            // the whole hello (one record) first: closing with some of it unread resets the connection on Windows, losing the answer
+            let mut head = [0; 5];
+            c.read_exact(&mut head).unwrap();
+            c.read_exact(&mut vec![0; u16::from_be_bytes([head[3], head[4]]).into()]).unwrap();
+            c.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").unwrap();
+        });
         let e = super::agent(&url, Default::default(), None).get(&url).call().unwrap_err().to_string();
         assert!(e.contains("InvalidContentType"), "{e}");
     }
