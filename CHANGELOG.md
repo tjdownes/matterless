@@ -5,7 +5,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ## Unreleased
 
 - Several servers in one app: switch between them; unread counts and notifications of the others arrive live.
-- Drafts follow you to your other devices; scheduled messages, reminders, forwarding and message search from the keyboard.
+- Drafts follow you to your other devices; scheduled messages, reminders, forwarding, search by keyboard.
 - Collapsed reply threads, your server's sidebar categories, custom emoji, channel bookmarks, your Mattermost theme.
 - PDF pages with search, sound files, LaTeX formulas (off at first), and spell check by your own computer.
 - An admin console that manages users, teams, channels, permissions, integrations and server settings.
@@ -15,33 +15,37 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 Your settings and saved sign-in stay. These things change without you doing anything:
 
-- **Drafts go to your server** where it allows synced drafts, except burn-on-read ones. Off: Settings > Advanced > **Sync drafts with the server**. Turning off **Keep drafts between runs** does not stop it.
+- **Drafts go to your server** where it allows synced drafts, except those typed with Burn on read on. Drafts left unsent from 0.5.0 or earlier stay on this computer until you change them (0.5.0 did not record whether a draft was meant to burn). Off: Settings > Advanced > **Sync drafts with the server**. Turning off **Keep drafts between runs** does not stop it.
 - **Links to posts on X are looked up at X** (`publish.x.com`), which sees your address and which post. Off: Settings > Advanced > **Ask X for previews of its links**. TikTok is never asked. Everything the app contacts is in a table in [docs/help.md](docs/help.md#what-matterless-contacts-and-when).
+- **Pictures of webhooks and bot cards** are now shown. If your server has no image proxy they load by themselves from their sites, which see your address. Off: Settings > Advanced > **Load link pictures straight from their sites when my server has no image proxy**.
 - **It looks for updates** at GitHub about once a day. Off: Settings > Advanced > **Check for updates**.
 - **You turn Away after 5 minutes without input**, and back to Online when you return.
 - **If you add more servers, you show as online on each of them** while the app runs, so Mattermost sends you no email notifications from them.
 - **Who gets notified follows the web app:** a muted channel never notifies, also when it has a notification level of its own; with collapsed reply threads only replies in threads you follow do; other teams notify too.
 - **Collapsed reply threads** apply where your account or server has them on: replies are then in their thread, not in the channel.
+- **Join and leave notices are listed** in the messages. Off: Settings > Display > **Show join and leave messages (account)**; those about you always show.
 - **Times follow your account's time zone**, not always this computer's, and **Follow system** for the clock asks the system for 12 or 24 hours.
 - **Sidebar categories of your server** show by default in a new installation. If your settings file has them off, as after any use of 0.5.0, they stay off: Settings > Sidebar.
 - **Signing out starts the app afresh.** Folded sections and similar small things start over. If the keychain refuses to delete the saved sign-in, the app notes the server's address, does not use that sign-in and tries again at the next start.
 - **The chosen row of a list** has a lighter tint and an outline. Text of rows that can be clicked can no longer be selected.
-- **Keys:** Shift+Up replies in the newest thread instead of editing your last message; on Windows and Linux Ctrl+U attaches files and Alt+Left / Alt+Right go back and forward.
+- **Keys:** **Esc** marks the open channel read; **Shift+Esc** the whole team, after asking. Shift+Up replies in the newest thread instead of editing your last message; on Windows and Linux Ctrl+U attaches files and Alt+Left / Alt+Right go back and forward.
 - **Windows and Linux: `mattermost://` links now open in matterless** instead of the official client, when it was installed with the `.msi` or `.deb`.
 - **Spell check** is on. Nothing you type leaves the computer for it.
 - **Going back to 0.5.0** loses the entries and unsent drafts of any other servers you added. An update that starts and then crashes is not undone for you; the old copy is kept beside it ([docs/help.md](docs/help.md#updates)).
 
 ### Fixed, and broken in 0.4.0 and 0.5.0
 
-- Text typed as burn-on-read could be saved to disk, or sent as a normal message after switching channel.
+- Text typed with Burn on read on was saved in the settings file (`config.json`) as plain text, like any draft, until you sent or cleared it. After a restart or a channel switch it was back without Burn on read, so Enter sent it as a normal message.
 - A slash command such as `/me` ignored burn-on-read and priority, so its text was posted for good.
 - A proxy or gateway that answered 401 could delete your saved sign-in, or sign you out.
-- When the server had ended your session the app often did not notice, and messages silently stopped.
-- A custom status with "Don't clear" was refused by the server (seen on 12.2.1).
+- The app could miss that your session had ended: Mattermost 12.2.1, in the test suite, says nothing on the live connection when a session is revoked, so messages just stopped.
+- A custom status with "Don't clear" could not be set: Mattermost 12.2.1 refused what the app sent, in the test suite.
 - A click on the text of a row in the threads list or the recent statuses did nothing.
 - A thread stayed unread after you read it when the server's clock was ahead of your computer's.
-- Videos with fewer than about 6 pictures a second lost their sound after about a second.
+- A test video with 5 pictures a second lost its sound after about a second; at 10 and 30 it did not.
 - Left and Right on the volume slider moved the video instead.
+- Saving Your profile could strip a character that Persian and Indic names need (the zero-width non-joiner).
+- A sign-out that did not reach the server was not told, so the session could stay valid there without you knowing.
 
 ### Not tested
 
@@ -282,6 +286,7 @@ Each line says what was checked when it was written. Much of what says "not run 
 - **Fewer requests on a bad connection**: a reconnect reads the custom emoji list again (up to 10 requests) at most once every 10 minutes. An emoji added while you were offline can take that long to appear.
 - **More tests against the local server (developers)**: threads, drafts, scheduled messages, files, custom emoji, bookmarks and most Admin console changes now run against Mattermost 12.2.1 with its free Entry licence; [docs/testing.md](docs/testing.md) lists what is and is not covered. The test server now runs with Go's garbage collector held back, because it kept crashing under QEMU emulation.
 - **Admin console: team override schemes and Reset to defaults (spec 060, beads mtl-b37.31, mtl-b37.32)**: on the Permissions page, create, rename, describe and delete team override schemes, and add or remove the teams that use one. Each change asks first; deleting names the teams that go back to the System scheme and asks for the scheme's name. A server without the licence for it is explained. The permission editor has **Reset to defaults** for guests, members, channel admins and team admins (it only ticks: you still review and confirm), and the channel bookmark and custom group permissions. A save that stops halfway names the roles that were saved, failed and were not sent. Checked against the server source; unit tests; not run against a real server.
+- **Fixed: a sign-out that failed was not told** (0.4.0 and 0.5.0; beads mtl-p8lj, mtl-qhjn): the status line now names the server whose session may still be valid, also when you switch or remove a server.
 - **Fixed: messages deleted while you were offline stayed if you had loaded them with Load earlier messages** (bead mtl-hopw). After a reconnect the app asks the server what changed in the open channel and removes what was deleted, in an open thread too.
 - **Fixed: a late answer from the server could hide a new message after a reconnect** (bead mtl-2k8h).
 - **Fixed: a GIF that could not be played was downloaded again, and its message repeated, each time its still picture was retried** (bead mtl-2k8h).
@@ -304,6 +309,7 @@ Each line says what was checked when it was written. Much of what says "not run 
 - **Keyboard and screen readers in dialogs (bead mtl-3ax)**: a question with a safe answer now opens with the focus on its main button, so Enter answers it (destructive ones, and questions a second Enter could answer by accident, do not); Enter in a one-line box presses the main button; the focus no longer stays behind a dialog, where Tab could not leave it; dialog buttons show a focus ring; message boxes, sign-in fields and other text boxes have names for screen readers, and buttons in a list row are named after the row ("Remove, Ann")
 - **Fixed: third-party notices were missing the Windows libraries' licence texts (bead mtl-53n)**: `THIRD-PARTY-NOTICES.md`, shipped in every installer, now covers the macOS, Linux and Windows builds, says which platform uses each library, and includes the licences of code and data that libraries carry in subfolders. CI fails when it is stale. The MSI already published still has the old file.
 - **Sign out that the server did not confirm now says so** on the sign-in screen (bead mtl-18m).
+- **Fixed: editing your name in Your profile could strip characters it needs** (0.4.0 and 0.5.0; the zero-width non-joiner of Persian and Indic names; bead mtl-k2v).
 - **Fixed: a channel list read just before you muted or unmuted could briefly undo the click** (bead mtl-xd9).
 - **Favorites changed on another device show here at once** (bead mtl-6pn; mute already did).
 - **Custom emoji added by others appear without a restart** (bead mtl-0mw).
@@ -341,7 +347,7 @@ Each line says what was checked when it was written. Much of what says "not run 
 - **Admin console: server settings (spec 060, beads mtl-b37.3, mtl-b37.9, parts of mtl-b37.10, .11, .13, .18, .19)**: the Environment, Site Configuration, Authentication, Integration Management, Bot, GIF, CORS and Experimental Features pages now show the server's settings and let you change them; new **Feature Flags** (read-only) and **All Settings** (read-only) pages. Secrets are never shown (write-only boxes: empty keeps them), settings forced by an environment variable are locked, saving lists every change and sends only the changed keys (`PUT /config/patch`), risky ones ask you to type `APPLY`, and changes that would leave nobody able to sign in (including session lengths below an hour and other too-small numbers) are refused. Nothing is saved if a changed setting moved on the server meanwhile, and a change the server ignored is reported. New demo scenes `adminconfig`, `adminsettings`. Endpoints and setting names checked against the server source; unit tests; not run against a real server.
 - **Admin console: webhooks and slash commands (spec 060, beads mtl-b37.16, mtl-b37.17)**: per team, list, create, edit and delete incoming webhooks, outgoing webhooks and custom slash commands, and regenerate the token of an outgoing webhook or command. Webhook URLs and tokens are masked until you press Show (or Copy). Each change asks first, is sent once, and is refused if the entry changed meanwhile. New demo scenes `adminhooks`, `adminoutgoing`, `admincommand`. Endpoints checked against the server source; unit tests; not run against a real server.
 - **Security audit fixes**: **Send now** and scheduling now warn when the server dropped burn-on-read or priority (Send now offers **Delete message**); opened burn-on-read messages load no card, link-preview or webhook picture, and sealed ones keep no card text; a lost reply when scheduling says the message may have been scheduled. Unit-tested; not run against a real server.
-- **Fixed**: a team window now stops other windows from opening over it.
+- **Fixed**: confirmations such as "Profile saved." are no longer drawn in the error colour (0.4.0 and 0.5.0); a team window now stops other windows from opening over it.
 - **Admin console: user actions (spec 060, bead mtl-b37.5)**: on a user in the Users page you can now deactivate or activate, send a password reset email or set a temporary password, revoke all sessions, remove multi-factor, verify the email, change the administrator role and edit name, username, nickname, position and email. Each asks first, naming the server and the user; nothing is offered on your own account, and nothing is sent if the user changed since you opened them. New demo scene `adminuser`. Endpoints and permissions checked against the server source; unit tests; not run against a real server.
 - **Menus and viewer close buttons match the dialogs (beads mtl-i6wm.1, mtl-i6wm.2)**: every popup menu has taller 32 pt lines, the same separators, and red lines for delete, leave, archive and close; a long **Move to…** category list scrolls. The picture and file viewer now has a close button, and the video and YouTube players use the same close icon (YouTube's text **Close** button is gone). Unit and headless tests.
 - **More keyboard shortcuts (bead mtl-84c0)**: previous / next team (Cmd+Alt+Up / Down), back / forward through visited channels (Cmd+[ / ], Alt+Left / Right on Windows and Linux), cursor to the message box (Cmd+L), react to the newest message (Cmd+Shift+\\) and channel details (Cmd+Shift+I, Ctrl+Alt+I elsewhere). Ctrl replaces Cmd off the Mac. Keys checked against the web and desktop apps' source. On Windows and Linux Alt+Left / Right no longer move by words. Unit and demo-window tests; not tried by hand.
