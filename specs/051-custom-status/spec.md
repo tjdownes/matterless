@@ -1,7 +1,7 @@
 # Feature Specification: Custom status and timed Do Not Disturb
 
 **Feature Branch**: `feat/custom-status` (bead `mtl-bvu`)
-**Status**: Implemented, not yet checked against a real server or by eye.
+**Status**: Implemented. Set with an end, without one, cleared, from the recent ones, and seen on other devices: run against the test server (docs/testing.md).
 
 ## User Scenarios & Testing
 
