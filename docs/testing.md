@@ -129,7 +129,8 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - **The Admin console's questions** (`src/testserver/admin.rs`, the whole app; written, not run yet): team admin, an administrator role and the removal of the brand image
   are not sent before the word is typed and the button pressed, Enter in the box included.
 - **What others change while I look** (`src/testserver/live.rs`, the whole app; written, not run yet): people added to and removed from a channel, and my own role in it,
-  in the open Channel details window; a custom status with the server's own emoji, drawn as its picture on two accounts.
+  in the open Channel details window; a custom status with the server's own emoji, drawn as its picture on two accounts;
+  the server's sidebar categories as the default, and the app's own sections with them switched off.
 - **Security window** (`src/testserver/security_window.rs`, the whole app): a browser and this app in the list, the browser signed out from it (its session
   is refused at once), then this app itself; both apps find that out on their own, within about a minute since they ask twice, and are back
   at the sign-in with nothing of the account left. A deleted access token stops working while another goes on.

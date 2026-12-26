@@ -1,7 +1,7 @@
 # Feature Specification: Sidebar categories
 
 **Feature Branch**: `feat/sidebar-categories` (bead `mtl-b20`)
-**Status**: Implemented, EXPERIMENTAL: behind Settings > Display "Use my server's sidebar categories", default off; untested against a real server; layout and menus not yet checked by eye (see CHANGELOG). It writes to the account: `PUT .../categories`, `PUT .../categories/order`, `POST`, `DELETE`.
+**Status**: Implemented, on by default since `mtl-yab0.16` (Settings > Sidebar "Use my server's sidebar categories"); used by the owner against one server; the look of the whole panel is still to be checked by eye. It writes to the account: `PUT .../categories`, `PUT .../categories/order`, `POST`, `DELETE`.
 
 ## User Scenarios & Testing
 

@@ -643,8 +643,8 @@ impl App {
 
     /// Ask for the categories of the current team (once at a time).
     pub fn cats_request(&mut self) {
-        if !self.settings.server_categories {
-            return; // the experimental option is off: no category request of any kind
+        if !self.settings.categories_on() || self.demo.is_some() {
+            return; // the option is off: no category request of any kind (and demo mode sends nothing, so none would be answered)
         }
         let (Some(team), me) = (self.team_id().map(String::from), self.my_id().to_string()) else { return };
         if !me.is_empty() && self.cats.request() {
@@ -653,7 +653,7 @@ impl App {
     }
 
     pub fn on_cats(&mut self, team: String, life: u64, result: Result<Fetched, String>) {
-        if self.team_id() != Some(team.as_str()) || life != self.cats.life || !self.settings.server_categories {
+        if self.team_id() != Some(team.as_str()) || life != self.cats.life || !self.settings.categories_on() {
             return; // another team's, an earlier life's, or the option was turned off meanwhile
         }
         if self.cats.on_fetched(result) {
@@ -1822,7 +1822,6 @@ mod tests {
             frame(&mut app, &ctx, vec![]);
             app.demo_tick(&ctx);
         }
-        app.settings.server_categories = true;
         *app.cats.list = vec![cat("fav", Kind::Favorites, Sort::Alpha, &[]), cat("mine", Kind::Custom, Sort::Alpha, &[]), cat("chs", Kind::Channels, Sort::Alpha, &[])]; // (Channels, long with the demo's channels, goes last: off screen)
         let seen = frame(&mut app, &ctx, vec![]);
         let rect = |seen: &[(String, egui::Rect)], n: &str| seen.iter().find(|(l, _)| l == n).map(|(_, r)| *r).unwrap_or_else(|| panic!("{n} not drawn"));
