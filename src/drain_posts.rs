@@ -158,6 +158,7 @@ impl App {
         if lost {
             self.status = format!("That channel was removed, archived or deleted.{}", if had_draft { " Your unsent text was dropped." } else { "" });
         }
+        self.dsync.left.retain(|id| !self.channels.iter().any(|c| &c.id == id));
         self.boot.channels();
         self.chan_rev = self.chan_rev.wrapping_add(1);
         self.cats_watch_channels();
@@ -203,9 +204,9 @@ impl App {
             self.post_cap = MAX_POSTS;
             self.row_heights.clear();
         }
-        // posts deleted meanwhile must not come back from a fetch that started before the delete
+        // posts deleted meanwhile (and the replies of such a root) must not come back from a fetch that started before the delete
         let mut p = p;
-        p.retain(|x| !self.deleted.contains(&x.id));
+        apply_delete(&mut p, &self.deleted);
         // keep live posts that arrived while the list was loading, drop ones the page no longer has
         let held = reconcile(std::mem::take(&mut self.posts), &p);
         self.posts = merge_posts(p, held, self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
@@ -241,7 +242,7 @@ impl App {
         }
         self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
         let mut p = p;
-        p.retain(|x| !self.deleted.contains(&x.id));
+        apply_delete(&mut p, &self.deleted);
         self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
     }
 
@@ -259,7 +260,7 @@ impl App {
                 latex::scrub(&self.ctx); // as in `on_posts`
             }
             let mut p = fetch.posts;
-            p.retain(|x| !self.deleted.contains(&x.id));
+            apply_delete(&mut p, &self.deleted);
             let held = reconcile(std::mem::take(&mut th.posts), &p);
             th.posts = merge_posts(p, held, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
             self.thread_loaded(&root);

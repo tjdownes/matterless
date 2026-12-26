@@ -23,11 +23,11 @@ fn clean_header(s: &str) -> String {
     t.trim().chars().take(HEADER_MAX).collect()
 }
 
-/// What the top bar shows after the channel name: the header if there is one, else the purpose; one line, cleaned. The header is Markdown:
-/// here only its text (a click shows it in full, where a link says where it goes).
-pub fn top_text(c: &Channel) -> String {
+/// What the top bar shows after the channel name, in words: the header if there is one (true: it is Markdown, and `post_view::markdown_line`
+/// draws it), else the purpose; one line, cleaned.
+pub fn top_text(c: &Channel) -> (String, bool) {
     let h = one_line(&crate::markdown::text_of(&c.header), 300);
-    if h.is_empty() { one_line(&c.purpose, 300) } else { h }
+    if h.is_empty() { (one_line(&c.purpose, 300), false) } else { (h, true) }
 }
 
 /// The body of the patch request: only what changed (compared trimmed), `None` when nothing did.
@@ -916,11 +916,11 @@ mod tests {
         assert_eq!(clean_header("  line one\u{200B}\r\n\nline\u{202E} three \n"), "line one\n\nline three");
         assert_eq!(clean_header(&"y".repeat(5000)).chars().count(), HEADER_MAX);
         let mut c: Channel = serde_json::from_value(serde_json::json!({"id": "1", "display_name": "x", "name": "x", "type": "O"})).unwrap();
-        assert_eq!(top_text(&c), ""); // a server without header or purpose
+        assert_eq!(top_text(&c), (String::new(), false)); // a server without header or purpose
         c.purpose = "the purpose".into();
-        assert_eq!(top_text(&c), "the purpose");
+        assert_eq!(top_text(&c), ("the purpose".into(), false));
         c.header = "  the\nheader ".into();
-        assert_eq!(top_text(&c), "the header");
+        assert_eq!(top_text(&c), ("the header".into(), true));
     }
 
     #[test]

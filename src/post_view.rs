@@ -154,6 +154,28 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, named: &[(
         ui.add(egui::Label::new(RichText::new(text).color(pal().body)).wrap());
         return;
     }
+    let cache = prepared(ui, key, text, named, plain, v);
+    let p = &cache[key];
+    if plain {
+        ui.add(egui::Label::new(RichText::new(&p.out).color(pal().body)).wrap());
+    } else if p.spots.is_empty() {
+        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &p.out);
+    } else {
+        // a server emoji is its picture once loaded (asked for here), until then `:name:`; a formula likewise, until then its source
+        let (top, width) = (ui.cursor().min, ui.available_width());
+        let shown = markdown::pictured(&p.out, &p.spots, |n| latex::uri(ui, n).or_else(|| v.custom.texture_at(n, v.now, false).map(custom_emoji::uri)));
+        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &shown);
+        // only now is the height known: a message with any part in view animates
+        if ui.is_rect_visible(egui::Rect::from_min_max(top, egui::pos2(top.x + width, ui.min_rect().bottom()))) {
+            for (_, n) in &p.spots {
+                v.custom.texture_at(n, v.now, true);
+            }
+        }
+    }
+}
+
+/// The cached `markdown::prepare` of a text under `key` (always there), made anew when it is out of date; its disguised links are watched.
+fn prepared<'a>(ui: &egui::Ui, key: &str, text: &str, named: &[(String, String)], plain: bool, v: &PostView<'a>) -> std::cell::RefMut<'a, HashMap<String, Prepared>> {
     let mut cache = v.prepared.borrow_mut();
     let mut guard = v.guard.borrow_mut();
     if guard.len() > 4000 {
@@ -173,22 +195,24 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, named: &[(
         let images = if plain { Vec::new() } else { markdown::image_urls(text, &v.known.server) };
         cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images, videos: youtube::in_text(text) });
     }
-    drop(guard);
-    let p = &cache[key];
-    if plain {
-        ui.add(egui::Label::new(RichText::new(&p.out).color(pal().body)).wrap());
-    } else if p.spots.is_empty() {
-        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &p.out);
-    } else {
-        // a server emoji is its picture once loaded (asked for here), until then `:name:`; a formula likewise, until then its source
-        let (top, width) = (ui.cursor().min, ui.available_width());
-        let shown = markdown::pictured(&p.out, &p.spots, |n| latex::uri(ui, n).or_else(|| v.custom.texture_at(n, v.now, false).map(custom_emoji::uri)));
-        egui_commonmark::CommonMarkViewer::new().show(ui, &mut v.md.borrow_mut(), &shown);
-        // only now is the height known: a message with any part in view animates
-        if ui.is_rect_visible(egui::Rect::from_min_max(top, egui::pos2(top.x + width, ui.min_rect().bottom()))) {
-            for (_, n) in &p.spots {
-                v.custom.texture_at(n, v.now, true);
-            }
+    cache
+}
+
+/// Markdown on one line, cut to the room there is (the channel header in the top bar): only its text, with links that work and are watched
+/// as in a message.
+pub(crate) fn markdown_line(ui: &mut egui::Ui, key: &str, text: &str, v: &PostView) {
+    let cache = prepared(ui, key, text, &[], latex::is_plain(ui.ctx(), text), v);
+    ui.spacing_mut().item_spacing.x = 0.0;
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    for (text, dest) in markdown::pieces(&cache[key].out) {
+        if ui.available_width() < 16.0 {
+            break; // no room for more than the "…" that is there already
+        }
+        let shown = RichText::new(text::flat(&text, 300)).size(13.0);
+        if dest.is_empty() {
+            ui.add(egui::Label::new(shown.color(pal().faint)).selectable(false));
+        } else {
+            ui.hyperlink_to(markdown::mention_style(&dest, &text, shown), dest);
         }
     }
 }

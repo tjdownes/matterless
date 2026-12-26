@@ -189,6 +189,20 @@ impl App {
         });
     }
 
+    /// Delete the saved sign-in of `server`; what is not confirmed before the app ends is made up for at the next start.
+    pub(crate) fn forget_saved(&mut self, server: &str) {
+        let (forget, noted) = store::Forget::ask(server); // (now: the thread may have to wait for an earlier question)
+        if let Err(e) = noted {
+            self.add_status(e);
+        }
+        self.change_store(false, move || forget.run(store::token_clear));
+    }
+
+    /// Say this too, after what the status line says already.
+    pub(crate) fn add_status(&mut self, e: String) {
+        self.status = if self.status.is_empty() { e } else { format!("{} ({e})", self.status) };
+    }
+
     fn store_answers(&mut self) {
         while let Some((saves, rx)) = self.servers.storing.front() {
             let r = match rx.try_recv() {
@@ -198,7 +212,7 @@ impl App {
             self.servers.saved |= *saves && r.is_ok(); // a restored token that cannot be written again is still there
             self.servers.storing.pop_front();
             if let Err(e) = r {
-                self.status = if self.status.is_empty() { e } else { format!("{} ({e})", self.status) };
+                self.add_status(e);
             }
         }
     }
@@ -229,7 +243,7 @@ impl App {
 
     /// Before the app ends: let the store finish, or a sign-out could leave the token behind, and finish a removal whose token is
     /// deleted: its session must end too, which gets 5 more seconds.
-    /// shortcut: at most `max`; a system prompt open longer than that leaves the store as it was.
+    /// shortcut: at most `max`; a system prompt open longer than that leaves the store as it was (a delete is tried again at the next start).
     pub(crate) fn finish_servers(&mut self, max: Duration) {
         let mut end = std::time::Instant::now() + max;
         loop {
@@ -312,7 +326,7 @@ impl App {
         if !saved.server.is_empty() && saved.server != server {
             if self.servers.others.is_empty() {
                 let old = take(&mut saved.server);
-                self.change_store(false, move || store::token_clear(&old)); // do not leave the previous server's token behind
+                self.forget_saved(&old); // do not leave the previous server's token behind
             } else {
                 self.servers.others.push(saved.take_active());
                 self.draft_store = Default::default();
@@ -1226,6 +1240,32 @@ mod tests {
         assert!(app.servers.others.is_empty() && app.servers.removing.is_none());
         assert!(requests.try_recv().is_ok_and(|r| r.contains("/users/logout")), "the session is ended too");
         assert!(deleted.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_delete_left_from_the_last_run_is_made_at_the_start_and_ended_by_a_new_sign_in() {
+        let p = crate::userdirs::temp().join("forget-start-test").join("forget.json");
+        store::FORGET.set(Some(p.clone()));
+        let left = || { let _ = store::Forget::ask("https://a.test"); }; // the app quit with the question open
+        // the start
+        left();
+        let mut app = on_a();
+        stored(&mut app);
+        assert!(!p.exists());
+        // a sign-in saved over it; one that could not be saved leaves it
+        for ok in [true, false] {
+            left();
+            app.on_session("https://a.test".into(), "token".into(), move |_, _, _| if ok { Ok(()) } else { Err("denied".into()) });
+            stored(&mut app);
+            assert_eq!(p.exists(), !ok);
+        }
+        // a sign-out that cannot be noted says so at once
+        std::fs::write(&p, "{").unwrap();
+        app.sign_out();
+        assert!(app.status.contains("before you quit"), "{}", app.status);
+        stored(&mut app);
+        store::FORGET.set(None);
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
 
     #[test]

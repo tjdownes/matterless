@@ -4,7 +4,7 @@
 //! The channel header and the message list of `App::main_ui`.
 
 use super::*;
-use crate::post_view::markdown_body;
+use crate::post_view::{markdown_body, markdown_line};
 
 /// The server allows 1024 characters in a header (250 in a purpose): a longer one from a hostile server is not laid out.
 fn capped(s: &str) -> &str {
@@ -77,7 +77,7 @@ impl App {
         let can_mark = self.can_add_bookmark();
         let cur = self.current.as_ref().and_then(|id| self.channels.iter().find(|c| &c.id == id));
         let title = cur.map(|c| format!("{} {}", if c.kind == "D" { "@" } else { "#" }, self.label(c)));
-        let purpose = cur.map(details::top_text).unwrap_or_default();
+        let (purpose, is_header) = cur.map(details::top_text).unwrap_or_default();
         // the other person of a direct message (me, in a note to self): their picture and name open the profile card
         let person = cur.filter(|c| c.kind == "D").and_then(|c| dm_other(&c.name, self.my_id())).filter(|id| api::safe_id(id).is_ok()).map(String::from);
         // public and private channels can be left or archived (never direct or group messages)
@@ -181,7 +181,15 @@ impl App {
                     ui.allocate_ui_with_layout(vec2(purpose_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.set_min_width(purpose_w); // else the box shrinks to its text and the icons would not sit at the right edge
                         let Some(c) = cur.filter(|_| !purpose.is_empty()) else { return };
-                        let r = ui.add(egui::Label::new(RichText::new(&purpose).size(13.0).color(pal().faint)).truncate().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show the whole header and purpose");
+                        // a click beside the links of the text is one on all of it
+                        let r = ui.scope_builder(egui::UiBuilder::new().id_salt("purpose").sense(Sense::click()), |ui| {
+                            if is_header {
+                                markdown_line(ui, &format!("Bar:{}", c.id), capped(&c.header), &crate::view_of!(self, false, false, None));
+                            } else {
+                                ui.add(egui::Label::new(RichText::new(&purpose).size(13.0).color(pal().faint)).truncate().selectable(false));
+                            }
+                        });
+                        let r = r.response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show the whole header and purpose");
                         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &purpose));
                         #[cfg(test)]
                         icons::SEEN.with(|s| s.borrow_mut().push(("purpose".into(), r.rect)));
@@ -553,12 +561,12 @@ mod tests {
         app.demo_tick(&ctx);
         let id = app.current.clone().unwrap();
         let c = app.channels.iter_mut().find(|c| c.id == id).unwrap();
-        (c.header, c.purpose) = ("![x](https://evil.example/p.png) [bank.com](https://evil.example/)".into(), "**bold**".into());
+        (c.header, c.purpose) = ("about ![x](https://evil.example/p.png) [bank.com](https://evil.example/)".into(), "**bold**".into());
         app.more_history = true; // no intro any more
         app.prepared.borrow_mut().clear();
         let seen = frames(&mut app, vec![]);
         assert!(!app.prepared.borrow().contains_key(&format!("Header:{id}")), "intro shown with older messages left");
-        let at = seen.iter().find(|(l, _)| l == "purpose").map(|(_, r)| r.center()).expect("the header text is drawn");
+        let at = seen.iter().find(|(l, _)| l == "purpose").map(|(_, r)| r.left_center() + vec2(4.0, 0.0)).expect("the header text is drawn");
         frames(&mut app, press(at));
         let prepared = app.prepared.borrow().get(&format!("Header:{id}")).map(|p| p.out.clone()).expect("the popup drew the header");
         assert!(!prepared.contains("!["), "{prepared}");
@@ -573,5 +581,42 @@ mod tests {
         app.prepared.borrow_mut().clear();
         frames(&mut app, vec![]);
         assert!(app.prepared.borrow().contains_key(&format!("Header:{id}")));
+    }
+
+    /// In the bar itself a link of the header opens (asked about first when it hides where it goes), and beside it the popup does.
+    #[test]
+    fn links_in_the_header_line_open_and_the_rest_shows_the_popup() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo::app(&ctx, "main");
+        frames(&mut app, vec![]);
+        app.demo_tick(&ctx);
+        let id = app.current.clone().unwrap();
+        app.channels.iter_mut().find(|c| c.id == id).unwrap().header = "Build\n\nstatus [docs](https://docs.example/) and [bank.com](https://evil.example/)".into();
+        app.more_history = true; // no intro
+        frames(&mut app, vec![]);
+        let mut nodes = || ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).platform_output.accesskit_update.unwrap().nodes;
+        nodes();
+        let nodes = nodes();
+        assert!(nodes.iter().any(|(_, n)| n.role() == egui::Role::Button && n.label() == Some("Build status docs and bank.com")));
+        let link = |name: &str| nodes.iter().find(|(_, n)| n.role() == egui::Role::Link && n.label().or(n.value()) == Some(name)).and_then(|(_, n)| n.bounds()).map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)).unwrap_or_else(|| panic!("no link {name}"));
+        let (docs, bank) = (link("docs"), link("bank.com"));
+        assert_eq!(docs.y, bank.y, "one line");
+        let popup = egui::Id::NULL.with(("chead_text", &id));
+        let mut click = |at| {
+            let mut opened = vec![];
+            for events in [vec![egui::Event::PointerMoved(at)], press(at), vec![]] {
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    app.main_ui(ui);
+                    app.guard_links(ui.ctx());
+                });
+                out.textures_delta.clear();
+                opened.extend(out.platform_output.commands.into_iter().filter_map(|c| if let egui::OutputCommand::OpenUrl(u) = c { Some(u.url) } else { None }));
+            }
+            (opened, app.link_ask.take(), egui::Popup::is_id_open(&ctx, popup))
+        };
+        assert_eq!(click(docs), (vec!["https://docs.example/".to_string()], None, false));
+        assert_eq!(click(bank), (vec![], Some(("bank.com".into(), "https://evil.example/".into())), false));
+        assert_eq!(click(docs - vec2(40.0, 0.0)), (vec![], None, true));
     }
 }

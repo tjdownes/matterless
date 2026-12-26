@@ -345,7 +345,7 @@ pub fn prepare(offer: &Offer, cancel: &AtomicBool) -> Result<Install, String> {
 // it; only a signed apt repository would close that.
 fn save_package(file: &Verified, offer: &Offer, dir: &Path) -> Result<PathBuf, String> {
     let copy = |to: &mut fs::File| std::io::copy(&mut fs::File::open(file.path())?, to).map(drop);
-    let (saved, _) = crate::files::save_with(dir, true, &format!("matterless-{}.deb", offer.version), false, copy).map_err(|e| format!("cannot save the update: {e}"))?;
+    let (saved, _) = crate::files::save_with(dir, true, &format!("matterless-{}.deb", offer.version), false, &Default::default(), copy).map_err(|e| format!("cannot save the update: {e}"))?;
     update_download::recheck(&saved, &offer.asset).inspect_err(|_| {
         let _ = fs::remove_file(&saved);
     })?;

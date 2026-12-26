@@ -97,6 +97,10 @@ pub fn is_risky(name: &str) -> bool {
     DANGEROUS.contains(&ext_of(&n).as_str())
 }
 
+fn cancelled() -> io::Error {
+    io::Error::other("cancelled")
+}
+
 fn create_new(path: &Path) -> io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
@@ -118,13 +122,13 @@ fn create_new(path: &Path) -> io::Result<std::fs::File> {
 /// nothing behind), then takes its name by `create_new` (an existing file, or a link, is never replaced) and a rename.
 #[cfg(test)]
 pub fn save_file(dir: &Path, make_dir: bool, raw_name: &str, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<PathBuf> {
-    save_with(dir, make_dir, raw_name, false, fill).map(|(p, _)| p)
+    save_with(dir, make_dir, raw_name, false, &Cancel::default(), fill).map(|(p, _)| p)
 }
 
 /// `save_file` that also marks the file as downloaded (macOS quarantine) on the temporary file, so the flag is there the moment the name
 /// exists. Returns whether the flag is set (always true off macOS). With `need_flag` a failure to set it is an error and nothing is kept:
-/// a file that is about to be opened must carry it.
-pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<(PathBuf, bool)> {
+/// a file that is about to be opened must carry it. `cancel` counts until the file gets its name.
+pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, cancel: &Cancel, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<(PathBuf, bool)> {
     if make_dir {
         std::fs::create_dir_all(dir)?; // only the Downloads folder: the private open folder is never recreated (it may have been removed at sign-out)
     }
@@ -142,6 +146,10 @@ pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, fi
     if need_flag && !flagged {
         let _ = std::fs::remove_file(&tmp);
         return Err(io::Error::other("could not mark the file as downloaded, so it is not opened from here (Save it instead)"));
+    }
+    if cancel.is_on() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(cancelled());
     }
     for n in 0..1000 {
         let dest = dir.join(candidate(&name, n));
@@ -169,8 +177,8 @@ pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, fi
 }
 
 /// Write the file the user picked in the system's save dialog (which has already asked about replacing): a temporary file beside it,
-/// marked as downloaded, then renamed over the name. A failure leaves what was there.
-pub fn save_to(dest: &Path, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<(PathBuf, bool)> {
+/// marked as downloaded, then renamed over the name. A failure, or `cancel` before the rename, leaves what was there.
+pub fn save_to(dest: &Path, cancel: &Cancel, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<(PathBuf, bool)> {
     let dir = dest.parent().ok_or_else(|| io::Error::other("there is no folder to save in"))?;
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let tmp = dir.join(format!(".matterless-{}-{nanos}.part", std::process::id()));
@@ -193,7 +201,8 @@ pub fn save_to(dest: &Path, fill: impl FnOnce(&mut std::fs::File) -> io::Result<
         use std::os::unix::fs::PermissionsExt;
         mode.map_or(Ok(()), |m| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(m)))
     });
-    match done.and_then(|()| std::fs::rename(&tmp, dest)) {
+    let done = done.and_then(|()| if cancel.is_on() { Err(cancelled()) } else { std::fs::rename(&tmp, dest) });
+    match done {
         Ok(()) => Ok((dest.to_path_buf(), flagged)),
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
@@ -411,6 +420,8 @@ pub struct Saving {
     /// Cleaned and cut for display.
     name: String,
     open: bool,
+    /// The system's save dialog is open: nothing moves until it is answered.
+    asking: AtomicBool,
     pub cancel: Cancel,
     pub seen: Progress,
 }
@@ -425,7 +436,7 @@ impl Saving {
     fn fill(&self, c: &Client, f: &mut std::fs::File) -> io::Result<()> {
         let done = c.until(&self.cancel).download_seen(&self.id, MAX_SAVE, f, &self.seen);
         if self.cancel.is_on() {
-            return Err(io::Error::other("cancelled"));
+            return Err(cancelled());
         }
         done.map(drop).map_err(|e| io::Error::other(e.to_string()))
     }
@@ -449,25 +460,29 @@ impl Saving {
 pub fn download(c: &Client, s: &Saving, raw_name: &str, dir: Option<&Path>) -> Result<(PathBuf, bool), String> {
     let make = dir.is_none();
     let dir = dir.map(Path::to_path_buf).or_else(downloads_dir).ok_or("there is no Downloads folder")?;
-    save_with(&dir, make, raw_name, s.open, |f| s.fill(c, f)).map_err(|e| e.to_string())
+    save_with(&dir, make, raw_name, s.open, &s.cancel, |f| s.fill(c, f)).map_err(|e| e.to_string())
 }
 
 /// "Save as…": ask where with the system's dialog (this blocks: call it on its own thread), then download there. A closed dialog is the
-/// error "" (nothing to report).
+/// error "" (nothing to report). `answered` is called when the dialog is gone: from then on there is something to show.
 #[allow(clippy::disallowed_methods)] // a test run opens no dialog: as if it was closed
-pub fn download_as(c: &Client, s: &Saving, raw_name: &str) -> Result<(PathBuf, bool), String> {
+pub fn download_as(c: &Client, s: &Saving, raw_name: &str, answered: impl FnOnce()) -> Result<(PathBuf, bool), String> {
     if cfg!(test) {
         return Err(String::new());
     }
     let d = rfd::FileDialog::new().set_title("Save as").set_file_name(safe_name(raw_name));
     let dest = downloads_dir().map_or(d.clone(), |dir| d.set_directory(dir)).save_file().ok_or_else(String::new)?;
-    save_to(&dest, |f| s.fill(c, f)).map_err(|e| e.to_string())
+    s.asking.store(false, Ordering::Relaxed);
+    answered();
+    save_to(&dest, &s.cancel, |f| s.fill(c, f)).map_err(|e| e.to_string())
 }
 
 /// One file of the channel list; every text is already bounded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub id: String,
+    /// The message it is attached to ("" when the server does not say): the row goes with it.
+    pub post: String,
     /// As the server wrote it (only for the saved name, which `safe_name` makes safe).
     pub raw_name: String,
     /// Cleaned and cut for display.
@@ -514,6 +529,7 @@ pub fn parse_page(v: &serde_json::Value, channel: &str) -> Page {
         let mime = i["mime_type"].as_str().unwrap_or("");
         page.rows.push(Row {
             id: id.to_string(),
+            post: i["post_id"].as_str().filter(|p| safe_id(p).is_ok()).unwrap_or("").to_string(),
             name: clean_to(&raw, NAME_CHARS),
             raw_name: raw,
             size: i["size"].as_i64().unwrap_or(0).max(0),
@@ -583,6 +599,12 @@ impl State {
         }
     }
 
+    /// The rows of messages that are gone leave too: (message, file) of each.
+    pub(crate) fn drop_rows_of(&mut self, posts: &HashSet<String>) -> Vec<(String, String)> {
+        let rows = self.dlg.iter_mut().flat_map(|d| d.rows.extract_if(.., |r| posts.contains(&r.post)));
+        rows.map(|r| (r.post, r.id)).collect()
+    }
+
     pub fn close(&mut self) {
         self.dlg = None;
         self.seq += 1;
@@ -615,7 +637,9 @@ pub fn note_row(fl: &State, ui: &mut egui::Ui) -> (bool, bool) {
             }
             ui.add(egui::Label::new(RichText::new(text).size(12.5).color(pal().muted)).truncate());
         });
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        if !s.asking.load(Ordering::Relaxed) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
     }
     let Some(n) = &fl.note else { return (false, false) };
     let (mut show, mut close) = (false, false);
@@ -660,8 +684,10 @@ impl App {
         self.fl.open_dir.clone()
     }
 
-    /// Remove the folder of opened files (sign-out, exit).
+    /// End the saves, then remove the folder of opened files (sign-out, exit): a file still on its way into it would keep it there.
+    /// shortcut: not waited for, so quitting can still leave a `.part` file where "Save as" was writing; `sweep_stale` looks in Downloads only.
     pub fn clean_open_dir(&mut self) {
+        self.fl.busy.iter().for_each(|s| s.cancel.cancel());
         if let Some(d) = self.fl.open_dir.take() {
             let _ = std::fs::remove_dir_all(d);
         }
@@ -722,7 +748,7 @@ impl App {
         } else {
             None
         };
-        let saving = Arc::new(Saving { id: id.to_string(), name, open, ..Default::default() });
+        let saving = Arc::new(Saving { id: id.to_string(), name, open, asking: ask.into(), ..Default::default() });
         self.fl.busy.push(saving.clone());
         self.fl.note = None;
         self.cmd(Cmd::SaveFile { saving, name: raw_name.chars().take(300).collect(), dir, ask, life: self.fl.life });
@@ -799,7 +825,7 @@ impl App {
             Ok(p) => {
                 d.error = None;
                 for r in p.rows {
-                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !d.rows.iter().any(|x| x.id == r.id) {
+                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.deleted.contains(&r.post) && !d.rows.iter().any(|x| x.id == r.id) {
                         d.rows.push(r);
                     }
                 }
@@ -968,7 +994,7 @@ mod tests {
     #[test]
     fn a_file_that_must_open_is_flagged_before_it_has_its_name() {
         let d = std::env::temp_dir().join(format!("matterless-q-test-{}", std::process::id()));
-        let (p, flagged) = save_with(&d, true, "q.txt", true, |f| f.write_all(b"x")).unwrap();
+        let (p, flagged) = save_with(&d, true, "q.txt", true, &Cancel::default(), |f| f.write_all(b"x")).unwrap();
         assert!(flagged);
         let out = std::process::Command::new("/usr/bin/xattr").arg("-p").arg("com.apple.quarantine").arg(&p).output().unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).starts_with("0081;"));
@@ -1042,7 +1068,7 @@ mod tests {
         (app.me, *app.channels, app.teams) = (Some(demo::me()), demo::channels(), demo::teams());
         app.current = Some(app.channels[0].id.clone());
         app.open_files();
-        app.demo_files(["f-1", "f-2", "f-3"].map(|id| Row { id: id.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: false }).into());
+        app.demo_files(["f-1", "f-2", "f-3"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: false }).into());
         assert_eq!((frame(&mut app), frame(&mut app)), (0, 0));
         app.posts = vec![serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "type": "burn_on_read", "metadata": {"files": [{"id": "f-1", "name": "a.png"}]}})).unwrap()];
         assert_eq!(frame(&mut app), 1);
@@ -1062,7 +1088,7 @@ mod tests {
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
         let asked = |id: &str| sent.try_iter().filter(|c| matches!(c, Cmd::Media(Key::Picture(x)) if x == id)).count();
-        let rows = || ["f-1", "f-2"].map(|id| Row { id: id.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
+        let rows = || ["f-1", "f-2"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
         app.open_files();
         app.demo_files(rows());
         (0..3).for_each(|_| frame(&mut app));
@@ -1081,6 +1107,38 @@ mod tests {
             assert_eq!(asked("f-1"), 0);
             app.on_picture(Key::Picture("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
             assert!(!app.files.contains_key("f-1") && app.files.contains_key("f-2"));
+        }
+    }
+
+    /// The message was never loaded here: only the row knows whose file it is.
+    #[test]
+    fn a_file_leaves_the_window_with_a_message_that_was_never_loaded() {
+        // not held at all, or held sealed: an unopened burn-on-read message has no file list
+        for sealed in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo::app(&ctx, "main");
+            demo::frame(&mut app, vec![]);
+            if sealed {
+                let mut p = Post { id: "gone".into(), kind: "burn_on_read".into(), ..app.posts[0].clone() };
+                p.metadata.files = vec![FileInfo { id: "f-1".into(), ..Default::default() }];
+                priority::seal_if_burn(&mut p, app.my_id(), &app.burn.burns);
+                assert!(p.metadata.files.is_empty());
+                app.posts.push(p);
+            }
+            let rows = || [("f-1", "gone"), ("f-2", "kept"), ("f-3", "")].map(|(id, post)| Row { id: id.into(), post: post.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
+            app.open_files();
+            app.demo_files(rows());
+            for id in ["f-1", "f-2"] {
+                app.files.insert(id.into(), PicState::Loading);
+            }
+            app.viewer = Some(FileInfo { id: "f-1".into(), ..Default::default() });
+            app.drop_post("gone".into(), String::new());
+            let listed = |app: &App| app.fl.dlg.as_ref().unwrap().rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+            assert_eq!(listed(&app), ["f-2", "f-3"]);
+            assert!(app.viewer.is_none() && !app.files.contains_key("f-1") && app.files.contains_key("f-2"));
+            app.fl.dlg.as_mut().unwrap().loading = true; // a page that was on its way
+            app.demo_files(rows());
+            assert_eq!(listed(&app), ["f-2", "f-3"]);
         }
     }
 
@@ -1171,7 +1229,7 @@ mod tests {
             let (url, there) = crate::api::tests::stuck(b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\nsome");
             let (c, s) = (Client::from_token(&url, "t").unwrap(), Arc::new(Saving { id: "abc".into(), name: "a.bin".into(), ..Default::default() }));
             let (dir, theirs) = (d.clone(), s.clone());
-            let work = thread::spawn(move || if save_as { save_to(&dir.join("old.bin"), |f| theirs.fill(&c, f)) } else { download_in(&c, &theirs, &dir) });
+            let work = thread::spawn(move || if save_as { save_to(&dir.join("old.bin"), &theirs.cancel, |f| theirs.fill(&c, f)) } else { download_in(&c, &theirs, &dir) });
             let _open = there.recv().unwrap();
             let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while s.status().1.is_none() {
@@ -1190,8 +1248,52 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    #[test]
+    fn a_cancel_after_the_last_byte_still_saves_nothing() {
+        let d = tmp();
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("old.bin"), "old").unwrap();
+        let late = |cancel: &Cancel, f: &mut std::fs::File| {
+            f.write_all(b"new")?;
+            cancel.cancel(); // while the file is marked as downloaded
+            Ok(())
+        };
+        let (a, b) = (Cancel::default(), Cancel::default());
+        assert!(save_with(&d, false, "new.bin", false, &a, |f| late(&a, f)).is_err());
+        assert!(save_to(&d.join("old.bin"), &b, |f| late(&b, f)).is_err());
+        let names: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!((names, std::fs::read(d.join("old.bin")).unwrap()), (vec!["old.bin".into()], b"old".to_vec()));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn leaving_ends_the_saves_and_an_open_save_dialog_draws_no_frames() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        let (tx, _sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        for ask in [true, false] {
+            app.fl.busy.clear();
+            app.file_start("a1", "a.txt", false, ask);
+            let saving = app.fl.busy[0].clone();
+            let next = || {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    note_row(&app.fl, ui);
+                });
+                out.textures_delta.clear();
+                out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+            };
+            for _ in 0..5 {
+                next();
+            }
+            assert_eq!(next() > std::time::Duration::from_secs(1), ask);
+            app.clean_open_dir();
+            assert!(saving.cancel.is_on());
+        }
+    }
+
     fn download_in(c: &Client, s: &Saving, dir: &Path) -> io::Result<(PathBuf, bool)> {
-        save_with(dir, false, "a.bin", s.open, |f| s.fill(c, f))
+        save_with(dir, false, "a.bin", s.open, &s.cancel, |f| s.fill(c, f))
     }
 
     #[test]
@@ -1283,7 +1385,7 @@ mod tests {
         let v = json!({
             "order": ["a", "b", "c", "bad id!", "a", "d", "zzz"],
             "file_infos": {
-                "a": {"id": "a", "name": "old.pdf", "size": 10, "user_id": "u1", "create_at": 100, "mime_type": "application/pdf", "channel_id": "ch"},
+                "a": {"id": "a", "name": "old.pdf", "size": 10, "user_id": "u1", "post_id": "p1", "create_at": 100, "mime_type": "application/pdf", "channel_id": "ch"},
                 "b": {"id": "b", "name": "\u{202E}fdp.exe", "size": -5, "user_id": "u 2", "create_at": 300, "has_preview_image": true, "mime_type": "image/png"},
                 "c": {"id": "c", "name": "../../x\n\u{0}", "create_at": 200, "channel_id": "other"},
                 "bad id!": {"name": "no"},
@@ -1296,7 +1398,7 @@ mod tests {
         assert_eq!(ids, ["b", "a", "d"]); // "c" is another channel, "bad id!" unusable, the second "a" a duplicate, "zzz" has no info
         assert_eq!((p.rows[0].size, p.rows[0].user_id.as_str(), p.rows[0].thumb, p.rows[0].name.as_str()), (0, "", true, "fdp.exe"));
         assert!(p.rows[2].name.chars().count() <= NAME_CHARS + 1 && p.rows[2].raw_name.chars().count() == 300);
-        assert_eq!(p.rows[2].size, 0);
+        assert_eq!((p.rows[2].size, p.rows[1].post.as_str(), p.rows[0].post.as_str()), (0, "p1", ""));
         // not an object, wrong types, no order (the keys are used)
         assert!(parse_page(&json!("x"), "ch").rows.is_empty());
         assert!(parse_page(&json!({"order": 5, "file_infos": []}), "ch").rows.is_empty());
@@ -1328,15 +1430,15 @@ mod tests {
         // "Save as": the chosen name is replaced only by a whole download
         let chosen = d.join("chosen.txt");
         std::fs::write(&chosen, b"old").unwrap();
-        assert!(save_to(&chosen, |_| Err(io::Error::other("cut off"))).is_err());
+        assert!(save_to(&chosen, &Cancel::default(), |_| Err(io::Error::other("cut off"))).is_err());
         assert_eq!(std::fs::read(&chosen).unwrap(), b"old");
-        assert_eq!(save_to(&chosen, |f| f.write_all(b"new")).unwrap().0, chosen);
+        assert_eq!(save_to(&chosen, &Cancel::default(), |f| f.write_all(b"new")).unwrap().0, chosen);
         assert_eq!(std::fs::read(&chosen).unwrap(), b"new");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&chosen, std::fs::Permissions::from_mode(0o600)).unwrap();
-            save_to(&chosen, |f| f.write_all(b"newer")).unwrap();
+            save_to(&chosen, &Cancel::default(), |f| f.write_all(b"newer")).unwrap();
             assert_eq!(std::fs::metadata(&chosen).unwrap().permissions().mode() & 0o777, 0o600);
         }
         assert!(std::fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".part")));

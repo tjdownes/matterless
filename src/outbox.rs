@@ -62,7 +62,33 @@ pub fn rows<'a>(ui: &mut egui::Ui, list: impl Iterator<Item = &'a Unsent>, act: 
     }
 }
 
+/// Why what is in a box cannot be sent now.
+pub(crate) fn refusal(sched: &crate::scheduled::State, cmds: &crate::commands::State, channel: &str, root: &str, text: &str, files: &[Att]) -> Option<&'static str> {
+    if sched.holds(channel, root) {
+        return Some(crate::scheduled::BUSY); // or it would be sent now and again later
+    }
+    match attach::gate(files) {
+        _ if files.is_empty() => None,
+        attach::Gate::Uploading => Some(attach::STILL),
+        attach::Gate::Failed => Some(attach::FAILED_FILE),
+        attach::Gate::Ready => cmds.is_command(text).then_some("A command cannot carry files. Remove the attachments first."),
+    }
+}
+
 impl App {
+    /// Send what was in the channel's box, or (with a `root`) in the reply box: as a command if it is one, else as a post.
+    pub(crate) fn send_post(&mut self, channel: String, root: String, msg: String, files: Vec<Att>, opts: priority::SendOpts) {
+        self.draft_sent(&channel, &root, &msg);
+        self.status.clear();
+        self.forget_undo(usize::from(!root.is_empty()));
+        if !opts.burn {
+            self.recall.push(&typing_scope(&channel, &root), &msg); // never a burn-on-read text
+        }
+        if !files.is_empty() || !self.try_command(&channel, &root, &msg) {
+            self.post_message(channel, root, msg, files, opts);
+        }
+    }
+
     /// Show the message as pending and hand it to the worker.
     pub(crate) fn post_message(&mut self, channel: String, root: String, msg: String, files: Vec<Att>, opts: priority::SendOpts) {
         let pending_id = format!("{}:{}:{}", self.my_id(), jiff::Timestamp::now().as_millisecond(), self.send.next_id);
@@ -154,6 +180,33 @@ mod tests {
     fn fail(app: &mut App, send_id: u64) {
         app.events.send(Evt::SendFailed { channel: "c-engineering".into(), root: String::new(), msg: "hi".into(), error: "timeout".into(), send_id });
         app.drain();
+    }
+
+    #[test]
+    fn both_boxes_send_the_same_way() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for root in ["", "root1"] {
+            let mut app = app();
+            (app.tx, app.teams) = (tx.clone(), demo::teams());
+            let file = |up| Att { up, ..attach::on_server("f1", "a.txt", 1, "c-engineering") };
+            let why = |app: &App, text: &str, files: &[Att]| refusal(&app.sched, &app.cmdst, "c-engineering", root, text, files);
+            assert_eq!((why(&app, "hi", &[]), why(&app, "/away", &[])), (None, None));
+            assert_eq!(why(&app, "hi", &[file(attach::Up::Done("f1".into()))]), None);
+            assert!(why(&app, "/away", &[file(attach::Up::Done("f1".into()))]).unwrap().contains("cannot carry files"));
+            assert_eq!(why(&app, "hi", &[file(attach::Up::Failed("no".into()))]), Some(attach::FAILED_FILE));
+            app.sched.busy = Some(("c-engineering".into(), root.into()));
+            assert_eq!(why(&app, "hi", &[]), Some(crate::scheduled::BUSY));
+            for (text, posts) in [("hi", 1), ("/away", 0)] {
+                rx.try_iter().for_each(drop);
+                app.send.unsent.clear();
+                app.send_post("c-engineering".into(), root.into(), text.into(), vec![], Default::default());
+                let commands = rx.try_iter().filter(|c| matches!(c, Cmd::Command { root: r, .. } if r == root)).count();
+                assert_eq!((app.send.unsent.len(), commands), (posts, 1 - posts), "{text}");
+                assert_eq!(app.recall.newest(&typing_scope("c-engineering", root)), Some(text));
+            }
+            app.send_post("c-engineering".into(), root.into(), "secret".into(), vec![], priority::SendOpts { burn: true, ..Default::default() });
+            assert_eq!(app.recall.newest(&typing_scope("c-engineering", root)), Some("/away"));
+        }
     }
 
     #[test]

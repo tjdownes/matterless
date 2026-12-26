@@ -36,6 +36,11 @@ impl Recall {
         p.at = p.sent.len(); // the next step back starts at the newest
     }
 
+    #[cfg(test)]
+    pub fn newest(&self, scope: &str) -> Option<&str> {
+        self.0.get(scope)?.sent.last().map(|s| s.as_str())
+    }
+
     /// Whether the box holds a recalled text, unchanged (no suggestion list then: Enter sends).
     pub fn holds(&self, scope: &str, draft: &str) -> bool {
         self.0.get(scope).is_some_and(|p| p.sent.get(p.at).is_some_and(|s| s == draft))
