@@ -22,6 +22,8 @@ const ROWS: usize = 100;
 const LIST_MAX: usize = 500;
 /// What the server calls a program it does not know, this one included.
 const UNKNOWN_APP: &str = "Unknown/0.0";
+/// How the window lists it.
+pub(crate) const UNKNOWN_LABEL: &str = "Unknown program (matterless is listed like this)";
 /// Longest MFA secret or token taken from the server (it sends 32 and 26 characters).
 const SECRET_MAX: usize = 128;
 /// Largest QR picture (base64 bytes, then pixels per side) the server is believed about.
@@ -289,7 +291,7 @@ pub(crate) fn sessions(v: &Value) -> Vec<Sess> {
     let mut list: Vec<Sess> = list_of(v)
         .map(|(x, id)| {
             let p = |k: &str| clean_to(x["props"][k].as_str().unwrap_or(""), 60);
-            let app = [p("browser"), p("platform")].into_iter().find(|s| !s.is_empty()).map(|a| if a == UNKNOWN_APP { "Unknown program (matterless is listed like this)".into() } else { a });
+            let app = [p("browser"), p("platform")].into_iter().find(|s| !s.is_empty()).map(|a| if a == UNKNOWN_APP { UNKNOWN_LABEL.into() } else { a });
             let mut label = match (app, p("os")) {
                 (Some(a), o) if !o.is_empty() => format!("{a} on {o}"),
                 (Some(a), _) => a,

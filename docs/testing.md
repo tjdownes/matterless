@@ -148,7 +148,7 @@ Every "old copy" case above checks that the app refuses to write over a change m
 - "Revoke everyone" was run once by hand (2026-12-25; it would sign the other tests out): refused for a plain user, and it ends every session.
 - Not run yet: setting and ending a weekly repeat (`a_scheduled_message_can_start_and_stop_repeating_every_week`, written with bead mtl-1dl1).
 - Not run: a successful S3 test, how formulas look beside the web app, a sign-in through a single sign-on service, and the `null` answer of `/config/environment` (this server always has settings from its environment; a unit test covers it).
-- Which entry of the sessions list is this app: the server does not say, and lists it as "Unknown/0.0" (bead mtl-w0ka).
+- Which entry of the sessions list is this app: the server does not say, and lists it as "Unknown/0.0", which the window shows as an unknown program (bead mtl-w0ka).
 - Forms: the web app itself was not run beside it (its source was read), nor a form by a plugin or one that answers with a link to open.
 - Two different servers at once (above it is one server under two names), notification clicks and the keychain.
 - Delivery by the server's own schedule was checked once by hand, with priority and with burn-on-read: its job runs only every few minutes.
