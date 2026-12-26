@@ -9,6 +9,7 @@
 use crate::audio::{self, Push, Ring};
 use crate::media::Rgba;
 use crate::video_proto::*;
+use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
@@ -24,6 +25,26 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RSS_KIB: u64 = 1536 * 1024;
 /// Largest poster side asked of the helper.
 const POSTER_SIDE: u32 = 640;
+
+/// What the player plays.
+pub enum Media {
+    Memory(Arc<Vec<u8>>),
+    /// Larger than `MAX_PREVIEW_BYTES`: open for reading only, and already deleted, so it is gone when nobody has it open.
+    File(File),
+}
+
+/// `fill` a file with media, for `Media::File`. No other user can open it, and after a crash nothing is left of it.
+pub fn spool(fill: impl FnOnce(&mut File) -> Result<(), String>) -> Result<Media, String> {
+    let disk = |e: std::io::Error| format!("no temporary file: {e}");
+    let dir = crate::update_download::private_dir(&std::env::temp_dir(), "matterless-play-").map_err(disk)?;
+    let path = dir.join("media");
+    let files = File::create_new(&path).and_then(|w| Ok((w, File::open(&path)?)));
+    let gone = std::fs::remove_file(&path).and(std::fs::remove_dir(&dir));
+    let (mut w, r) = files.map_err(disk)?;
+    gone.map_err(disk)?;
+    fill(&mut w)?;
+    Ok(Media::File(r))
+}
 
 pub struct Poster {
     pub picture: Rgba,
@@ -49,36 +70,27 @@ pub fn helper_path() -> Option<PathBuf> {
     beside("video-helper").filter(|p| quotable(&p.to_string_lossy()))
 }
 
-/// Whether `ffmpeg_dirs` may put this path into the text of the profile: nothing in it ends the quoted string. (The helper's own path is a
+/// Whether `ffmpeg_rule` may put this path into the text of the profile: nothing in it ends the quoted string. (The helper's own path is a
 /// parameter of the profile, not text, and every path on Windows has a backslash.)
 fn quotable(path: &str) -> bool {
     !path.contains(['"', '\\', '\n'])
 }
 
-/// The folders FFmpeg's libraries are read from: Homebrew's (a development build) or the app bundle's `Contents/Frameworks` (a release:
-/// `tools/bundle-macos.sh` copies them there).
-fn ffmpeg_dirs(helper: &str) -> String {
-    // no grandparent folder: no Frameworks rule at all (an empty subpath would be a rule for nothing sensible)
-    let frameworks = std::path::Path::new(helper).parent().and_then(|d| d.parent()).map(|c| format!("(subpath \"{}\")", c.join("Frameworks").display())).unwrap_or_default();
-    format!(
-        "(subpath \"/opt/homebrew/lib\") (subpath \"/opt/homebrew/opt\") (subpath \"/opt/homebrew/Cellar\") {frameworks} \
-         (literal \"/opt\") (literal \"/opt/homebrew\")"
-    )
+/// The rule for reading FFmpeg's libraries: the app bundle's own (a release: `tools/bundle-macos.sh` copies them to `Contents/Frameworks`),
+/// or else Homebrew's (a development build).
+fn ffmpeg_rule(helper: &Path) -> String {
+    match helper.parent().and_then(Path::parent).map(|c| c.join("Frameworks")).filter(|d| d.is_dir()) {
+        Some(d) => format!("(allow file-read* (subpath \"{}\"))", d.display()),
+        None => include_str!("ffmpeg.sb").into(),
+    }
 }
 
-/// `src/helper.sb`, and `dirs` (sandbox filters) read-only.
-fn profile(dirs: &str) -> String {
-    // (without a filter that rule would allow every file)
-    let more = if dirs.is_empty() { String::new() } else { format!("(allow file-read* {dirs})") };
-    format!("{}{more}", include_str!("helper.sb"))
-}
-
-/// `helper` with a clean environment, on macOS under the sandbox, which may also read `dirs`. (Elsewhere a helper is only started when it
+/// `helper` with a clean environment, on macOS under the sandbox: `src/helper.sb` and `more` rules. (Elsewhere a helper is only started when it
 /// shuts itself in, or needs no sandbox: `beside`.) Files that the app has open can still pass: the helpers close them (`inherited.rs`).
-pub(crate) fn sandboxed(helper: &Path, dirs: &str) -> Process {
+pub(crate) fn sandboxed(helper: &Path, more: &str) -> Process {
     let mut cmd = Process::new(if cfg!(target_os = "macos") { Path::new("/usr/bin/sandbox-exec") } else { helper });
     if cfg!(target_os = "macos") {
-        cmd.arg("-D").arg(format!("HELPER={}", helper.display())).arg("-p").arg(profile(dirs)).arg(helper);
+        cmd.arg("-D").arg(format!("HELPER={}", helper.display())).arg("-p").arg(format!("{}{more}", include_str!("helper.sb"))).arg(helper);
     }
     cmd.env_clear();
     cmd
@@ -118,13 +130,13 @@ fn read_replies<R: Read>(r: &mut R, side: u32, key: &str) -> Result<(Rgba, i64),
 /// The video helper in `mode`, under the sandbox.
 fn video_helper(mode: &[&str]) -> Result<Process, String> {
     let helper = helper_path().ok_or("video previews are not available")?;
-    let mut cmd = sandboxed(&helper, &ffmpeg_dirs(&helper.to_string_lossy()));
+    let mut cmd = sandboxed(&helper, &ffmpeg_rule(&helper));
     cmd.args(mode);
     Ok(cmd)
 }
 
-fn spawn(cmd: &mut Process) -> Result<Child, String> {
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("cannot start the helper: {e}"))
+fn spawn(cmd: &mut Process, stderr: Stdio) -> Result<Child, String> {
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr).spawn().map_err(|e| format!("cannot start the helper: {e}"))
 }
 
 fn too_big(media: &[u8]) -> bool {
@@ -150,14 +162,14 @@ pub fn poster(media: Arc<Vec<u8>>) -> Result<Poster, String> {
 /// Start `cmd` (a single-use helper), give it `file` and wait for its one picture (see `read_replies`) within `limits`, or until
 /// `cancelled` says that nobody wants it any more. The helper is gone when this returns. Blocking.
 pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, side: u32, key: &'static str, cancelled: &dyn Fn() -> bool) -> Result<(Rgba, i64), String> {
-    let mut child = spawn(cmd)?;
+    let mut child = spawn(cmd, Stdio::null())?;
     let (mut stdin, mut stdout) = (child.stdin.take().ok_or("no pipe")?, child.stdout.take().ok_or("no pipe")?);
     std::thread::spawn(move || {
         let _ = stdin.write_all(&(file.len() as u64).to_le_bytes()).and_then(|()| stdin.write_all(&file)); // a helper that exits early is reported by the reader
     });
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let _ = tx.send(read_replies(&mut stdout, side, key));
+        let _ = tx.send(read_hello(&mut stdout).and_then(|()| read_replies(&mut stdout, side, key)));
     });
     // wait in short steps so memory can be watched: av_max_alloc limits one allocation, not the total
     let start = Instant::now();
@@ -195,7 +207,8 @@ pub const PLAY_H: u32 = 540;
 /// The video queue holds about this much pixel data: a bit under two seconds, enough for files that store a second of picture before
 /// the matching second of sound.
 const FRAME_QUEUE_BYTES: usize = 96 << 20;
-/// A helper that says nothing for this long, while it owes us something, is killed.
+/// A helper that says nothing for this long, while it owes us something, is killed. At work it says so twice a second, however long the work
+/// takes.
 const STALL: Duration = Duration::from_secs(15);
 
 /// One decoded picture (already validated).
@@ -231,6 +244,13 @@ struct Shared {
     stop: AtomicBool,
 }
 
+impl Shared {
+    /// The helper has something to do and nothing of ours holds it up.
+    fn owes(&self) -> bool {
+        !self.idle.load(Ordering::Relaxed) && !self.blocked.load(Ordering::Relaxed)
+    }
+}
+
 /// A playing video: the helper process and the threads around it. Dropping it stops everything (the helper is killed and reaped).
 pub struct Session {
     shared: Arc<Shared>,
@@ -243,13 +263,14 @@ pub struct Session {
 }
 
 impl Session {
-    /// Start the helper on `media`. Sound goes into `ring` (if any; it must be at the rate the helper is asked for).
+    /// Start the helper on `media`, whose size the caller has checked. Sound goes into `ring` (if any; it must be at the rate the helper is asked for).
     /// `wake` is called whenever something new may be waiting (it must be cheap and never block).
-    pub fn start(media: Arc<Vec<u8>>, ring: Option<(Arc<Mutex<Ring>>, u32)>, wake: impl Fn() + Send + Sync + 'static) -> Result<Session, String> {
-        if too_big(&media) {
-            return Err("the video is too big to play".into());
-        }
-        let mut child = spawn(&mut video_helper(&["play"])?)?;
+    pub fn start(media: Media, ring: Option<(Arc<Mutex<Ring>>, u32)>, wake: impl Fn() + Send + Sync + 'static) -> Result<Session, String> {
+        let (len, bytes, file) = match media {
+            Media::Memory(b) => (b.len() as u64, b, Stdio::null()),
+            Media::File(f) => (FROM_FILE, Arc::default(), f.into()),
+        };
+        let mut child = spawn(&mut video_helper(&["play"])?, file)?;
         let (mut stdin, stdout) = (child.stdin.take().ok_or("no pipe")?, child.stdout.take().ok_or("no pipe")?);
         let (shared, t0) = (Arc::new(Shared::default()), Instant::now());
         let (cmd, cmd_rx) = channel::<Command>();
@@ -260,10 +281,10 @@ impl Session {
         let audio_rate = ring.as_ref().map_or(0, |r| r.1);
         // writer: the media first, then the commands. The app never blocks on the pipe.
         std::thread::spawn(move || {
-            if stdin.write_all(&(media.len() as u64).to_le_bytes()).and_then(|()| stdin.write_all(&media)).is_err() {
+            if stdin.write_all(&len.to_le_bytes()).and_then(|()| stdin.write_all(&bytes)).is_err() {
                 return;
             }
-            drop(media);
+            drop(bytes);
             for c in cmd_rx {
                 let (ty, p) = c.encode();
                 if write_msg(&mut stdin, ty, &[&p]).is_err() || c == Command::Stop {
@@ -272,7 +293,7 @@ impl Session {
             }
         });
         let reader = Reader { sh: shared.clone(), t0, frames: frame_tx, events: ev_tx.clone(), kill: kill.clone(), ring: ring.map(|r| r.0), wake: wake.clone() };
-        std::thread::spawn(move || reader.run(BufReader::with_capacity(1 << 20, stdout)));
+        std::thread::spawn(move || reader.start(BufReader::with_capacity(1 << 20, stdout)));
         // watchdog: the only owner of the child. It ends it on request, on a stall, on too much memory, or when the helper is gone.
         let sh = shared.clone();
         std::thread::spawn(move || {
@@ -287,7 +308,7 @@ impl Session {
                 }
                 ticks += 1;
                 let quiet = (t0.elapsed().as_millis() as u64).saturating_sub(sh.last_reply.load(Ordering::Relaxed));
-                if !sh.idle.load(Ordering::Relaxed) && !sh.blocked.load(Ordering::Relaxed) && quiet > STALL.as_millis() as u64 {
+                if sh.owes() && quiet > STALL.as_millis() as u64 {
                     break Some("The video player stopped responding.");
                 }
                 if ticks.is_multiple_of(4) && rss_kib(child.id()).is_some_and(|k| k > MAX_RSS_KIB) {
@@ -328,6 +349,11 @@ impl Session {
         self.seq
     }
 
+    /// The helper is still at work on what comes next (a long seek). That it does not hang is seen to here.
+    pub fn working(&self) -> bool {
+        self.shared.owes()
+    }
+
     /// Pause or resume decoding. A paused helper is allowed to be silent.
     pub fn set_paused(&self, paused: bool) {
         self.shared.paused.store(paused, Ordering::Relaxed);
@@ -348,6 +374,20 @@ impl Drop for Session {
         self.shared.stop.store(true, Ordering::SeqCst);
         let _ = self.cmd.send(Command::Stop);
         let _ = self.kill.send(()); // the watchdog kills and reaps the helper; the reader and writer end with the pipes
+    }
+}
+
+#[cfg(test)]
+impl Session {
+    /// Only the bookkeeping, and the commands it sends.
+    pub fn without_helper() -> (Session, Receiver<Command>) {
+        let (cmd, sent) = channel();
+        (Session { shared: Arc::default(), t0: Instant::now(), cmd, kill: channel().0, frames: sync_channel(1).1, events: channel().1, seq: 0 }, sent)
+    }
+
+    /// As when the reader waits for room.
+    pub fn block(&self) {
+        self.shared.blocked.store(true, Ordering::Relaxed);
     }
 }
 
@@ -408,6 +448,16 @@ impl Reader {
     fn fail(&self, why: String) {
         let _ = self.events.send(Event::Failed(why));
         (self.wake)();
+    }
+
+    fn start<R: Read>(self, mut r: R) {
+        match read_hello(&mut r) {
+            Ok(()) => self.run(r),
+            Err(e) => {
+                self.fail(format!("The player does not work: {e}."));
+                let _ = self.kill.send(());
+            }
+        }
     }
 
     fn run<R: Read>(self, mut r: R) {
@@ -557,13 +607,23 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // (the player runs nowhere else)
+    fn a_media_file_can_only_be_read_and_has_no_name() {
+        let Ok(Media::File(mut f)) = spool(|w| w.write_all(b"some media").map_err(|e| e.to_string())) else { panic!("no file") };
+        let mut text = String::new();
+        assert!(f.write_all(b"x").is_err() && f.read_to_string(&mut text).is_ok() && text == "some media");
+        assert!(spool(|_| Err("the download failed".into())).is_err_and(|e| e == "the download failed"));
+        assert_eq!(std::os::unix::fs::MetadataExt::nlink(&f.metadata().unwrap()), 0);
+    }
+
+    #[test]
     #[cfg(unix)]
     fn a_helper_that_hangs_or_dies_is_ended_and_reported() {
         let ask = |cmd: &mut Process, ms| run_once(cmd, Arc::new(vec![0; 1 << 20]), &Limits { time: Duration::from_millis(ms), rss_kib: u64::MAX }, 640, "pages", &|| false).err().unwrap();
         let t = Instant::now();
         assert!(ask(Process::new("/bin/sleep").arg("60"), 300).contains("too long"));
         assert!(t.elapsed() < Duration::from_secs(5));
-        assert!(ask(Process::new("/bin/sh").args(["-c", "exit 5"]), 10_000).contains("stopped"));
+        assert_eq!(ask(Process::new("/bin/sh").args(["-c", "exit 5"]), 10_000), NOT_STARTED);
         assert!(ask(&mut Process::new("/no/such/helper"), 300).contains("cannot start"));
         // more memory than allowed: any process has more than 1 KiB
         let tight = Limits { time: Duration::from_secs(20), rss_kib: 1 };
@@ -585,16 +645,24 @@ mod tests {
         assert!(env.status.success() && env.stdout.is_empty(), "{}", String::from_utf8_lossy(&env.stdout)); // (the tests themselves have HOME, PATH, ...)
         let cat = run("/bin/cat", &["/etc/hosts"]);
         assert!(!cat.status.success() && cat.stdout.is_empty() && std::fs::read("/etc/hosts").is_ok());
-        assert!(run("/bin/cat", &["/dev/null"]).status.success()); // it did run
+        assert!(run("/bin/cat", &["/System/Library/CoreServices/SystemVersion.plist"]).status.success()); // it did run
     }
 
     #[test]
     #[cfg(unix)] // the profile is only used on macOS and the test paths are Unix-style
     fn profile_has_no_write_or_network() {
-        let helper = "/A.app/Contents/MacOS/video-helper";
-        let p = profile(&ffmpeg_dirs(helper));
-        assert!(p.contains("(subpath \"/A.app/Contents/Frameworks\")") && profile("") == include_str!("helper.sb") && !profile("").contains("homebrew"));
-        assert!(p.contains("\n(version 1)\n(deny default)\n") && !p.contains("network") && !p.contains("file-write") && !p.contains("process-fork"));
+        let app = std::env::temp_dir().join(format!("matterless-profile-{}", std::process::id()));
+        let helper = app.join("MacOS/video-helper");
+        let homebrew = ffmpeg_rule(&helper);
+        std::fs::create_dir_all(app.join("Frameworks")).unwrap();
+        let bundle = ffmpeg_rule(&helper);
+        std::fs::remove_dir_all(&app).unwrap();
+        assert!(homebrew.contains("/opt/homebrew") && bundle == format!("(allow file-read* (subpath \"{}/Frameworks\"))", app.display()));
+        let base = include_str!("helper.sb");
+        assert!(base.contains("\n(version 1)\n(deny default)\n"));
+        // reading is all that is allowed, but for starting the helper itself and asking about the hardware
+        let allowed: Vec<_> = [base, &homebrew, &bundle].iter().flat_map(|p| p.split("(allow ").skip(1)).map(|r| r.split([' ', '\n']).next().unwrap()).collect();
+        assert_eq!(allowed, ["process-exec", "file-read*", "file-read-metadata", "sysctl-read", "file-read*", "file-read*"]);
     }
 
     /// Needs `cargo build -p video-helper` (and FFmpeg) first; run with --ignored.
@@ -650,6 +718,26 @@ mod tests {
         // the stream ended without a stop: that is reported, and the helper is told to go
         assert!(matches!(r.events.try_recv(), Ok(Event::Failed(_))));
         assert!(r.kill.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_helper_of_another_version_is_refused_before_anything_it_says() {
+        let r = rig(4);
+        r.reader.start([msg(R_META, &[META]), msg(R_FRAME, &[&frame(4, 2, 0)])].concat().as_slice()); // as 0.5.0 began
+        assert!(matches!(r.events.try_recv(), Ok(Event::Failed(m)) if m.contains("another version")));
+        assert!(r.events.try_recv().is_err() && r.frames.try_recv().is_err() && r.kill.try_recv().is_ok());
+        let r = rig(4);
+        r.reader.start([msg(R_HELLO, &[VERSION.as_bytes()]), msg(R_META, &[META])].concat().as_slice());
+        assert!(matches!(r.events.try_recv(), Ok(Event::Meta { .. })));
+    }
+
+    /// `VERSION` is each program's own: a release that raises only the app's would lose video and PDF pages.
+    #[test]
+    fn the_helpers_have_the_version_of_the_app() {
+        for manifest in [include_str!("../video-helper/Cargo.toml"), include_str!("../pdf-helper/Cargo.toml")] {
+            // by line: a Windows checkout ends them with \r\n
+            assert!(manifest.lines().any(|l| l == format!("version = \"{VERSION}\"")), "{manifest}");
+        }
     }
 
     #[test]
@@ -769,18 +857,16 @@ mod tests {
 
     #[test]
     fn the_seek_number_the_session_reports_counts_up() {
-        // no helper needed: only the bookkeeping
-        let (cmd, cmd_rx) = channel();
-        let (kill, _kill_rx) = channel();
-        let (_ftx, frames) = sync_channel(1);
-        let (_etx, events) = channel();
-        let mut s = Session { shared: Arc::new(Shared::default()), t0: Instant::now(), cmd, kill, frames, events, seq: 0 };
+        let (mut s, cmd_rx) = Session::without_helper();
         let mut flushed = vec![];
         assert_eq!((s.seek(1000, false, |q| flushed.push(q)), s.seek(2000, true, |q| flushed.push(q))), (1, 2));
         assert_eq!(flushed, [1, 2]);
         assert_eq!(s.shared.want.load(Ordering::SeqCst), 2);
         assert_eq!(cmd_rx.try_recv(), Ok(Command::Seek { ms: 1000, exact: false, seq: 1 }));
         assert_eq!(cmd_rx.try_recv(), Ok(Command::Seek { ms: 2000, exact: true, seq: 2 }));
+        assert!(s.working());
+        s.block(); // sound or pictures wait for the player: its own clock has to move
+        assert!(!s.working());
         s.set_paused(true);
         assert!(s.shared.idle.load(Ordering::Relaxed));
         assert_eq!(cmd_rx.try_recv(), Ok(Command::Pause));
@@ -795,7 +881,12 @@ mod tests {
     #[test]
     #[ignore]
     fn real_helper_plays_seeks_and_stops() {
-        let media = Arc::new(std::fs::read(std::env::var("VIDEO_TEST_FILE").expect("set VIDEO_TEST_FILE")).unwrap());
+        let path = std::env::var("VIDEO_TEST_FILE").expect("set VIDEO_TEST_FILE");
+        plays_seeks_and_stops(Media::Memory(Arc::new(std::fs::read(&path).unwrap())));
+        plays_seeks_and_stops(spool(|w| std::io::copy(&mut File::open(&path).unwrap(), w).map(drop).map_err(|e| e.to_string())).unwrap());
+    }
+
+    fn plays_seeks_and_stops(media: Media) {
         let ring = Arc::new(Mutex::new(Ring::new(48000)));
         let mut s = Session::start(media, Some((ring.clone(), 48000)), || {}).unwrap();
         let wait = |s: &Session, what: &str| match s.events.recv_timeout(Duration::from_secs(15)) {
@@ -870,7 +961,7 @@ mod tests {
         for f in std::fs::read_dir(std::env::var("AUDIO_TEST_DIR").expect("set AUDIO_TEST_DIR")).unwrap() {
             let f = f.unwrap().path();
             let ring = Arc::new(Mutex::new(Ring::new(48000)));
-            let s = Session::start(Arc::new(std::fs::read(&f).unwrap()), Some((ring.clone(), 48000)), || {}).unwrap();
+            let s = Session::start(Media::Memory(Arc::new(std::fs::read(&f).unwrap())), Some((ring.clone(), 48000)), || {}).unwrap();
             let mut meta = None;
             let end = loop {
                 match s.events.recv_timeout(Duration::from_secs(15)).unwrap() {

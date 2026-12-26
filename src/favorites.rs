@@ -202,6 +202,7 @@ impl App {
 
     /// A live membership change. My own click still in flight wins: its answer settles it.
     pub fn on_member_muted(&mut self, id: &str, user: &str, on: bool) {
+        self.team_muted.clear(); // the event does not name the team: read again when it matters
         if user == self.my_id() && !self.fav.is_busy(&format!("mute:{id}")) {
             self.set_muted_here(id, on);
         }

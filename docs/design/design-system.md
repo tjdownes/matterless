@@ -65,17 +65,18 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 - **Behaviour.** Esc closes (and cancels: it never saves). A click on the backdrop closes unless the dialog holds editable input or unsaved text
   (`.keep_on_backdrop()`: channel details, Create channel, profile edit, custom status, category name, typed-name confirms, Notification preferences). Enter triggers the default action only when it is safe: never for a destructive action, and in a text field only
   where the field is the whole question (status text, search). Initial focus: the first text field, or nothing for confirms (so a stray
-  Enter does nothing). Tab order is visual order, except that the close button comes first (it is first in the tree). Focus stays inside the dialog (egui `Modal`).
+  Enter does nothing). Tab order is visual order (`Parts::footer` turns the footer round, which is drawn from the right), except that the close button comes first (it is first in the tree). Focus stays inside the dialog (egui `Modal`).
 - **Motion.** `motion::modal`: backdrop fades in and the frame rises 8 px in `BASE` (0.16 s); instant under Reduce motion; closing is
   instant. No other animation inside dialogs except hover fades (`motion::hover`).
 
 ## Parts (`kit.rs`)
 
 - **Buttons**: `primary` (accent, 32 high, min width 72), `secondary` (raised fill), `danger` (`badge_bg`). Disabled while busy.
+- **Confirm** (`kit::confirm`): a question with one action and Cancel; every plain yes/no dialog uses it.
 - **Field**: label above (caption, muted), box 32 high with outline, optional helper line below (caption), or an error line instead of it
   (error colour, with the field outlined in the error colour). Placeholder is a hint, never the label.
 - **Switch row**: label, optional description (caption), a 36 x 20 switch on the right; the whole row is the hit area; role CheckBox.
-- **Segmented control**: 2 to 4 options in a raised capsule, the selected one filled with `accent` at 22 percent.
+- **Segmented control**: a few options in a raised capsule (it wraps when they are wider than the dialog), the selected one filled with `accent` at 22 percent.
 - **Search field**: field with a leading search icon and a trailing clear button (shown when not empty).
 - **Tabs**: underline style: text, the selected tab in `text` colour with a 2 pt accent underline, others `muted`; 36 high.
 - **List row**: 44 pt (two lines) or 36 pt (one line); hover fill `strong` 8 percent, selected fill `accent` 18 percent, leading avatar or

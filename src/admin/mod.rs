@@ -439,6 +439,7 @@ impl App {
     }
 
     /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo_admin(&mut self, page: &'static str) {
         self.open_admin();
         self.admin.open = Some(match page {

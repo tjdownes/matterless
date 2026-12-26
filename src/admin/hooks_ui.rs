@@ -5,7 +5,7 @@
 //! edit form, and the confirmation every change goes through. Data and requests are in `hooks.rs`.
 use super::confirm::Confirm;
 use super::crud::{self, Entry, MASK, Page};
-use super::hooks::{Ans, Detail, FORBIDDEN, Input, Kind, Query, Req, Row, Write, blank, complete, demo_answer};
+use super::hooks::{Ans, Detail, FORBIDDEN, Input, Kind, Query, Req, Row, Write, blank, complete};
 use super::list::{self, Item, Line, dash, friendly, table, col};
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
@@ -171,12 +171,13 @@ impl State {
     }
 
     /// Screenshot scenes: the first object of the page opened.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self, kind: Kind, open: bool) {
         (self.teams_asked, self.kind, self.team) = (true, kind, "teamdemo".into());
-        self.apply(0, demo_answer(&Req::Teams));
+        self.apply(0, super::hooks::demo_answer(&Req::Teams));
         let answer = |st: &mut State, due| {
             let (seq, r) = st.page.request(due);
-            st.apply(seq, demo_answer(&st.request(r)));
+            st.apply(seq, super::hooks::demo_answer(&st.request(r)));
         };
         let due = self.page.pager.ask_list();
         answer(self, due);
@@ -489,8 +490,8 @@ mod tests {
             let ctx = egui::Context::default();
             let key = |key, pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Default::default() };
             let mut sent = None;
-            // Tab to Cancel, Tab to the button, Enter
-            for k in [None, Some(egui::Key::Tab), Some(egui::Key::Tab), Some(egui::Key::Enter)] {
+            // Tab to Close, Cancel and the button, Enter
+            for k in [None, Some(egui::Key::Tab), Some(egui::Key::Tab), Some(egui::Key::Tab), Some(egui::Key::Enter)] {
                 let events = k.map(|k| vec![key(k, true), key(k, false)]).unwrap_or_default();
                 let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| sent = st.show_confirm(ui, true));
                 out.textures_delta.clear();

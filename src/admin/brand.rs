@@ -158,7 +158,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (text, png) = (dir.join("a.png"), dir.join("b.png"));
         std::fs::write(&text, "not a picture").unwrap();
-        std::fs::write(&png, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        image::GrayImage::new(2, 2).save(&png).unwrap();
         let (c, asked) = super::super::crud::serve(vec![(201, r#"{"status":"OK"}"#), (200, r#"{"status":"OK"}"#)]);
         assert!(run(&c, &Req::Set(text)).is_err() && asked.lock().unwrap().is_empty());
         assert!(matches!(run(&c, &Req::Set(png)), Ok(Ans::BrandChanged(_))) && matches!(run(&c, &Req::Remove), Ok(Ans::BrandChanged(_))));

@@ -6,8 +6,8 @@ Status: the macOS pipeline has run (dry run and the v0.5.0 tag). The Windows and
 
 Once, before the next release: Settings > Actions > General > "Require actions to be pinned to a full-length commit SHA" (off on 2026-12-25), after a run of each workflow has been green. See "Pinned tools".
 
-1. On `next`: bump the version in the manifests and lock file, move the CHANGELOG "Unreleased" lines under the new version, hostile review of the release diff, merge `next` into `main` (by pull request).
-2. **Dry run first**: Actions > release > Run workflow, branch `main` (or `next`), leave "dry_run" ticked (the default; only a run on a tag with it unticked, or a pushed tag, can publish). It builds, signs, notarizes and uploads the dmg as a workflow artifact (kept 14 days) but publishes nothing. Download the artifact and verify it (below).
+1. On `next`: bump the version in the manifests and lock file, move the CHANGELOG "Unreleased" lines under the new version, hostile review of the release diff, merge `next` into `main` (by pull request). Run the certificate test that CI leaves out because it needs the internet: `cargo test certificates_are_verified_against_the_os_store -- --ignored`.
+2. **Dry run first**: Actions > release > Run workflow, branch `main` (or `next`), leave "dry_run" ticked (the default; only a run on a tag with it unticked, or a pushed tag, can publish). It builds, signs, notarizes and uploads the dmg as a workflow artifact (kept 14 days) but publishes nothing. Download the artifact and verify it (below). Never tag without a green dry run on `next` after a change to the build itself (`[profile.release]`, `tools/bundle-macos.sh`, a workflow): whole-program optimisation of the app needs about 4.5 GB of the runner's 7 GB, and no other CI job tries it on a Mac.
 3. Tag the commit on `main`: `git tag v0.5.0 && git push origin v0.5.0`. The tag must equal `v` plus the `Cargo.toml` version and be on `main`, or the build stops.
 4. The `publish` job creates a **draft** release for the tag (or fills an existing draft) with the dmg, `SHA256SUMS`, `SOURCE-OFFER.md` and the third-party source archive; the notes of a draft it creates mention the source offer (a draft you made yourself keeps your notes: add the sentence from the FFmpeg checklist). It refuses to touch an already published release.
 5. The same tag starts `package-windows.yml` and `package-linux.yml`, which add their files to the draft. Read the draft and check the files against the three `SHA256SUMS` files.
@@ -123,7 +123,9 @@ spctl --assess --type execute -vv /Volumes/matterless*/matterless.app   # source
 
 ## Known limits
 
-The app inside the dmg is not stapled itself (only the dmg is), so its first launch after copying needs an online Gatekeeper check. The start test in the script runs `video-helper` unsandboxed; its sandboxed path was only checked by hand with ad hoc signing. `matterless-latex` and `matterless-pdf` draw something in the sandbox, as the app has them do it. The runner image (`macos-latest`) and the libraries of Homebrew's FFmpeg are not pinned, so the minimum macOS for video can drift.
+Before a release, run `tools/check-helpers.sh matterless.app/Contents/MacOS` with the app from the dmg on the oldest macOS that `LSMinimumSystemVersion` in `tools/bundle-macos.sh` names (11.0): the sandbox of the helper programs was only tried on macOS 27.2 with Apple silicon (bead mtl-0mpb). If no such Mac is at hand, say so in the release notes.
+
+The app inside the dmg is not stapled itself (only the dmg is), so its first launch after copying needs an online Gatekeeper check. The start test in the script runs `video-helper` unsandboxed; `tools/check-helpers.sh` then has it open a sound file, and `matterless-latex` and `matterless-pdf` draw something, in the sandbox as the app has them do it. The runner image (`macos-latest`) and Homebrew's FFmpeg are not pinned, so the minimum macOS for video can drift.
 
 Apple silicon only. The FFmpeg libraries are Homebrew's.
 

@@ -67,6 +67,12 @@ pub fn ids(list: &[Att]) -> Vec<String> {
     list.iter().filter_map(|a| if let Up::Done(id) = &a.up { Some(id.clone()) } else { None }).collect()
 }
 
+/// A file that is on the server already: another device attached it to the draft. There is no local file, so no thumbnail.
+pub fn on_server(id: &str, name: &str, size: u64, channel: &str) -> Att {
+    let uid = UIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Att { path: PathBuf::new(), name: name.to_string(), size, uid, channel: channel.to_string(), up: Up::Done(id.to_string()), since: None, attempt: 0, thumb: None }
+}
+
 /// Shown when Send is pressed while a file is still on its way (cleared again by the answer).
 pub const STILL: &str = "Still uploading the last files. Wait for it to finish.";
 /// Shown when Send is pressed with a file that did not upload.
@@ -81,6 +87,8 @@ pub enum Dest {
     Avatar,
     /// The picture of a new custom emoji (one).
     Emoji,
+    /// The icon of this team (one).
+    TeamIcon(String),
     /// The server's brand image, on the Admin console's Customization page (one).
     Brand,
     /// A file for a bookmark of this channel (the picker takes one).
@@ -358,7 +366,7 @@ pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         // an answer is always sent, even if the dialog panics: the window counts open pickers
-        let (picture, emoji, one) = (matches!(dest, Dest::Avatar | Dest::Brand), dest == Dest::Emoji, matches!(dest, Dest::Bookmark(_)));
+        let (picture, emoji, one) = (matches!(dest, Dest::Avatar | Dest::Brand | Dest::TeamIcon(_)), dest == Dest::Emoji, matches!(dest, Dest::Bookmark(_)));
         let files = std::panic::catch_unwind(move || {
             let d = rfd::FileDialog::new();
             if emoji {
@@ -403,7 +411,7 @@ pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64, img
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         let [w, h] = img.resolution();
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S").to_string();
         let result = paste_dir()
             .ok_or_else(|| "No place to keep the picture.".to_string())
             .and_then(|dir| save_png(&dir, &stamp, |f| encode_png(img.pixels(), w, h, std::io::BufWriter::new(f))));

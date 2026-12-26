@@ -145,6 +145,7 @@ impl App {
         self.bookmarks_resync();
         self.cmd(Cmd::TeamsRefresh);
         self.team_unread_asked = -1000.0;
+        self.team_muted.clear();
         self.cats_request();
         self.retry_commands();
         self.custom.reconnected();

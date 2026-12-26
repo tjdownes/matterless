@@ -27,6 +27,8 @@ mod signin_window;
 mod sso;
 mod custom_emoji;
 mod custom_theme;
+mod dates;
+#[cfg_attr(not(any(test, feature = "demo")), path = "demo_off.rs")]
 mod demo;
 mod autostart;
 mod desktop;
@@ -55,10 +57,12 @@ mod forward;
 mod markdown;
 mod massmention;
 mod media;
+mod merge3;
 mod motion;
 mod mediathreads;
 mod navkeys;
 mod notify;
+mod osprefs;
 mod outbox;
 mod settings;
 mod sidebar;
@@ -91,6 +95,7 @@ mod security;
 mod unread;
 mod store;
 mod teams;
+mod teamadd;
 mod teamdlg;
 mod text;
 mod linkguard;
@@ -98,7 +103,7 @@ mod drafts;
 mod draftsync;
 mod threads;
 mod video;
-#[path = "video_proto.rs"]
+#[allow(dead_code)] // one half is for the helper
 mod video_proto;
 mod widgets;
 mod webplayer;
@@ -156,7 +161,6 @@ use sidebar::{Glyph, Presence, RowArt, RowFlags, SIDEBAR_FOOT, SIDEBAR_HEAD, sec
 use widgets::{avatar, avatar_at, avatar_color, avatar_texture, day_divider, field, initials, new_messages_line};
 use store::Config;
 use teams::{TeamConfirm, TeamsDlg};
-use chrono::{Local, TimeZone};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
 use std::{
     collections::{HashMap, HashSet},
@@ -174,6 +178,8 @@ const MAX_UPLOAD: u64 = 50 << 20;
 const MAX_ATTACH: usize = 5;
 /// What the emoji picker was opened for.
 enum PickFor {
+    /// The icon of the bookmark in the open dialog (`bookmarks.rs`).
+    Bookmark,
     /// A reaction on this post.
     Reaction(String),
     /// The custom status window's emoji.
@@ -364,11 +370,14 @@ const MAX_AVATARS: usize = 300;
 const NEW_AVATARS: usize = 20;
 /// Attached pictures kept as textures (about 4 MB each at most).
 const MAX_PICTURES: usize = 16;
+/// Video posters kept as textures, apart from the pictures (at most 1.6 MB each): a dropped one costs a download of up to 16 MB.
+const MAX_POSTERS: usize = 64;
 /// Webhook pictures kept as textures, apart from the attached ones: decoded at 96 px (36 KB each, about 9 MB in all).
 const MAX_ICONS: usize = 256;
 
-fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
-    Local.timestamp_millis_opt(ms).single()
+/// A time (ms) in the time zone of this computer.
+fn when(ms: i64) -> Option<jiff::ZonedDateTime> {
+    Some(jiff::Timestamp::from_millisecond(ms).ok()?.to_zoned_datetime(jiff::tz::TimeZone::system()))
 }
 
 /// What to fetch for a file that is shown.
@@ -433,6 +442,8 @@ struct App {
     current: Option<String>,
     posts: Vec<Post>,
     names: sidebar::Tracked<HashMap<String, String>>,
+    /// People whose account is deactivated, as far as their record was read (`dm.rs`).
+    deactivated: HashSet<String>,
     asked: HashSet<String>,
     draft: String,
     status: String,
@@ -517,7 +528,7 @@ struct App {
     avatars: HashMap<String, PicState>,
     /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
     team_icons: HashMap<String, (i64, PicState)>,
-    /// Attached pictures by file id; at most `MAX_PICTURES` kept (webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
+    /// Attached pictures by file id; at most `MAX_PICTURES` kept (posters: `MAX_POSTERS`, webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
     files: HashMap<String, PicState>,
     /// Pictures that failed for a passing reason: tries so far and when the next is due (`drain_media.rs`).
     picture_retry: HashMap<Key, (usize, f64)>,
@@ -621,7 +632,12 @@ struct App {
     team_admin: HashMap<String, bool>,
     team_unread: HashMap<String, (i64, i64)>,
     team_unread_asked: f64,
+    /// Read the counts again within 5 seconds (else 60): something happened that this app cannot count itself.
     team_unread_soon: bool,
+    /// A message was counted here while (or since) the counts were asked for: that answer may lack it.
+    team_unread_moved: bool,
+    /// The muted channels of the other teams, once read; `None`: asked for.
+    team_muted: HashMap<String, Option<HashSet<String>>>,
     /// The team order the server is known to have (None: not read, so a move must not overwrite it), and how many saves are in flight.
     team_order: Option<String>,
     order_pending: u32,
@@ -648,7 +664,7 @@ struct App {
     recent_loaded: bool,
     recent_dirty: bool,
     /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
-    drafts_fp: Option<u64>,
+    drafts_fp: Option<(u64, u64)>,
     /// The sidebar's Drafts entry is unfolded (this session only).
     drafts_open: bool,
     recent_saved_at: f64,
@@ -704,6 +720,8 @@ struct App {
     edit_backup: HashMap<String, String>,
     /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
     edit_stash: HashMap<String, String>,
+    /// The `edit_at` of a message when its edit began, to tell on return that somebody changed it meanwhile.
+    edit_seen: HashMap<String, i64>,
     /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
     deleted: std::collections::HashSet<String>,
     /// Every delete in the open channel up to this server time is known: the newest post of its first page, or heard live since.
@@ -986,6 +1004,7 @@ impl App {
             current: None,
             posts: vec![],
             names: Default::default(),
+            deactivated: Default::default(),
             asked: HashSet::new(),
             draft: String::new(),
             status: String::new(),
@@ -1089,6 +1108,8 @@ impl App {
             team_unread: HashMap::new(),
             team_unread_asked: -1000.0,
             team_unread_soon: false,
+            team_unread_moved: false,
+            team_muted: HashMap::new(),
             team_order: None,
             order_pending: 0,
             open_team_after: None,
@@ -1140,6 +1161,7 @@ impl App {
             burn: Default::default(),
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
+            edit_seen: HashMap::new(),
             deleted: Default::default(),
             deletes_known: 0,
             drops: 0,
@@ -1229,6 +1251,7 @@ impl App {
         self.unread.clear();
         self.unread_state.reset(false);
         self.names.clear();
+        self.deactivated.clear();
         self.asked.clear();
         self.switcher = None;
         self.drafts.clear();
@@ -1310,6 +1333,7 @@ impl App {
         self.team_admin.clear();
         self.team_epoch += 1;
         self.team_unread.clear();
+        self.team_muted.clear();
         self.team_unread_asked = -1000.0;
         self.open_team_after = None;
         self.attachments.clear();
@@ -1343,6 +1367,7 @@ impl App {
         self.anchor.reset();
         self.edit_backup.clear();
         self.edit_stash.clear();
+        self.edit_seen.clear();
         self.deleted.clear();
         self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
@@ -1374,8 +1399,8 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
+        let recents = searchq::persisted(self.keeps_searches(), &self.recent_searches, &self.recent_owner);
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1448,12 +1473,15 @@ impl App {
         }
     }
 
-    /// Keep at most `MAX_PICTURES` attached and `MAX_ICONS` webhook pictures decoded in memory (see `pictures_to_evict`).
+    /// Keep at most `MAX_PICTURES` attached pictures, `MAX_POSTERS` video posters and `MAX_ICONS` webhook pictures decoded in memory (see
+    /// `pictures_to_evict`).
     fn evict_pictures(&mut self) {
         let ready = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0)));
-        let (icons, pictures): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
+        let (icons, files): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
+        let (posters, pictures): (Vec<_>, Vec<_>) = files.into_iter().partition(|(id, _)| self.video_len.contains_key(id)); // (known since the poster was made)
         let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
         let mut gone = pictures_to_evict(&pictures, MAX_PICTURES, self.frame, viewing);
+        gone.extend(pictures_to_evict(&posters, MAX_POSTERS, self.frame, None));
         gone.extend(pictures_to_evict(&icons, MAX_ICONS, self.frame, None));
         for id in gone {
             self.files.remove(&id);
@@ -1509,7 +1537,6 @@ impl App {
     /// The question before a message is deleted, or before my edit is saved over someone else's message.
     fn show_post_confirm(&mut self, ui: &mut egui::Ui) {
         let Some((id, save)) = self.confirm_post.clone() else { return };
-        let mut decision = None;
         let me = self.my_id().to_string();
         let post = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id);
         let burn = post.is_some_and(priority::is_burn);
@@ -1519,52 +1546,45 @@ impl App {
             Some(text) => Some(notify::preview(text, 80)),
             None => post.map(|p| if burn { String::from("Burn-on-read message") } else { notify::preview(p.preview_text(), 80) }),
         };
+        // the server deletes a thread with its first message
+        let replies = post.filter(|p| save.is_none() && p.root_id.is_empty()).map_or(0, |p| p.reply_count);
         let title = match (&save, burn) {
             (Some(_), _) => "Change someone else's message?",
             (None, true) => "Delete for everyone?",
             (None, false) => "Delete this message?",
         };
-        let mut d = dialog::Dialog::new("confirm_delete", title).actions();
+        let mut d = dialog::Dialog::new("confirm_delete", title);
         if save.is_some() {
             d = d.no_default(); // asked by the Enter that saved the edit: a second one must not answer
         }
-        let out = d.show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                if let Some(who) = &author {
-                    ui.label(kit::muted(&format!("Written by {who}.")));
-                }
-                if let Some(text) = &preview {
-                    ui.label(RichText::new(format!("“{text}”")).color(pal().body));
-                }
-                ui.label(kit::muted(match (&save, burn) {
-                    (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
-                    (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
-                    (None, false) => "It is removed for everyone and cannot be undone.",
-                }));
-            });
-            dlg.footer(ui, |ui| {
-                if if save.is_some() { kit::primary(ui, "Save", true) } else { kit::danger(ui, "Delete", true) } {
-                    decision = Some(true);
-                }
-                if kit::secondary(ui, "Cancel", true) {
-                    decision = Some(false);
-                }
-            });
-        });
-        match decision {
-            Some(true) => {
-                if let Some(text) = save {
-                    self.finish_edit(id, text);
-                } else if !burn {
-                    self.cmd(Cmd::DeletePost(id));
-                } else if mine && self.begin_act(&id, "burn") {
-                    self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
-                }
-                self.confirm_post = None;
+        let answer = kit::confirm(ui, d, if save.is_some() { "Save" } else { "Delete" }, save.is_none(), |ui| {
+            if let Some(who) = &author {
+                ui.label(kit::muted(&format!("Written by {who}.")));
             }
-            Some(false) => self.confirm_post = None,
-            None if out.close => self.confirm_post = None,
-            None => {}
+            if let Some(text) = &preview {
+                ui.label(RichText::new(format!("“{text}”")).color(pal().body));
+            }
+            ui.label(kit::muted(match (&save, burn) {
+                (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
+                (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
+                (None, false) => "It is removed for everyone and cannot be undone.",
+            }));
+            if replies > 0 {
+                ui.label(kit::muted(&if replies == 1 { "Its reply is deleted too.".to_string() } else { format!("Its {replies} replies are deleted too.") }));
+            }
+            true
+        });
+        if answer == Some(true) {
+            if let Some(text) = save {
+                self.finish_edit(id, text);
+            } else if !burn {
+                self.cmd(Cmd::DeletePost(id));
+            } else if mine && self.begin_act(&id, "burn") {
+                self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
+            }
+        }
+        if answer.is_some() {
+            self.confirm_post = None;
         }
     }
 
@@ -1778,7 +1798,16 @@ impl App {
         if busy_with_other {
             self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
         } else {
-            let text = self.edit_stash.remove(&id).unwrap_or(text); // unsaved text from before a channel switch comes back
+            let edit_at = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map_or(0, |p| p.edit_at);
+            // unsaved text from before a channel switch comes back
+            let old = self.edit_stash.remove(&id);
+            // (what waited keeps the start it had: the warning comes at every return)
+            if old.is_some() && self.edit_seen.get(&id).is_some_and(|seen| *seen != edit_at) {
+                self.status = "This message was changed after you began this edit: saving replaces the newer text.".into();
+            }
+            self.edit_seen.retain(|k, _| self.edit_stash.contains_key(k) || (old.is_some() && *k == id));
+            self.edit_seen.entry(id.clone()).or_insert(edit_at);
+            let text = old.unwrap_or(text);
             *self.editing.borrow_mut() = Some((id, text, true));
         }
     }
@@ -2405,7 +2434,6 @@ impl App {
     /// Links opened from outside the app: remember the latest, and open it once signed in with the channel list loaded (same path as a
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
-        let debug = std::env::var_os("MATTERLESS_DEBUG").is_some();
         if let Some(raw) = extlink::take_inbox(&self.ext_inbox) {
             if sso::is_answer(&raw) {
                 if sso::IN_APP {
@@ -2421,9 +2449,7 @@ impl App {
             }
             let now = std::time::Instant::now();
             let ok = self.ext_pending.push(&raw, now);
-            if debug {
-                eprintln!("[matterless] external link {}", if ok { "queued" } else { "rejected" });
-            }
+            store::debug(|| format!("external link {}", if ok { "queued" } else { "rejected" }));
             if !ok {
                 self.status = "That mattermost:// link is too long or not valid.".into();
             } else {
@@ -2452,9 +2478,7 @@ impl App {
                 }
                 None => self.status = permalink::foreign_note(&self.server, &url),
             }
-            if debug {
-                eprintln!("[matterless] external link handled");
-            }
+            store::debug(|| "external link handled".into());
             ctx.request_repaint();
         }
     }
@@ -2586,6 +2610,9 @@ impl App {
             self.close_thread();
         } else if let Some(t) = self.thread.as_mut() {
             apply_delete(&mut t.posts, &ids);
+        }
+        for id in &ids {
+            self.forget_kept(&format!("t:{id}")); // that thread cannot be opened any more
         }
         self.pins.live_delete(&ids);
         latex::scrub(&self.ctx);
@@ -2738,6 +2765,9 @@ impl App {
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
         self.delivered(&p);
+        if p.user_id == self.my_id() && !p.is_system() {
+            self.note_sent(&p);
+        }
         if channel_type.is_some() && self.drops == self.drops_healed && self.current.as_deref() == Some(&p.channel_id) {
             self.deletes_known = self.deletes_known.max(p.create_at);
         }
@@ -2758,7 +2788,6 @@ impl App {
                 let v = self.verdict(&p, true);
                 self.maybe_notify(&p, None, true, v);
             }
-            self.team_unread_soon |= !matches!(channel_type.as_deref(), Some("D" | "G")) && p.user_id != self.my_id(); // maybe another team's post
             // a direct message is in every team's list, so one still missing after a reload is worth asking for again
             let again = if matches!(channel_type.as_deref(), Some("D" | "G")) { drain_posts::UNKNOWN_RETRIES } else { 0 };
             self.unknown_channels.entry(p.channel_id).or_insert_with(|| {
@@ -2869,6 +2898,12 @@ impl App {
                 }
                 continue;
             }
+            if let Dest::TeamIcon(team) = &d.dest {
+                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                    self.team_icon_picked(team, p);
+                }
+                continue;
+            }
             if d.dest == Dest::Emoji {
                 if d.epoch == self.attach_gen && let Some(m) = &mut self.emoji_mgr {
                     m.file = paths.into_iter().next().or_else(|| m.file.take()); // cancelled: the earlier choice stays
@@ -2892,7 +2927,7 @@ impl App {
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
-                Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::Bookmark(_) => (None, String::new()), // handled above
+                Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::TeamIcon(_) | Dest::Bookmark(_) => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
@@ -3007,7 +3042,9 @@ impl App {
                 }
                 ui.label(RichText::new("matterless").size(26.0).strong());
                 ui.add_space(14.0);
-                ui.add(egui::Spinner::new().size(18.0).color(pal().muted));
+                if !motion::reduced() {
+                    ui.add(egui::Spinner::new().size(18.0).color(pal().muted));
+                }
                 ui.add_space(8.0);
                 let r = ui.label(RichText::new(format!("Signing in to {host}…")).color(pal().muted));
                 a11y::live(&r, ui.ctx(), egui::accesskit::Live::Polite);
@@ -3058,8 +3095,8 @@ impl App {
                                 if pw.lost_focus() { pw } else { mf }
                             };
                             match store::storage() {
-                                store::Storage::Keychain => drop(ui.checkbox(&mut self.stay, "Stay signed in on this computer")),
-                                store::Storage::File => drop(ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)")),
+                                store::Storage::Keychain => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in on this computer"))),
+                                store::Storage::File => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)"))),
                                 store::Storage::Off => {
                                     let mut unavailable = false; // a disabled box must not look ticked
                                     ui.add_enabled(false, egui::Checkbox::new(&mut unavailable, "Stay signed in (unavailable: keychain off)"));
@@ -3182,6 +3219,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         notify::set_repaint(ui.ctx());
         away::note_input(ui.ctx());
+        if self.demo.is_none() {
+            osprefs::follow(ui.ctx());
+        }
         self.main_ui(ui);
         self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed);
         self.demo_tick(ui.ctx());
@@ -3247,12 +3287,15 @@ impl eframe::App for App {
         self.finish_servers(std::time::Duration::from_secs(10));
     }
 
-    /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says, every frame (the real pointer is ignored). Not in release builds.
+    /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says (the real pointer is ignored). Not in release builds.
     #[cfg(any(test, feature = "demo"))]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if let Some((x, y)) = self.demo.as_ref().and_then(|d| d.shot.as_ref()).and_then(|s| s.hover) {
             raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
-            raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            let at = egui::pos2(x, y);
+            if ctx.input(|i| i.pointer.latest_pos()) != Some(at) {
+                raw.events.push(egui::Event::PointerMoved(at)); // once: a tooltip waits until the pointer rests
+            }
         }
     }
 
@@ -3361,8 +3404,8 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let demo = demo::Run::from_env();
-    let size = demo.as_ref().and_then(|d| d.shot.as_ref()).map_or([1280.0, 800.0], |s| [s.size.0, s.size.1]);
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0f32.min(size[0]), 500.0f32.min(size[1])]);
+    let size = demo.as_ref().and_then(demo::Run::window_size).map_or([1280.0, 800.0], <[f32; 2]>::from);
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size(osprefs::MIN_WINDOW.min(size.into()));
     if let Some(icon) = about::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
@@ -3411,9 +3454,7 @@ fn main() -> eframe::Result {
     {
         let (inbox, wake2) = (ext_inbox.clone(), wake.clone());
         url_handler::install(move |u| {
-            if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-                eprintln!("[matterless] open-URL event received ({} bytes)", u.len());
-            }
+            store::debug(|| format!("open-URL event received ({} bytes)", u.len()));
             extlink::offer(&inbox, u);
             if let Some(ctx) = wake2.get() {
                 ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
@@ -3462,7 +3503,7 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn webhook_pictures_do_not_crowd_out_attached_ones() {
+    fn webhook_pictures_and_video_posters_do_not_crowd_out_attached_ones() {
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), None);
         let t = ctx.load_texture("t", egui::ColorImage::new([1, 1], vec![Color32::BLACK]), Default::default());
@@ -3470,10 +3511,15 @@ mod tests {
             app.files.insert(format!("icon:https://x.example/{i}"), PicState::Ready(t.clone()));
             app.files.insert(format!("file{i}"), PicState::Ready(t.clone()));
         }
+        for i in 0..MAX_POSTERS + 5 {
+            app.files.insert(format!("video{i}"), PicState::Ready(t.clone()));
+            app.video_len.insert(format!("video{i}"), 1000);
+        }
         app.frame = 100;
         app.evict_pictures();
         let icons = app.files.keys().filter(|k| embeds::is_icon_key(k)).count();
-        assert_eq!((icons, app.files.len() - icons), (30, MAX_PICTURES));
+        let posters = app.files.keys().filter(|k| k.starts_with("video")).count();
+        assert_eq!((icons, posters, app.files.len() - icons - posters), (30, MAX_POSTERS, MAX_PICTURES));
     }
 
     #[test]
@@ -3739,7 +3785,7 @@ mod tests {
         app.viewer = Some(file.clone());
         app.player = Some(player::Player::new(&file));
         app.files.insert("f-1".into(), PicState::Missing);
-        app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
+        app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
         let ctx = app.ctx.clone();
         assert!(latex::scrubbed_by(&ctx, || app.drop_post("a".into(), String::new())));
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
@@ -3750,7 +3796,7 @@ mod tests {
         assert!(latex::scrubbed_by(&ctx, || app.drop_post("another".into(), String::new())));
         assert!(latex::scrubbed_by(&ctx, || app.on_edited(burn_post("b", "u-ann", "x"))));
         assert!(!latex::scrubbed_by(&ctx, || { let same = app.settings; app.latex_switched(&same) }));
-        app.prepared.borrow_mut().insert("c".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
+        app.prepared.borrow_mut().insert("c".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
         let before = app.settings;
         app.settings.show_latex = !before.show_latex;
         assert!(latex::scrubbed_by(&ctx, || app.latex_switched(&before)) && app.prepared.borrow().is_empty());
@@ -3811,6 +3857,20 @@ mod tests {
             assert!(app.fl.note.is_some(), "no save dialog either");
         }
         assert_eq!(files::OPEN_COPY_MAX_AGE, std::time::Duration::from_secs(3600));
+    }
+
+    /// Whatever asks for it, the thread that downloads hears that this one must stay off the disk.
+    #[test]
+    fn a_file_of_a_burn_post_is_played_as_one() {
+        let mut app = burn_app();
+        let (tx, sent) = channel();
+        app.tx = tx;
+        app.posts.push(burn_post("b", "u-ann", "x"));
+        let ctx = app.ctx.clone();
+        for (id, is) in [("f-1", true), ("other", false)] {
+            app.play_media(&ctx, &api::FileInfo { id: id.into(), name: "a.mp4".into(), size: 1 << 25, ..Default::default() });
+            assert!(sent.try_iter().any(|c| matches!(c, Cmd::PlayVideo { id: i, burn, .. } if i == id && burn == is)), "{id}");
+        }
     }
 
     /// A file of a burn post that is not on screen (a Files-window row, a search hit) stays view only, because its id was recorded when the
@@ -4065,7 +4125,7 @@ mod tests {
         // the time of the notice, and the time in the header above the message after it: each shows the full date after the pointer rests
         let texts = demo_texts(&ctx, &mut app, secs, None);
         let y_of = |needle: &str| texts.iter().find(|t| t.0.contains(needle)).unwrap_or_else(|| panic!("{needle} is not drawn")).1.y;
-        let time = settings::format_time(&when(at).unwrap(), app.settings.is_12h(&app.lang));
+        let time = settings::format_time(when(at).unwrap().time(), app.settings.is_12h(&app.lang));
         for row in [y_of("zed left"), y_of("after the notice") - 20.0] {
             let pos = texts.iter().filter(|t| t.0 == time).min_by_key(|t| (t.1.y - row).abs() as i32).expect("a time is drawn").1 + vec2(4.0, 4.0);
             demo_texts(&ctx, &mut app, secs, Some(egui::pos2(1.0, 1.0)));
@@ -4289,13 +4349,13 @@ mod tests {
                     assert_eq!(btns.len(), 7, "{scene}: at full width every icon fits beside the menu");
                 }
                 let side = 64.0;
-                let account_bottom = 800.0 - SIDEBAR_FOOT + 47.0;
+                let account_right = side + 260.0 - 102.0;
                 let foot: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| ["Sign out", "Settings", "Desktop alerts"].contains(&l.as_str())).cloned().collect();
                 assert_eq!(foot.len(), 3, "{scene} {width}: footer buttons {foot:?}");
                 assert!(foot.windows(2).all(|w| w[0].1.left() < w[1].1.left()), "footer buttons are not created left to right (Tab order)");
                 for (i, (name, r)) in foot.iter().enumerate() {
                     assert_eq!((r.width(), r.height()), (28.0, 28.0), "{name}");
-                    assert!(r.top() >= account_bottom && r.bottom() <= 800.0, "{scene} {width}: {name} is not in the footer's second row: {r:?}");
+                    assert!(r.top() >= 800.0 - SIDEBAR_FOOT && r.bottom() <= 800.0 && r.left() >= account_right, "{scene} {width}: {name} is not in the footer, right of the account button: {r:?}");
                     assert!(r.left() >= side && r.right() <= side + 260.0 - 4.0, "{scene} {width}: {name} leaves the sidebar: {r:?}");
                     for (n2, r2) in &foot[..i] {
                         assert!(!r.intersects(*r2), "{name} overlaps {n2}");

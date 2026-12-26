@@ -5,9 +5,9 @@
 //! decides which picture is on screen. Sound drives the clock (the position the sound device has reached); a video without sound, or whose
 //! sound ended or failed, runs on the wall clock. Of the pictures that are due the newest is shown and older ones are dropped.
 
-use crate::api::FileInfo;
+use crate::api::{Cancel, CancelOnDrop, FileInfo};
 use crate::audio::{self, AudioOut};
-use crate::video::{Event, Session, VFrame};
+use crate::video::{Event, Media, Session, VFrame};
 use crate::media;
 use crate::settings::pal;
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, vec2};
@@ -29,7 +29,9 @@ impl Default for VideoPrefs {
 
 /// While the seek bar is dragged, a keyframe seek is sent at most this often.
 const SCRUB_EVERY: Duration = Duration::from_millis(80);
-/// Playing, but the clock and the picture have not moved for this long: give up with a message.
+/// A jump that takes longer than this says so on the picture.
+const SAY_SEEKING: Duration = Duration::from_millis(400);
+/// Playing, but the clock and the picture have not moved for this long, and the helper is not at work: give up with a message.
 const NO_PROGRESS: Duration = Duration::from_secs(20);
 const SKIP_MS: i64 = 5000;
 /// The skip buttons jump this far (the arrow keys use `SKIP_MS`).
@@ -131,7 +133,7 @@ type Opened = Result<(Session, Option<AudioOut>, Option<String>), String>;
 
 /// Open the sound device, start the helper and hand both over; then stay until the player lets go of the device, and close it. A thread
 /// of its own: each of these can take longer than a frame may. When the player is gone already, everything ends here.
-fn open(bytes: Arc<Vec<u8>>, sound: bool, ctx: &egui::Context, tx: &Sender<Opened>) {
+fn open(media: Media, sound: bool, ctx: &egui::Context, tx: &Sender<Opened>) {
     let (audio, device, note) = match AudioOut::open() {
         Ok((a, d)) => (Some(a), Some(d), None),
         Err(e) if sound => {
@@ -141,7 +143,7 @@ fn open(bytes: Arc<Vec<u8>>, sound: bool, ctx: &egui::Context, tx: &Sender<Opene
         Err(e) => (None, None, Some(e)),
     };
     let (c, ring) = (ctx.clone(), audio.as_ref().map(|a| (a.ring.clone(), a.rate)));
-    let _ = tx.send(Session::start(bytes, ring, move || c.request_repaint()).map(|s| (s, audio, note)));
+    let _ = tx.send(Session::start(media, ring, move || c.request_repaint()).map(|s| (s, audio, note)));
     ctx.request_repaint();
     if let Some(d) = device {
         d.close_after_use();
@@ -187,6 +189,8 @@ pub struct Player {
     frame_aspect: Option<f32>,
     scrub: Option<Scrub>,
     progress: (i64, Instant),
+    /// When the last jump was asked for.
+    sought: Instant,
     /// The audio clock's last position and when it last moved (to notice sound that ran out while pictures are still waiting).
     audio_stall: (i64, Instant),
     last_update: Instant,
@@ -197,6 +201,7 @@ pub struct Player {
     we_entered: bool,
     /// The close button was clicked this frame.
     close_clicked: bool,
+    closed: CancelOnDrop,
 }
 
 impl Drop for Player {
@@ -235,16 +240,19 @@ impl Player {
             frame_aspect: None,
             scrub: None,
             progress: (0, Instant::now()),
+            sought: Instant::now(),
             audio_stall: (0, Instant::now()),
             last_update: Instant::now(),
             fullscreen: false,
             ctx: None,
             we_entered: false,
             close_clicked: false,
+            closed: CancelOnDrop::default(),
         }
     }
 
     /// Opened and paused with nothing behind it, for the demo.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(f: &FileInfo, duration_ms: i64) -> Player {
         let mut p = Player::new(f);
         (p.state, p.meta, p.duration_ms) = (State::Open, true, duration_ms);
@@ -252,21 +260,26 @@ impl Player {
         p
     }
 
+    /// Ends the download when the player goes.
+    pub fn closed(&self) -> Arc<Cancel> {
+        self.closed.0.clone()
+    }
+
     pub fn file_id(&self) -> &str {
         &self.id
     }
 
-    /// The whole file arrived (or did not): the sound device is opened and the helper started, in the background.
-    pub fn on_bytes(&mut self, ctx: &egui::Context, bytes: Result<Arc<Vec<u8>>, String>) {
+    /// The whole file is there (or is not): the sound device is opened and the helper started, in the background.
+    pub fn on_media(&mut self, ctx: &egui::Context, media: Result<Media, String>) {
         if !matches!(self.state, State::Downloading) {
             return;
         }
-        let bytes = match bytes {
-            Ok(b) => b,
+        let media = match media {
+            Ok(m) => m,
             Err(e) => return self.fail(format!("The {} could not be downloaded: {e}", self.noun())),
         };
         let ((tx, rx), sound, ctx) = (channel(), self.sound, ctx.clone());
-        std::thread::spawn(move || open(bytes, sound, &ctx, &tx));
+        std::thread::spawn(move || open(media, sound, &ctx, &tx));
         self.state = State::Opening(rx);
     }
 
@@ -333,6 +346,12 @@ impl Player {
         self.eof = false;
         self.ended = false;
         self.progress = (ms, now);
+        self.sought = now;
+    }
+
+    /// The helper decodes what comes before the spot, and neither its picture nor its sound is here yet.
+    fn seeking(&self) -> bool {
+        self.queue.force && self.tex.is_some() && self.sess.as_ref().is_some_and(Session::working) && self.audio.as_ref().is_none_or(|a| audio::lock(&a.ring).buffered_frames() == 0)
     }
 
     fn start_playing(&mut self, now: Instant) {
@@ -408,6 +427,9 @@ impl Player {
         if self.sound && self.playing && self.audio_clock && let Some(a) = &self.audio {
             self.duration_ms = self.duration_ms.max(a.position_ms());
         }
+        if self.seeking() {
+            self.wall.seek(self.wall.base_ms, now); // time stands still, or a video without sound would go on that much later
+        }
         let clock = match &self.scrub {
             Some(s) => s.target_ms,
             None => self.clock_ms(now),
@@ -453,14 +475,14 @@ impl Player {
                 if let Some(s) = &self.sess {
                     s.set_idle(true);
                 }
-            } else if clock != self.progress.0 {
+            } else if clock != self.progress.0 || self.sess.as_ref().is_some_and(Session::working) {
                 self.progress = (clock, now);
             } else if now.saturating_duration_since(self.progress.1) > NO_PROGRESS {
                 self.fail("This video stopped moving. Its sound and picture may be stored too far apart to play.".into());
                 return None;
             }
         }
-        if self.playing {
+        if self.playing || self.seeking() {
             Some(Duration::from_millis(next_due.map_or(100, |d| d.clamp(1, 100)) as u64))
         } else {
             None
@@ -576,6 +598,9 @@ impl Player {
                 icon_speaker(ui.painter(), rect.center(), Color32::WHITE);
             } else if self.tex.is_none() {
                 say(&loading, pal().faint);
+            } else if self.seeking() && now.saturating_duration_since(self.sought) > SAY_SEEKING {
+                ui.painter().rect_filled(egui::Rect::from_center_size(rect.center(), vec2(100.0, 32.0)), CornerRadius::same(6), Color32::from_black_alpha(170));
+                say("Seeking…", Color32::WHITE);
             }
         }
         if crate::kit::media_close(ui, rect.right_top() + vec2(-20.0, 20.0)).clicked() {
@@ -911,7 +936,7 @@ mod tests {
             closed
         };
         assert!(!frame(&mut p, &mut prefs, vec![])); // downloading
-        p.on_bytes(&ctx, Err("no network".into()));
+        p.on_media(&ctx, Err("no network".into()));
         assert!(matches!(p.state, State::Failed(_)));
         assert!(!frame(&mut p, &mut prefs, vec![]));
         // opened with metadata, a picture, a scrub in progress, no helper behind it
@@ -929,12 +954,71 @@ mod tests {
         let song = FileInfo { id: "s".into(), name: "song.mp3".into(), size: 1 << 20, ..Default::default() };
         assert!(!frame(&mut Player::demo(&song, 200_000), &mut prefs, vec![]));
         let mut q = Player::new(&song);
-        q.on_bytes(&ctx, Err("no network".into()));
+        q.on_media(&ctx, Err("no network".into()));
         assert!(matches!(&q.state, State::Failed(e) if e.starts_with("The audio")) && !frame(&mut q, &mut prefs, vec![]));
         // the space bar and arrows are taken by the player, Esc closes it
         let key = |k| egui::Event::Key { key: k, physical_key: Some(k), pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
         assert!(!frame(&mut p, &mut prefs, vec![key(egui::Key::Space), key(egui::Key::ArrowLeft), key(egui::Key::ArrowRight)]));
         assert!(frame(&mut p, &mut prefs, vec![key(egui::Key::Escape)]));
+    }
+
+    /// A picture is there, a jump to 0:50 was asked for `ago`, and nothing came yet.
+    fn jumping(ctx: &egui::Context, ago: Duration) -> Player {
+        let mut p = Player::new(&FileInfo { id: "f".into(), name: "clip.mp4".into(), ..Default::default() });
+        (p.state, p.meta, p.duration_ms, p.playing, p.sess) = (State::Open, true, 90_000, true, Some(Session::without_helper().0));
+        p.show_frame(ctx, VFrame { seq: 0, pts_ms: 0, w: 4, h: 4, rgba: vec![255; 64] });
+        p.wall.resume(Instant::now());
+        p.seek(50_000, true, Instant::now().checked_sub(ago).unwrap());
+        p
+    }
+
+    #[test]
+    fn a_long_jump_is_waited_for_while_the_helper_works() {
+        let (ctx, prefs, long) = (egui::Context::default(), VideoPrefs::default(), NO_PROGRESS * 2);
+        let mut p = jumping(&ctx, long);
+        let now = p.last_update;
+        assert!(p.update(&ctx, &prefs, now).is_some() && p.seeking() && matches!(p.state, State::Open));
+        assert_eq!(p.clock_ms(now), 50_000, "time stands still");
+        // the same with a clock that is not held: only the sign of work counts
+        let mut p = jumping(&ctx, long);
+        (p.queue.force, p.last_update) = (false, now);
+        p.wall.pause(p.sought);
+        p.update(&ctx, &prefs, now);
+        assert!(matches!(p.state, State::Open));
+        // and when nothing of the helper's is awaited any more, it does give up
+        let mut p = jumping(&ctx, long);
+        p.sess.as_ref().unwrap().block();
+        p.wall.pause(p.sought);
+        p.last_update = now;
+        p.update(&ctx, &prefs, now);
+        assert!(matches!(&p.state, State::Failed(e) if e.contains("stopped moving")));
+    }
+
+    #[test]
+    fn a_jump_that_takes_a_while_says_so() {
+        fn says(s: &egui::Shape) -> bool {
+            match s {
+                egui::Shape::Vec(v) => v.iter().any(says),
+                egui::Shape::Text(t) => t.galley.text() == "Seeking…",
+                _ => false,
+            }
+        }
+        let ctx = egui::Context::default();
+        let shown = |p: &mut Player| {
+            // (a window measures itself in its first frame and is not drawn)
+            (0..3).fold(false, |_, _| {
+                let mut out = ctx.run_ui(Default::default(), |ui| _ = p.show(ui, &mut VideoPrefs::default()));
+                out.textures_delta.clear();
+                out.shapes.iter().any(|s| says(&s.shape))
+            })
+        };
+        let mut p = jumping(&ctx, Duration::from_secs(1));
+        assert!(shown(&mut p));
+        p.sought = Instant::now();
+        assert!(!shown(&mut p), "not for a short one");
+        p.sought -= Duration::from_secs(1);
+        p.queue.force = false; // the picture came
+        assert!(!shown(&mut p));
     }
 
     /// Needs `cargo build -p video-helper` first, a sound device and a short sound file; muted. Run with --ignored.
@@ -945,7 +1029,7 @@ mod tests {
         let bytes = std::fs::read(std::env::var("AUDIO_TEST_FILE").expect("set AUDIO_TEST_FILE")).unwrap();
         let mut p = Player::new(&FileInfo { id: "s".into(), name: "song.mp3".into(), size: bytes.len() as i64, ..Default::default() });
         let mut prefs = VideoPrefs { volume: 0.0, muted: true };
-        p.on_bytes(&ctx, Ok(Arc::new(bytes)));
+        p.on_media(&ctx, Ok(Media::Memory(Arc::new(bytes))));
         let mut run = |p: &mut Player, until: &dyn Fn(&Player) -> bool| {
             let t = Instant::now();
             while !until(p) {

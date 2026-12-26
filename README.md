@@ -29,7 +29,7 @@ No Electron, no embedded web app: it talks to your server's REST API and WebSock
 
 ## Why matterless
 
-- **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 31 MB, a macOS `.app` of about 79 MB including the helper programs and the FFmpeg libraries (measured, see [Numbers](#the-numbers)).
+- **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 25 MB, a macOS `.app` of about 79 MB including the helper programs and the FFmpeg libraries (measured, see [Numbers](#the-numbers)).
 - **Fast by design.** The UI thread never waits for the network: ordered requests go through one worker thread, slow ones through a bounded pool, the WebSocket and each sign-in have their own thread. An idle window with nothing uploading requests no repaint (a focused text box wakes it twice a second for the cursor). Frame cost is measured in a headless benchmark (budgets in [docs/audits](docs/audits/README.md)).
 - **Careful with your data.** Sign-in token in the OS keychain, passwords never stored, certificates checked against the system trust store with no "ignore errors" switch, no telemetry, hostile text and files handled defensively (see [Security and privacy](#security-and-privacy)).
 - **Free software.** GPL-3.0-or-later, with the dependency licences reviewed (open questions, such as the bundled fonts, are listed in [docs/licence-audit.md](docs/licence-audit.md)).
@@ -155,18 +155,18 @@ Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-25 at commit `79e3bee`
 | Commits | 933 |
 | Feature specs (`specs/`) | 77 |
 | Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 693 |
-| Release binary (`target/release/matterless`, stripped) | 31 MB |
+| Release binary (`target/release/matterless`, stripped) | 25 MB |
 | macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
 | Screenshots (`docs/screenshots/`) | 34 |
-| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 0 (6 "unmaintained" notices; see [docs/audits](docs/audits/)) |
+| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 0 (4 "unmaintained" notices; see [docs/audits](docs/audits/)) |
 
 ## Security and privacy
 
-- Only `https://` servers (`http://` for `localhost`). Passwords, MFA codes and secrets and newly created access tokens are never stored; the session or personal access token lives in the OS keychain. The settings file holds the server address and username and is readable only by you. Two explicit development opt-ins exist: `MATTERLESS_TOKEN_FILE=1` (an owner-only file) and `MATTERLESS_NO_KEYCHAIN=1` (nothing stored).
+- Only `https://` servers (`http://` for `localhost`). Passwords, MFA codes and secrets and newly created access tokens are never stored; the session or personal access token lives in the OS keychain. The settings file (`config.json`) holds, **as plain text**, the server addresses and usernames, your settings, the ids of the team and channel you had open, your unsent drafts (also your earlier text of a draft that another device changed, until you restore or dismiss it, and a short fingerprint of the drafts the server holds) and your last 10 searches. Only your user account can read it (mode 0600 in a 0700 folder on macOS and Linux, your profile folder on Windows); programs you run, administrators and unencrypted backups can. Drafts and searches can be switched off in Settings, and text typed with Burn on read on is never in it. Two explicit development opt-ins exist: `MATTERLESS_TOKEN_FILE=1` (an owner-only file) and `MATTERLESS_NO_KEYCHAIN=1` (nothing stored).
 - Single sign-on happens in your own browser (macOS, Windows) or in a sign-in window that is a separate process (Linux); the app never sees your password. A sign-in link is accepted only while you are waiting for it, for the same server and with that attempt's random value. On Linux the sign-in code is never on a command line; Google refuses that window. With the browser (macOS, Windows), Mattermost's design leaves limits: whatever program is registered for `mattermost://` receives the one-time code, and someone who learns the attempt's random value can try to sign you in to their account (login CSRF). See the [help](docs/help.md#single-sign-on).
 - Certificates are checked against the operating system's trust store (a company CA works); there is no switch to ignore errors.
 - **No telemetry, no analytics.** The app contacts your Mattermost server. It also contacts other hosts in these cases, all described in the [user guide](docs/help.md#formatted-messages): **single sign-on** (when you start it, the browser, or the Linux sign-in window, loads your server's sign-in service); **links to posts on X** (on by default: it asks `publish.x.com` for the author and text of a post shown on screen, so X sees your IP address and which post; Settings > Advanced switches it off); the **update check** (about once a day, and from About: it asks `github.com` for `latest.json` and its signature, sends only a `matterless/<version>` User-Agent and your IP address as any web request does, never your server, name or token, and installs nothing until you press **Install update**; Settings > Advanced > Check for updates switches it off; it is also off in any build that has no update key set); link pictures from servers without an image proxy are loaded straight from their sites by default (those sites see your IP address; a switch in Settings > Display turns it off; images written in a message always wait for a click), and YouTube cards load YouTube and Google pages when you press Play (they may include ads and tracking).
-- Hostile text is cleaned (reordering and hidden characters), links that show one address but open another ask first, received files are never executed, video and sound decoding runs in a sandboxed helper, and a PDF is read only after you press Preview, by a separate program in a sandbox with a memory and time limit (macOS: `sandbox-exec`; Linux: seccomp, and Landlock where the kernel has it). LaTeX formulas are drawn the same way. Video and sound are off on Windows and Linux and PDF pages on Windows, because there is no sandbox for them there yet; on Windows the formula program has limits only.
+- Hostile text is cleaned (reordering and hidden characters), links that show one address but open another ask first, received files are never executed, video and sound decoding runs in a sandboxed helper with limits on memory and processor time, and a PDF is read only after you press Preview, by a separate program in a sandbox with a memory and time limit (macOS: `sandbox-exec`; Linux: seccomp, and Landlock where the kernel has it). LaTeX formulas are drawn the same way. Video and sound are off on Windows and Linux and PDF pages on Windows, because there is no sandbox for them there yet; on Windows the formula program has limits only.
 - Regular audits (hostile review of every branch; Ponytail, security and performance audits per release) are written down in [docs/audits](docs/audits/README.md). `tools/audit.sh` runs `cargo audit` and `cargo deny`; `tools/check-secrets.sh` keeps secrets out of git, in the pre-commit hook and in CI.
 
 ## Development
@@ -186,7 +186,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 - **Branches.** `main` is production, `next` is development and the primary branch. Work on `feat/<topic>` or `fix/<topic>` cut from `next`; changes reach `next` through a pull request. `next` is merged into `main` only for a release, after a review of the release diff.
 - **Process.** Features are specified with [Spec Kit](.specify/memory/constitution.md) (`specs/`), tasks live in [beads](https://github.com/gastownhall/beads) (`bd ready`). AI agents: read [CLAUDE.md](CLAUDE.md). Docs, `docs/help.md` and the changelog change in the same commit as the code; every change gets a hostile review before it is committed.
 - **Parity with the Mattermost web app.** What is built and what is missing, per area: [everyday client](specs/073-client-parity/parity-matrix.md), [left panel](specs/069-left-panel-parity/parity-matrix.md) and [admin console](specs/060-admin-console/parity-matrix.md); search and settings have their own specs ([047](specs/047-search-parity/spec.md), [059](specs/059-settings-parity/spec.md)).
-- **CI** (`.github/workflows/ci.yml`; macOS, Windows and Linux): secret scan, tests, clippy with warnings denied, release build and a check that demo variables are absent from release builds; `tools/audit.sh` (cargo audit and deny, third-party notices up to date) runs on macOS only. Locally, `tools/check.sh` (the same clippy and tests) runs from the pre-commit and pre-push hooks. `tools/check-docs.sh` (what a merge leaves twice or outdated in the documents) runs there and in CI.
+- **CI** (`.github/workflows/ci.yml`; macOS, Windows and Linux): secret scan, a check for unused dependencies, tests, clippy with warnings denied, release build and a check that demo variables are absent from release builds; `tools/audit.sh` (cargo audit and deny, third-party notices up to date) runs on macOS only. Locally, `tools/check.sh` (the same clippy and tests) runs from the pre-commit and pre-push hooks. `tools/check-docs.sh` (what a merge leaves twice or outdated in the documents) runs there and in CI.
 - **Architecture.** The UI runs on the main thread. One worker thread makes the ordered network calls, a pool of 6 threads per session the slow or independent ones (2 of them only for what you are waiting for), one thread holds the WebSocket (and one more for each other server you stay signed in to), and small threads fetch and decode pictures, emoji and video. They talk over channels, so the UI never blocks on the network.
 
 <details>
@@ -199,7 +199,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/ui_frame.rs` | The start of a frame, the window-wide shortcuts, and `FrameActs`: what the panels ask for and pass to each other during a frame |
 | `src/ui_rail.rs`, `src/ui_sidebar.rs`, `src/ui_thread.rs`, `src/ui_center.rs`, `src/ui_compose.rs` | The panels, in layout order: team rail, sidebar (head, lists, footer), thread panel, channel header, channel intro and message list, message box |
 | `src/ui_apply.rs`, `src/ui_windows.rs` | What a frame applies after drawing its panels (row actions, requests, pictures asked for, sidebar and header choices), and the modal windows drawn on top |
-| `src/away.rs` | Reads my idle time (system-wide on macOS) for the live connection to tell the server, so my dot turns Away and back |
+| `src/away.rs` | Reads my idle time (system-wide on macOS, Windows, GNOME and KDE on X11; else this window's) for the live connection to tell the server, so my dot turns Away and back |
 | `src/drain.rs` | `App::drain`: the receive loop, the gate that drops late events of a session that ended, and one line per event |
 | `src/drain_session.rs`, `src/drain_posts.rs`, `src/drain_media.rs`, `src/drain_misc.rs`, `src/drain_windows.rs` | The event handlers by family: sign-in and session, posts and channels, pictures and uploads, presence and search, answers for windows and lists |
 | `src/worker.rs` | The worker side: the REST worker thread (ordered commands inline), the bounded background pool for slow calls (`bg`), the signed-in session, and `handle` (one `Cmd` in, `Evt`s out) |
@@ -218,7 +218,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/bookmarks.rs` | Channel bookmarks: the bar, its dialog and requests |
 | `src/picker.rs`, `src/pins.rs`, `src/profile.rs`, `src/threads.rs`, `src/unread.rs` | Emoji picker, pinned and saved windows (`src/savedlist.rs`: their search, filter and paging rules), profile card, threads view, unread line and counts |
 | `url-handler/` | macOS open-URL Apple event receiver for `mattermost://` links, and the hook that lets the app hold a quit (one of three crates with unsafe code that are linked into the app; the helper programs have some too) |
-| `taskbar-badge/` | Windows taskbar overlay badge (`ITaskbarList3`), icon drawn in code (also unsafe code) |
+| `taskbar-badge/` | Windows taskbar overlay badge (`ITaskbarList3`), icon drawn in code; Windows idle time and accessibility settings (also unsafe code) |
 | `src/spell.rs`, `spell-win/` | Spell check in the message, reply and edit boxes: the computer's own checker (macOS, Windows; the third crate with unsafe code) or its Hunspell dictionaries (Linux) |
 | `src/extlink.rs` | accept rules and the pending slot for such links |
 | `src/desktop.rs` | Badge text, window title and the setter for the app icon (Dock, Windows taskbar, Linux launcher), the rule for the connection banner |
@@ -226,7 +226,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/recall.rs` | Ctrl+Up / Ctrl+Down: bring back the messages sent from a box |
 | `src/wsproxy.rs` | The live connection through a web proxy (`CONNECT`, with the usual verified TLS to the server inside) |
 | `src/tray.rs`, `src/autostart.rs` | The menu bar or tray icon and closing the window to it; start at login |
-| `src/launcher.rs` | Linux launcher count over D-Bus (`com.canonical.Unity.LauncherEntry`), safe Rust on zbus |
+| `src/launcher.rs` | Linux launcher count over D-Bus (`com.canonical.Unity.LauncherEntry`), and questions to the desktop's services; safe Rust on zbus |
 | `src/instance.rs` | Windows and Linux: one instance per user (file lock plus a token-guarded loopback port); a second launch hands its link over and exits |
 | `src/notify.rs` | Desktop notifications, and the pure rules (`decide`) that turn a post, the channel's notify props and my global ones into "notify / mark unread / mention", with whole-word keyword matching compiled once |
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
@@ -258,7 +258,8 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
 | `src/history.rs` | Earlier versions of my edited messages, and my rights over other people's messages in a channel |
-| `src/draftsync.rs` | Drafts shared with the server: what travels which way, merging when both sides changed, nothing of burn-on-read |
+| `src/draftsync.rs` | Drafts shared with the server: what travels which way, the order of versions, nothing of burn-on-read |
+| `src/merge3.rs` | The three-way merge of a draft changed on two devices, by lines and words; when in doubt it keeps both texts, so a part can come twice |
 | `src/drafts.rs` | Drafts kept per channel and thread between switches and restarts (app side; the rules are in `store.rs`), and the sidebar's Drafts and Recent mentions entries |
 | `src/scheduled.rs` | Scheduled messages: the server calls, the sidebar list and the schedule, edit and confirm windows |
 | `src/botpost.rs` | Bot and webhook posts: the `props` behind the BOT tag and the overridden name and picture |
@@ -277,6 +278,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/helper.sb` | The macOS sandbox profile of all helper programs |
 | `vendor/ratex-parser` | The LaTeX parser (MIT) with tighter limits for hostile text; the changes are in its README |
 | `src/custom_emoji.rs`, `src/emoji_admin.rs` | The server's custom emoji: list, on-demand pictures with a bounded cache, name search, pictures in message text; the window that adds and deletes them |
+| `src/teamadd.rs` | The tab Add people of Invite people: search, pick, the question, who was added or refused |
 | `src/teamdlg.rs` | The team menu's windows: Create a team, Invite people, Team settings, Manage members (pure rules with tests, one request type, geometry tests) |
 | `src/teams.rs` | Teams like the desktop client: order (`teams_order`, drag to reorder), per-team unread and mention badges, open teams to join, leave, live team events (pure logic with tests) and the Join and Leave windows |
 | `src/searchq.rs` | Message search, the pure parts: Mattermost search syntax read locally, request body, match highlighting (unicode-safe), recent-searches list |
@@ -285,6 +287,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `assets/` | Bundled Inter font and the emoji name list, with their licenses; `assets/logo/` holds the logo and app icon files |
 | `src/dm.rs` | The Direct Messages window: people search, 1 to 7 picks, recent conversations |
 | `src/jumbo.rs`, `src/motion.rs` | Large emoji-only messages; the one place for motion (and Reduce motion) |
+| `src/osprefs.rs` | The system's reduced-motion and text-size settings |
 | `src/rowcache.rs` | Measured row heights and the cull for the long message lists |
 | `src/testserver.rs` | Ignored integration tests against a local Mattermost ([docs/testing.md](docs/testing.md)) |
 | `src/perfbench.rs`, `src/demo.rs` | Developer tools: the headless frame-cost benchmark and its regression test; demo mode and the screenshot harness (`docs/dev-screenshots.md`) |
