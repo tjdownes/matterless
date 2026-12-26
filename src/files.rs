@@ -1134,7 +1134,8 @@ mod tests {
             let begun = std::time::Instant::now();
             s.cancel.cancel();
             assert_eq!(work.join().unwrap().unwrap_err().to_string(), "cancelled");
-            assert!(begun.elapsed() < std::time::Duration::from_secs(1));
+            // far below the 60 s of a silent server; 5 s as in `api`, for a slow CI machine (Windows took over 1 s once)
+            assert!(begun.elapsed() < std::time::Duration::from_secs(5));
         }
         let names: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!((names, std::fs::read(d.join("old.bin")).unwrap()), (vec!["old.bin".into()], b"old".to_vec()));
