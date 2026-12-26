@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 pub const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 90] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "format", "emojis", "latex", "settings", "setsidebar", "setnotify", "setadvanced", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "cardadd", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "addpeople", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "bookmarkedit", "pdf", "audio", "admincustom", "adminworkspace", "pdfzoom",
+pub const SCENES: [&str; 92] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "format", "emojis", "latex", "settings", "setsidebar", "setnotify", "setadvanced", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "cardadd", "myprofile", "status", "notif", "search", "files", "fileslist", "filespick", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "addpeople", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "bookmarkedit", "pdf", "audio", "admincustom", "adminworkspace", "pdfzoom",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -419,10 +419,23 @@ impl crate::App {
             ("notif", false) => self.open_notif_dialog(MAIN.into()),
             ("notif", true) => self.on_notify_loaded(MAIN.into(), Ok(Default::default())),
             ("search", false) => self.find.open = Some(Default::default()),
-            ("files", false) => self.open_files(),
-            ("files", true) => {
-                let row = |id: &str, name: &str, size: i64, user: &str| crate::files::Row { id: id.into(), post: String::new(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - 40 * MIN, thumb: false };
-                self.demo_files(vec![row("f1", "throughput.png", 184_320, "ivy"), row("f2", "release-notes.pdf", 2_411_008, "bob"), row("f3", "benchmarks.csv", 9_216, "ann")]);
+            ("files" | "fileslist" | "filespick", false) => self.open_files(),
+            ("files" | "fileslist" | "filespick", true) => {
+                const DAY: i64 = 24 * 60 * MIN;
+                let files = [
+                    ("f1", "image.png", 1_258_291, "ivy", 0, true), ("f2", "EAFBC7F8-CCB5-4341-AD9F-0C2D61B7A9E4.jpeg", 612_352, "ann", 2, true), ("f3", "release-notes.pdf", 2_411_008, "bob", 3, false),
+                    ("f4", "image.png", 88_064, "tj", 5, true), ("f5", "standup-recording.m4a", 5_242_880, "cy", 6, false), ("f6", "benchmarks.csv", 9_216, "ann", 6, false),
+                    ("f7", "demo-walkthrough.mp4", 48_234_496, "bob", 9, false), ("f8", "whiteboard.jpg", 303_104, "ivy", 12, true), ("f9", "installer.dmg", 91_226_112, "lee", 20, false),
+                    ("f10", "roadmap-2027.pptx", 3_145_728, "ann", 31, false), ("f11", "logo-draft.png", 149_504, "tj", 45, true), ("f12", "screenshot 2025-11-02 at 10.19.44.png", 259_072, "cy", 420, true),
+                ];
+                for (n, f) in files.iter().enumerate().filter(|(_, f)| f.5) {
+                    let mut p = if n % 2 == 0 { chart() } else { team_icon() };
+                    p.data.as_chunks_mut::<4>().0.iter_mut().for_each(|c| c.rotate_left(n % 3)); // (the same two pictures in other colours)
+                    self.pics.files.insert(f.0.into(), crate::PicState::Loading);
+                    self.on_picture(Key::Picture(f.0.into()), Ok(p));
+                }
+                self.demo_files(files.map(|(id, name, size, user, days, thumb)| crate::files::Row { id: id.into(), post: "p-9".into(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - days * DAY - 40 * MIN, thumb }).into());
+                self.demo_files_look(scene == "fileslist", if scene == "filespick" { &["f1", "f4", "f8"] } else { &[] });
             }
             ("pdf" | "pdfzoom", false) => {
                 self.media.viewer = Some(crate::api::FileInfo { id: "f-report".into(), name: "q4-report.pdf".into(), size: 1_204_511, ..Default::default() });

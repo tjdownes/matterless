@@ -98,6 +98,7 @@ Features newer than the last release are listed under Unreleased in the changelo
 - Video posters and playback with sound, and sound files (MP3, M4A, AAC, Ogg, Opus, WAV, FLAC), in a sandboxed helper process (macOS, needs FFmpeg).
 - PDF pages in the app with zoom, search and copying text, drawn on request by a separate sandboxed program (macOS, Linux).
 - Save and Open received files with an allow-list of types and a content check, with progress and Cancel; preview pictures (next and previous) and text files in the app; copy public links where the server allows them.
+- A file browser per channel: a grid of pictures or a one-line list, search by name, filters by kind and sender, sort, a menu per file with **Go to message**, and saving several at once.
 
 **You**
 - Times in your account's time zone (automatic or chosen), presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row, the DM header and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (not yet tried on Windows and Linux).
@@ -252,7 +253,8 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/categories.rs` | Sidebar categories from the server: parsing (bounded, hostile-safe), layout and sort modes, moves, the request bodies, the refetch state, the category header and the name dialog |
 | `src/favorites.rs` | Favorite and muted channels: sidebar sections, mute rules, requests |
 | `src/rowmenu.rs` | Sidebar row menus (hover "..."), section title menus, close conversation, mark category as read |
-| `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites) or where the save dialog says, opening with the system only for an allow-list of types, the channel Files window |
+| `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites) or where the save dialog says, opening with the system only for an allow-list of types, "Save all" |
+| `src/files/browser.rs` | The channel's file browser (spec 078): grid and list, search, filters, sort, the menu of a file, selection; only the lines in view are drawn |
 | `src/forward.rs` | Forwarding a message (what may go where) and reminders about one |
 | `src/permalink.rs` | Message links: building, recognising links to this server and the others of the list, jumping to a message |
 | `src/around.rs` | The messages around a linked one, when it is too far back to page to |

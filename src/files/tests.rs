@@ -97,7 +97,7 @@ fn the_window_offers_no_save_for_a_burn_file_loaded_or_only_recorded() {
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| app.files_ui(ui));
         out.textures_delta.clear();
-        out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "view only")).count()
+        out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "burn-on-read")).count()
     };
     (app.me, *app.channels, app.teams) = (Some(demo::me()), demo::channels(), demo::teams());
     app.current = Some(app.channels[0].id.clone());
@@ -308,7 +308,7 @@ fn leaving_ends_the_saves_and_an_open_save_dialog_draws_no_frames() {
     app.tx = tx;
     for ask in [true, false] {
         app.fl.busy.clear();
-        app.file_start("a1", "a.txt", false, ask);
+        app.file_start("a1", "a.txt", false, ask, false);
         let saving = app.fl.busy[0].clone();
         let next = || {
             let mut out = ctx.run_ui(Default::default(), |ui| {
@@ -447,7 +447,7 @@ fn the_answer_is_read_newest_first_bounded_and_hostile_proof() {
 fn a_server_that_does_not_page_is_not_asked_again_and_the_window_says_what_is_missing() {
     let mut app = demo::app(&egui::Context::default(), "main");
     for (sent, more, cut) in [(49, false, false), (50, true, false), (51, false, false), (100, false, true)] {
-        app.fl.dlg = Some(Dlg { channel: "ch".into(), title: String::new(), rows: Vec::new(), page: 0, loading: true, more: false, cut: false, error: None });
+        app.fl.dlg = Some(Dlg { channel: "ch".into(), loading: true, ..Default::default() });
         app.on_channel_files("ch".into(), 0, app.fl.seq, Ok(Page { rows: Vec::new(), sent }));
         let d = app.fl.dlg.as_ref().unwrap();
         assert_eq!((d.more, d.cut), (more, cut), "{sent}");
