@@ -617,7 +617,7 @@ impl App {
     /// Everything kept for a channel I am no longer in: unread marks (the badge sums them), drafts, attachments, dialogs.
     pub(crate) fn forget_channel(&mut self, id: &str) {
         self.unread.remove(id);
-        self.drafts.remove(id);
+        self.drafts.others.remove(id);
         self.dsync.base.remove(&draftsync::BoxKey::Channel(id.to_string())); // dropped, not deleted: the server hides it
         self.forget_kept_in(id);
         self.send.kept.remove(id);

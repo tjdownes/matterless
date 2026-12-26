@@ -507,8 +507,8 @@ impl App {
             gone(&mut self.attach.open);
         } else {
             // (a message of files only has no saved text: its priority and burn settings still go)
-            if self.drafts.get(channel).map_or("", String::as_str) == msg {
-                self.drafts.remove(channel);
+            if self.drafts.others.get(channel).map_or("", String::as_str) == msg {
+                self.drafts.others.remove(channel);
                 self.send.kept.remove(channel);
             }
             self.attach.stash.get_mut(channel).map(gone);
@@ -900,11 +900,11 @@ pub(crate) mod tests {
         app.on_scheduled(done("typed since", None));
         assert!(app.draft.is_empty() && app.status.starts_with("Message scheduled for"));
         // answered after a channel switch: the stashed draft goes
-        app.drafts.insert("c-engineering".into(), "gone".into());
+        app.drafts.others.insert("c-engineering".into(), "gone".into());
         app.current = Some("c-design".into());
         app.draft = "gone".into();
         app.on_scheduled(done("gone", None));
-        assert!(app.drafts.is_empty() && app.draft == "gone");
+        assert!(app.drafts.others.is_empty() && app.draft == "gone");
     }
 
     #[test]

@@ -1224,7 +1224,7 @@ fn perf_drafts() {
         app.on_drafts_fetched(team, Ok(list));
         step(&mut app);
         let apply = t0.elapsed().as_secs_f64() * 1e3;
-        let taken = app.drafts.len();
+        let taken = app.drafts.others.len();
         let idle = median((0..50).map(|_| step(&mut app)).collect());
         let key = median((0..50).map(|_| { app.draft.push('a'); step(&mut app) }).collect());
         let pause = median((0..50).map(|_| step(&mut app)).collect());
@@ -1233,7 +1233,7 @@ fn perf_drafts() {
     for n in [50, 200, 500] {
         let (mut app, rx) = fresh();
         for k in 0..n {
-            app.drafts.insert(id("c", k + 2), "offline".into());
+            app.drafts.others.insert(id("c", k + 2), "offline".into());
         }
         app.on_drafts_fetched(app.team_id().unwrap().to_string(), Ok(vec![]));
         step(&mut app);

@@ -329,14 +329,14 @@ impl App {
                 self.forget_saved(&old); // do not leave the previous server's token behind
             } else {
                 self.servers.others.push(saved.take_active());
-                self.draft_store = Default::default();
+                self.drafts.store = Default::default();
             }
             self.servers.name.clear();
         }
         if let Some(i) = self.servers.others.iter().position(|p| p.server == server) {
             let p = self.servers.others.remove(i);
             self.servers.unread.remove(server);
-            (self.servers.name, self.draft_store, self.find.recent, self.find.owner) = (p.name, p.drafts, p.recent_searches, p.recent_owner);
+            (self.servers.name, self.drafts.store, self.find.recent, self.find.owner) = (p.name, p.drafts, p.recent_searches, p.recent_owner);
             (self.last.team, self.last.channels) = (p.last_team, p.last_channels);
             // the team list came first and opened another team (the channel list has not arrived yet)
             if !self.teams.is_empty() && self.current.is_none() {
@@ -355,7 +355,7 @@ impl App {
 
     /// Why a switch would lose something, if it would.
     pub(crate) fn switch_blocker(&self) -> Option<String> {
-        let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.panel.drafts.values().map(String::as_str)).chain(self.dsync.kept.values().map(|k| k.draft.text.as_str())).any(|t| !t.trim().is_empty());
+        let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.others.values().map(String::as_str)).chain(self.panel.drafts.values().map(String::as_str)).chain(self.dsync.kept.values().map(|k| k.draft.text.as_str())).any(|t| !t.trim().is_empty());
         let why = if self.servers.removing.is_some() {
             Some("A server is being removed: answer the keychain prompt first, or restart the app.") // also keeps its token from being used, or saved again, meanwhile
         } else if !self.servers.storing.is_empty() {
@@ -698,7 +698,7 @@ mod tests {
         app.logged_in = true;
         app.server = "https://a.test".into();
         app.login.stay = true;
-        app.draft_store = draft("https://a.test\nu1", "words for a");
+        app.drafts.store = draft("https://a.test\nu1", "words for a");
         (app.find.recent, app.find.owner) = (vec!["looked for a".into()], "a".into());
         app.servers.others = vec![Profile { recent_searches: vec!["looked for b".into()], recent_owner: "b".into(), ..two().others.remove(0) }];
         for (drafts, searches) in [(true, true), (true, false), (false, true)] {
@@ -794,7 +794,7 @@ mod tests {
         assert_eq!(app.ctx.data_mut(|d| d.get_temp::<String>(undo)), None);
         assert_eq!(app.ext_pending.take(true, std::time::Instant::now()), None);
         assert_eq!(app.servers.total(), (false, 0));
-        assert!(app.draft_store.items.iter().all(|d| !d.text.contains("on a")));
+        assert!(app.drafts.store.items.iter().all(|d| !d.text.contains("on a")));
         // a late answer (or a notification click) of the old worker goes to a channel nobody reads
         old_events.send(Evt::Err("from a".into()));
         old_events.send(Evt::OpenChannel { user: "me".into(), channel: old_drafts_channel.clone(), root: String::new() });
@@ -817,7 +817,7 @@ mod tests {
         // signed in on B (signed out, the current server is read from the settings file, which demo mode does not have)
         (app.logged_in, app.login.stay, app.server) = (true, true, "https://b.test".into());
         app.switch_server(Act::Switch("https://a.test".into()));
-        assert!(app.draft_store.items.iter().any(|d| d.text == "typed on a"));
+        assert!(app.drafts.store.items.iter().any(|d| d.text == "typed on a"));
         assert_eq!(app.servers.others[0].server, "https://b.test");
     }
 
@@ -866,11 +866,11 @@ mod tests {
         tx, rx, login, logged_in, boot, gate, ext_inbox, ext_pending, quit_hold, ext_focus, me, teams, team, channels, current, posts, names,
         deactivated, lookups, draft, status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, list, panel, recall, alerts,
         settings, settings_open, admin, applied_theme, lang, last, find, last_notified, window_focused, badge, badge_focused, tray, md, prepared,
-        links, draft_store, dsync, missed, pics, media, edit, post_dlg, sched, history, unburned, burn_files, picker, about, logo, chan, dm,
-        details, details_seq, crt_owed, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state,
-        jump, visits, team_state, attach, attach_tx, attach_rx, who, cstat, recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, mass,
-        comp, custom, emoji_mgr, emoji_busy, cmdst, interact, boxes, reactions_in_flight, caps, send, burn, dels, frame, ws_fails, announce,
-        announce_flip, last_tick, last_tick_at, events, update, drafts, now, server, servers,
+        links, drafts, dsync, missed, pics, media, edit, post_dlg, sched, history, unburned, burn_files, picker, about, logo, chan, dm, details,
+        details_seq, crt_owed, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump,
+        visits, team_state, attach, attach_tx, attach_rx, who, cstat, recent, prefs_dirty, prefs_saved_at, mass, comp, custom, emoji_mgr,
+        emoji_busy, cmdst, interact, boxes, reactions_in_flight, caps, send, burn, dels, frame, ws_fails, announce, announce_flip, last_tick,
+        last_tick_at, events, update, now, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -897,6 +897,7 @@ mod tests {
         part("panel", fields!(ui_thread::Panel of &app.panel => drafts, heights, jump, last, focus));
         part("lookups", fields!(drain_misc::Lookups of &app.lookups => asked, pending, blocked_until));
         part("find", fields!(search::State of &app.find => open, recent, owner));
+        part("drafts", fields!(drafts::State of &app.drafts => others, store, fp, unfolded));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }
@@ -933,8 +934,8 @@ mod tests {
             let leaks = || HashMap::from([(t(), t())]);
             // what was typed, of each kind
             app.draft = "LEAK open box".into();
-            app.drafts.insert("c-random".into(), "LEAK plain draft".into());
-            app.drafts.insert("c-burn".into(), "LEAK burn-on-read".into());
+            app.drafts.others.insert("c-random".into(), "LEAK plain draft".into());
+            app.drafts.others.insert("c-burn".into(), "LEAK burn-on-read".into());
             app.send.kept.insert("c-burn".into(), priority::SendOpts { channel: "c-burn".into(), burn: true, ..Default::default() });
             app.panel.drafts.insert(t(), t());
             app.thread = Some(Thread { root: t(), channel: current, posts: vec![post.clone()], draft: "LEAK reply".into(), attachments: vec![], error: String::new(), cap: 1, cut: false, newest_missing: false, filling: None });
@@ -1390,12 +1391,12 @@ mod tests {
             if channel == here {
                 app.draft = "secret".into();
             } else {
-                app.drafts.insert(channel.clone(), "secret".into());
+                app.drafts.others.insert(channel.clone(), "secret".into());
             }
             app.switch_server(Act::Add);
             assert!(app.logged_in && app.status.contains("Burn-on-read"), "{channel}");
             app.draft.clear();
-            app.drafts.remove(&channel);
+            app.drafts.others.remove(&channel);
         }
         app.send.opts = Default::default();
         // unsaved edits: asked about once, and again when they change
@@ -1417,7 +1418,7 @@ mod tests {
         saved.others.clear();
         app.settle_server(saved, "https://b.test");
         assert_eq!(app.servers.name, "Bee");
-        assert_eq!(app.draft_store.items[0].text, "for b");
+        assert_eq!(app.drafts.store.items[0].text, "for b");
         assert_eq!(app.last.team, "tb");
         assert_eq!(app.servers.others.iter().map(|p| p.server.as_str()).collect::<Vec<_>>(), ["https://a.test"]);
     }

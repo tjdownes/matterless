@@ -431,8 +431,8 @@ struct App {
     prepared: std::cell::RefCell<HashMap<String, post_view::Prepared>>,
     /// How messages name people and channels, and the question before a link that hides where it goes.
     links: linkguard::Links,
-    /// Unsent text that is kept between runs (see `drafts`).
-    draft_store: store::Drafts,
+    /// Unsent text, beside what is in the open box (`App::draft`).
+    drafts: drafts::State,
     /// What the server holds of my drafts (see `draftsync`).
     dsync: draftsync::SyncState,
     /// When the connection came back, and the unread counts from when it dropped, to tell what arrived while it was down (`missed_starts`).
@@ -503,10 +503,6 @@ struct App {
     cstat: CStatState,
     /// My recently used emoji.
     recent: recent::State,
-    /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
-    drafts_fp: Option<(u64, u64)>,
-    /// The sidebar's Drafts entry is unfolded (this session only).
-    drafts_open: bool,
     /// Settings changed by a live preference event and not yet written, and when the last such write went (see `flush_prefs`).
     prefs_dirty: bool,
     prefs_saved_at: f64,
@@ -546,8 +542,6 @@ struct App {
     events: Out,
     /// The update check: the offer on screen, the schedule, the saved time and skipped version (`update.rs`, `update_ui.rs`).
     update: update::State,
-    /// Unsent text per channel, so a failed send or a channel switch never moves text to another channel.
-    drafts: drafts::DraftMap,
     /// Seconds since start, refreshed each frame (egui clock).
     now: f64,
     /// Normalized server URL of the signed-in session (keychain key).
@@ -661,7 +655,7 @@ impl App {
             md: Default::default(),
             prepared: Default::default(),
             links: Default::default(),
-            draft_store: cfg.drafts,
+            drafts: drafts::State { store: cfg.drafts, ..Default::default() },
             dsync: Default::default(),
             missed: None,
             pics: pics::Pics { video_ok: video::helper_path().is_some(), ..Default::default() },
@@ -703,8 +697,6 @@ impl App {
             attach_tx,
             attach_rx,
             recent: recent::State { top: recent::top(&[], 3), saved_at: -100.0, ..Default::default() },
-            drafts_fp: None,
-            drafts_open: false,
             prefs_dirty: false,
             prefs_saved_at: -100.0,
             who: drain_misc::Who { presence_asked: -1000.0, typing_sent: (String::new(), -100.0), ..Default::default() },
@@ -742,7 +734,6 @@ impl App {
             badge: String::new(), // the window opens as plain "matterless"
             badge_focused: false,
             tray: Default::default(),
-            drafts: Default::default(),
             now: 0.0,
             server: String::new(),
             servers: servers::State::new(cfg.name, cfg.others),
@@ -805,7 +796,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_searches(), &self.find.recent, &self.find.owner);
-        Config { server: server.to_string(), username: self.login.user.clone(), stay_signed_in: self.login.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last.team.clone(), last_channels: self.last.channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.login.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
+        Config { server: server.to_string(), username: self.login.user.clone(), stay_signed_in: self.login.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last.team.clone(), last_channels: self.last.channels.clone(), drafts: if self.keeps_drafts() { self.drafts.store.clone() } else if self.login.stay { self.drafts.store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -983,7 +974,7 @@ impl App {
         (self.comp.remote, self.comp.sent, self.comp.due) = (None, None, None);
         if let Some(cur) = self.current.take() {
             if !self.draft.is_empty() {
-                self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
+                self.drafts.others.insert(cur.clone(), std::mem::take(&mut self.draft));
             }
             if !self.attach.open.is_empty() {
                 self.attach.stash.insert(cur, std::mem::take(&mut self.attach.open));
@@ -1149,7 +1140,7 @@ impl App {
         (self.comp.remote, self.comp.sent, self.comp.due) = (None, None, None);
         if let Some(cur) = self.current.take() {
             if !self.draft.is_empty() {
-                self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
+                self.drafts.others.insert(cur.clone(), std::mem::take(&mut self.draft));
             }
             if !self.attach.open.is_empty() {
                 self.attach.stash.insert(cur, std::mem::take(&mut self.attach.open));
@@ -1157,7 +1148,7 @@ impl App {
         }
         self.attach.open = self.attach.stash.remove(&id).unwrap_or_default();
         self.boxes.preview = [false; 2];
-        self.draft = self.drafts.remove(&id).unwrap_or_default();
+        self.draft = self.drafts.others.remove(&id).unwrap_or_default();
         self.forget_undo(0);
         self.send.switch_box(&id); // its priority and burn-on-read come back with the text
         self.current = Some(id.clone());

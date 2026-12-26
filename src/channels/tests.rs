@@ -423,10 +423,10 @@ fn a_channel_that_vanishes_moves_me_on_and_is_forgotten() {
     let (mut app, all) = lost_app();
     app.draft = "half typed".into();
     app.unread.insert("A".into(), (3, 1));
-    app.drafts.insert("A".into(), "old".into());
+    app.drafts.others.insert("A".into(), "old".into());
     app.on_channels(vec![all[1].clone()]);
     assert_eq!(app.current.as_deref(), Some("B"));
-    assert!(!app.unread.contains_key("A") && !app.drafts.contains_key("A") && app.draft.is_empty());
+    assert!(!app.unread.contains_key("A") && !app.drafts.others.contains_key("A") && app.draft.is_empty());
     assert!(app.status.contains("removed, archived or deleted") && app.status.contains("dropped"), "{}", app.status);
 }
 

@@ -1004,10 +1004,10 @@ mod tests {
         (app.me, *app.channels, app.logged_in) = (Some(crate::demo::me()), crate::demo::channels(), true);
         let group: Channel = serde_json::from_value(serde_json::json!({"id": "g1", "display_name": "a, b", "name": "x", "type": "G"})).unwrap();
         app.channels.push(group.clone());
-        app.drafts.insert("g1".into(), "unsent".into());
+        app.drafts.others.insert("g1".into(), "unsent".into());
         app.on_group_converted("g1".into(), 1, "other-team".into(), Ok(Channel { kind: "P".into(), ..group }));
         assert!(!app.channels.iter().any(|c| c.id == "g1"));
-        assert_eq!(app.drafts.get("g1").map(String::as_str), Some("unsent"));
+        assert_eq!(app.drafts.others.get("g1").map(String::as_str), Some("unsent"));
     }
 
     #[test]
@@ -1058,7 +1058,7 @@ mod tests {
         let group: Channel = serde_json::from_value(serde_json::json!({"id": "g1", "display_name": "a, b", "name": "x", "type": "G"})).unwrap();
         let rest = app.channels.clone();
         let with: Vec<Channel> = rest.iter().cloned().chain([group.clone()]).collect();
-        app.drafts.insert("g1".into(), "unsent".into());
+        app.drafts.others.insert("g1".into(), "unsent".into());
         app.chan.converting.insert("g1".into(), false);
         app.on_channels(with.clone()); // an older answer
         app.on_channels(rest.clone()); // the server has moved it
@@ -1067,7 +1067,7 @@ mod tests {
         app.on_channels(with); // a late answer from before the conversion
         app.on_channels(rest);
         assert!(!app.channels.iter().any(|c| c.id == "g1"));
-        assert_eq!(app.drafts.get("g1").map(String::as_str), Some("unsent"));
+        assert_eq!(app.drafts.others.get("g1").map(String::as_str), Some("unsent"));
         app.on_channels(vec![Channel { kind: "P".into(), ..group }]); // its new team lists it
         assert!(app.chan.converting.is_empty());
     }

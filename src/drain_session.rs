@@ -86,7 +86,7 @@ impl App {
             Some(th) if !root.is_empty() && th.root == root => Some(&mut th.draft),
             _ if !root.is_empty() => None, // the thread was closed meanwhile
             _ if self.current.as_deref() == Some(&channel) => Some(&mut self.draft),
-            _ => Some(self.drafts.get_or_default(channel)),
+            _ => Some(self.drafts.others.get_or_default(channel)),
         };
         match draft {
             Some(d) => {

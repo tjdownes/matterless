@@ -86,6 +86,19 @@ pub(crate) fn preview(text: &str) -> String {
     crate::post_view::clean_to(&line.chars().take(PREVIEW_CHARS * 4).collect::<String>(), PREVIEW_CHARS)
 }
 
+/// Unsent text, beside what is in the open box (`App::draft`).
+#[derive(Default)]
+pub struct State {
+    /// Unsent text per channel, so a failed send or a channel switch never moves text to another channel.
+    pub others: drafts::DraftMap,
+    /// Unsent text that is kept between runs (see `drafts`).
+    pub store: store::Drafts,
+    /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
+    pub fp: Option<(u64, u64)>,
+    /// The sidebar's Drafts entry is unfolded (this session only).
+    pub unfolded: bool,
+}
+
 impl App {
     /// Recent mentions: the ordinary message search for `@me`, started at once (spec 069).
     pub(crate) fn open_mentions(&mut self) {
@@ -115,18 +128,18 @@ impl App {
             fa.open_mentions = true;
         }
         self.scheduled_entries(ui, fa);
-        let n = self.draft_store.items.iter().filter(|d| channel_of(&d.key).is_some()).count();
+        let n = self.drafts.store.items.iter().filter(|d| channel_of(&d.key).is_some()).count();
         if n == 0 {
             return;
         }
-        if entry(ui, format!("Drafts ({n}) {}", if self.drafts_open { "▾" } else { "▸" })).on_hover_text("Unsent messages").clicked() {
+        if entry(ui, format!("Drafts ({n}) {}", if self.drafts.unfolded { "▾" } else { "▸" })).on_hover_text("Unsent messages").clicked() {
             fa.toggle_drafts = true;
         }
-        if !self.drafts_open {
+        if !self.drafts.unfolded {
             return;
         }
         let now = store::unix_now();
-        for d in self.draft_store.items.iter().rev() {
+        for d in self.drafts.store.items.iter().rev() {
             let Some(id) = channel_of(&d.key) else { continue };
             let chan = self.channels.iter().find(|c| c.id == id);
             let title = chan.map_or_else(|| "Unavailable channel".to_string(), |c| clean_name(&self.label(c)));
@@ -159,7 +172,7 @@ impl App {
         if std::mem::take(&mut fa.open_mentions) {
             self.open_mentions();
         }
-        self.drafts_open ^= std::mem::take(&mut fa.toggle_drafts);
+        self.drafts.unfolded ^= std::mem::take(&mut fa.toggle_drafts);
         if let Some((channel, root)) = fa.schedule.take() {
             self.open_schedule(channel, root);
         }
@@ -172,7 +185,7 @@ impl App {
                 if self.current.as_deref() == Some(id.as_str()) {
                     self.draft.clear();
                 }
-                self.drafts.remove(&id);
+                self.drafts.others.remove(&id);
                 self.dismiss_mine(&BoxKey::Channel(id.clone()));
                 self.send.kept.remove(&id);
             }
@@ -200,7 +213,7 @@ impl App {
     pub fn sync_drafts(&mut self) {
         let Some(owner) = self.drafts_owner() else { return };
         // nothing allocated while nothing changed: a fingerprint of everything the saved copy is made from (entry order does not matter)
-        let (fp, open) = fingerprint(&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or(("", ""), |t| (t.root.as_str(), t.draft.as_str())), self.keeps_drafts(), (self.drafts.rev, self.panel.drafts.rev));
+        let (fp, open) = fingerprint(&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or(("", ""), |t| (t.root.as_str(), t.draft.as_str())), self.keeps_drafts(), (self.drafts.others.rev, self.panel.drafts.rev));
         let failed = || self.send.unsent.iter().filter(|u| u.error.is_some() && !u.opts.burn && !u.msg.is_empty()); // burn-on-read text never reaches the disk
         let fp = failed().fold(fp, |a, u| {
             use std::hash::{Hash, Hasher};
@@ -226,7 +239,7 @@ impl App {
             (f.uid, matches!(f.up, crate::attach::Up::Done(_))).hash(&mut h);
             a.wrapping_add(h.finish())
         });
-        let before = self.drafts_fp.replace((fp, open));
+        let before = self.drafts.fp.replace((fp, open));
         if before == Some((fp, open)) {
             return;
         }
@@ -240,7 +253,7 @@ impl App {
             let channel = self.current.as_ref().map(|c| (BoxKey::Channel(c.clone()), &self.draft));
             for (key, text) in channel.into_iter().chain(self.thread.as_ref().map(|t| (BoxKey::Thread(t.root.clone()), &t.draft))) {
                 if self.keeps_drafts() && !text.trim().is_empty() && !self.burns(&key) {
-                    self.last.dirty |= self.draft_store.put(&key.to_string(), text);
+                    self.last.dirty |= self.drafts.store.put(&key.to_string(), text);
                 }
             }
             return;
@@ -260,20 +273,20 @@ impl App {
                 keep.server = self.server_copies(true);
             }
             let keep = keep.without_text();
-            if self.draft_store != keep {
-                self.draft_store = keep; // nothing unsent stays on the disk
+            if self.drafts.store != keep {
+                self.drafts.store = keep; // nothing unsent stays on the disk
                 self.last.dirty = true;
             }
             return;
         }
-        let mut live: Vec<(BoxKey, &str)> = Vec::with_capacity(self.drafts.len() + self.panel.drafts.len() + 2);
+        let mut live: Vec<(BoxKey, &str)> = Vec::with_capacity(self.drafts.others.len() + self.panel.drafts.len() + 2);
         if let Some(c) = &self.current {
             live.push((BoxKey::Channel(c.clone()), self.draft.as_str()));
         }
         if let Some(th) = &self.thread {
             live.push((BoxKey::Thread(th.root.clone()), th.draft.as_str()));
         }
-        live.extend(self.drafts.iter().filter(|(c, _)| self.current.as_ref() != Some(*c)).map(|(c, t)| (BoxKey::Channel(c.clone()), t.as_str())));
+        live.extend(self.drafts.others.iter().filter(|(c, _)| self.current.as_ref() != Some(*c)).map(|(c, t)| (BoxKey::Channel(c.clone()), t.as_str())));
         live.extend(self.panel.drafts.iter().filter(|(r, _)| self.thread.as_ref().is_none_or(|th| th.root != **r)).map(|(r, t)| (BoxKey::Thread(r.clone()), t.as_str())));
         // text typed with burn-on-read on stays in memory: it is never written
         live.retain(|(key, _)| !self.burns(key));
@@ -296,28 +309,28 @@ impl App {
         }
         live.extend(kept.iter().map(|(k, t)| (k.clone(), t.as_str())));
         // saved text of a box that now has burn-on-read on
-        let burnt: Vec<store::Draft> = self.draft_store.items.iter().filter(|d| BoxKey::parse(&d.key).is_some_and(|k| self.burns(&k))).cloned().collect();
+        let burnt: Vec<store::Draft> = self.drafts.store.items.iter().filter(|d| BoxKey::parse(&d.key).is_some_and(|k| self.burns(&k))).cloned().collect();
         let live: Vec<(String, &str)> = live.into_iter().map(|(k, t)| (k.to_string(), t)).collect();
-        let changed = self.draft_store.update(&owner, &live);
-        for i in 0..self.draft_store.items.len() {
-            let d = &self.draft_store.items[i];
+        let changed = self.drafts.store.update(&owner, &live);
+        for i in 0..self.drafts.store.items.len() {
+            let d = &self.drafts.store.items[i];
             if let Some(c) = BoxKey::parse(&d.key).filter(|k| k.root().is_some()).and_then(|k| self.key_channel(&k)).filter(|c| *c != d.channel) {
-                self.draft_store.items[i].channel = c;
+                self.drafts.store.items[i].channel = c;
                 self.last.dirty = true;
             }
         }
-        let (kept_changed, went) = self.draft_store.set_kept(self.dsync.kept.values().filter(|k| !k.burns).map(|k| &k.draft).collect());
+        let (kept_changed, went) = self.drafts.store.set_kept(self.dsync.kept.values().filter(|k| !k.burns).map(|k| &k.draft).collect());
         let held = self.dsync.held.iter().map(|(k, h)| (k.to_string(), *h)).collect();
-        self.last.dirty |= kept_changed || self.draft_store.held != held;
-        self.draft_store.held = held;
+        self.last.dirty |= kept_changed || self.drafts.store.held != held;
+        self.drafts.store.held = held;
         let copies = self.server_copies(false);
-        if self.draft_store.server != copies {
-            self.draft_store.server = copies;
+        if self.drafts.store.server != copies {
+            self.drafts.store.server = copies;
             self.last.dirty = true;
         }
         if changed {
             self.last.dirty = true;
-            if burnt.iter().any(|old| !self.draft_store.items.iter().any(|d| d.key == old.key && d.text == old.text)) {
+            if burnt.iter().any(|old| !self.drafts.store.items.iter().any(|d| d.key == old.key && d.text == old.text)) {
                 self.flush_remembered(true); // it must leave the disk now, not after the throttle
             }
         }
@@ -330,16 +343,16 @@ impl App {
     pub fn restore_drafts(&mut self) {
         let Some(owner) = self.drafts_owner() else { return };
         let keep = self.keeps_drafts();
-        let saved: Vec<store::Draft> = self.draft_store.for_owner(&owner).into_iter().filter(|_| keep).cloned().collect();
-        if self.draft_store.owner == owner {
+        let saved: Vec<store::Draft> = self.drafts.store.for_owner(&owner).into_iter().filter(|_| keep).cloned().collect();
+        if self.drafts.store.owner == owner {
             self.restore_server_copies(&saved);
             if keep {
-                self.dsync.restore(&self.draft_store);
+                self.dsync.restore(&self.drafts.store);
             }
         }
         for d in saved {
             let (map, id) = match BoxKey::parse(&d.key) {
-                Some(BoxKey::Channel(id)) => (&mut self.drafts, id),
+                Some(BoxKey::Channel(id)) => (&mut self.drafts.others, id),
                 Some(BoxKey::Thread(id)) => {
                     if safe_id(&d.channel).is_ok() {
                         self.dsync.threads.insert(id.clone(), d.channel.clone());
@@ -357,14 +370,14 @@ impl App {
 
     /// Signing out on purpose: nothing unsent stays on the disk.
     pub fn wipe_drafts(&mut self) -> Option<String> {
-        self.drafts.clear();
+        self.drafts.others.clear();
         self.draft.clear();
         self.send.unsent.clear();
         self.panel.drafts.clear();
         if let Some(th) = self.thread.as_mut() {
             th.draft.clear();
         }
-        self.draft_store = store::Drafts::default();
+        self.drafts.store = store::Drafts::default();
         self.dsync = Default::default(); // signing out deletes nothing on the account
         self.last.dirty = false;
         if self.server.is_empty() { None } else { self.config(&self.server).save().err() } // the caller shows a failure: the drafts are then still on the disk
@@ -391,16 +404,16 @@ mod tests {
         (app.logged_in, app.login.stay, app.server, app.login.user) = (true, true, "https://x.test".into(), "a@b.c".into());
         app.current = Some("c1".into());
         app.draft = "now".into();
-        app.drafts.insert("c2".into(), "later".into());
+        app.drafts.others.insert("c2".into(), "later".into());
         app.sync_drafts();
-        assert_eq!(app.draft_store.items.len(), 2);
+        assert_eq!(app.drafts.store.items.len(), 2);
         let mut fa = FrameActs { delete_draft: Some("c2".into()), toggle_drafts: true, ..Default::default() };
         app.apply_entries(&mut fa);
-        assert!(app.drafts_open && app.drafts.is_empty());
-        assert_eq!(app.draft_store.items.iter().map(|d| d.key.as_str()).collect::<Vec<_>>(), ["c:c1"]);
+        assert!(app.drafts.unfolded && app.drafts.others.is_empty());
+        assert_eq!(app.drafts.store.items.iter().map(|d| d.key.as_str()).collect::<Vec<_>>(), ["c:c1"]);
         fa.delete_draft = Some("c1".into()); // the open channel's box is emptied too
         app.apply_entries(&mut fa);
-        assert!(app.draft.is_empty() && app.draft_store.items.is_empty());
+        assert!(app.draft.is_empty() && app.drafts.store.items.is_empty());
         fa.open_mentions = true;
         app.apply_entries(&mut fa);
         assert!(app.find.open.is_none() && app.status.contains("not known"), "no team: a note, not a silent nothing");
@@ -424,23 +437,23 @@ mod tests {
         app.open_channel("c-engineering".into());
         app.draft = "secret".into();
         app.sync_drafts();
-        assert_eq!(app.draft_store.items.len(), 1);
+        assert_eq!(app.drafts.store.items.len(), 1);
         (app.now, app.last.saved_at) = (100.0, 99.0); // the throttle would still wait
         app.send.opts.burn = true; // turned on after typing: the saved copy goes away
         app.sync_drafts();
-        assert!(app.draft_store.items.is_empty() && !app.last.dirty, "written at once");
+        assert!(app.drafts.store.items.is_empty() && !app.last.dirty, "written at once");
         app.open_channel("c-design".into());
         assert!(!app.send.opts.burn && app.draft.is_empty(), "nothing is carried into another channel");
         app.give_up_pending(); // quitting from another channel
         app.sync_drafts();
-        assert!(app.draft_store.items.is_empty());
+        assert!(app.drafts.store.items.is_empty());
         app.open_channel("c-engineering".into());
         assert!(app.send.opts.burn && app.draft == "secret");
         app.sync_drafts(); // quitting from that channel
-        assert!(app.draft_store.items.is_empty());
+        assert!(app.drafts.store.items.is_empty());
         app.send.opts.burn = false;
         app.sync_drafts();
-        assert_eq!(app.draft_store.items[0].text, "secret", "an ordinary draft is saved again");
+        assert_eq!(app.drafts.store.items[0].text, "secret", "an ordinary draft is saved again");
     }
 
     #[test]
@@ -454,9 +467,9 @@ mod tests {
         app.draft = "secret".into();
         app.send.opts.burn = true;
         app.sync_drafts();
-        assert_eq!(app.draft_store.items[0].text, "failed");
+        assert_eq!(app.drafts.store.items[0].text, "failed");
         app.apply_entries(&mut FrameActs { delete_draft: Some("c-engineering".into()), ..Default::default() });
-        assert!(app.send.unsent.is_empty() && app.draft_store.items.is_empty());
+        assert!(app.send.unsent.is_empty() && app.drafts.store.items.is_empty());
         assert!(app.draft == "secret" && app.send.opts.burn);
     }
 

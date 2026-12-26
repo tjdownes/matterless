@@ -221,7 +221,7 @@ mod tests {
         fail(&mut app, first);
         assert_eq!((app.draft.as_str(), app.send.unsent[0].error.as_deref()), ("next", Some("timeout")));
         app.sync_drafts();
-        assert_eq!(app.draft_store.items[0].text, "hi\nnext", "a failed text survives a restart");
+        assert_eq!(app.drafts.store.items[0].text, "hi\nnext", "a failed text survives a restart");
         app.apply_unsent(Act::Retry(first));
         let u = &app.send.unsent[0];
         assert!(u.error.is_none() && u.send_id != first && u.pending_id == pending && u.opts == urgent);
@@ -231,12 +231,12 @@ mod tests {
         fail(&mut app, id);
         app.apply_unsent(Act::Delete(id));
         app.sync_drafts();
-        assert!(app.send.unsent.is_empty() && app.draft_store.items[0].text == "next");
+        assert!(app.send.unsent.is_empty() && app.drafts.store.items[0].text == "next");
         // closing with a send still on its way keeps its text too
         app.post_message("c-engineering".into(), String::new(), "late".into(), vec![], Default::default());
         app.give_up_pending();
         app.sync_drafts();
-        assert_eq!(app.draft_store.items[0].text, "late\nnext");
+        assert_eq!(app.drafts.store.items[0].text, "late\nnext");
     }
 
     #[test]
@@ -307,12 +307,12 @@ mod tests {
         assert!(app.unread_state.jump && !app.has_failed("c-design"));
         app.give_up_pending(); // closing: both count as failed
         app.sync_drafts();
-        assert_eq!(app.draft_store.items.iter().map(|d| d.text.as_str()).collect::<Vec<_>>(), ["hi"]);
+        assert_eq!(app.drafts.store.items.iter().map(|d| d.text.as_str()).collect::<Vec<_>>(), ["hi"]);
         let id = app.send.unsent[0].send_id;
         app.events.send(Evt::SendFailed { channel: "c-design".into(), root: String::new(), msg: "secret".into(), error: "no".into(), send_id: id });
         app.drain();
         app.sync_drafts();
-        assert!(!format!("{:?}", app.draft_store.items.iter().map(|d| &d.text).collect::<Vec<_>>()).contains("secret"));
+        assert!(!format!("{:?}", app.drafts.store.items.iter().map(|d| &d.text).collect::<Vec<_>>()).contains("secret"));
         assert!(app.has_failed("c-design"));
         app.forget_channel("c-design");
         assert!(!app.has_failed("c-design") && app.send.unsent.len() == 1);
