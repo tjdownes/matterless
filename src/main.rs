@@ -55,6 +55,7 @@ mod forward;
 mod markdown;
 mod massmention;
 mod media;
+mod merge3;
 mod motion;
 mod mediathreads;
 mod navkeys;
@@ -651,7 +652,7 @@ struct App {
     recent_loaded: bool,
     recent_dirty: bool,
     /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
-    drafts_fp: Option<u64>,
+    drafts_fp: Option<(u64, u64)>,
     /// The sidebar's Drafts entry is unfolded (this session only).
     drafts_open: bool,
     recent_saved_at: f64,
@@ -707,6 +708,8 @@ struct App {
     edit_backup: HashMap<String, String>,
     /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
     edit_stash: HashMap<String, String>,
+    /// The `edit_at` of a message when its edit began, to tell on return that somebody changed it meanwhile.
+    edit_seen: HashMap<String, i64>,
     /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
     deleted: std::collections::HashSet<String>,
     /// Every delete in the open channel up to this server time is known: the newest post of its first page, or heard live since.
@@ -1143,6 +1146,7 @@ impl App {
             burn: Default::default(),
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
+            edit_seen: HashMap::new(),
             deleted: Default::default(),
             deletes_known: 0,
             drops: 0,
@@ -1346,6 +1350,7 @@ impl App {
         self.anchor.reset();
         self.edit_backup.clear();
         self.edit_stash.clear();
+        self.edit_seen.clear();
         self.deleted.clear();
         self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
@@ -1377,8 +1382,8 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
+        let recents = searchq::persisted(self.keeps_searches(), &self.recent_searches, &self.recent_owner);
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1524,6 +1529,8 @@ impl App {
             Some(text) => Some(notify::preview(text, 80)),
             None => post.map(|p| if burn { String::from("Burn-on-read message") } else { notify::preview(p.preview_text(), 80) }),
         };
+        // the server deletes a thread with its first message
+        let replies = post.filter(|p| save.is_none() && p.root_id.is_empty()).map_or(0, |p| p.reply_count);
         let title = match (&save, burn) {
             (Some(_), _) => "Change someone else's message?",
             (None, true) => "Delete for everyone?",
@@ -1545,6 +1552,9 @@ impl App {
                 (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
                 (None, false) => "It is removed for everyone and cannot be undone.",
             }));
+            if replies > 0 {
+                ui.label(kit::muted(&if replies == 1 { "Its reply is deleted too.".to_string() } else { format!("Its {replies} replies are deleted too.") }));
+            }
             true
         });
         if answer == Some(true) {
@@ -1771,7 +1781,16 @@ impl App {
         if busy_with_other {
             self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
         } else {
-            let text = self.edit_stash.remove(&id).unwrap_or(text); // unsaved text from before a channel switch comes back
+            let edit_at = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map_or(0, |p| p.edit_at);
+            // unsaved text from before a channel switch comes back
+            let old = self.edit_stash.remove(&id);
+            // (what waited keeps the start it had: the warning comes at every return)
+            if old.is_some() && self.edit_seen.get(&id).is_some_and(|seen| *seen != edit_at) {
+                self.status = "This message was changed after you began this edit: saving replaces the newer text.".into();
+            }
+            self.edit_seen.retain(|k, _| self.edit_stash.contains_key(k) || (old.is_some() && *k == id));
+            self.edit_seen.entry(id.clone()).or_insert(edit_at);
+            let text = old.unwrap_or(text);
             *self.editing.borrow_mut() = Some((id, text, true));
         }
     }
@@ -2580,6 +2599,9 @@ impl App {
         } else if let Some(t) = self.thread.as_mut() {
             apply_delete(&mut t.posts, &ids);
         }
+        for id in &ids {
+            self.forget_kept(&format!("t:{id}")); // that thread cannot be opened any more
+        }
         self.pins.live_delete(&ids);
         latex::scrub(&self.ctx);
         if self.editing.borrow().as_ref().is_some_and(|(e, ..)| ids.contains(e)) {
@@ -2731,6 +2753,9 @@ impl App {
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
         self.delivered(&p);
+        if p.user_id == self.my_id() && !p.is_system() {
+            self.note_sent(&p);
+        }
         if channel_type.is_some() && self.drops == self.drops_healed && self.current.as_deref() == Some(&p.channel_id) {
             self.deletes_known = self.deletes_known.max(p.create_at);
         }

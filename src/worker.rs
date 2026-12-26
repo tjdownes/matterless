@@ -1117,15 +1117,18 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
         }
         Cmd::DraftsFetch(team) => {
             bg(c, out, fail!(team; |e| Evt::DraftsFetched { team, result: Err(e) }), move |c, out| {
+                if let Some((on, secs)) = c.burn_offered() {
+                    out.send(Evt::BurnOffered(on, secs));
+                }
                 let result = c.drafts(&team).map_err(|e| e.to_string());
                 out.send(Evt::DraftsFetched { team, result });
             });
         }
         Cmd::DraftSave { key, channel, root, draft } => {
             let (k, sent) = (key.clone(), draft.clone());
-            bg(c, out, fail!(k, sent; |e| Evt::DraftSaved { key: k, sent, error: Some(e) }), move |c, out| {
-                let error = c.save_draft(&channel, &root, draft.as_ref()).err().map(|e| e.to_string());
-                out.send(Evt::DraftSaved { key, sent: draft, error });
+            bg(c, out, fail!(k, sent; |e| Evt::DraftSaved { key: k, sent, result: Err(e) }), move |c, out| {
+                let result = c.save_draft(&channel, &root, draft.as_ref()).map_err(|e| e.to_string());
+                out.send(Evt::DraftSaved { key, sent: draft, result });
             });
         }
         Cmd::NotifyProps { id, body, prev } => {
@@ -1700,6 +1703,17 @@ mod tests {
         calls().into_iter().for_each(|c| cmds.send(c).unwrap());
         let got: Vec<String> = calls().iter().map(|_| asked.recv_timeout(Duration::from_secs(5)).expect("a request that waited for the old server")).collect();
         assert_eq!(got.iter().filter(|w| w.contains("autocomplete")).count(), 2, "{got:?}");
+    }
+
+    /// Burn-on-read switched on while signed in: known before the list whose gaps it explains.
+    #[test]
+    fn a_draft_list_comes_after_the_burn_on_read_setting() {
+        let base = scripted(|what, body| if what.contains("/config/client") { Some(reply("200 OK", 0, r#"{"EnableBurnOnRead":"true","FeatureFlagBurnOnRead":"true","BurnOnReadDurationSeconds":"600"}"#)) } else { echo(what, body) });
+        let (cmds, rx) = on(&base);
+        cmds.send(Cmd::DraftsFetch("t1".into())).unwrap();
+        let got = until(&rx, "drafts", |e| matches!(e, Evt::DraftsFetched { .. }));
+        // somewhere before the list: an event of another request may come between them
+        assert!(got.iter().any(|e| matches!(e, Evt::BurnOffered(true, 600))));
     }
 
     #[test]

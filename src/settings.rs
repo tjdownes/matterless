@@ -125,6 +125,9 @@ pub struct Settings {
     /// Do not keep unsent drafts on the disk (off by default: drafts are kept between runs, see `store::Drafts`).
     #[serde(deserialize_with = "lenient")]
     pub forget_drafts: bool,
+    /// Do not keep the last searches on the disk (off by default; they are never kept when drafts are not).
+    #[serde(deserialize_with = "lenient")]
+    pub forget_searches: bool,
     #[serde(deserialize_with = "lenient")]
     pub text_size: TextSize,
     /// Inverted, so that the default is on: the system's text size (see `osprefs`) comes on top of the one above.
@@ -964,7 +967,13 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     o.changed |= switch_not(ui, "Load link pictures straight from their sites when my server has no image proxy", "Like the official web app. Those sites see your address. Off: each picture waits for a click. With an image proxy your server always fetches them, after a click.", &mut s.ask_before_direct_pictures);
     o.changed |= switch_not(ui, "Ask X for previews of its links", "X gives your server nothing to preview, so this computer asks X. X sees your address. Off, or with the setting above off: the link stays plain.", &mut s.no_social_previews);
     o.changed |= kit::switch_row(ui, "Show the admin console preview", "Adds Admin console… to your account menu if your server account may use it. It can change users, teams, channels and server settings. A few pages are still placeholders.", &mut s.show_admin_preview).changed();
-    o.changed |= switch_not(ui, "Keep drafts between runs", "Unsent text is saved in your settings file. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.", &mut s.forget_drafts);
+    o.changed |= switch_not(ui, "Keep drafts between runs", "Unsent text is saved in your settings file, as plain text that only your user account can read. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.", &mut s.forget_drafts);
+    let keep = !s.forget_drafts;
+    let mut searches = !s.forget_searches && keep;
+    if ui.add_enabled_ui(keep, |ui| kit::switch_row(ui, "Keep recent searches between runs", "Your last 10 searches are saved in your settings file, as plain text like the drafts. Off, or with drafts not kept: they are forgotten when you quit.", &mut searches).changed()).inner {
+        s.forget_searches = !searches;
+        o.changed = true;
+    }
     ui.add_space(8.0);
     o.changed |= switch_not(ui, "Sync drafts with the server (account)", "Unsent text follows you to your other devices, when the server allows it. Burn-on-read text is never sent. Off: drafts stay on this computer.", &mut s.local_drafts_only);
     ui.add_space(8.0);
@@ -1177,6 +1186,7 @@ mod tests {
             ("Ask X for previews of its links", "no_social_previews"),
             ("Show the admin console preview", "show_admin_preview"),
             ("Keep drafts between runs", "forget_drafts"),
+            ("Keep recent searches between runs", "forget_searches"),
             ("Sync drafts with the server (account)", "local_drafts_only"),
             ("Check for updates", "no_update_check"),
             (if cfg!(target_os = "macos") { "Show an icon in the menu bar" } else { "Show an icon in the tray" }, "tray"),
