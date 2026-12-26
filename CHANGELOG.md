@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: the details of a group message showed an error to guests** ("Could not list the teams for a channel"), where turning it into a channel is simply not offered to them (bead mtl-c2o5).
 - **The worker's 786-line list of commands is split into one function per family (developers)** (bead mtl-8uld), in `src/worker/run.rs`. Which commands run in order, and which in the background, is unchanged.
 - **Four counters that no longer counted anything are gone (developers)** (bead mtl-wged): they told answers of an earlier sign-in apart, which cannot arrive any more since a sign-out builds a fresh app with its own channels.
 - **Set a reminder and Schedule message are drawn by one function (developers)** (part of bead mtl-kink), and the statistics pages of the demo have one source of figures.

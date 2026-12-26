@@ -776,6 +776,18 @@ pub(crate) fn reply(status: &str, clock: i64, body: &str) -> String {
     format!("HTTP/1.1 {status}\r\nDate: {date}\r\nX-Version-Id: 12\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
 }
 
+#[test]
+fn a_refused_look_at_the_common_teams_is_known_as_a_403() {
+    use super::{Client, status};
+    let ask = |code: &'static str, body: &'static str| {
+        let url = scripted(move |what, _| (what == "GET /api/v4/channels/g1/common_teams").then(|| reply(code, 0, body)));
+        Client::from_token(&url, "t").unwrap().common_teams("g1").map_err(|e| e.to_string())
+    };
+    assert_eq!(status(&ask("403 Forbidden", r#"{"id":"api.context.permissions.app_error","message":"No."}"#).unwrap_err()), Some(403));
+    assert_eq!(ask("200 OK", r#"[{"id":"t1"}]"#).unwrap()[0]["id"], "t1");
+    assert!(ask("200 OK", "[{").is_err(), "a cut answer is not an empty list");
+}
+
 /// What a posting test server was asked and holds. Its clock runs an hour ahead of this computer's.
 #[derive(Default)]
 struct Posting {
