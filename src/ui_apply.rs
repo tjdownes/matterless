@@ -140,15 +140,7 @@ impl App {
             None => {}
         }
         if let Some((channel, root, msg, files)) = fa.reply.take() {
-            self.draft_sent(&channel, &root, &msg);
-            self.status.clear();
-            self.forget_undo(1);
-            self.recall.push(&typing_scope(&channel, &root), &msg);
-            if files.is_empty() && self.try_command(&channel, &root, &msg) {
-                // sent as a command, not as a post
-            } else {
-                self.post_message(channel, root, msg, files, Default::default());
-            }
+            self.send_post(channel, root, msg, files, Default::default()); // (priority and burn-on-read are the channel box's only)
         }
         if let Some(act) = fa.unsent.take() {
             self.apply_unsent(act);

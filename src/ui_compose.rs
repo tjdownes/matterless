@@ -221,19 +221,14 @@ impl App {
         for uid in std::mem::take(&mut fa.retry) {
             self.retry_upload(uid);
         }
-        let gate = attach::gate(&self.attachments);
         let confirmed = self.current.as_ref().and_then(|ch| massmention::take_confirmed(&mut self.mass, ch, ""));
         let send = send || confirmed.is_some();
         if confirmed.is_some() {
             self.mass_focus = Some(0); // the dialog had the focus
             ui.ctx().request_repaint();
         }
-        if send && self.current.as_deref().is_some_and(|ch| self.sched.holds(ch, "")) {
-            self.status = crate::scheduled::BUSY.into(); // or it would be sent now and again later
-        } else if send && !self.attachments.is_empty() && gate != attach::Gate::Ready {
-            self.status = if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE }.into();
-        } else if send && !self.attachments.is_empty() && self.cmdst.is_command(&self.draft) {
-            self.status = "A command cannot carry files. Remove the attachments first.".into();
+        if send && let Some(why) = outbox::refusal(&self.sched, &self.cmdst, self.current.as_deref().unwrap_or_default(), "", &self.draft, &self.attachments) {
+            self.status = why.into();
         } else if send && self.send.opts.is_set() && self.cmdst.is_command(&self.draft) {
             // the server would run it and post its text as an ordinary, permanent message
             self.status = "A command cannot use priority or burn-on-read. Turn them off to run it.".into();
@@ -246,20 +241,9 @@ impl App {
                     return; // asked first: the text stays in the box
                 }
                 let msg = std::mem::take(&mut self.draft);
-                self.draft_sent(&ch, "", &msg);
-                self.forget_undo(0);
-                let files = std::mem::take(&mut self.attachments);
-                self.status.clear();
                 self.preview[0] = false;
-                if !self.send.opts.burn {
-                    self.recall.push(&typing_scope(&ch, ""), &msg); // never a burn-on-read text
-                }
-                if files.is_empty() && self.try_command(&ch, "", &msg) {
-                    // sent as a command, not as a post
-                } else {
-                    let opts = std::mem::take(&mut self.send.opts);
-                    self.post_message(ch, String::new(), msg, files, opts);
-                }
+                let (files, opts) = (std::mem::take(&mut self.attachments), std::mem::take(&mut self.send.opts));
+                self.send_post(ch, String::new(), msg, files, opts);
             }
     }
 }

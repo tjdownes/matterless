@@ -94,7 +94,7 @@ impl App {
                         let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused: fa.thread_focus, compact: true, locked, env, schedule: self.caps.scheduled, send: None };
                         let shown = composer::show(ui, &mut core);
                         fa.retry.extend(shown.retry);
-                        let (bar, gate) = (shown.bar, shown.gate);
+                        let bar = shown.bar;
                         if let Some(out) = shown.edit {
                             fa.th_focus = out.response.has_focus();
                             if out.response.changed() && !th.draft.trim().is_empty() {
@@ -124,13 +124,9 @@ impl App {
                             ui.ctx().request_repaint();
                         }
                         if (bar.send || enter || confirmed.is_some()) && (!th.draft.trim().is_empty() || !th.attachments.is_empty()) {
-                            let files = !th.attachments.is_empty();
-                            if self.sched.holds(&th.channel, &th.root) {
-                                fa.thread_note = Some(crate::scheduled::BUSY);
-                            } else if files && gate != attach::Gate::Ready {
-                                fa.thread_note = Some(if gate == attach::Gate::Uploading { attach::STILL } else { attach::FAILED_FILE });
-                            } else if files && self.cmdst.is_command(&th.draft) {
-                                fa.thread_note = Some("A command cannot carry files. Remove the attachments first.");
+                            let why = outbox::refusal(&self.sched, &self.cmdst, &th.channel, &th.root, &th.draft, &th.attachments);
+                            if why.is_some() {
+                                fa.thread_note = why;
                             } else if !massmention::hold(&mut self.mass, mass_on && !massmention::quiet_command(&self.cmdst, &th.draft), confirmed.as_deref(), &th.channel, &th.root, &th.draft) {
                                 self.preview[1] = false;
                                 fa.reply = Some((th.channel.clone(), th.root.clone(), std::mem::take(&mut th.draft), std::mem::take(&mut th.attachments)));
