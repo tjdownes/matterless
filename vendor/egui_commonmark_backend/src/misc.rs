@@ -475,13 +475,28 @@ impl Image {
             alt_src_spans,
         } = self;
 
-        let response = ui.add(
-            egui::Image::from_uri(&uri)
-                // the name a screen reader says (matterless change)
-                .alt_text(alt_text.iter().map(egui::RichText::text).collect::<String>())
-                .fit_to_original_size(1.0)
-                .max_width(options.max_width(ui)),
-        );
+        let picture = egui::Image::from_uri(&uri)
+            // the name a screen reader says (matterless change)
+            .alt_text(alt_text.iter().map(egui::RichText::text).collect::<String>())
+            .fit_to_original_size(1.0)
+            .max_width(options.max_width(ui));
+        // matterless: the app may let it hang out of the line
+        let hang = HANG.get().and_then(|h| h(&uri)).zip(picture.load_and_calc_size(ui, ui.available_size()));
+        let response = if let Some(((above, below), size)) = hang {
+            let (rect, response) = ui.allocate_exact_size(size * egui::vec2(1.0, 1.0 - above - below), egui::Sense::hover());
+            let whole = egui::Rect::from_min_size(rect.min - egui::vec2(0.0, above * size.y), size);
+            if ui.is_rect_visible(whole) {
+                picture.paint_at(ui, whole);
+            }
+            response.widget_info(|| {
+                let mut info = egui::WidgetInfo::new(egui::Role::Image);
+                info.label = Some(alt_text.iter().map(egui::RichText::text).collect());
+                info
+            });
+            response
+        } else {
+            ui.add(picture)
+        };
         // Save the rect now; `on_hover_ui_at_pointer` consumes `response`.
         let rect = response.rect;
 
@@ -570,6 +585,9 @@ pub static HIGHLIGHT: std::sync::OnceLock<fn(&Ui, &str, &str) -> Option<LayoutJo
 
 /// matterless: lets the app draw a block of a language itself: language, code, width (false: it is drawn as code).
 pub static BLOCK: std::sync::OnceLock<fn(&mut Ui, &str, &str, f32) -> bool> = std::sync::OnceLock::new();
+
+/// matterless: how far a picture, by its address, reaches out of its line, above and below (shares of its height; None: not at all).
+pub static HANG: std::sync::OnceLock<fn(&str) -> Option<(f32, f32)>> = std::sync::OnceLock::new();
 
 /// matterless: the language name of a fence's info string ("go {linenos}" is "go"). It comes from message text: short and plain only.
 fn language(info: &str) -> Option<&str> {

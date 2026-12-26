@@ -12,7 +12,7 @@ input and some of upstream's limits are missing or too high for a chat app. `lat
 | `src/parser.rs` | at most 4 combining accents on one letter | each is a node that no other limit counts: 2.6 KB took 151 MB |
 | `src/parser.rs`, `src/macro_expander.rs` | ligatures, Unicode scripts and macro arguments no longer insert or remove inside a list | quadratic time |
 | `src/expansion_budget.rs` | 10,000 tokens and 512 KB from macros (was 100,000 and 8 MB) | memory |
-| `src/stack_safety.rs` | layout work at most 8,000 (was 65,536); braces, long arrows and wide accents count 32; what is inside a `CD` arrow counts double | up to 1.3 GB of layout; nested `CD` doubled its time at each level |
+| `src/stack_safety.rs` | layout work at most 24,000 (was 65,536; 8,000 here before the parser had a process of its own, which refused a 12x12 matrix with a wide accent in each cell: mtl-yavp); braces, long arrows and wide accents count 32; what is inside a `CD` arrow counts double | up to 1.3 GB of layout; nested `CD` doubled its time at each level |
 | `src/stack_safety.rs` | if there is a `\middle` anywhere, what is inside a `\left...\right` counts double; web addresses and the text of `\htmlStyle` count 1 for each 32 bytes | the layout does such a body twice, and writes all of it out as the key of a cache: up to 526 ms |
 | `src/lib.rs` and where the limits are | `NO_LIMITS` switches the limits of this table off, in debug builds only | the tests of what holds the process without them (`latex-helper/tests/limits.rs`) |
 | `src/stack_safety.rs` | every node counts once more for each 4 levels around it | the layout copies what is inside at each level: up to 61 MB |

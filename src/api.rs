@@ -5,7 +5,7 @@ use crate::draftsync::{Remote, ServerDraft};
 use crate::{clean_to, forms::{self, Choice}, interact::Lookup};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::net::TcpStream;
 use std::{collections::HashMap, error::Error, io, time::{Duration, Instant}};
 use tungstenite::{Message, stream::MaybeTlsStream};
@@ -538,6 +538,27 @@ pub struct CancelOnDrop(pub Arc<Cancel>);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.cancel();
+    }
+}
+
+/// How far a download is, in bytes. `total` is what the server says, so it may be wrong; 0: it did not say.
+#[derive(Default)]
+pub struct Progress {
+    pub done: AtomicU64,
+    pub total: AtomicU64,
+}
+
+/// Counts what is written.
+struct Counted<'a, W>(&'a mut W, &'a AtomicU64);
+
+impl<W: std::io::Write> std::io::Write for Counted<'_, W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let n = self.0.write(b)?;
+        self.1.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
     }
 }
 
@@ -1752,8 +1773,18 @@ impl Client {
 
     /// Stream a whole file into `w`, at most `max` bytes (a longer one is an error, never a truncated success); returns the bytes written.
     pub fn download_to(&self, file: &str, max: u64, w: &mut impl std::io::Write) -> R<u64> {
+        self.download_seen(file, max, w, &Progress::default())
+    }
+
+    /// `download_to` that can be watched.
+    pub fn download_seen(&self, file: &str, max: u64, w: &mut impl std::io::Write, seen: &Progress) -> R<u64> {
         let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), download_secs(max))?;
-        Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), w)?)
+        let total = r.body().content_length().unwrap_or(0);
+        if total > max {
+            return Err(format!("the file is larger than {} MB", max >> 20).into());
+        }
+        seen.total.store(total, Ordering::Relaxed);
+        Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), &mut Counted(w, &seen.done))?)
     }
 
     /// `get_value` for an answer that may be larger than ureq's 10 MB default; one over `max` bytes is an error that says so.
@@ -3485,6 +3516,10 @@ pub(crate) mod tests {
         let mut huge = b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n".to_vec();
         huge.extend(std::iter::repeat_n(b'x', 5000));
         assert!(run(huge, 100).is_err());
+        // refused by what it says, before any of it is read (the server sends nothing more)
+        let (url, _there) = stuck(b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n");
+        let e = super::Client::from_token(&url, "t").unwrap().download_to("abc", 100, &mut vec![]).unwrap_err();
+        assert!(e.to_string().contains("larger than"), "{e}");
         // a refusal
         assert!(run(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(), 100).is_err());
         assert_eq!(saved_names(&dir), Vec::<String>::new(), "nothing, not even a temp file, stays");

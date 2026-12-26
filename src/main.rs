@@ -91,6 +91,9 @@ mod jumbo;
 mod kit;
 mod composer;
 mod pdf;
+mod pdf_proto;
+mod pdf_text;
+mod pdf_view;
 mod pins;
 mod savedlist;
 mod scheduled;
@@ -215,6 +218,7 @@ fn theme(ctx: &egui::Context) {
     ctx.add_texture_loader(std::sync::Arc::new(custom_emoji::Loader)); // server emoji in message text
     let _ = egui_commonmark_backend::misc::HIGHLIGHT.set(highlight::job); // (only the first call counts)
     let _ = egui_commonmark_backend::misc::BLOCK.set(latex::block);
+    let _ = egui_commonmark_backend::misc::HANG.set(latex::hang_of);
     let _ = egui_commonmark_backend::misc::LINK_STYLE.set(markdown::mention_style);
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
     set_visuals(ctx, &Settings::default());

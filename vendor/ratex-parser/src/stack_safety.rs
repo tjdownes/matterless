@@ -5,8 +5,8 @@ use crate::parse_node::{ArrayTag, ParseNode, ProofBranch};
 
 pub(crate) const MAX_INPUT_DEPTH: usize = 32;
 /// Bound AST, padded array cells, and rules after expanding bold shadow layers.
-/// matterless: upstream 65,536 (up to 1.3 GB of layout).
-const MAX_LAYOUT_WORK: usize = 8_000;
+/// matterless: upstream 65,536, without the charges below (up to 1.3 GB of layout).
+const MAX_LAYOUT_WORK: usize = 24_000;
 /// matterless: what a node drawn as a long path is charged, next to 1 for a glyph.
 const PATH_WORK: usize = 32;
 /// matterless: levels after which a node is charged once more.

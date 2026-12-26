@@ -1010,12 +1010,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
         }
         // a download can be big: its own thread (like `Upload`, so it never holds one of the pool's few threads); the user interface allows
         // 4 at once. The answer is always sent, even when the thread panics.
-        Cmd::SaveFile { id, name, dir, open, ask, life } => {
+        Cmd::SaveFile { saving, name, dir, ask, life } => {
             let (c, out) = (c.client.clone(), out.clone());
             thread::spawn(move || {
-                let work = || if ask { files::download_as(&c, &id, &name) } else { files::download(&c, &id, &name, dir.as_deref(), open) };
+                let work = || if ask { files::download_as(&c, &saving, &name) } else { files::download(&c, &saving, &name, dir.as_deref()) };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err("the download stopped unexpectedly".into()));
-                out.send(Evt::Saved { id, life, name, open, result });
+                out.send(Evt::Saved { saving, life, result });
             });
         }
         Cmd::ChannelFiles { team, channel, name, page, seq } => {

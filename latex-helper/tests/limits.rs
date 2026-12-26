@@ -84,6 +84,16 @@ fn formulas_are_answered_one_after_the_other() {
     }
 }
 
+/// With all limits on, no hostile formula even ends the process.
+#[test]
+fn hostile_formulas_are_drawn_or_refused() {
+    let mut h = Helper::start(&[]);
+    for (name, s) in hostile::hostile() {
+        let r = h.ask(&s).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(r.is_empty() || decode_picture(&r).is_some(), "{name}");
+    }
+}
+
 #[test]
 fn too_much_memory_ends_the_process() {
     for name in ["columns", "columns, in a macro", "bold", "braces", "long arrows"] {

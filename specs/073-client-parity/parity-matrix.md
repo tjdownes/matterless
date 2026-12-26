@@ -86,7 +86,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Pictures linked in message text (Markdown images) | have | `GET /image?url=` | | | link plus a click-to-load picture, never fetched by itself (`markdown::image_urls`) |
 | Animated GIF | have | | | | help.md "Animated pictures" |
 | Video poster and playback | have | | | | spec 014; macOS only (other systems `mtl-ff4v.1`) |
-| File attachments: Save, Open | have | `GET /files/{f}` | | | spec 054 |
+| File attachments: Save, Open | have | `GET /files/{f}` | | | spec 054; progress and Cancel `mtl-82r` |
 | Link previews (OpenGraph cards) | have | `metadata.embeds`, `GET /image` | | | spec 036; `src/embeds.rs` |
 | YouTube card and in-place player | have | | | | spec 039, 042 (macOS) |
 | Permalink quote preview | have | `metadata.embeds` (permalink) | | | spec 036 |
@@ -261,7 +261,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 |---|---|---|---|---|---|
 | Picture viewer (larger view, Save) | have | | | | spec 010, 054; close button `mtl-i6wm.2` |
 | Next and previous picture in a post | have | `GET /files/{f}/preview` | | | help.md "Attachments and pictures"; `src/preview.rs` |
-| PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code (`src/preview.rs`); PDF pages (`src/pdf.rs`, `pdf-helper/`; no text selection, search or zoom), macOS and Linux (Windows: no sandbox yet); audio in the player, macOS only (other systems `mtl-ff4v.1`); `mtl-d0td` |
+| PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code (`src/preview.rs`); PDF pages (`src/pdf.rs`, `pdf-helper/`) with zoom, search and copying text (`mtl-8tmb`), macOS and Linux (Windows: no sandbox yet); audio in the player, macOS only (other systems `mtl-ff4v.1`); `mtl-d0td` |
 | Copy public link | have | `GET /files/{f}/link` | | | help.md "Saving and opening files"; server setting `EnablePublicLink` |
 | Native save-as dialog | have | | | P3 | `mtl-5tq` |
 | Files of a channel, search | have | `POST /teams/{t}/files/search` | | | spec 054 |

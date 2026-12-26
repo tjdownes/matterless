@@ -8,9 +8,12 @@
 
 #[allow(dead_code)]
 #[path = "../../src/video_proto.rs"]
-mod proto;
+mod video_proto;
+#[path = "../../src/pdf_proto.rs"]
+mod pdf_proto;
 
-use proto::*;
+use pdf_proto::{Gap, WORD_BYTES, WORDS_MAX, Word, parse};
+use video_proto::*;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -19,7 +22,9 @@ const SIDE: u32 = 512;
 
 #[derive(Debug, PartialEq)]
 enum Answer {
-    Page { pages: String, w: usize, h: usize, rgba: Vec<u8> },
+    Page { meta: String, w: usize, h: usize, rgba: Vec<u8>, words: Vec<Word> },
+    /// The words of each page.
+    Text(String, Vec<Vec<Word>>),
     Refused(String),
     /// It ended itself at the memory cap.
     TooLarge,
@@ -41,8 +46,12 @@ fn program() -> Command {
 
 /// Ask for one page as the app does. Panics when the helper outlives the app's patience, holds too much memory or sends bad data.
 fn ask(file: &[u8], page: usize) -> Answer {
+    ask_for(file, &[&page.to_string(), &SIDE.to_string()])
+}
+
+fn ask_for(file: &[u8], what: &[&str]) -> Answer {
     let mut child = program()
-        .args([page.to_string(), SIDE.to_string()])
+        .args(what)
         .env("MallocLargeCache", "0") // as the app sets it (src/pdf.rs)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
@@ -67,14 +76,16 @@ fn ask(file: &[u8], page: usize) -> Answer {
     }
     let got = reader.join().unwrap();
     for (ty, p) in &got {
-        validate_reply(*ty, p, SIDE, SIDE).unwrap();
+        validate_reply(*ty, p, MAX_SIDE, MAX_SIDE).unwrap();
     }
+    let text = |p: &[u8]| String::from_utf8(p.to_vec()).unwrap();
     match &got[..] {
-        [(R_META, m), (R_FRAME, f), (R_DONE, _)] => {
+        [(R_META, m), (R_FRAME, f), (R_TEXT, t), (R_DONE, _)] => {
             let n = |at: usize| u32::from_le_bytes([f[at], f[at + 1], f[at + 2], f[at + 3]]) as usize;
-            Answer::Page { pages: String::from_utf8(m.clone()).unwrap(), w: n(0), h: n(4), rgba: f[16..].to_vec() }
+            Answer::Page { meta: text(m), w: n(0), h: n(4), rgba: f[16..].to_vec(), words: parse(t).unwrap() }
         }
-        [(R_ERROR, e)] => Answer::Refused(String::from_utf8(e.clone()).unwrap()),
+        [(R_META, m), pages @ .., (R_DONE, _)] if pages.iter().all(|(ty, _)| *ty == R_TEXT) => Answer::Text(text(m), pages.iter().map(|(_, t)| parse(t).unwrap()).collect()),
+        [(R_ERROR, e)] => Answer::Refused(text(e)),
         _ => match child.wait().unwrap() {
             s if s.code() == Some(EXIT_TOO_LARGE) => Answer::TooLarge,
             s if matches!(std::os::unix::process::ExitStatusExt::signal(&s), Some(9 | 24)) => Answer::TooLong, // SIGXCPU; SIGKILL on Linux
@@ -134,12 +145,111 @@ fn squeezed(mib: usize, byte: u8) -> Vec<u8> {
 #[test]
 fn a_page_is_drawn_to_fit() {
     let file = page(stream("", b"0 0 1 rg 0 0 595 421 re f BT /F 60 Tf 40 600 Td (Hello) Tj ET"), A4, "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>", vec![]);
-    let Answer::Page { pages, w, h, rgba } = ask(&file, 0) else { panic!("not drawn") };
-    assert_eq!((pages.as_str(), w, h), ("pages=1\n", 361, 512));
+    let Answer::Page { meta, w, h, rgba, words } = ask(&file, 0) else { panic!("not drawn") };
+    assert_eq!((meta.as_str(), w, h), ("pages=1\nwidth=59500\nheight=84200\n", 361, 512));
+    assert_eq!(said(&words), "\nHello");
     let px = |x: usize, y: usize| &rgba[(y * w + x) * 4..][..4];
     assert_eq!((px(5, 5), px(5, 500)), (&[255, 255, 255, 255][..], &[0, 0, 255, 255][..])); // paper above, blue below
     assert!(rgba[..w * 240 * 4].chunks(4).any(|p| p == [0, 0, 255, 255]), "the text needs a built-in font");
     assert_eq!(ask(&file, 1), Answer::Refused("there is no such page".into()));
+}
+
+/// Zoomed in, only the part that is asked for is drawn, at its real size.
+#[test]
+fn a_part_of_a_large_page_is_drawn() {
+    let file = page(stream("", b"0 0 1 rg 300 0 200 500 re f"), "0 0 500 500", "", vec![]);
+    let part = |side: &str, x: &str, y: &str| {
+        let Answer::Page { w, h, rgba, .. } = ask_for(&file, &["0", side, x, y]) else { panic!("not drawn") };
+        assert_eq!((w, h, rgba.len()), (2048, 2048, 2048 * 2048 * 4));
+        rgba[1000 * w * 4..][..w * 4].chunks(4).position(|p| p[0] == 0) // the first blue one of a row
+    };
+    assert_eq!(part("5000", "2000", "1000"), Some(1000));
+    assert_eq!(part("5000", "4294967295", "4294967295"), Some(48)); // (the last part begins at 2952)
+    assert_eq!(part("4294967295", "9000", "0"), Some(831)); // no larger than `FULL_MAX`: 300 of 500 is 9830.4
+    assert_eq!(part("5000", "0", "0"), None);
+}
+
+/// The words with what is between them.
+fn said(words: &[Word]) -> String {
+    words.iter().map(|w| ["", " ", "\n"][w.gap as usize].to_string() + &w.text).collect()
+}
+
+const FONT: &str = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>";
+
+fn words_of(content: &str, resources: &str, more: Vec<Vec<u8>>) -> Vec<Word> {
+    let Answer::Page { words, .. } = ask(&page(stream("", content.as_bytes()), A4, resources, more), 0) else { panic!("not drawn") };
+    words
+}
+
+#[test]
+fn words_have_places_and_lines() {
+    let near = |w: &Word, at: [f64; 4]| {
+        let size = [595.0, 842.0, 595.0, 842.0];
+        assert!((0..4).all(|i| (f64::from(w.at[i]) / 65535.0 * size[i] - at[i]).abs() < 2.0), "{w:?} is not at {at:?}");
+    };
+    // two lines; a word made of two pieces and one far away on the same line; the same text again, as an outline; text beside the page
+    let words = words_of("BT /F 20 Tf 100 700 Td (Hello big) Tj 0 -30 Td [(wo) -20 (rld) -2000 (far)] TJ ET BT 2 Tr /F 20 Tf 100 500 Td (Once) Tj ET BT /F 9 Tf 900 500 Td (hidden) Tj ET", FONT, vec![]);
+    assert_eq!(said(&words), "\nHello big\nworld far\nOnce");
+    near(&words[0], [100.0, 126.0, 145.0, 146.0]);
+    near(&words[2], [100.0, 156.0, 148.0, 176.0]);
+    // written upwards, and text nobody sees (as scanners put it over the picture)
+    let words = words_of("BT /F 20 Tf 3 Tr 0 1 -1 0 300 100 Tm (up there) Tj ET", FONT, vec![]);
+    assert_eq!(said(&words), "\nup there");
+    near(&words[0], [284.0, 720.0, 304.0, 742.0]);
+    // a page that is turned: the place is the one on the turned page
+    let turned = pdf(&[b"<</Type/Catalog/Pages 2 0 R>>".to_vec(), b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
+        format!("<</Type/Page/Rotate 90/MediaBox[100 100 300 200]/Contents 4 0 R/Resources<<{FONT}>>>>").into_bytes(), stream("", b"BT /F 10 Tf 100 100 Td (a) Tj ET")], "");
+    let Answer::Page { meta, words, .. } = ask(&turned, 0) else { panic!("not drawn") };
+    assert_eq!(meta, "pages=1\nwidth=10000\nheight=20000\n");
+    assert!(words[0].at[0] == 0 && words[0].at[1] == 0 && words[0].at[2] < 65535 / 8, "{words:?}");
+}
+
+#[test]
+fn hostile_text_is_bounded_and_plain() {
+    // a font whose one character says that it is a long text with an escape, a line break and a null
+    let long = "0041".repeat(30);
+    let cmap = format!("begincmap 1 begincodespacerange <00> <ff> endcodespacerange 2 beginbfchar <41> <001b000a0000{long}> <42> <202e0062> endbfchar endcmap");
+    let font = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 5 0 R>>>>";
+    let words = words_of("BT /F 9 Tf 9 700 Td (A) Tj 0 -20 Td (B) Tj ET", font, vec![stream("", cmap.as_bytes())]);
+    assert_eq!(said(&words), "\nAAAAAAAA\n\u{202E}b"); // (the app drops what turns text around)
+    // more words than a page may have, and one that never ends
+    let words = words_of(&format!("BT /F 1 Tf 9 700 Td {} ET", "(a b c d e f g h i j ) Tj ".repeat(3000)), FONT, vec![]);
+    assert!(words.len() <= WORDS_MAX && words.len() > 100, "{}", words.len());
+    let words = words_of(&format!("BT /F 1 Tf 9 700 Td {} ET", "(a b c d e f g h i j ) Tj 0 0.01 Td ".repeat(3000)), FONT, vec![]);
+    assert_eq!(words.len(), WORDS_MAX);
+    let words = words_of(&format!("BT /F .1 Tf 9 700 Td ({}) Tj ET", "a".repeat(1000)), FONT, vec![]);
+    assert!(words.len() == 8 && words.iter().all(|w| w.text.len() <= WORD_BYTES) && words[1].gap == Gap::Nothing);
+    // sizes that are no numbers any more
+    for size in ["1e38", "-1e38", "1e-38", "0"] {
+        words_of(&format!("BT /F {size} Tf 1e38 0 0 1e38 1e38 1e38 Tm (abc) Tj ET"), FONT, vec![]);
+    }
+}
+
+/// Page after page, until the end or the limit; a page without an end is left with what it had, and the ones after it follow.
+#[test]
+fn the_text_of_many_pages_comes_in_runs() {
+    let book = |n: usize, second: &str| {
+        let kids: String = (0..n).map(|i| format!("{} 0 R ", i + 20)).collect();
+        let mut o = vec![b"<</Type/Catalog/Pages 2 0 R>>".to_vec(), format!("<</Type/Pages/Count {n}/Kids[{kids}]/MediaBox[0 0 99 99]/Resources<<{FONT}/XObject<</F 5 0 R>>>>>>").into_bytes(), stream("", b"BT /F 9 Tf 9 9 Td (some words) Tj ET"), stream("", second.as_bytes())];
+        o.extend((5..15).map(|i| stream(&format!("/Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<</XObject<</F {} 0 R>>>>", i + 1), "/F Do ".repeat(10).as_bytes())));
+        o.push(stream("/Type/XObject/Subtype/Form/BBox[0 0 9 9]", b"0 0 9 9 re f"));
+        o.resize(19, b"null".to_vec());
+        o.extend((0..n).map(|i| format!("<</Type/Page/Parent 2 0 R/Contents {} 0 R>>", if i == 1 { 4 } else { 3 }).into_bytes()));
+        pdf(&o, "")
+    };
+    let text = |file: &[u8], from: &str| match ask_for(file, &[from, "text"]) {
+        Answer::Text(meta, pages) => (meta, pages.iter().map(|p| said(p)).collect::<Vec<_>>()),
+        other => panic!("{other:?}"),
+    };
+    let all = "\nsome words".to_string();
+    assert_eq!(text(&book(3, ""), "0"), ("pages=3\n".into(), vec![all.clone(), String::new(), all.clone()]));
+    assert_eq!(text(&book(3, ""), "2").1, std::slice::from_ref(&all));
+    assert_eq!(ask_for(&book(3, ""), &["3", "text"]), Answer::Refused("there is no such page".into()));
+    let (_, got) = text(&book(3, "BT /F 9 Tf 9 9 Td (before) Tj ET /F Do"), "1");
+    assert_eq!(got[0], "\nbefore");
+    assert!(got.len() == 1 || got[1] == all); // (the run is over a second after it began)
+    let (_, got) = text(&book(8000, ""), "0");
+    assert!(got.len() > 10 && got.len() <= 8000);
 }
 
 #[test]
@@ -186,7 +296,7 @@ fn thousands_of_pages_are_counted_and_the_last_one_is_drawn() {
     let kids: String = (3..8003).map(|i| format!("{i} 0 R ")).collect();
     let mut o = vec![b"<</Type/Catalog/Pages 2 0 R>>".to_vec(), format!("<</Type/Pages/Count 8000/Kids[{kids}]>>").into_bytes()];
     o.resize(8002, b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>".to_vec());
-    assert!(matches!(ask(&pdf(&o, ""), 7999), Answer::Page { pages, .. } if pages == "pages=8000\n"));
+    assert!(matches!(ask(&pdf(&o, ""), 7999), Answer::Page { meta, .. } if meta.starts_with("pages=8000\n")));
     // a page tree that contains itself
     let circle = pdf(&[b"<</Type/Catalog/Pages 2 0 R>>".to_vec(), b"<</Type/Pages/Kids[2 0 R 2 0 R]/Count 2>>".to_vec()], "");
     assert!(matches!(ask(&circle, 0), Answer::Refused(_)));
