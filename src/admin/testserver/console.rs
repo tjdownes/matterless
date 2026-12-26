@@ -163,6 +163,7 @@ fn the_brand_image_is_uploaded_shown_and_removed() {
     let kept = image::load_from_memory(&admin.brand_image().unwrap().unwrap()).unwrap().to_rgba8();
     assert_eq!((kept.dimensions(), kept.get_pixel(20, 10).0), ((40, 20), [200, 30, 30, 255]));
     click(&mut d, "Remove brand image...");
+    d[0].type_in("Type REMOVE to confirm", "REMOVE");
     click(&mut d, "Remove");
     shows(&mut d, "The brand image was removed.");
     shows(&mut d, "None, or the server could not read it.");

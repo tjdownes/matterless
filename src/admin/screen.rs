@@ -350,101 +350,19 @@ impl App {
 
     /// Draws one page and sends what it asks for.
     fn admin_page(&mut self, ui: &mut egui::Ui, page: &'static pages::Page, access: &Access) {
-        let at = page.id;
-        let draft = self.drafts_behind_back(at);
+        let draft = self.drafts_behind_back(page.id);
         ui.data_mut(|d| d.insert_temp(list::draft_id(), draft));
         let twelve = self.settings.is_12h(&self.lang);
-        let can_write = access.can_write(page);
-        let (me, server) = (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str());
-        let a = &mut self.admin;
-        let (mut ask, mut question, mut space_out, mut holder) = (None, None, None, None);
-        let (mut oauth_ask, mut plugins_ask) = (None, None);
-        let (mut hooks_ask, mut accounts_ask, mut reports_ask, mut schemes_ask, mut config_ask) = (None, None, None, None, None);
-        match at {
-            "users" if a.accounts.adding_user() => accounts_ui::add_user(ui, &mut a.accounts, server),
-            "users" => {
-                let (actions, accounts, reports) = (&mut a.user_actions, &mut a.accounts, &mut a.reports);
-                let filter = a.users.q.clone();
-                let tools = |ui: &mut egui::Ui| {
-                    if access.is_admin() {
-                        reports.export_bar(ui, server, &filter);
-                    }
-                    accounts_ui::users_tools(ui, accounts, server, access.is_admin());
-                };
-                let below = |ui: &mut egui::Ui, d: &UserDetail| question = actions::section(ui, actions, access, me, server, d).map(|(c, w)| (c, Change::User(w)));
-                ask = users::view(ui, &mut a.users, twelve, tools, below).map(|(seq, mut req)| {
-                    if let UsersReq::Detail(_, want) = &mut req {
-                        *want = actions::want(access, me);
-                    }
-                    Cmd::AdminUsers { seq, req }
-                });
-            }
-            "system_roles" => match system_roles::view(ui, &mut a.system_roles, access, pages::find("users").is_some_and(|p| access.can_read(p))) {
-                Some(system_roles::Out::Fetch(seq, req)) => ask = Some(Cmd::AdminUsers { seq, req }),
-                Some(system_roles::Out::Open(row)) => holder = Some(row),
-                None => {}
-            },
-            "bots" => {
-                let settings = |ui: &mut egui::Ui| config_ask = folded_settings(ui, &mut a.config, page, "Server-wide bot settings", server, can_write);
-                accounts_ask = accounts_ui::bots(ui, &mut a.accounts, server, can_write, settings);
-            }
-            "oauth_apps" => oauth_ask = oauth_apps::view(ui, &mut a.oauth, server, can_write, access.is_admin()),
-            "plugins" => {
-                let settings = |ui: &mut egui::Ui| config_ask = folded_settings(ui, &mut a.config, page, "Server-wide plugin settings", server, can_write);
-                plugins_ask = plugins::view(ui, &mut a.plugins, server, can_write, settings);
-            }
-            "teams" => {
-                let spaces = &mut a.spaces;
-                let below = |ui: &mut egui::Ui, d: &teams::Detail| space_out = spaces::section(ui, spaces, can_write, me, &team_target(d));
-                ask = teams::view(ui, &mut a.teams, twelve, below).map(|(seq, req)| Cmd::AdminTeams { seq, req });
-            }
-            "channels" => {
-                let spaces = &mut a.spaces;
-                let below = |ui: &mut egui::Ui, r: &channels::Row| space_out = spaces::section(ui, spaces, can_write, me, &channel_target(r));
-                ask = channels::view(ui, &mut a.channels, twelve, below).map(|(seq, req)| Cmd::AdminChannels { seq, req });
-            }
-            "logs" => reports_ask = reports::view(ui, &mut a.reports, access.is_admin()),
-            "permissions" => {
-                let channels = pages::find("channels");
-                let can = schemes::Can { channels: channels.is_some_and(|p| access.can_read(p)), edit: can_write, edit_override: access.may("sysconsole_write_user_management_system_roles"), moderate: channels.is_some_and(|p| access.can_write(p)) };
-                schemes_ask = schemes::view(ui, &mut a.schemes, can, server);
-            }
-            "edition" | "site_stats" | "team_stats" | "workspace" => {
-                let view = match at {
-                    "edition" => stats::edition,
-                    "site_stats" => stats::site,
-                    "workspace" => stats::workspace,
-                    _ => stats::team,
-                };
-                ask = view(ui, &mut a.stats).map(|(seq, req)| Cmd::AdminStats { seq, req });
-            }
-            _ => {
-                if let Some(kind) = hooks::Kind::from_page(at) {
-                    hooks_ask = hooks_ui::view(ui, &mut a.hooks, kind, server, can_write);
-                } else if config_ui::draws(at) {
-                    ui.heading(page.title);
-                    a.config.brand.may = access.may("edit_brand");
-                    config_ask = config_ui::view(ui, &mut a.config, at, page.title, server, can_write);
-                } else {
-                    page_view(ui, page, can_write);
-                }
-            }
-        }
-        if a.users.shown().is_none() {
-            a.user_actions.forget();
-        }
-        let detail_open = match at {
-            "teams" => a.teams.open.is_some(),
-            "channels" => a.channels.open.is_some(),
-            _ => false,
-        };
-        if !detail_open {
-            a.spaces.forget();
-        }
+        let asked = self.admin.draw_page(ui, page, access, (self.me.as_ref().map_or("", |m| m.id.as_str()), self.server.as_str()), twelve);
         if ui.data_mut(|d| d.remove_temp::<bool>(list::asked_id())).is_some() {
             self.admin.ask_leave = Some(Leave::Back);
         }
-        match space_out {
+        self.send_asked(ui, page.id, access, asked);
+    }
+
+    /// Sends what the page `at` asked for, or opens its question.
+    fn send_asked(&mut self, ui: &egui::Ui, at: &str, access: &Access, mut asked: Asked) {
+        match asked.space {
             Some(spaces::Out::Members(seq, req)) if self.demo.is_none() => self.cmd(Cmd::AdminMembers { seq, req }),
             Some(out) => {
                 // the target of the page that drew the section
@@ -453,27 +371,27 @@ impl App {
                     (Some(t), spaces::Out::Members(..)) => self.admin.spaces.demo(&t),
                     (Some(t), spaces::Out::Ask(act)) => {
                         let (c, w) = spaces::ask(&self.server, &t, act);
-                        question = Some((c, Change::Space(w)));
+                        asked.question = Some((c, Change::Space(w)));
                     }
                     (None, _) => {}
                 }
             }
             None => {}
         }
-        if question.is_some() {
-            self.admin.confirm = question;
+        if asked.question.is_some() {
+            self.admin.confirm = asked.question;
         }
         if std::mem::take(&mut self.admin.config.brand.pick) {
             self.attach.pickers += 1;
             crate::attach::pick(ui.ctx(), &self.attach_tx, crate::attach::Dest::Brand);
         }
-        if let Some(row) = holder {
-            ask = self.open_user(row, access);
+        if let Some(row) = asked.holder {
+            asked.cmd = self.open_user(row, access);
         }
-        if let Some((seq, req)) = config_ask {
+        if let Some((seq, req)) = asked.config {
             self.send_admin_config(seq, req);
         }
-        if let Some(cmd) = ask {
+        if let Some(cmd) = asked.cmd {
             if self.demo.is_some()
                 && let Cmd::AdminStats { seq, req, .. } = &cmd
             {
@@ -486,24 +404,125 @@ impl App {
             }
             self.cmd(cmd);
         }
-        if let Some((seq, req)) = hooks_ask {
+        if let Some((seq, req)) = asked.hooks {
             self.send_admin_hooks(seq, req);
         }
-        if let Some((seq, req)) = oauth_ask {
+        if let Some((seq, req)) = asked.oauth {
             self.send_admin_oauth(seq, req);
         }
-        if let Some((seq, req)) = plugins_ask {
+        if let Some((seq, req)) = asked.plugins {
             self.send_admin_plugins(seq, req);
         }
-        if let Some((seq, req)) = accounts_ask {
+        if let Some((seq, req)) = asked.accounts {
             self.send_admin_accounts(seq, req);
         }
-        if let Some((seq, req)) = reports_ask {
+        if let Some((seq, req)) = asked.reports {
             self.send_admin_reports(seq, req);
         }
-        if let Some((seq, req)) = schemes_ask {
+        if let Some((seq, req)) = asked.schemes {
             self.send_admin_schemes(seq, req);
         }
+    }
+}
+
+/// What the page on screen asks for in one frame, each for its own `send_admin_*`.
+#[derive(Default)]
+struct Asked {
+    cmd: Option<Cmd>,
+    question: Option<(Confirm, Change)>,
+    space: Option<spaces::Out>,
+    /// Someone in the list of role holders, to be opened on the Users page.
+    holder: Option<users::Row>,
+    config: Option<(u64, ConfigReq)>,
+    hooks: Option<(u64, HooksReq)>,
+    oauth: Option<(u64, OauthReq)>,
+    plugins: Option<(u64, PluginsReq)>,
+    accounts: Option<(u64, AccountsReq)>,
+    reports: Option<(u64, ReportsReq)>,
+    schemes: Option<(u64, SchemesReq)>,
+}
+
+impl AdminState {
+    /// Draws one page; `me` is my id, `server` its name in the questions.
+    fn draw_page(&mut self, ui: &mut egui::Ui, page: &'static pages::Page, access: &Access, (me, server): (&str, &str), twelve: bool) -> Asked {
+        let (at, can_write, mut out) = (page.id, access.can_write(page), Asked::default());
+        match at {
+            "users" if self.accounts.adding_user() => accounts_ui::add_user(ui, &mut self.accounts, server),
+            "users" => {
+                let (actions, accounts, reports) = (&mut self.user_actions, &mut self.accounts, &mut self.reports);
+                let filter = self.users.q.clone();
+                let tools = |ui: &mut egui::Ui| {
+                    if access.is_admin() {
+                        reports.export_bar(ui, server, &filter);
+                    }
+                    accounts_ui::users_tools(ui, accounts, server, access.is_admin());
+                };
+                let below = |ui: &mut egui::Ui, d: &UserDetail| out.question = actions::section(ui, actions, access, me, server, d).map(|(c, w)| (c, Change::User(w)));
+                out.cmd = users::view(ui, &mut self.users, twelve, tools, below).map(|(seq, mut req)| {
+                    if let UsersReq::Detail(_, want) = &mut req {
+                        *want = actions::want(access, me);
+                    }
+                    Cmd::AdminUsers { seq, req }
+                });
+            }
+            "system_roles" => match system_roles::view(ui, &mut self.system_roles, access, pages::find("users").is_some_and(|p| access.can_read(p))) {
+                Some(system_roles::Out::Fetch(seq, req)) => out.cmd = Some(Cmd::AdminUsers { seq, req }),
+                Some(system_roles::Out::Open(row)) => out.holder = Some(row),
+                None => {}
+            },
+            "bots" => {
+                let settings = |ui: &mut egui::Ui| out.config = folded_settings(ui, &mut self.config, page, "Server-wide bot settings", server, can_write);
+                out.accounts = accounts_ui::bots(ui, &mut self.accounts, server, can_write, settings);
+            }
+            "oauth_apps" => out.oauth = oauth_apps::view(ui, &mut self.oauth, server, can_write, access.is_admin()),
+            "plugins" => {
+                let settings = |ui: &mut egui::Ui| out.config = folded_settings(ui, &mut self.config, page, "Server-wide plugin settings", server, can_write);
+                out.plugins = plugins::view(ui, &mut self.plugins, server, can_write, settings);
+            }
+            "teams" => {
+                let spaces = &mut self.spaces;
+                let below = |ui: &mut egui::Ui, d: &teams::Detail| out.space = spaces::section(ui, spaces, can_write, me, &team_target(d));
+                out.cmd = teams::view(ui, &mut self.teams, twelve, below).map(|(seq, req)| Cmd::AdminTeams { seq, req });
+            }
+            "channels" => {
+                let spaces = &mut self.spaces;
+                let below = |ui: &mut egui::Ui, r: &channels::Row| out.space = spaces::section(ui, spaces, can_write, me, &channel_target(r));
+                out.cmd = channels::view(ui, &mut self.channels, twelve, below).map(|(seq, req)| Cmd::AdminChannels { seq, req });
+            }
+            "logs" => out.reports = reports::view(ui, &mut self.reports, access.is_admin()),
+            "permissions" => {
+                let channels = pages::find("channels");
+                let can = schemes::Can { channels: channels.is_some_and(|p| access.can_read(p)), edit: can_write, edit_override: access.may("sysconsole_write_user_management_system_roles"), moderate: channels.is_some_and(|p| access.can_write(p)) };
+                out.schemes = schemes::view(ui, &mut self.schemes, can, server);
+            }
+            "edition" | "site_stats" | "team_stats" | "workspace" => {
+                let view = match at {
+                    "edition" => stats::edition,
+                    "site_stats" => stats::site,
+                    "workspace" => stats::workspace,
+                    _ => stats::team,
+                };
+                out.cmd = view(ui, &mut self.stats).map(|(seq, req)| Cmd::AdminStats { seq, req });
+            }
+            _ => {
+                if let Some(kind) = hooks::Kind::from_page(at) {
+                    out.hooks = hooks_ui::view(ui, &mut self.hooks, kind, server, can_write);
+                } else if config_ui::draws(at) {
+                    ui.heading(page.title);
+                    self.config.brand.may = access.may("edit_brand");
+                    out.config = config_ui::view(ui, &mut self.config, at, page.title, server, can_write);
+                } else {
+                    page_view(ui, page, can_write);
+                }
+            }
+        }
+        if self.users.shown().is_none() {
+            self.user_actions.forget();
+        }
+        if !(at == "teams" && self.teams.open.is_some() || at == "channels" && self.channels.open.is_some()) {
+            self.spaces.forget();
+        }
+        out
     }
 }
 

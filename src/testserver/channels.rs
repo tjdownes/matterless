@@ -222,8 +222,8 @@ fn favorites_mutes_and_read_marks_follow_to_the_other_device() {
     let (team, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
     // one device with the app's own groups, one with the server's categories: the same favorites
-    let cats = Config { settings: Settings { server_categories: true, ..Default::default() }, ..Default::default() };
-    let own = Config { settings: Settings { server_categories: false, ..Default::default() }, ..Default::default() };
+    let cats = Config { settings: Settings { server_categories: Some(true), ..Default::default() }, ..Default::default() };
+    let own = Config { settings: Settings { server_categories: Some(false), ..Default::default() }, ..Default::default() };
     let mut d = [Device::with(&s.url, &me.c, own), Device::with(&s.url, &me.c, cats)];
     until(&mut d, "categories", |d| d[1].app.cats.active());
     for (by, on) in [(0, true), (1, false), (1, true), (0, false)] {
@@ -265,7 +265,7 @@ fn categories_are_made_filled_sorted_and_deleted_on_both_devices() {
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let rooms = [room(&alice, &bob).1, room(&alice, &bob).1];
     rooms.iter().for_each(|r| drop(me.c.join_channel(&r.id).unwrap()));
-    let on = || Config { settings: Settings { server_categories: true, ..Default::default() }, ..Default::default() };
+    let on = || Config { settings: Settings { server_categories: Some(true), ..Default::default() }, ..Default::default() };
     let mut d = [Device::with(&s.url, &me.c, on()), Device::with(&s.url, &me.c, on())];
     until(&mut d, "categories", |d| d.iter().all(|d| d.app.cats.active() && rooms.iter().all(|r| has(d, &r.id))));
     let team = d[0].app.team_id().unwrap().to_string();

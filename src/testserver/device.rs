@@ -151,6 +151,26 @@ impl Device {
         rest(std::slice::from_mut(self), 0.5);
     }
 
+    /// Presses this text once it is there and stands still; what is under `x` is scrolled down to it.
+    pub(crate) fn press_below(&mut self, x: f32, text: &str) {
+        let start = Instant::now();
+        let mut last = None;
+        loop {
+            let at = self.all(text).pop().filter(|p| p.y < 850.0); // (not at the edge, where it may be cut off)
+            match at {
+                Some(pos) if at == last => return self.press(pos),
+                Some(_) => {}
+                None => {
+                    let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -60.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
+                    self.frame(vec![egui::Event::PointerMoved(egui::pos2(x, 450.0)), wheel]);
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "no {text:?} in the window; status: {}", self.app.status);
+            last = at;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     pub(crate) fn open(&mut self, channel: &str) {
         self.app.open_channel(channel.into());
         until(std::slice::from_mut(self), "messages", |d| d[0].app.list.known);

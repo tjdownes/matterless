@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn a_favorite_changed_through_the_categories_elsewhere_is_followed() {
         let mut app = crate::demo::app(&egui::Context::default(), "main");
-        app.settings.server_categories = false;
+        app.settings.server_categories = Some(false);
         app.cats.reset();
         let (tx, rx) = std::sync::mpsc::channel();
         app.tx = tx;

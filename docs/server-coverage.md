@@ -10,8 +10,8 @@ Every row of the three parity matrices that is "have" or "partial" (393 rows), a
 
 | Rows | Before the coverage pass (2026-12-26) | Now |
 |---|---|---|
-| server-tested | 123 | 291 |
-| unit-tested only | 241 | 73 |
+| server-tested | 123 | 292 |
+| unit-tested only | 241 | 72 |
 | cannot be here | 21 | 21 |
 | not tested | 8 | 8 |
 
@@ -128,7 +128,7 @@ A new row in a matrix gets its line here in the same commit; a renamed test is r
 | Custom status of others on their card | server-tested | `a_custom_status_is_seen_everywhere_until_it_ends` |
 | Custom status in sidebar rows and message headers | server-tested | `a_custom_status_is_seen_everywhere_until_it_ends` (what the apps know; the rows are client only) |
 | Custom status until a date and time, recent statuses of the account | server-tested | `a_custom_status_is_seen_everywhere_until_it_ends` |
-| Custom status with a custom emoji | unit-tested only | `src/custom_status.rs`: the app does not offer it |
+| Custom status with a custom emoji | server-tested | `a_status_with_the_servers_own_emoji_is_drawn_as_its_picture` |
 | Automatic Away after inactivity | cannot be here | needs a computer nobody touches |
 | Desktop notification for DMs and mentions | server-tested | `only_what_i_asked_for_is_told` (up to what the system is handed) |
 | Rules: keywords, first name, @channel, thread replies, levels | server-tested | `only_what_i_asked_for_is_told` (without the first name) |
@@ -242,7 +242,7 @@ A new row in a matrix gets its line here in the same commit; a renamed test is r
 | "Open a direct message" item in the DM header menu | unit-tested only | `src/categories.rs`: client only |
 | Hover "+" on the Direct messages header ("Write a direct message", Cmd+Shift+K) | not tested | client only, and no unit test names it |
 | Drag and drop channels between and inside categories; drag categories | server-tested | `categories_are_made_filled_sorted_and_deleted_on_both_devices` (the moves; the drag is client only) |
-| Server categories on by default (today experimental, off) | server-tested | `categories_are_made_filled_sorted_and_deleted_on_both_devices` (switched on; the default is client only) |
+| Server categories on by default | server-tested | `the_servers_categories_are_the_sidebar_unless_switched_off`, `categories_are_made_filled_sorted_and_deleted_on_both_devices` |
 | Default grouping when categories are off keeps working | server-tested | `favorites_mutes_and_read_marks_follow_to_the_other_device` |
 | Right-click menu | unit-tested only | `src/rowmenu.rs`: client only; what it does is tested by the rows below |
 | Hover "..." button | unit-tested only | `src/rowmenu.rs`: client only |

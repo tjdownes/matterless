@@ -8,7 +8,7 @@ Companion to `spec.md`; same format as `specs/060-admin-console/parity-matrix.md
 - **What was seen** is from the owner's server (Entry edition, one team). Labels only; no names, emails or codes are recorded.
 - **Phase**: P1 first, P2, P3. **Bead**: `mtl-yab0.N` = child of epic `mtl-yab0`.
 
-**Total: 88 have, 3 partial, 0 missing, 7 out. Score 98.4% of the 91 rows in scope.**
+**Total: 89 have, 2 partial, 0 missing, 7 out. Score 98.9% of the 91 rows in scope.**
 
 Score = (have + half of partial) / rows in scope; `built` and `done` count as `have`. `tools/check-docs.sh` recounts it.
 
@@ -67,7 +67,7 @@ Web defaults: **Favorites**, **Channels**, **Direct messages** (plus custom). Th
 | "Open a direct message" item in the DM header menu | partial: the "+" on the title, Cmd+Shift+K and "Open a direct message" in the sidebar "+" menu (`.7`) open the window; the menu of the title has no such item | | | P1 | `.2` |
 | Hover "+" on the Direct messages header ("Write a direct message", Cmd+Shift+K) | have (tooltip "Create a direct message (Cmd+Shift+K)") | | | P1 | `.2` |
 | Drag and drop channels between and inside categories; drag categories | built in feat/sidebar-dnd (was: missing); server-tested | `PUT .../categories`, `PUT .../categories/order` | | P3 | `.14` (mtl-8b1) |
-| Server categories on by default (today experimental, off) | partial; server-tested | | | P2 | `.16` |
+| Server categories on by default | have (a settings file from before says off and keeps it); server-tested | | | P2 | `.16` |
 | Default grouping when categories are off keeps working | have; server-tested | | | | 050 |
 
 ## 4. Channel row (Channels, Favorites, custom categories)
