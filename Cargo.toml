@@ -61,6 +61,7 @@ url = "2.5.9"
 taskbar-badge = { path = "taskbar-badge" } # the badge picture, also drawn on the tray icon; its Windows calls (overlay badge, idle time, accessibility settings) are unsafe code kept out of the app
 # The tray icon (src/tray.rs, spec 076; MIT or Apache-2.0). No default features: they bring GTK on Linux.
 tray-icon = { version = "0.29", default-features = false }
+unicode-normalization = "0.1.26" # letters without their accents (src/savedlist.rs); already in the tree through the formula helper (MIT or Apache-2.0)
 unicode-segmentation = "1.14" # characters of several code points, for the merge of drafts (src/merge3.rs); already in the tree through egui (MIT or Apache-2.0)
 update-core = { path = "update-core" } # the signed update manifest rules, shared with update-tool (spec 072)
 # dates and time zones (MIT or Unlicense). `tz-fat` is the default (faster lookups), `tzdb-zoneinfo` reads the system's zone rules, and the bundled

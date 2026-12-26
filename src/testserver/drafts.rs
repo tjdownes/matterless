@@ -5,7 +5,7 @@
 
 use super::device::{Device, Relay, rest, until};
 use super::*;
-use crate::draftsync::ServerDraft;
+use crate::draftsync::{BoxKey, ServerDraft};
 
 /// Two devices of someone new, both with `room` open, and a third session that looks at what the server has.
 fn pair(s: &Server, c: &Client, channel: &str) -> [Device; 2] {
@@ -68,7 +68,7 @@ fn burn_on_read_text_is_never_a_draft_on_the_server() {
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
-    let key = format!("c:{}", channel.id);
+    let key = BoxKey::Channel(channel.id.clone());
     let mut d = pair(&s, &me.c, &channel.id);
     assert!(d.iter().all(|d| d.app.caps.burn), "the server does not offer burn-on-read");
     let seen = watch(&me.c);
@@ -149,7 +149,7 @@ fn words_taken_out_elsewhere_can_be_restored() {
     let (team, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
     let root = send(&alice, &channel.id, "", "a question");
-    let keys = [format!("c:{}", channel.id), format!("t:{}", root.id)];
+    let keys = [BoxKey::Channel(channel.id.clone()), BoxKey::Thread(root.id.clone())];
     let mut d = [Device::new(&s.url, &me.c)];
     d[0].open(&channel.id);
     d[0].app.open_thread(root.id.clone());
@@ -239,9 +239,9 @@ fn a_draft_made_burn_on_read_elsewhere_is_plain_nowhere() {
             let root = send(&alice, &channel.id, "", "a question").id;
             until(&mut d, "question", |d| d[0].app.posts.iter().any(|p| p.id == root));
             d[0].app.open_thread(root.clone());
-            (root.clone(), format!("t:{root}"))
+            (root.clone(), BoxKey::Thread(root.clone()))
         } else {
-            (String::new(), format!("c:{}", channel.id))
+            (String::new(), BoxKey::Channel(channel.id.clone()))
         };
         let there = || stored(&me.c, &team, &channel.id, &root);
         fn text<'a>(d: &'a mut Device, root: &str) -> &'a mut String {

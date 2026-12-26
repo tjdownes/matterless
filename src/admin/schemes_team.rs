@@ -80,7 +80,7 @@ fn request(w: &Write) -> Result<(&'static str, String, Option<Value>), String> {
 
 /// A failed write in words. Without a licence that includes schemes the server answers 501 before it changes anything.
 fn failure(w: &Write, e: String) -> String {
-    if e.starts_with("501") {
+    if crate::api::status(&e) == Some(501) {
         return format!("Nothing was changed. This server cannot do it: team override schemes need a Mattermost licence that includes them (Professional or higher). The server said: {e}");
     }
     let maybe = list::uncertain(e.clone());

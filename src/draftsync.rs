@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Drafts shared with the server (and so with my other devices). The text stays where it always was (see `drafts`); this module remembers
-//! what the server holds for each key (`c:<channel>` / `t:<root>`) and brings the two together. A difference on one side only travels to
+//! what the server holds for each box (`BoxKey`) and brings the two together. A difference on one side only travels to
 //! the other. When both changed, the two are merged (`merge3`): in doubt both texts stay. Versions are ordered by the server's `update_at`,
 //! never by this computer's clock, and nothing from elsewhere enters a box while its text is being typed.
 //! Burn-on-read text is never sent, and a server copy made before the switch was turned on is deleted.
@@ -12,6 +12,49 @@
 use super::*;
 use priority::{Prio, SendOpts};
 use serde_json::Value;
+
+/// The message box a draft belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BoxKey {
+    /// A channel's own box.
+    Channel(String),
+    /// A thread's reply box, by the id of its root.
+    Thread(String),
+}
+
+impl BoxKey {
+    /// `root` is empty for the channel's own box.
+    pub fn of(channel: &str, root: &str) -> BoxKey {
+        if root.is_empty() { BoxKey::Channel(channel.into()) } else { BoxKey::Thread(root.into()) }
+    }
+
+    /// The form of the settings file (`Display` writes it); a damaged or edited file never puts odd ids into the app.
+    pub fn parse(s: &str) -> Option<BoxKey> {
+        let (kind, id) = s.split_once(':').filter(|(_, id)| safe_id(id).is_ok())?;
+        match kind {
+            "c" => Some(BoxKey::Channel(id.into())),
+            "t" => Some(BoxKey::Thread(id.into())),
+            _ => None,
+        }
+    }
+
+    pub fn channel(&self) -> Option<&str> {
+        if let BoxKey::Channel(id) = self { Some(id) } else { None }
+    }
+
+    pub fn root(&self) -> Option<&str> {
+        if let BoxKey::Thread(id) = self { Some(id) } else { None }
+    }
+}
+
+impl std::fmt::Display for BoxKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BoxKey::Channel(id) => write!(f, "c:{id}"),
+            BoxKey::Thread(id) => write!(f, "t:{id}"),
+        }
+    }
+}
 
 /// One draft as written to or read from the server.
 #[derive(Clone, Default, PartialEq)]
@@ -121,8 +164,8 @@ const MAX_WRITES: usize = 4;
 const MAX_TOTAL: usize = 4 << 20;
 
 impl ServerDraft {
-    pub fn key(&self) -> String {
-        key_of(&self.channel, &self.root)
+    pub fn key(&self) -> BoxKey {
+        BoxKey::of(&self.channel, &self.root)
     }
 
     /// Server data is hostile: odd ids, no text or an oversized text give nothing.
@@ -157,23 +200,23 @@ pub struct Kept {
 #[derive(Default)]
 pub struct SyncState {
     /// What the server holds, as far as known.
-    pub base: HashMap<String, Base>,
+    pub base: HashMap<BoxKey, Base>,
     /// The newest version heard of, by server time: an older one that arrives late changes nothing.
-    seen: HashMap<String, i64>,
+    seen: HashMap<BoxKey, i64>,
     /// The server's times of my writes, noted just before `on_draft_saved`.
-    pub stamps: HashMap<String, i64>,
+    pub stamps: HashMap<BoxKey, i64>,
     /// When the text of a box last changed here (set by `sync_drafts`).
     pub typed: Option<f64>,
     /// The channel of each thread draft, by root id (a root id alone does not say).
     pub threads: HashMap<String, String>,
     /// Changed and waiting for the pause: what to send and since when.
-    waiting: HashMap<String, (Remote, f64)>,
+    waiting: HashMap<BoxKey, (Remote, f64)>,
     /// A write is out (one per key, so two can never overtake each other), with the hash of its text (`None` for a delete).
-    busy: HashMap<String, Option<u64>>,
+    busy: HashMap<BoxKey, Option<u64>>,
     /// Writes that failed (`None` for a delete) and when to try again (never, for a text).
-    refused: HashMap<String, (Option<Remote>, f64)>,
+    refused: HashMap<BoxKey, (Option<Remote>, f64)>,
     /// Hashes of what the server may still hold from my last run: such a text is an old one of mine, not news.
-    wrote: HashMap<String, Vec<u64>>,
+    wrote: HashMap<BoxKey, Vec<u64>>,
     /// The connection came back while the list was being read: read it again.
     again: bool,
     /// The channels that had burn-on-read on: when one loses it, the list is read again before anything is written there.
@@ -181,27 +224,27 @@ pub struct SyncState {
     pub prefs_retry_at: Option<f64>,
     /// Keys nothing is written over. A hash: theirs is a plain draft (with that text) held back here, which turning burn-on-read on still
     /// deletes; `None`: it is burn-on-read, written elsewhere.
-    foreign: HashMap<String, Option<u64>>,
+    foreign: HashMap<BoxKey, Option<u64>>,
     /// The ones of `foreign` that go into their box later: when nobody types in it, and there is room for theirs and mine.
-    later: HashMap<String, ServerDraft>,
+    later: HashMap<BoxKey, ServerDraft>,
     /// When to look at `later` again (the typing may have ended).
     later_at: Option<f64>,
     /// The box text when I last typed in it, by key ("": all of it came from elsewhere). Not there: not known, so the box counts as mine.
-    own: HashMap<String, String>,
+    own: HashMap<BoxKey, String>,
     /// Never written to the server. One per draft, until it is sent, restored or dismissed.
-    pub kept: HashMap<String, Kept>,
+    pub kept: HashMap<BoxKey, Kept>,
     /// My last message in each place (the server's time, the text), by key: sent from another device, it ends the draft there and here. (Also where no draft is known: the
     /// answer to its first write may still be on its way.)
-    posted: HashMap<String, (i64, String)>,
+    posted: HashMap<BoxKey, (i64, String)>,
     /// The `pending_post_id` of what this device sent burn-on-read: its echo says nothing about the text typed since.
     pub burned_here: HashSet<String>,
     /// Text typed on in a draft that was deleted elsewhere, maybe to make it burn-on-read: the hash of a box that is not written to the server
     /// until its text is changed here.
-    pub held: HashMap<String, u64>,
+    pub held: HashMap<BoxKey, u64>,
     /// Replies whose draft was made burn-on-read elsewhere while I had typed on: neither saved nor shared until they are sent or emptied.
-    pub unshared: HashSet<String>,
+    pub unshared: HashSet<BoxKey>,
     /// Keys written or changed by an event while the list was being read: the list's word on them is old.
-    touched: HashSet<String>,
+    touched: HashSet<BoxKey>,
     /// The team whose drafts were read; nothing is written before (my old copy could overwrite a newer one).
     team: Option<String>,
     fetching: bool,
@@ -211,38 +254,32 @@ pub struct SyncState {
     /// Something changed: look at the drafts again.
     pub dirty: bool,
     /// Which drafts to look at: these keys, the open boxes (now and at the last look), or `all` of them.
-    check: HashSet<String>,
-    pub open: Vec<String>,
+    check: HashSet<BoxKey>,
+    pub open: Vec<BoxKey>,
     all: bool,
 }
 
 impl SyncState {
     /// Does a burn-on-read draft of another device wait for this box?
-    pub(crate) fn burns_elsewhere(&self, key: &str) -> bool {
+    pub(crate) fn burns_elsewhere(&self, key: &BoxKey) -> bool {
         self.foreign.get(key) == Some(&None)
     }
 
     /// The recoverable and held texts of the last run.
     pub(crate) fn restore(&mut self, saved: &store::Drafts) {
         let oldest = store::unix_now() - store::MAX_DRAFT_AGE_DAYS * 86_400;
-        let sound = |key: &str| key.strip_prefix("c:").or_else(|| key.strip_prefix("t:")).is_some_and(|id| safe_id(id).is_ok());
-        for d in saved.kept.iter().filter(|d| d.at >= oldest && sound(&d.key)).take(store::MAX_DRAFTS) {
-            self.kept.entry(d.key.clone()).or_insert_with(|| Kept { draft: d.clone(), burns: false });
+        for (key, d) in saved.kept.iter().filter(|d| d.at >= oldest).filter_map(|d| Some((BoxKey::parse(&d.key)?, d))).take(store::MAX_DRAFTS) {
+            self.kept.entry(key).or_insert_with(|| Kept { draft: d.clone(), burns: false });
         }
-        self.held.extend(saved.held.iter().filter(|(k, _)| sound(k)).take(store::MAX_DRAFTS).map(|(k, h)| (k.clone(), *h)));
+        self.held.extend(saved.held.iter().filter_map(|(k, h)| Some((BoxKey::parse(k)?, *h))).take(store::MAX_DRAFTS));
     }
 }
 
-/// The key of a box.
-fn key_of(channel: &str, root: &str) -> String {
-    if root.is_empty() { format!("c:{channel}") } else { format!("t:{root}") }
-}
-
 /// The lines above a box about its draft on other devices; `act` gets what was clicked.
-pub(crate) fn note_ui(ui: &mut egui::Ui, state: &SyncState, key: &str, act: &mut Option<(String, bool)>) {
+pub(crate) fn note_ui(ui: &mut egui::Ui, state: &SyncState, key: &BoxKey, act: &mut Option<(BoxKey, bool)>) {
     let unshared = state.unshared.contains(key);
     if unshared || state.burns_elsewhere(key) {
-        let what = if unshared { "This reply was made burn-on-read on another device. It is not saved or shared with your other devices, and is lost when you quit." } else if key.starts_with("t:") { "This reply was made burn-on-read on another device. What you type here is not shared with your other devices." } else { "A burn-on-read draft for this channel waits on another of your devices. What you type here is not shared with that device." };
+        let what = if unshared { "This reply was made burn-on-read on another device. It is not saved or shared with your other devices, and is lost when you quit." } else if key.root().is_some() { "This reply was made burn-on-read on another device. What you type here is not shared with your other devices." } else { "A burn-on-read draft for this channel waits on another of your devices. What you type here is not shared with that device." };
         ui.label(kit::muted(what).size(12.0));
     }
     if state.held.contains_key(key) {
@@ -252,10 +289,10 @@ pub(crate) fn note_ui(ui: &mut egui::Ui, state: &SyncState, key: &str, act: &mut
         ui.horizontal_wrapped(|ui| {
             ui.label(kit::muted("This draft was changed on another device."));
             if kit::secondary_tip(ui, "Restore", true, "Adds your earlier text to the box. Nothing in the box goes.") {
-                *act = Some((key.to_string(), true));
+                *act = Some((key.clone(), true));
             }
             if kit::secondary_tip(ui, "Dismiss", true, "Forgets your earlier text") {
-                *act = Some((key.to_string(), false));
+                *act = Some((key.clone(), false));
             }
         });
     }
@@ -266,35 +303,114 @@ fn next_wake(since: impl Iterator<Item = f64>, now: f64, room: bool) -> Option<f
     since.map(|s| (s + DEBOUNCE - now).max(0.0)).filter(|left| *left > 0.0 || room).reduce(f64::min)
 }
 
+/// What is known of one draft when it is looked at: the box, and what was heard from and sent to the server.
+struct Look<'a> {
+    text: &'a str,
+    prio: Prio,
+    files: Vec<String>,
+    /// The box is burn-on-read: for the server it is empty, whatever is in it.
+    burn: bool,
+    base: Option<&'a Base>,
+    /// See `SyncState::foreign`.
+    foreign: Option<Option<u64>>,
+    /// Not written until it is edited (`SyncState::held`).
+    held: bool,
+    /// The team's drafts were read, and its channel is one of that team's.
+    team_read: bool,
+    team_open: bool,
+    /// A write of it is out.
+    busy: bool,
+    /// Fewer writes are out than may be, or its box is open.
+    room: bool,
+    refused: Option<&'a (Option<Remote>, f64)>,
+    waiting: Option<&'a (Remote, f64)>,
+    now: f64,
+}
+
+#[derive(PartialEq)] // (no `Debug`: it would print what someone wrote)
+enum Step {
+    /// The server has it, or it is another team's (written when that is open).
+    Rest,
+    /// It must not, or cannot, be written now: an answer, an edit or a retry brings it back here.
+    Hold,
+    /// For the pause in typing, or for room. `Some`: it changed, and since when that counts.
+    Wait(Option<(Remote, f64)>),
+    /// Write this now; an empty text deletes the server's copy.
+    Send(Remote),
+}
+
+/// The rule for what is written to the server, or deleted there.
+fn decide(l: Look) -> Step {
+    let text = if l.burn { "" } else { l.text };
+    let (prio, files) = if text.is_empty() { Default::default() } else { (l.prio, l.files) };
+    // held back here, but on the server: burn-on-read takes it away like any other
+    let kept_back = l.burn && matches!(l.foreign, Some(Some(_)));
+    let same_files = |b: &Base| b.files.len() == files.len() && files.iter().all(|f| b.files.contains(f)); // (in any order)
+    if !kept_back && l.base.map_or(text.is_empty(), |b| b.text == hash(text) && b.prio == prio && (text.is_empty() || same_files(b))) {
+        return Step::Rest;
+    }
+    // turning burn-on-read on takes the server's copy away even before the list is read
+    let held = !l.burn && (l.held || !l.team_read);
+    let refused = l.refused.is_some_and(|(r, at)| l.now < *at && r.as_ref().map_or(text.is_empty(), |r| r.text == text && r.prio == prio && r.files == files));
+    if held || refused || l.busy || (l.foreign.is_some() && !kept_back) {
+        return Step::Hold;
+    }
+    if !l.team_open {
+        return Step::Rest;
+    }
+    // the pause counts from the last change: only a new text starts it again, and is copied; a delete does not wait for it
+    let waited = l.waiting.filter(|(w, _)| w.text == text && w.prio == prio && w.files == files).map(|w| w.1);
+    let since = waited.unwrap_or(if text.is_empty() { f64::NEG_INFINITY } else { l.now });
+    let want = || Remote { text: text.to_string(), prio, files: files.clone() };
+    if (l.room || l.burn) && since + DEBOUNCE - l.now <= 0.0 {
+        return Step::Send(want());
+    }
+    Step::Wait(waited.is_none().then(|| (want(), since)))
+}
+
+/// The version that `theirs` and my text both started from, as a place in `known` (mine, newest first, looked at from `place`): whoever
+/// wrote it may not have known my last ones.
+fn common_start(known: &[&Base], place: usize, theirs: &ServerDraft) -> usize {
+    let c = &theirs.copy;
+    let mut from = place;
+    while from + 1 < known.len()
+        && let b = known[from]
+        && b.mine.is_some()
+        && b.at != 0
+        && theirs.at - b.at < RACE
+        && let old = b.full.as_deref().unwrap_or("")
+        // (typed on from the middle of my last word is typed on; if it was not, `to_keep` still has that word)
+        && !(b.files.iter().all(|f| c.files.contains(f) || theirs.listed.contains(f)) && (c.text.starts_with(old) || merge3::holds_all(&c.text, old)))
+    {
+        from += 1;
+    }
+    from
+}
+
 impl App {
     fn draft_sync_on(&self) -> bool {
         self.logged_in && self.caps.sync_drafts && self.dsync.prefs_known && !self.settings.local_drafts_only && !self.my_id().is_empty()
     }
 
-    pub(crate) fn box_text(&self, key: &str) -> &str {
-        let (kind, id) = key.split_at(2.min(key.len()));
-        let text = if kind == "c:" {
-            if self.current.as_deref() == Some(id) { Some(&self.draft) } else { self.drafts.get(id) }
-        } else {
-            self.thread.as_ref().filter(|t| t.root == id).map(|t| &t.draft).or_else(|| self.thread_drafts.get(id))
+    pub(crate) fn box_text(&self, key: &BoxKey) -> &str {
+        let text = match key {
+            BoxKey::Channel(id) => if self.current.as_ref() == Some(id) { Some(&self.draft) } else { self.drafts.get(id) },
+            BoxKey::Thread(id) => self.thread.as_ref().filter(|t| t.root == *id).map(|t| &t.draft).or_else(|| self.thread_drafts.get(id)),
         };
         text.map_or("", |t| if t.trim().is_empty() { "" } else { t.as_str() })
     }
 
-    fn set_box(&mut self, key: &str, text: String) {
+    fn set_box(&mut self, key: &BoxKey, text: String) {
         if let Some(h) = self.dsync.held.get_mut(key) {
             *h = hash(&text); // only the user ends that
         }
-        let (kind, id) = key.split_at(2.min(key.len()));
-        let open = if kind == "c:" {
-            (self.current.as_deref() == Some(id)).then_some(&mut self.draft)
-        } else {
-            self.thread.as_mut().filter(|t| t.root == id).map(|t| &mut t.draft)
+        let (open, n, map, id) = match key {
+            BoxKey::Channel(id) => ((self.current.as_ref() == Some(id)).then_some(&mut self.draft), 0, &mut self.drafts, id),
+            BoxKey::Thread(id) => (self.thread.as_mut().filter(|t| t.root == *id).map(|t| &mut t.draft), 1, &mut self.thread_drafts, id),
         };
         match open {
             Some(d) => {
-                let id = self.box_ids[usize::from(kind != "c:")];
-                if let Some(id) = id && let Some(mut st) = egui::TextEdit::load_state(&self.ctx, id) && let Some(mut at) = st.cursor.char_range() {
+                if let Some(id) = self.box_ids[n] && let Some(mut st) = egui::TextEdit::load_state(&self.ctx, id) && let Some(mut at) = st.cursor.char_range() {
                     for c in [&mut at.primary, &mut at.secondary] {
                         c.index = merge3::follow(d, &text, c.index.into()).into();
                     }
@@ -304,11 +420,10 @@ impl App {
                 *d = text;
             }
             None => {
-                let map = if kind == "c:" { &mut self.drafts } else { &mut self.thread_drafts };
                 if text.is_empty() {
                     map.remove(id);
                 } else {
-                    map.insert(id.to_string(), text);
+                    map.insert(id.clone(), text);
                 }
             }
         }
@@ -325,27 +440,26 @@ impl App {
         over
     }
 
-    pub(crate) fn key_channel(&self, key: &str) -> Option<String> {
-        if let Some(c) = key.strip_prefix("c:") {
-            return Some(c.to_string());
+    pub(crate) fn key_channel(&self, key: &BoxKey) -> Option<String> {
+        match key {
+            BoxKey::Channel(c) => Some(c.clone()),
+            BoxKey::Thread(root) => self.thread.as_ref().filter(|t| t.root == *root).map(|t| &t.channel).or_else(|| self.dsync.threads.get(root)).cloned(),
         }
-        let root = key.strip_prefix("t:")?;
-        self.thread.as_ref().filter(|t| t.root == root).map(|t| t.channel.clone()).or_else(|| self.dsync.threads.get(root).cloned())
     }
 
     /// Is the text of this box burn-on-read? Then it is neither saved nor written to the server, and nothing from elsewhere goes into it.
-    pub(crate) fn burns(&self, key: &str) -> bool {
-        self.dsync.unshared.contains(key) || key.strip_prefix("c:").is_some_and(|c| self.send.burn_channels().any(|b| b == c))
+    pub(crate) fn burns(&self, key: &BoxKey) -> bool {
+        self.dsync.unshared.contains(key) || key.channel().is_some_and(|c| self.send.burn_channels().any(|b| b == c))
     }
 
     /// The priority that goes with a channel's draft (thread replies have none).
-    fn box_prio(&self, key: &str) -> Prio {
-        let Some(c) = key.strip_prefix("c:") else { return Prio::default() };
+    fn box_prio(&self, key: &BoxKey) -> Prio {
+        let Some(c) = key.channel() else { return Prio::default() };
         if self.send.opts.channel == c { self.send.opts.prio } else { self.send.kept.get(c).map_or_else(Prio::default, |o| o.prio) }
     }
 
-    fn set_prio(&mut self, key: &str, prio: Prio) {
-        let Some(c) = key.strip_prefix("c:") else { return };
+    fn set_prio(&mut self, key: &BoxKey, prio: Prio) {
+        let Some(c) = key.channel() else { return };
         if self.send.opts.channel == c {
             self.send.opts.prio = prio;
         } else if prio.is_set() || self.send.kept.contains_key(c) {
@@ -354,29 +468,26 @@ impl App {
     }
 
     /// The files of a box, open or not.
-    fn box_atts(&self, key: &str) -> &[Att] {
-        let (kind, id) = key.split_at(2.min(key.len()));
-        if kind == "c:" {
-            if self.current.as_deref() == Some(id) { &self.attachments } else { self.attach_stash.get(id).map_or(&[], |v| v) }
-        } else {
-            self.thread.as_ref().filter(|t| t.root == id).map(|t| &t.attachments).or_else(|| self.thread_attach.get(id)).map_or(&[], |v| v)
-        }
+    fn box_atts(&self, key: &BoxKey) -> &[Att] {
+        let list = match key {
+            BoxKey::Channel(id) => if self.current.as_ref() == Some(id) { Some(&self.attachments) } else { self.attach_stash.get(id) },
+            BoxKey::Thread(id) => self.thread.as_ref().filter(|t| t.root == *id).map(|t| &t.attachments).or_else(|| self.thread_attach.get(id)),
+        };
+        list.map_or(&[], |v| v)
     }
 
-    fn box_atts_mut(&mut self, key: &str) -> &mut Vec<Att> {
-        let (kind, id) = key.split_at(2.min(key.len()));
-        if kind == "c:" {
-            return if self.current.as_deref() == Some(id) { &mut self.attachments } else { self.attach_stash.entry(id.to_string()).or_default() };
-        }
-        match &mut self.thread {
-            Some(t) if t.root == id => &mut t.attachments,
-            _ => self.thread_attach.entry(id.to_string()).or_default(),
+    fn box_atts_mut(&mut self, key: &BoxKey) -> &mut Vec<Att> {
+        match (key, &mut self.thread) {
+            (BoxKey::Channel(id), _) if self.current.as_ref() == Some(id) => &mut self.attachments,
+            (BoxKey::Channel(id), _) => self.attach_stash.entry(id.clone()).or_default(),
+            (BoxKey::Thread(id), Some(t)) if t.root == *id => &mut t.attachments,
+            (BoxKey::Thread(id), _) => self.thread_attach.entry(id.clone()).or_default(),
         }
     }
 
     /// Bring the files of a box in line with a version from elsewhere: what was added or removed there since `start` is added or removed
     /// here. The files I attached stay.
-    fn merge_files(&mut self, key: &str, start: &[String], theirs: &ServerDraft) {
+    fn merge_files(&mut self, key: &BoxKey, start: &[String], theirs: &ServerDraft) {
         let files = &theirs.copy.files;
         if start.is_empty() && files.is_empty() {
             return;
@@ -400,7 +511,7 @@ impl App {
     }
 
     /// What of a box was typed here: all of `mine`, its text, if that is not what the server was last known to hold (`synced`).
-    fn own_text(&self, key: &str, mine: &str, synced: u64) -> String {
+    fn own_text(&self, key: &BoxKey, mine: &str, synced: u64) -> String {
         if mine.is_empty() {
             return String::new();
         }
@@ -408,7 +519,7 @@ impl App {
     }
 
     /// What to keep of a box when its text `mine` becomes `after`: `None` when no word typed here (`own`) goes, or it is kept already.
-    fn to_keep(&self, key: &str, own: &str, mine: &str, after: &str) -> Option<String> {
+    fn to_keep(&self, key: &BoxKey, own: &str, mine: &str, after: &str) -> Option<String> {
         let old = self.dsync.kept.get(key).map(|k| k.draft.text.as_str());
         if own.trim().is_empty() || merge3::holds_all(after, own) || old.is_some_and(|o| merge3::holds_all(o, own)) {
             return None;
@@ -416,14 +527,14 @@ impl App {
         Some(old.map_or_else(|| mine.to_string(), |o| joined(o, mine)))
     }
 
-    fn keep(&mut self, key: &str, text: String, burns: bool) {
-        let channel = key.strip_prefix("t:").and_then(|_| self.key_channel(key)).unwrap_or_default();
+    fn keep(&mut self, key: &BoxKey, text: String, burns: bool) {
+        let channel = key.root().and_then(|_| self.key_channel(key)).unwrap_or_default();
         let burns = burns || self.dsync.kept.get(key).is_some_and(|k| k.burns);
-        self.dsync.kept.insert(key.to_string(), Kept { draft: store::Draft { key: key.to_string(), text, at: store::unix_now(), channel }, burns });
+        self.dsync.kept.insert(key.clone(), Kept { draft: store::Draft { key: key.to_string(), text, at: store::unix_now(), channel }, burns });
     }
 
     /// Add my text again that a version from elsewhere had replaced; what is in the box stays too.
-    pub(crate) fn restore_mine(&mut self, key: &str) {
+    pub(crate) fn restore_mine(&mut self, key: &BoxKey) {
         let Some(k) = self.dsync.kept.get(key) else { return };
         let burns = k.burns;
         let text = joined(self.box_text(key), &k.draft.text);
@@ -440,23 +551,23 @@ impl App {
 
     /// This message was sent or scheduled: what was kept of its draft goes if the message has all its words.
     pub(crate) fn draft_sent(&mut self, channel: &str, root: &str, msg: &str) {
-        let key = key_of(channel, root);
+        let key = BoxKey::of(channel, root);
         if self.dsync.kept.get(&key).is_some_and(|k| merge3::holds_all(msg, &k.draft.text)) {
             self.dismiss_mine(&key);
         }
     }
 
-    pub(crate) fn dismiss_mine(&mut self, key: &str) {
+    pub(crate) fn dismiss_mine(&mut self, key: &BoxKey) {
         self.dsync.kept.remove(key);
         self.drafts_fp = None;
         self.dsync.dirty = true;
-        self.dsync.check.insert(key.to_string());
+        self.dsync.check.insert(key.clone());
     }
 
     /// I sent this message, from this device or another one: a draft that is all in it is over.
     pub(crate) fn note_sent(&mut self, p: &Post) {
         self.draft_sent(&p.channel_id, &p.root_id, &p.message);
-        let key = key_of(&p.channel_id, &p.root_id);
+        let key = BoxKey::of(&p.channel_id, &p.root_id);
         // Sent burn-on-read elsewhere, with all of the draft as last synced: what was typed on here goes on from a burn-on-read text. (A text not
         // typed on is left to the deletion that follows.)
         let base = self.dsync.base.get(&key).filter(|b| priority::is_burn(p) && !self.dsync.burned_here.contains(&p.pending_post_id) && p.create_at >= b.at);
@@ -472,19 +583,19 @@ impl App {
     }
 
     /// The burn-on-read text that a quit or a switch would lose: the key of its box.
-    pub(crate) fn waiting_burn_text(&self) -> Option<String> {
-        let boxes = self.send.burn_channels().map(|c| format!("c:{c}")).chain(self.dsync.unshared.iter().cloned());
+    pub(crate) fn waiting_burn_text(&self) -> Option<BoxKey> {
+        let boxes = self.send.burn_channels().map(|c| BoxKey::Channel(c.into())).chain(self.dsync.unshared.iter().cloned());
         boxes.filter(|k| !self.box_text(k).is_empty()).chain(self.dsync.kept.iter().filter(|(_, k)| k.burns).map(|(key, _)| key.clone())).next()
     }
 
     /// Where a box is, for a message to the user.
-    pub(crate) fn box_name(&self, key: &str) -> String {
+    pub(crate) fn box_name(&self, key: &BoxKey) -> String {
         let channel = self.key_channel(key).and_then(|id| self.channels.iter().find(|c| c.id == id)).map_or_else(|| "a channel of another team".to_string(), |c| self.label(c));
-        if key.starts_with("t:") { format!("a thread in {channel}") } else { channel }
+        if key.root().is_some() { format!("a thread in {channel}") } else { channel }
     }
 
     /// This box cannot be opened any more: nothing in it could be restored, dismissed, sent or cleared.
-    pub(crate) fn forget_kept(&mut self, key: &str) {
+    pub(crate) fn forget_kept(&mut self, key: &BoxKey) {
         if self.dsync.unshared.contains(key) {
             self.set_box(key, String::new()); // (first: without its mark the text would be saved)
             self.dsync.unshared.remove(key);
@@ -497,42 +608,42 @@ impl App {
     /// The same for a channel I am no longer in, and its threads.
     pub(crate) fn forget_kept_in(&mut self, channel: &str) {
         // (plain kept text stays: it is there again when I am back. Unless drafts are not saved: then it would stop every switch of servers)
-        let ends = |k: &&String| self.burns(k) || !self.keeps_drafts() || self.dsync.kept.get(*k).is_some_and(|x| x.burns);
-        let inside = |k: &&String| self.key_channel(k).as_deref() == Some(channel) || self.dsync.kept.get(*k).is_some_and(|x| x.draft.channel == channel);
-        let keys: Vec<String> = self.dsync.kept.keys().chain(&self.dsync.unshared).filter(ends).filter(inside).cloned().collect();
+        let ends = |k: &&BoxKey| self.burns(k) || !self.keeps_drafts() || self.dsync.kept.get(*k).is_some_and(|x| x.burns);
+        let inside = |k: &&BoxKey| self.key_channel(k).as_deref() == Some(channel) || self.dsync.kept.get(*k).is_some_and(|x| x.draft.channel == channel);
+        let keys: Vec<BoxKey> = self.dsync.kept.keys().chain(&self.dsync.unshared).filter(ends).filter(inside).cloned().collect();
         for key in keys {
             self.forget_kept(&key);
         }
     }
 
     /// The keys of the boxes on the screen.
-    pub(crate) fn open_boxes(&self) -> Vec<String> {
-        self.current.iter().map(|c| format!("c:{c}")).chain(self.thread.iter().map(|t| format!("t:{}", t.root))).collect()
+    pub(crate) fn open_boxes(&self) -> Vec<BoxKey> {
+        self.current.iter().cloned().map(BoxKey::Channel).chain(self.thread.iter().map(|t| BoxKey::Thread(t.root.clone()))).collect()
     }
 
     /// Someone is typing in this box: nothing from elsewhere goes into it now.
-    fn typing(&self, key: &str) -> bool {
+    fn typing(&self, key: &BoxKey) -> bool {
         self.dsync.typed.is_some_and(|t| self.now - t < DEBOUNCE) && self.open_boxes().iter().any(|k| k == key)
     }
 
     /// The server's word on this draft is news: compare it again, and note on disk what the server holds.
-    fn heard(&mut self, key: &str) {
+    fn heard(&mut self, key: &BoxKey) {
         self.dsync.later.remove(key); // newer word than the one held back
         self.dsync.foreign.remove(key);
         self.dsync.dirty = true;
-        self.dsync.check.insert(key.to_string());
+        self.dsync.check.insert(key.clone());
         self.drafts_fp = None;
     }
 
     /// The server has no such draft any more: it was sent or deleted elsewhere. `at`: the version that went (0: not known).
-    fn remote_gone(&mut self, key: &str, at: i64) {
+    fn remote_gone(&mut self, key: &BoxKey, at: i64) {
         let seen = self.dsync.seen.get(key).copied().unwrap_or(0);
         if self.burns(key) || (at != 0 && at < seen) {
             return; // (a newer version was written since)
         }
         self.heard(key);
         if at != 0 {
-            self.dsync.seen.insert(key.to_string(), at + 1);
+            self.dsync.seen.insert(key.clone(), at + 1);
         }
         let base = self.dsync.base.remove(key);
         // (a message from before this version was stored has nothing to do with it)
@@ -545,7 +656,7 @@ impl App {
         }
         let Some(base) = base else { return };
         if burned && !self.box_text(key).is_empty() {
-            self.dsync.held.insert(key.to_string(), hash(self.box_text(key))); // (it ends below, if the box is emptied)
+            self.dsync.held.insert(key.clone(), hash(self.box_text(key))); // (it ends below, if the box is emptied)
         }
         let mine = self.box_text(key).to_string();
         // deleted the moment I wrote: whoever did it had not seen that text (longer would bring back what was sent from the other device),
@@ -574,9 +685,9 @@ impl App {
 
     /// The draft was marked burn-on-read on another device. Text here goes if all that was typed here is in it (`theirs`). Else it stays, but
     /// under burn-on-read too: neither saved, shared nor sent as plain text until the user turns that off.
-    fn now_burns(&mut self, key: &str, mine: &str, own: &str, theirs: &str) {
+    fn now_burns(&mut self, key: &BoxKey, mine: &str, own: &str, theirs: &str) {
         let had = self.dsync.base.remove(key);
-        self.dsync.foreign.insert(key.to_string(), None);
+        self.dsync.foreign.insert(key.clone(), None);
         if let Some(k) = self.dsync.kept.get_mut(key) {
             k.burns = true; // also when only a part of it is in there
             if merge3::holds_all(theirs, &k.draft.text) {
@@ -601,10 +712,10 @@ impl App {
     }
 
     /// The text of this box is burn-on-read from now on. (A reply cannot be sent so, but it is not saved or shared either.)
-    fn set_burn(&mut self, key: &str) {
-        if key.starts_with("t:") {
-            self.dsync.unshared.insert(key.to_string());
-        } else if let Some(c) = key.strip_prefix("c:") {
+    fn set_burn(&mut self, key: &BoxKey) {
+        if key.root().is_some() {
+            self.dsync.unshared.insert(key.clone());
+        } else if let Some(c) = key.channel() {
             if self.send.opts.channel == c {
                 self.send.opts.burn = true;
             } else {
@@ -614,7 +725,7 @@ impl App {
     }
 
     /// Take a version of a draft that another device wrote.
-    fn take_remote(&mut self, key: String, theirs: ServerDraft) {
+    fn take_remote(&mut self, key: BoxKey, theirs: ServerDraft) {
         if self.burns(&key) {
             return; // nothing from elsewhere goes into a burn-on-read box, and nothing in it is compared
         }
@@ -645,19 +756,6 @@ impl App {
         let c = &theirs.copy;
         let mine = self.box_text(&key).to_string();
         let own = self.own_text(&key, &mine, base.text);
-        // the version that this one and my text both started from: whoever wrote it may not have known my last ones
-        let mut from = place;
-        while from + 1 < known.len()
-            && let b = known[from]
-            && b.mine.is_some()
-            && b.at != 0
-            && theirs.at - b.at < RACE
-            && let old = b.full.as_deref().unwrap_or("")
-            // (typed on from the middle of my last word is typed on; if it was not, `to_keep` still has that word)
-            && !(b.files.iter().all(|f| c.files.contains(f) || theirs.listed.contains(f)) && (c.text.starts_with(old) || merge3::holds_all(&c.text, old)))
-        {
-            from += 1;
-        }
         if theirs.burn {
             self.now_burns(&key, &mine, &own, &c.text);
             return;
@@ -665,7 +763,7 @@ impl App {
         if !theirs.root.is_empty() {
             self.dsync.threads.insert(theirs.root.clone(), theirs.channel.clone());
         }
-        let start = known[from];
+        let start = known[common_start(&known, place, &theirs)];
         let text = if start.full.is_some() {
             start.full.as_deref()
         } else if start.text == hash(&mine) {
@@ -759,18 +857,18 @@ impl App {
             }
         }
         // what was in step with the server and is not in its list any more was sent or deleted elsewhere
-        let gone: Vec<String> = self.dsync.base.keys().filter(|k| complete && !seen.contains(*k) && !self.dsync.touched.contains(*k) && self.key_channel(k).is_some_and(|c| self.channels.iter().any(|x| x.id == c))).cloned().collect();
+        let gone: Vec<BoxKey> = self.dsync.base.keys().filter(|k| complete && !seen.contains(*k) && !self.dsync.touched.contains(*k) && self.key_channel(k).is_some_and(|c| self.channels.iter().any(|x| x.id == c))).cloned().collect();
         for key in gone {
             self.remote_gone(&key, 0);
         }
         // (what my last run left there is dealt with: the same words typed again are news)
-        let old: Vec<String> = self.dsync.wrote.keys().filter(|k| self.key_channel(k).is_some_and(|c| self.channels.iter().any(|x| x.id == c))).cloned().collect();
+        let old: Vec<BoxKey> = self.dsync.wrote.keys().filter(|k| self.key_channel(k).is_some_and(|c| self.channels.iter().any(|x| x.id == c))).cloned().collect();
         old.iter().for_each(|k| drop(self.dsync.wrote.remove(k)));
         self.dsync.team = Some(team);
         (self.dsync.dirty, self.dsync.all) = (true, true);
     }
 
-    pub(crate) fn on_draft_saved(&mut self, key: String, sent: Option<Remote>, error: Option<String>) {
+    pub(crate) fn on_draft_saved(&mut self, key: BoxKey, sent: Option<Remote>, error: Option<String>) {
         if self.dsync.busy.remove(&key).is_none() {
             return; // not ours (a session that ended)
         }
@@ -836,7 +934,7 @@ impl App {
             if self.dsync.burning.difference(&burning).next().is_some() {
                 self.drafts_stale(); // another device may have written meanwhile
             }
-            self.dsync.check.extend(self.dsync.burning.symmetric_difference(&burning).map(|c| format!("c:{c}")));
+            self.dsync.check.extend(self.dsync.burning.symmetric_difference(&burning).cloned().map(BoxKey::Channel));
             self.dsync.burning = burning;
         }
         let Some(team) = self.team_id() else { return };
@@ -859,7 +957,7 @@ impl App {
             return;
         }
         // nobody types there any more, or it was sent or shortened since it was held back: there may be room for theirs now
-        let (busy, fits): (Vec<String>, Vec<String>) = self.dsync.later.iter().filter(|(k, d)| !self.burns(k) && self.box_text(k).len() + d.copy.text.len() + self.dsync.kept.get(*k).map_or(0, |k| k.draft.text.len()) < MAX_BYTES).map(|(k, _)| k.clone()).partition(|k| self.typing(k));
+        let (busy, fits): (Vec<BoxKey>, Vec<BoxKey>) = self.dsync.later.iter().filter(|(k, d)| !self.burns(k) && self.box_text(k).len() + d.copy.text.len() + self.dsync.kept.get(*k).map_or(0, |k| k.draft.text.len()) < MAX_BYTES).map(|(k, _)| k.clone()).partition(|k| self.typing(k));
         if let (false, Some(typed)) = (busy.is_empty(), self.dsync.typed) {
             self.dsync.later_at = Some(typed + DEBOUNCE);
             self.ctx.request_repaint_after(std::time::Duration::from_secs_f64((typed + DEBOUNCE - self.now).max(0.0)));
@@ -878,14 +976,14 @@ impl App {
         let mut keys = std::mem::take(&mut self.dsync.check);
         keys.extend(std::mem::replace(&mut self.dsync.open, open.clone()));
         keys.extend(open.iter().cloned());
-        keys.extend(self.attach_stash.iter().filter(|(_, l)| !l.is_empty()).map(|(c, _)| format!("c:{c}")));
-        keys.extend(self.thread_attach.iter().filter(|(_, l)| !l.is_empty()).map(|(r, _)| format!("t:{r}")));
-        keys.extend(self.drafts.take_changed().into_iter().map(|c| format!("c:{c}")));
-        keys.extend(self.thread_drafts.take_changed().into_iter().map(|r| format!("t:{r}")));
+        keys.extend(self.attach_stash.iter().filter(|(_, l)| !l.is_empty()).map(|(c, _)| BoxKey::Channel(c.clone())));
+        keys.extend(self.thread_attach.iter().filter(|(_, l)| !l.is_empty()).map(|(r, _)| BoxKey::Thread(r.clone())));
+        keys.extend(self.drafts.take_changed().into_iter().map(BoxKey::Channel));
+        keys.extend(self.thread_drafts.take_changed().into_iter().map(BoxKey::Thread));
         if std::mem::take(&mut self.dsync.all) {
             keys.extend(self.dsync.base.keys().cloned());
-            keys.extend(self.drafts.keys().map(|c| format!("c:{c}")));
-            keys.extend(self.thread_drafts.keys().map(|r| format!("t:{r}")));
+            keys.extend(self.drafts.keys().cloned().map(BoxKey::Channel));
+            keys.extend(self.thread_drafts.keys().cloned().map(BoxKey::Thread));
         }
         keys.extend(self.dsync.refused.iter().filter(|(_, (_, at))| now >= *at).map(|(k, _)| k.clone()));
         let room = MAX_WRITES.saturating_sub(self.dsync.busy.len());
@@ -900,49 +998,47 @@ impl App {
                 self.dsync.held.remove(&key); // changed here, or empty
                 self.drafts_fp = None;
             }
-            let base = self.dsync.base.get(&key);
-            let text = if burn { "" } else { self.box_text(&key) };
-            let prio = if text.is_empty() { Prio::default() } else { self.box_prio(&key) };
-            // held back here, but on the server: burn-on-read takes it away like any other
-            let kept_back = burn && matches!(self.dsync.foreign.get(&key), Some(Some(_)));
-            let files = if text.is_empty() { Vec::new() } else { attach::ids(self.box_atts(&key)) };
-            let same_files = |b: &Base| b.files.len() == files.len() && files.iter().all(|f| b.files.contains(f)); // (in any order)
-            let same = !kept_back && base.map_or(text.is_empty(), |b| b.text == hash(text) && b.prio == prio && (text.is_empty() || same_files(b)));
-            let offered = HOLD_BACK_WHERE_BURN_IS_OFFERED && self.caps.burn && key.starts_with("c:") && !text.is_empty();
-            // turning burn-on-read on takes the server's copy away even before the list is read
-            let held = offered || (!burn && self.dsync.held.contains_key(&key)) || !(team_read || burn) || self.dsync.busy.contains_key(&key) || (self.dsync.foreign.contains_key(&key) && !kept_back);
-            let refused = self.dsync.refused.get(&key).is_some_and(|(r, at)| now < *at && r.as_ref().map_or(text.is_empty(), |r| r.text == text && r.prio == prio && r.files == files));
-            // the pause counts from the last change: only a new text starts it again, and is copied
-            let changed = !(same || held || refused) && !self.dsync.waiting.get(&key).is_some_and(|(w, _)| w.text == text && w.prio == prio && w.files == files);
-            let new = changed.then(|| Remote { text: text.to_string(), prio, files });
-            if same {
-                self.dsync.refused.remove(&key);
-            }
-            if same || held || refused {
-                self.dsync.waiting.remove(&key);
-                continue;
-            }
-            let Some(channel) = self.key_channel(&key).filter(|c| self.channels.iter().any(|x| x.id == *c)) else {
-                self.dsync.waiting.remove(&key); // another team: written when it is open
-                self.dsync.refused.remove(&key);
-                continue;
+            let channel = self.key_channel(&key).filter(|c| self.channels.iter().any(|x| x.id == *c));
+            let look = Look {
+                text: self.box_text(&key),
+                prio: self.box_prio(&key),
+                files: attach::ids(self.box_atts(&key)),
+                burn,
+                base: self.dsync.base.get(&key),
+                foreign: self.dsync.foreign.get(&key).copied(),
+                held: self.dsync.held.contains_key(&key) || (HOLD_BACK_WHERE_BURN_IS_OFFERED && self.caps.burn && key.channel().is_some() && !self.box_text(&key).is_empty()),
+                team_read,
+                team_open: channel.is_some(),
+                busy: self.dsync.busy.contains_key(&key),
+                room: self.dsync.busy.len() < MAX_WRITES || open.contains(&key),
+                refused: self.dsync.refused.get(&key),
+                waiting: self.dsync.waiting.get(&key),
+                now,
             };
-            if let Some(want) = new {
-                let since = if want.text.is_empty() { f64::NEG_INFINITY } else { now }; // a delete does not wait for the pause
-                self.dsync.waiting.insert(key.clone(), (want, since));
-            }
-            let full = self.dsync.busy.len() >= MAX_WRITES && !burn && !open.contains(&key);
-            if full || self.dsync.waiting.get(&key).is_none_or(|(_, since)| since + DEBOUNCE - now > 0.0) {
-                continue;
-            }
-            let Some((want, _)) = self.dsync.waiting.remove(&key) else { continue };
+            let (want, channel) = match (decide(look), channel) {
+                (Step::Send(want), Some(channel)) => (want, channel),
+                (Step::Wait(new), _) => {
+                    if let Some(new) = new {
+                        self.dsync.waiting.insert(key, new);
+                    }
+                    continue;
+                }
+                (step, _) => {
+                    self.dsync.waiting.remove(&key);
+                    if !matches!(step, Step::Hold) {
+                        self.dsync.refused.remove(&key);
+                    }
+                    continue;
+                }
+            };
+            self.dsync.waiting.remove(&key);
             if self.dsync.base.get(&key).is_none_or(|b| b.text != hash(&want.text)) {
                 self.dsync.own.insert(key.clone(), want.text.clone());
             }
             self.dsync.busy.insert(key.clone(), (!want.text.is_empty()).then(|| hash(&want.text)));
             self.drafts_fp = None; // the notes on disk name what is on its way
             self.dsync.refused.remove(&key);
-            let root = key.strip_prefix("t:").unwrap_or("").to_string();
+            let root = key.root().unwrap_or("").to_string();
             let draft = (!want.text.is_empty()).then_some(want);
             self.cmd(Cmd::DraftSave { key, channel, root, draft });
         }
@@ -956,7 +1052,7 @@ impl App {
     /// What to note on disk about the server's copies, so that after a restart an old text here is not mistaken for a new one and a
     /// deletion that was not confirmed is still made. `deleted_only`: drafts are not being saved.
     pub(crate) fn server_copies(&self, deleted_only: bool) -> Vec<store::Synced> {
-        let gone = |key: &str| self.burns(key) || self.box_text(key).is_empty();
+        let gone = |key: &BoxKey| self.burns(key) || self.box_text(key).is_empty();
         let known = self.dsync.base.iter().map(|(k, b)| (k, b.text));
         // a write whose answer is not in yet may have arrived, and a draft held back here goes too when its box burns
         let maybe = self.dsync.busy.iter().chain(self.dsync.foreign.iter().filter(|(k, _)| self.burns(k))).filter_map(|(k, h)| Some((k, (*h)?)));
@@ -965,8 +1061,8 @@ impl App {
             .chain(maybe)
             .chain(left)
             .map(|(key, hash)| {
-                let channel = key.strip_prefix("t:").and_then(|r| self.dsync.threads.get(r)).cloned().unwrap_or_default();
-                store::Synced { key: key.clone(), channel, hash, deleted: gone(key) }
+                let channel = key.root().and_then(|r| self.dsync.threads.get(r)).cloned().unwrap_or_default();
+                store::Synced { key: key.to_string(), channel, hash, deleted: gone(key) }
             })
             .filter(|n| n.deleted || !deleted_only)
             .collect();
@@ -980,20 +1076,20 @@ impl App {
     /// Text that was cut when saved, or saved for a message that failed to send, is not compared with the server's copy.
     pub(crate) fn restore_server_copies(&mut self, saved: &[store::Draft]) {
         for n in self.draft_store.server.iter().take(MAX_NOTES) {
-            let Some(id) = n.key.strip_prefix("c:").or_else(|| n.key.strip_prefix("t:")).filter(|id| safe_id(id).is_ok()) else { continue };
+            let Some(key) = BoxKey::parse(&n.key) else { continue };
             let text = saved.iter().find(|d| d.key == n.key);
             let counts = if n.deleted { text.is_none() } else { text.is_some_and(|d| d.text.len() < store::MAX_DRAFT_BYTES - 3) };
             if !counts {
                 continue;
             }
-            if n.key.starts_with("t:") {
+            if let Some(root) = key.root() {
                 if safe_id(&n.channel).is_err() {
                     continue;
                 }
-                self.dsync.threads.insert(id.to_string(), n.channel.clone());
+                self.dsync.threads.insert(root.to_string(), n.channel.clone());
             }
-            self.dsync.base.insert(n.key.clone(), Base { text: n.hash, ..Default::default() });
-            self.dsync.wrote.entry(n.key.clone()).or_default().push(n.hash);
+            self.dsync.base.insert(key.clone(), Base { text: n.hash, ..Default::default() });
+            self.dsync.wrote.entry(key).or_default().push(n.hash);
         }
     }
 }
@@ -1003,6 +1099,88 @@ mod tests {
     use super::*;
 
     const C: &str = "c-engineering";
+
+    fn chan(id: &str) -> BoxKey {
+        BoxKey::Channel(id.into())
+    }
+
+    fn reply() -> BoxKey {
+        BoxKey::Thread("root1".into())
+    }
+
+    #[test]
+    fn a_key_is_saved_as_before_and_an_odd_one_is_not_read() {
+        for key in [chan("abc"), BoxKey::Thread("abc".into())] {
+            assert_eq!(BoxKey::parse(&key.to_string()), Some(key));
+        }
+        assert_eq!((chan("abc").to_string(), reply().to_string()), ("c:abc".into(), "t:root1".into()));
+        for odd in ["", "c:", "abc", "x:abc", "c:../a", "c:a:b", "t: a"] {
+            assert_eq!(BoxKey::parse(odd), None, "{odd}");
+        }
+    }
+
+    /// What is written to the server, held back or deleted there: one line for each part of the rule.
+    #[test]
+    fn what_is_sent_waits_or_stays_here() {
+        const NOW: f64 = 100.0;
+        let copy = |text: &str| Remote { text: text.into(), ..Default::default() };
+        let (old, new, gone) = (Base::from(&copy("old")), copy("new"), copy(""));
+        let with_file = Base::from(&Remote { files: vec!["f1".into(), "f2".into()], ..copy("new") });
+        // typed two seconds ago, just now; the same for an emptied box
+        let (rested, fresh) = ((new.clone(), NOW - DEBOUNCE), (new.clone(), NOW - 1.0));
+        let (delete, other) = ((gone.clone(), f64::NEG_INFINITY), (copy("ne"), 0.0));
+        // refused: this text for good, another text, a delete until later, a delete that is due again
+        let (never, before) = ((Some(new.clone()), f64::INFINITY), (Some(copy("ne")), f64::INFINITY));
+        let (later, due) = ((None, NOW + 1.0), (None, NOW));
+        let look = |text: &'static str| Look { text, prio: Prio::default(), files: vec![], burn: false, base: Some(&old), foreign: None, held: false, team_read: true, team_open: true, busy: false, room: true, refused: None, waiting: None, now: NOW };
+        let changed = |text: &str| Step::Wait(Some((copy(text), if text.is_empty() { f64::NEG_INFINITY } else { NOW })));
+        let send = |text: &str| Step::Send(copy(text));
+        let urgent = Prio { level: priority::Level::Urgent, ..Default::default() };
+        let files = |l: &[&str]| l.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let table = [
+            ("in step", look("old"), Step::Rest),
+            ("nothing here or there", Look { base: None, ..look("") }, Step::Rest),
+            ("the same files in another order", Look { base: Some(&with_file), files: files(&["f2", "f1"]), ..look("new") }, Step::Rest),
+            ("a file fewer", Look { base: Some(&with_file), files: files(&["f1"]), ..look("new") }, Step::Wait(Some((Remote { files: files(&["f1"]), ..copy("new") }, NOW)))),
+            ("another priority", Look { prio: urgent, ..look("old") }, Step::Wait(Some((Remote { prio: urgent, ..copy("old") }, NOW)))),
+            // the pause
+            ("a new text starts the pause", look("new"), changed("new")),
+            ("typed on: it starts again", Look { waiting: Some(&other), ..look("new") }, changed("new")),
+            ("during the pause", Look { waiting: Some(&fresh), ..look("new") }, Step::Wait(None)),
+            ("after it", Look { waiting: Some(&rested), ..look("new") }, send("new")),
+            ("after it, too many writes out", Look { waiting: Some(&rested), room: false, ..look("new") }, Step::Wait(None)),
+            // deletes
+            ("emptied: at once", look(""), send("")),
+            ("emptied, its files and priority go too", Look { prio: urgent, files: files(&["f1"]), ..look("") }, send("")),
+            ("emptied, too many writes out", Look { room: false, ..look("") }, changed("")),
+            ("the same, and it waited already", Look { room: false, waiting: Some(&delete), ..look("") }, Step::Wait(None)),
+            // burn-on-read: no text of it goes out, and the server's copy goes whatever else holds
+            ("burns, nothing on the server", Look { burn: true, base: None, ..look("secret") }, Step::Rest),
+            ("burns, a copy on the server", Look { burn: true, ..look("secret") }, send("")),
+            ("the same, not read, held, no room", Look { burn: true, team_read: false, held: true, room: false, ..look("secret") }, send("")),
+            ("burns, a plain copy held back here", Look { burn: true, base: None, foreign: Some(Some(1)), ..look("secret") }, send("")),
+            ("burns here and on the other device", Look { burn: true, foreign: Some(None), ..look("secret") }, Step::Hold),
+            // what must not be written over, or not yet
+            ("a plain copy held back here", Look { foreign: Some(Some(1)), waiting: Some(&rested), ..look("new") }, Step::Hold),
+            ("a burn-on-read one elsewhere", Look { foreign: Some(None), waiting: Some(&rested), ..look("new") }, Step::Hold),
+            ("deleted elsewhere while I typed on", Look { held: true, base: None, waiting: Some(&rested), ..look("new") }, Step::Hold),
+            ("the drafts are not read", Look { team_read: false, waiting: Some(&rested), ..look("new") }, Step::Hold),
+            ("emptied, the drafts are not read", Look { team_read: false, ..look("") }, Step::Hold),
+            ("a write is out", Look { busy: true, waiting: Some(&rested), ..look("new") }, Step::Hold),
+            ("a write is out, and it burns", Look { busy: true, burn: true, ..look("secret") }, Step::Hold),
+            ("another team's", Look { team_open: false, waiting: Some(&rested), ..look("new") }, Step::Rest),
+            ("another team's, and held", Look { team_open: false, held: true, ..look("new") }, Step::Hold),
+            // what the server refused
+            ("this very text", Look { refused: Some(&never), waiting: Some(&rested), ..look("new") }, Step::Hold),
+            ("another text", Look { refused: Some(&before), waiting: Some(&rested), ..look("new") }, send("new")),
+            ("a delete, not due yet", Look { refused: Some(&later), ..look("") }, Step::Hold),
+            ("a delete, due again", Look { refused: Some(&due), ..look("") }, send("")),
+            ("a delete, and typed since", Look { refused: Some(&later), ..look("new") }, changed("new")),
+        ];
+        for (what, look, step) in table {
+            assert!(decide(look) == step, "{what}");
+        }
+    }
 
     /// An app with sync on and the team's (empty) list already read; returns the commands it sends.
     fn app() -> (App, std::sync::mpsc::Receiver<Cmd>) {
@@ -1029,12 +1207,12 @@ mod tests {
     }
 
     /// The writes asked for: (key, text or None for a delete).
-    fn writes(rx: &std::sync::mpsc::Receiver<Cmd>) -> Vec<(String, Option<String>)> {
+    fn writes(rx: &std::sync::mpsc::Receiver<Cmd>) -> Vec<(BoxKey, Option<String>)> {
         rx.try_iter().filter_map(|c| match c { Cmd::DraftSave { key, draft, .. } => Some((key, draft.map(|d| d.text))), _ => None }).collect()
     }
 
     fn saved(app: &mut App, text: Option<&str>) {
-        app.on_draft_saved(format!("c:{C}"), text.map(|t| Remote { text: t.into(), ..Default::default() }), None);
+        app.on_draft_saved(chan(C), text.map(|t| Remote { text: t.into(), ..Default::default() }), None);
     }
 
     fn theirs(text: &str) -> ServerDraft {
@@ -1063,13 +1241,13 @@ mod tests {
         step(&mut app, 1.0);
         assert!(writes(&rx).is_empty(), "still typing");
         step(&mut app, 1.5);
-        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("hello".into()))]);
+        assert_eq!(writes(&rx), [(chan(C), Some("hello".into()))]);
         app.draft.clear();
         step(&mut app, 0.0);
         assert!(writes(&rx).is_empty(), "one write per draft at a time");
         saved(&mut app, Some("hello"));
         step(&mut app, 0.0);
-        assert_eq!(writes(&rx), [(format!("c:{C}"), None)]);
+        assert_eq!(writes(&rx), [(chan(C), None)]);
     }
 
     #[test]
@@ -1104,9 +1282,9 @@ mod tests {
 
     /// My write is answered: the server stored `text` at `at`.
     fn stored(app: &mut App, text: &str, at: i64) {
-        app.dsync.busy.insert(format!("c:{C}"), Some(hash(text)));
-        app.dsync.stamps.insert(format!("c:{C}"), at);
-        app.dsync.own.insert(format!("c:{C}"), text.into());
+        app.dsync.busy.insert(chan(C), Some(hash(text)));
+        app.dsync.stamps.insert(chan(C), at);
+        app.dsync.own.insert(chan(C), text.into());
         saved(app, Some(text));
     }
 
@@ -1121,7 +1299,7 @@ mod tests {
         assert_eq!(app.draft, "hello there\nhello world, and more", "delivered again");
         step(&mut app, 0.0);
         step(&mut app, 3.0);
-        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("hello there\nhello world, and more".into()))]);
+        assert_eq!(writes(&rx), [(chan(C), Some("hello there\nhello world, and more".into()))]);
     }
 
     #[test]
@@ -1170,7 +1348,7 @@ mod tests {
         assert_eq!(app.draft, "hello there\nhello world!", "what I started from is old");
         step(&mut app, 0.0);
         step(&mut app, 3.0);
-        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("hello there\nhello world!".into()))]);
+        assert_eq!(writes(&rx), [(chan(C), Some("hello there\nhello world!".into()))]);
         // two of mine in a row, and theirs knows neither
         let (mut two, _rx) = self::app();
         two.on_draft_live(false, at("start", 1_000));
@@ -1226,12 +1404,12 @@ mod tests {
         step(&mut app, 3.0);
         assert_eq!(writes(&rx).len(), 1);
         app.on_draft_live(false, at("a\ntheirs", 5_100)); // the server had mine at 5,000
-        app.dsync.stamps.insert(format!("c:{C}"), 5_000);
+        app.dsync.stamps.insert(chan(C), 5_000);
         saved(&mut app, Some("a\nmine"));
         assert_eq!(app.draft, "a\nmine\ntheirs");
         step(&mut app, 0.0);
         step(&mut app, 3.0);
-        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("a\nmine\ntheirs".into()))]);
+        assert_eq!(writes(&rx), [(chan(C), Some("a\nmine\ntheirs".into()))]);
     }
 
     #[test]
@@ -1256,7 +1434,7 @@ mod tests {
         assert_eq!(composer::selection(&ctx, app.box_ids[0].unwrap(), &app.draft), (6, 6), "the cursor is still after my word");
         assert!(writes(&rx).is_empty(), "nothing was written over theirs");
         step(&mut app, 3.0);
-        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("top\nmy end".into()))]);
+        assert_eq!(writes(&rx), [(chan(C), Some("top\nmy end".into()))]);
     }
 
     /// Two devices and a server, typing, sending events and answers in any order: both end with the same text, and each word is in it at
@@ -1330,8 +1508,8 @@ mod tests {
                     }
                 }
                 if (next(2) == 0 || turn >= 150) && let Some((r, t)) = answers[d].take() {
-                    app.dsync.stamps.insert(format!("c:{C}"), t);
-                    app.on_draft_saved(format!("c:{C}"), Some(r), None);
+                    app.dsync.stamps.insert(chan(C), t);
+                    app.on_draft_saved(chan(C), Some(r), None);
                 }
                 if !deaf && (next(2) == 0 || turn >= 150) {
                     for e in events[d].drain(..) {
@@ -1370,7 +1548,7 @@ mod tests {
         app.send.opts.burn = true;
         app.draft = "secret".into();
         step(&mut app, 0.0);
-        assert_eq!(writes(&rx), [(format!("c:{C}"), None)], "the server copy goes away at once");
+        assert_eq!(writes(&rx), [(chan(C), None)], "the server copy goes away at once");
         saved(&mut app, None);
         step(&mut app, 9.0);
         app.on_draft_live(false, theirs("other"));
@@ -1393,7 +1571,7 @@ mod tests {
         assert_eq!(app.send.opts.prio.level, priority::Level::Urgent);
         app.open_channel("c-design".into());
         assert!(!app.send.opts.prio.is_set());
-        assert_eq!(app.box_prio(&format!("c:{C}")).level, priority::Level::Urgent);
+        assert_eq!(app.box_prio(&chan(C)).level, priority::Level::Urgent);
     }
 
     #[test]
@@ -1402,7 +1580,7 @@ mod tests {
             let (mut app, rx) = app();
             app.draft = "offline edit".into();
             if synced {
-                app.dsync.base.insert(format!("c:{C}"), Base::from(&Remote { text: "offline edit".into(), ..Default::default() }));
+                app.dsync.base.insert(chan(C), Base::from(&Remote { text: "offline edit".into(), ..Default::default() }));
             }
             app.sync_drafts();
             assert_eq!(!app.draft_store.server.is_empty(), synced);
@@ -1451,7 +1629,7 @@ mod tests {
     #[test]
     fn a_failed_delete_is_retried_and_success_forgets_the_failure() {
         let (mut app, rx) = synced_hello();
-        let fail = |app: &mut App| app.on_draft_saved(format!("c:{C}"), None, Some("offline".into()));
+        let fail = |app: &mut App| app.on_draft_saved(chan(C), None, Some("offline".into()));
         app.draft.clear();
         step(&mut app, 0.0);
         assert_eq!(writes(&rx).len(), 1);
@@ -1460,7 +1638,7 @@ mod tests {
         assert!(writes(&rx).is_empty());
         app.now += RETRY_DELETE;
         app.draft_sync_tick();
-        assert_eq!(writes(&rx), [(format!("c:{C}"), None)], "tried again without anything changing");
+        assert_eq!(writes(&rx), [(chan(C), None)], "tried again without anything changing");
         fail(&mut app);
         app.draft = "next".into();
         step(&mut app, 0.0);
@@ -1468,7 +1646,7 @@ mod tests {
         saved(&mut app, Some("next"));
         app.draft.clear();
         step(&mut app, 0.0);
-        assert_eq!(writes(&rx).last(), Some(&(format!("c:{C}"), None)), "the earlier failed delete does not hold this one back");
+        assert_eq!(writes(&rx).last(), Some(&(chan(C), None)), "the earlier failed delete does not hold this one back");
     }
 
     #[test]
@@ -1481,7 +1659,7 @@ mod tests {
         assert_eq!(app.draft, "help");
         step(&mut app, 0.0);
         step(&mut app, 3.0);
-        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("help".into()))]);
+        assert_eq!(writes(&rx), [(chan(C), Some("help".into()))]);
     }
 
     #[test]
@@ -1502,7 +1680,7 @@ mod tests {
             app.dsync.fetching = false;
             fetched(&mut app, vec![theirs("hello")]);
             step(&mut app, 0.0);
-            assert_eq!((app.draft.as_str(), writes(&rx)), ("", vec![(format!("c:{C}"), None)]), "burn {burn} forget {forget}");
+            assert_eq!((app.draft.as_str(), writes(&rx)), ("", vec![(chan(C), None)]), "burn {burn} forget {forget}");
         }
         // signing out on purpose deletes nothing on the account
         let (mut app, _rx) = synced_hello();
@@ -1520,7 +1698,7 @@ mod tests {
         let mut urgent = theirs("hello");
         urgent.copy.prio = Prio { level: priority::Level::Urgent, ..Default::default() };
         fetched(&mut app, vec![urgent]);
-        assert!(app.draft.is_empty() && !app.box_prio(&format!("c:{C}")).is_set());
+        assert!(app.draft.is_empty() && !app.box_prio(&chan(C)).is_set());
     }
 
     #[test]
@@ -1537,7 +1715,7 @@ mod tests {
         fetched(&mut app, vec![]);
         step(&mut app, 0.0);
         step(&mut app, 3.0);
-        assert_eq!(writes(&rx), [("t:root1".to_string(), Some("reply".into()))]);
+        assert_eq!(writes(&rx), [(reply(), Some("reply".into()))]);
     }
 
     #[test]
@@ -1570,7 +1748,7 @@ mod tests {
         app.draft = "mine".into();
         step(&mut app, 0.0);
         step(&mut app, 3.0);
-        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("mine".into()))]);
+        assert_eq!(writes(&rx), [(chan(C), Some("mine".into()))]);
     }
 
     #[test]
@@ -1611,7 +1789,7 @@ mod tests {
         app.draft = "typing".into();
         step(&mut app, 0.0);
         step(&mut app, 3.0);
-        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("typing".into()))], "the open box does not queue behind them");
+        assert_eq!(writes(&rx), [(chan(C), Some("typing".into()))], "the open box does not queue behind them");
         saved(&mut app, Some("typing"));
         let mut done = 0;
         while done < sent.len() {
@@ -1626,7 +1804,7 @@ mod tests {
         // one that is not open and changes later is noticed
         app.drafts.remove(&ids[0]);
         step(&mut app, 0.0);
-        assert_eq!(writes(&rx), [(format!("c:{}", ids[0]), None)]);
+        assert_eq!(writes(&rx), [(chan(&ids[0]), None)]);
     }
 
     #[test]
@@ -1654,7 +1832,7 @@ mod tests {
             app.on_draft_live(false, theirs("from my phone"));
             app.send.opts.burn = true;
             step(&mut app, 0.0);
-            assert_eq!(writes(&rx).into_iter().filter(|(k, _)| *k == theirs("x").key()).collect::<Vec<_>>(), [(format!("c:{C}"), None)], "over total {over_total}");
+            assert_eq!(writes(&rx).into_iter().filter(|(k, _)| *k == theirs("x").key()).collect::<Vec<_>>(), [(chan(C), None)], "over total {over_total}");
             saved(&mut app, None);
             step(&mut app, 0.0);
             assert!(app.dsync.foreign.is_empty() && app.dsync.later.is_empty() && writes(&rx).iter().all(|(k, _)| *k != theirs("x").key()));
@@ -1676,7 +1854,7 @@ mod tests {
         app.on_draft_live(false, theirs("hello"));
         app.draft.clear();
         step(&mut app, 0.0);
-        assert!(writes(&rx).contains(&(format!("c:{C}"), None)), "sent: the server draft goes");
+        assert!(writes(&rx).contains(&(chan(C), None)), "sent: the server draft goes");
     }
 
     #[test]
@@ -1694,7 +1872,7 @@ mod tests {
         fetched(&mut app, vec![]);
         step(&mut app, 0.0);
         step(&mut app, 3.0);
-        assert_eq!(writes(&rx), [(format!("c:{C}"), Some("unsent".into()))]);
+        assert_eq!(writes(&rx), [(chan(C), Some("unsent".into()))]);
     }
 
     #[test]
@@ -1752,7 +1930,7 @@ mod tests {
 
     #[test]
     fn a_plain_draft_made_burn_on_read_elsewhere_is_not_left_here_as_plain_text() {
-        let key = format!("c:{C}");
+        let key = chan(C);
         let burned = |text: &str, t: i64| ServerDraft { burn: true, ..at(text, t) };
         // nothing typed here since: the copy goes, also from the disk
         for seen_from_there in [true, false] {
@@ -1762,7 +1940,7 @@ mod tests {
             assert_eq!(app.draft_store.items.len(), 1);
             app.on_draft_live(false, burned("my secret and more", 20_000));
             app.sync_drafts();
-            assert!(app.draft.is_empty() && app.draft_store.items.is_empty() && app.dsync.burns_elsewhere(&format!("c:{C}")) && !app.burns(&key));
+            assert!(app.draft.is_empty() && app.draft_store.items.is_empty() && app.dsync.burns_elsewhere(&chan(C)) && !app.burns(&key));
             step(&mut app, 3.0);
             assert!(writes(&rx).is_empty(), "theirs stays on the server");
         }
@@ -1795,7 +1973,7 @@ mod tests {
         app.on_draft_live(false, ServerDraft { channel: other.clone(), ..at("my secret", 1_000) });
         app.drafts.insert(other.clone(), "my secret, typed on".into());
         app.on_draft_live(false, ServerDraft { channel: other.clone(), ..burned("my secret", 20_000) });
-        assert!(app.burns(&format!("c:{other}")) && app.drafts[&other] == "my secret, typed on");
+        assert!(app.burns(&chan(&other)) && app.drafts[&other] == "my secret, typed on");
     }
 
     /// "call Ann today" typed and stored here, then written over by a device that never saw it, more than a minute later.
@@ -1815,12 +1993,12 @@ mod tests {
     }
 
     fn kept(app: &App) -> Option<&str> {
-        app.dsync.kept.get(&format!("c:{C}")).map(|k| k.draft.text.as_str())
+        app.dsync.kept.get(&chan(C)).map(|k| k.draft.text.as_str())
     }
 
     #[test]
     fn words_typed_here_and_written_over_later_can_be_restored() {
-        let key = format!("c:{C}");
+        let key = chan(C);
         let (mut app, rx) = overwritten();
         assert_eq!(kept(&app), Some("plan call Ann today"));
         step(&mut app, 3.0);
@@ -1873,9 +2051,9 @@ mod tests {
 
     #[test]
     fn what_was_kept_goes_when_it_is_dismissed_sent_deleted_or_signed_out() {
-        let key = format!("c:{C}");
+        let key = chan(C);
         let ends: [fn(&mut App); 4] = [
-            |app| app.dismiss_mine(&format!("c:{C}")),
+            |app| app.dismiss_mine(&chan(C)),
             |app| app.draft_sent(C, "", "today: plan, call Ann"),
             |app| app.apply_entries(&mut FrameActs { delete_draft: Some(C.into()), ..Default::default() }),
             |app| drop(app.wipe_drafts()),
@@ -1899,7 +2077,7 @@ mod tests {
 
     #[test]
     fn burn_on_read_text_is_never_what_is_kept() {
-        let key = format!("c:{C}");
+        let key = chan(C);
         // a box that burns takes nothing from elsewhere, so nothing is kept
         let (mut app, _rx) = app();
         app.on_draft_live(false, at("plan", 1_000));
@@ -1923,7 +2101,7 @@ mod tests {
 
     #[test]
     fn a_draft_deleted_elsewhere_can_be_restored_unless_it_was_sent() {
-        let key = format!("c:{C}");
+        let key = chan(C);
         for sent in ["before", "after", "never"] {
             let (mut app, _rx) = app();
             app.draft = "call Ann".into();
@@ -1975,7 +2153,7 @@ mod tests {
         app.thread.as_mut().unwrap().draft = "next".into();
         step(&mut app, 0.0);
         step(&mut app, 3.0);
-        assert_eq!(writes(&rx), [("t:root1".to_string(), Some("next".to_string()))]);
+        assert_eq!(writes(&rx), [(BoxKey::Thread("root1".into()), Some("next".to_string()))]);
     }
 
     /// The list is read again, as after a reconnect.
@@ -1988,7 +2166,7 @@ mod tests {
 
     #[test]
     fn what_was_kept_of_a_draft_that_burns_never_reaches_the_disk_or_the_server_again() {
-        let key = format!("c:{C}");
+        let key = chan(C);
         let burned = || ServerDraft { burn: true, ..at("plan B", 400_000) };
         let switch = |app: &mut App, on: bool| {
             (app.send.opts.channel, app.send.opts.burn) = (C.into(), on);
@@ -2027,9 +2205,9 @@ mod tests {
         }
         // a reply: its text comes back, not to the disk or the server
         let (mut app, rx) = app();
-        app.dsync.kept.insert("t:root1".into(), Kept { draft: store::Draft { key: "t:root1".into(), text: "my reply".into(), at: 0, channel: C.into() }, burns: false });
+        app.dsync.kept.insert(reply(), Kept { draft: store::Draft { key: "t:root1".into(), text: "my reply".into(), at: 0, channel: C.into() }, burns: false });
         app.on_draft_live(false, ServerDraft { root: "root1".into(), burn: true, ..at("other", 20_000) });
-        app.restore_mine("t:root1");
+        app.restore_mine(&reply());
         step(&mut app, 0.0);
         step(&mut app, 3.0);
         assert!(app.thread_drafts["root1"] == "my reply" && app.draft_store.items.is_empty() && writes(&rx).is_empty());
@@ -2069,7 +2247,7 @@ mod tests {
 
     #[test]
     fn a_draft_deleted_elsewhere_never_comes_back_as_plain_text_where_burn_on_read_is_offered() {
-        let key = format!("c:{C}");
+        let key = chan(C);
         // whatever message of mine is seen before or after the deletion, also none
         for (text, kind) in [("my secret plan", "burn_on_read"), ("secret plan two", "burn_on_read"), ("ok", ""), ("x updated the header", "system_header_change"), ("", "")] {
             for post_first in [true, false] {
@@ -2106,7 +2284,7 @@ mod tests {
 
     #[test]
     fn what_was_typed_on_in_a_draft_deleted_elsewhere_is_not_shared_until_it_is_changed() {
-        let key = format!("c:{C}");
+        let key = chan(C);
         let (mut app, rx) = synced_secret();
         app.draft.push_str(" and more");
         app.on_draft_live(true, at("my secret plan", 9_000));
@@ -2151,7 +2329,7 @@ mod tests {
 
     #[test]
     fn a_burn_on_read_message_changes_only_the_draft_it_was() {
-        let key = format!("c:{C}");
+        let key = chan(C);
         let burn = |app: &App, text: &str| my_post(app, text, "burn_on_read");
         // typed on in it
         let (mut app, rx) = synced_secret();
@@ -2194,7 +2372,7 @@ mod tests {
     fn plain_kept_text_outlives_the_channel_and_burning_text_does_not() {
         for (burns, saves) in [(false, true), (true, true), (false, false)] {
             let (mut app, _rx) = overwritten();
-            app.dsync.kept.get_mut(&format!("c:{C}")).unwrap().burns = burns;
+            app.dsync.kept.get_mut(&chan(C)).unwrap().burns = burns;
             app.settings.forget_drafts = !saves;
             app.channels.retain(|c| c.id != C);
             app.leave_current();
@@ -2219,25 +2397,25 @@ mod tests {
 
     #[test]
     fn burn_on_read_text_that_blocks_a_switch_is_named_and_can_always_be_ended() {
-        let key = format!("c:{C}");
+        let key = chan(C);
         // text kept of a channel's draft, and of a reply; and a reply still in its box
         type Do<'a> = Box<dyn Fn(&mut App) + 'a>;
         let states: [(&str, Do); 3] = [
-            ("c:", Box::new(|app| app.dsync.kept.get_mut(&format!("c:{C}")).unwrap().burns = true)),
+            ("c:", Box::new(|app| app.dsync.kept.get_mut(&chan(C)).unwrap().burns = true)),
             ("t:", Box::new(|app| {
                 app.dsync.kept.clear();
                 app.dsync.threads.insert("root1".into(), C.into());
-                app.keep("t:root1", "secret".into(), true);
+                app.keep(&reply(), "secret".into(), true);
             })),
             ("t:", Box::new(|app| {
                 app.dsync.kept.clear();
                 app.dsync.threads.insert("root1".into(), C.into());
                 app.thread_drafts.insert("root1".into(), "secret".into());
-                app.dsync.unshared.insert("t:root1".into());
+                app.dsync.unshared.insert(reply());
             })),
         ];
         for (n, (kind, state)) in states.iter().enumerate() {
-            let at_key = if *kind == "c:" { key.as_str() } else { "t:root1" };
+            let at_key = if *kind == "c:" { key.clone() } else { reply() };
             let blocked = || {
                 let (mut app, _rx) = overwritten();
                 state(&mut app);
@@ -2248,14 +2426,14 @@ mod tests {
             };
             let mut ways: Vec<(&str, Do)> = vec![
                 ("dismissed", Box::new(|app| {
-                    app.dismiss_mine(at_key);
-                    app.set_box(at_key, String::new());
+                    app.dismiss_mine(&at_key);
+                    app.set_box(&at_key, String::new());
                     step(app, 0.0);
                 })),
                 ("restored, then cleared", Box::new(|app| {
-                    app.restore_mine(at_key);
+                    app.restore_mine(&at_key);
                     assert!(app.switch_blocker().is_some());
-                    app.set_box(at_key, String::new());
+                    app.set_box(&at_key, String::new());
                     step(app, 0.0);
                 })),
                 ("left the channel", Box::new(|app| {
@@ -2302,7 +2480,7 @@ mod tests {
 
     #[test]
     fn my_plain_text_stored_over_a_burn_on_read_draft_is_deleted_there() {
-        let key = format!("c:{C}");
+        let key = chan(C);
         for mine_last in [true, false] {
             let (mut app, rx) = app();
             app.on_draft_live(false, at("secret", 1_000));
@@ -2384,9 +2562,9 @@ mod tests {
         let (mut app, rx) = app();
         app.on_draft_live(false, at("text", 1_000));
         app.attachments.push(attach::on_server("mine", "m.txt", 5, C));
-        app.dsync.busy.insert(format!("c:{C}"), None);
-        app.dsync.stamps.insert(format!("c:{C}"), 9_000);
-        app.on_draft_saved(format!("c:{C}"), Some(Remote { text: "text".into(), files: vec!["mine".into()], ..Default::default() }), None);
+        app.dsync.busy.insert(chan(C), None);
+        app.dsync.stamps.insert(chan(C), 9_000);
+        app.on_draft_saved(chan(C), Some(Remote { text: "text".into(), files: vec!["mine".into()], ..Default::default() }), None);
         app.on_draft_live(false, with_files("text more", &["theirs"], 9_400));
         assert_eq!((app.draft.as_str(), attach::ids(&app.attachments)), ("text more", vec!["mine".to_string(), "theirs".to_string()]));
         step(&mut app, 0.0);
@@ -2453,7 +2631,7 @@ mod tests {
         step(&mut app, 3.0);
         assert_eq!(sent_files(&rx), [["mine"]]);
         let sent = Remote { text: "see this".into(), files: vec!["mine".into()], ..Default::default() };
-        app.on_draft_saved(format!("c:{C}"), Some(sent), None);
+        app.on_draft_saved(chan(C), Some(sent), None);
         assert!(app.kept_on_server(&app.attachments[0]));
         let text = std::mem::take(&mut app.draft);
         assert!(!app.kept_on_server(&app.attachments[0]), "the draft is about to be deleted there");
@@ -2466,7 +2644,7 @@ mod tests {
         // without text the server cannot hold them: the draft goes, my files stay
         app.draft.clear();
         step(&mut app, 0.0);
-        assert_eq!((writes(&rx), app.attachments.len()), (vec![(format!("c:{C}"), None)], 2));
+        assert_eq!((writes(&rx), app.attachments.len()), (vec![(chan(C), None)], 2));
     }
 
     #[test]
@@ -2499,19 +2677,19 @@ mod tests {
     #[test]
     fn a_burn_draft_from_elsewhere_is_mentioned_but_never_shown() {
         let (mut app, rx) = app();
-        assert!(!app.dsync.burns_elsewhere(&format!("c:{C}")));
+        assert!(!app.dsync.burns_elsewhere(&chan(C)));
         app.on_draft_live(false, ServerDraft { burn: true, ..with_files("their secret", &["f1"], 1_000) });
-        assert!(app.dsync.burns_elsewhere(&format!("c:{C}")) && app.draft.is_empty() && app.attachments.is_empty());
+        assert!(app.dsync.burns_elsewhere(&chan(C)) && app.draft.is_empty() && app.attachments.is_empty());
         app.draft = "mine".into();
         step(&mut app, 0.0);
         step(&mut app, 3.0);
         assert!(writes(&rx).is_empty(), "nothing is written over it");
         app.on_draft_live(true, ServerDraft { burn: true, ..at("their secret", 1_000) });
-        assert!(!app.dsync.burns_elsewhere(&format!("c:{C}")) && app.draft == "mine");
+        assert!(!app.dsync.burns_elsewhere(&chan(C)) && app.draft == "mine");
         // a plain one that waits for a pause is not called burn-on-read
         app.dsync.typed = Some(app.now);
         app.on_draft_live(false, at("plain", 2_000));
-        assert!(!app.dsync.burns_elsewhere(&format!("c:{C}")));
+        assert!(!app.dsync.burns_elsewhere(&chan(C)));
     }
 
     #[test]
@@ -2531,7 +2709,7 @@ mod tests {
             app.dsync.fetching = false;
             fetched(&mut app, vec![at("hello secret", 9_000)]);
             step(&mut app, 0.0);
-            assert_eq!((app.draft.as_str(), writes(&rx)), ("", vec![(format!("c:{C}"), None)]), "burn {burn}");
+            assert_eq!((app.draft.as_str(), writes(&rx)), ("", vec![(chan(C), None)]), "burn {burn}");
             // the same words written later are a new draft
             saved(&mut app, None);
             app.on_draft_live(false, at("hello secret", 20_000));
@@ -2564,7 +2742,7 @@ mod tests {
     fn server_data_is_checked() {
         let ok = serde_json::json!({"channel_id": "abc", "root_id": "", "message": "hi", "file_ids": ["f1", "../x"], "priority": {"priority": "urgent"}, "type": ""});
         let d = ServerDraft::parse(&ok).unwrap();
-        assert_eq!((d.key(), d.copy.files.len(), d.copy.prio.level, d.burn), ("c:abc".to_string(), 1, priority::Level::Urgent, false));
+        assert_eq!((d.key(), d.copy.files.len(), d.copy.prio.level, d.burn), (chan("abc"), 1, priority::Level::Urgent, false));
         for (k, v) in [("channel_id", "../a"), ("root_id", "a/b"), ("message", "  ")] {
             let mut bad = ok.clone();
             bad[k] = v.into();

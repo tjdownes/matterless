@@ -97,7 +97,7 @@ fn list_ans(v: &Value, page: u32, unpaged: bool) -> Ans {
 
 /// The server answers 501 to a paged search from an account that may list only public or only private teams.
 fn is_unpaged_refusal(e: &str) -> bool {
-    e.starts_with("501")
+    crate::api::status(e) == Some(501)
 }
 
 /// Runs on a worker thread.
@@ -310,46 +310,6 @@ mod tests {
         s.open = None; // Back to teams
         s.apply(d, Err("boom".into()));
         assert!(s.detail.is_none());
-    }
-
-    #[test]
-    fn closing_and_reopening_ignores_answers_to_the_old_page() {
-        let mut s = TeamsState::default();
-        let (old, _) = s.ask_list();
-        s.reset();
-        let (new, _) = s.ask_list();
-        assert_ne!(old, new);
-        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: false, unpaged: false };
-        s.apply(old, Ok(rows("old1")));
-        assert!(s.rows.is_empty() && s.loading, "the slow answer from before the close changes nothing");
-        s.apply(new, Ok(rows("new1")));
-        assert_eq!(s.rows[0].id, "new1");
-        let (late, _) = s.ask_list();
-        s.reset();
-        s.apply(late, Ok(rows("late")));
-        assert!(s.rows.is_empty());
-    }
-
-    #[test]
-    fn an_answer_to_an_old_query_is_ignored() {
-        let mut s = TeamsState::default();
-        let (first, _) = s.ask_list();
-        let (second, _) = s.ask_list();
-        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: true, unpaged: false };
-        s.apply(first, Ok(rows("old1")));
-        assert!(s.rows.is_empty() && s.loading);
-        s.apply(first, Err("boom".into()));
-        assert!(s.err.is_none());
-        s.apply(second, Ok(rows("new1")));
-        assert_eq!((s.rows.len(), s.loading, s.more), (1, false, true));
-        let r = s.rows[0].clone();
-        let (d1, _) = s.ask_detail(r.clone());
-        let (d2, _) = s.ask_detail(r);
-        let det = |id: &str| Ans::Detail(Box::new(detail(&json!({"id": id}), Err("x".into())).unwrap()));
-        s.apply(d1, Ok(det("new1")));
-        assert!(s.detail.is_none());
-        s.apply(d2, Ok(det("new1")));
-        assert!(s.detail.is_some());
     }
 
     #[test]

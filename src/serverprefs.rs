@@ -240,15 +240,8 @@ pub struct PrefsState {
     queued: HashMap<&'static str, Vec<Item>>,
     /// A change to my notification settings is being saved.
     pub notify_busy: bool,
-    /// Counts sessions: an answer carrying an older number belongs to a sign-in that has ended.
+    /// Sent with a change; constant since `App::start_over`: a sign-out drops the app with its channels, so no older answer arrives (bead mtl-wged).
     pub epoch: u64,
-}
-
-impl PrefsState {
-    /// Empty state for the next sign-in, numbered so that answers meant for this one are recognised.
-    pub fn next_session(&self) -> PrefsState {
-        PrefsState { epoch: self.epoch + 1, ..Default::default() }
-    }
 }
 
 impl App {

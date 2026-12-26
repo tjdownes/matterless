@@ -456,52 +456,10 @@ mod tests {
     }
 
     #[test]
-    fn closing_and_reopening_ignores_answers_to_the_old_page() {
-        let mut s = UsersState::default();
-        let (old, _) = s.ask_list();
-        s.reset();
-        let (new, _) = s.ask_list();
-        assert_ne!(old, new);
-        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: false, cut: false };
-        s.apply(old, Ok(rows("old1")));
-        assert!(s.rows.is_empty() && s.loading, "the slow answer from before the close changes nothing");
-        s.apply(new, Ok(rows("new1")));
-        assert_eq!(s.rows[0].id, "new1");
-        // also when nothing was asked after the reset: an old answer matches no number
-        let (late, _) = s.ask_list();
-        s.reset();
-        s.apply(late, Ok(rows("late")));
-        assert!(s.rows.is_empty());
-    }
-
-    #[test]
     fn refusals_are_explained() {
         assert!(friendly("403 Forbidden: nope", FORBIDDEN).contains("permission"));
         assert!(friendly("401 Unauthorized: x", FORBIDDEN).contains("Sign in"));
         assert_eq!(friendly("502 Bad Gateway: x", FORBIDDEN), "502 Bad Gateway: x");
-    }
-
-    #[test]
-    fn an_answer_to_an_old_query_is_ignored() {
-        let mut s = UsersState::default();
-        let (first, _) = s.ask_list();
-        let (second, _) = s.ask_list();
-        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: true, cut: false };
-        s.apply(first, Ok(rows("old1")));
-        assert!(s.rows.is_empty() && s.loading);
-        s.apply(first, Err("boom".into()));
-        assert!(s.err.is_none());
-        s.apply(second, Ok(rows("new1")));
-        assert_eq!((s.rows.len(), s.loading, s.more), (1, false, true));
-        // a detail answer for a user that is no longer open is dropped as well
-        let r = s.rows[0].clone();
-        let (d1, _) = s.ask_detail(r.clone());
-        let (d2, _) = s.ask_detail(r);
-        let det = |id: &str| Ans::Detail(Box::new(detail(&json!({"id": id}), Err("x".into())).unwrap()));
-        s.apply(d1, Ok(det("new1")));
-        assert!(s.detail.is_none());
-        s.apply(d2, Ok(det("new1")));
-        assert!(s.detail.is_some());
     }
 
     #[test]

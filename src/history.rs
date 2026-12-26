@@ -72,7 +72,7 @@ pub fn load_rights(c: &Client, team: &str, channel: &str) -> Result<Rights, Stri
 /// Someone may look into a channel or team without being a member; any other failure must not pass for "no rights".
 fn member(answer: Result<Value, String>) -> Result<Option<Value>, String> {
     match answer {
-        Err(e) if e.starts_with("403") || e.starts_with("404") => Ok(None),
+        Err(e) if matches!(crate::api::status(&e), Some(403 | 404)) => Ok(None),
         other => other.map(Some),
     }
 }
@@ -131,13 +131,6 @@ pub struct HistoryState {
     seq: u64,
 }
 
-impl HistoryState {
-    /// Empty state for the next sign-in; the numbering goes on, so a late answer is not taken for a new one.
-    pub fn next_session(&self) -> HistoryState {
-        HistoryState { seq: self.seq, ..Default::default() }
-    }
-}
-
 impl App {
     /// Ask what I may do in the open channel, unless it was asked a moment ago.
     /// Two requests each time (channel membership and role permissions); my user and team roles are kept for the sign-in (`roles_kept`).
@@ -188,7 +181,7 @@ impl App {
                 let note = |ui: &mut egui::Ui, text: &str| drop(ui.label(kit::muted(text)));
                 match &h.load {
                     None => note(ui, "Loading…"),
-                    Some(Err(e)) if !e.starts_with("404") => kit::banner(ui, kit::Tone::Error, &format!("Could not load the history: {}", clean_to(e, 200))),
+                    Some(Err(e)) if crate::api::status(e) != Some(404) => kit::banner(ui, kit::Tone::Error, &format!("Could not load the history: {}", clean_to(e, 200))),
                     Some(Ok(list)) if !list.is_empty() => {
                         egui::ScrollArea::vertical().id_salt("versions").max_height(area.y).auto_shrink([false, false]).show(ui, |ui| {
                             for (n, v) in list.iter().enumerate() {
@@ -243,8 +236,7 @@ mod tests {
         assert_eq!(app.history.rights[&id].1, yes, "a failed refresh keeps what is known");
         app.open_history("p1".into());
         let old = app.history.seq;
-        app.history = app.history.next_session();
-        assert!(app.history.rights.is_empty() && app.history.open.is_none());
+        app.history.open = None;
         app.open_history("p2".into());
         app.on_history(old, Ok(Vec::new()));
         assert!(app.history.open.as_ref().is_some_and(|h| h.load.is_none()), "the earlier window's answer is ignored");

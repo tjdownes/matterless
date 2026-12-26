@@ -111,7 +111,7 @@ pub fn load_access(c: &Client) -> Result<Access, String> {
 
 #[derive(Default)]
 pub struct AdminState {
-    /// Counts sign-ins: an answer carrying an older number belongs to a sign-in that has ended.
+    /// Sent with every request; constant since `App::start_over`: a sign-out drops the app with its channels, so no older answer arrives (bead mtl-wged).
     epoch: u64,
     /// What I may do, once known. Memory only.
     access: Option<Access>,
@@ -154,11 +154,6 @@ pub struct AdminState {
 }
 
 impl AdminState {
-    /// Empty state for the next sign-in, numbered so that answers meant for this one are recognised.
-    pub fn next_session(&self) -> AdminState {
-        AdminState { epoch: self.epoch + 1, ..Default::default() }
-    }
-
     /// My permissions, once read (the custom emoji window uses them too).
     pub fn emoji_access(&self) -> Option<&Access> {
         self.access.as_ref()
@@ -204,7 +199,7 @@ impl App {
 
     pub fn on_admin_access(&mut self, epoch: u64, r: Result<Access, String>) {
         if epoch != self.admin.epoch {
-            return; // from a sign-in that has ended
+            return; // (never: see `epoch`)
         }
         self.admin.asking = false;
         if let Ok(a) = r {
@@ -236,7 +231,7 @@ impl App {
         }
         self.admin.users.refreshed(&id, d, &r);
         self.admin.system_roles.list.restart_list();
-        if r.as_ref().is_err_and(|e| e.starts_with("403")) {
+        if r.as_ref().is_err_and(|e| crate::api::status(e) == Some(403)) {
             self.load_admin_access(); // my permissions may have changed
         }
         self.admin.user_actions.wrote(id, r);
@@ -259,7 +254,7 @@ impl App {
             (Space::Channel, Some(SpaceFresh::Channel(row, n))) => self.admin.channels.refreshed(&id, Some((row, n))),
             (Space::Channel, _) => self.admin.channels.refreshed(&id, None),
         }
-        if r.as_ref().is_err_and(|e| e.starts_with("403")) {
+        if r.as_ref().is_err_and(|e| crate::api::status(e) == Some(403)) {
             self.load_admin_access(); // my permissions may have changed
         }
         self.admin.spaces.wrote(id, r);
@@ -608,13 +603,5 @@ mod tests {
         assert_eq!(step_index(4, 1, 5), 4);
         assert_eq!(step_index(2, 1, 5), 3);
         assert_eq!(step_index(0, 1, 0), 0);
-    }
-
-    #[test]
-    fn a_new_session_gets_a_new_number_and_forgets_everything() {
-        let s = AdminState { access: Some(Access::default()), open: Some("users"), ..Default::default() };
-        let n = s.next_session();
-        assert_eq!(n.epoch, 1);
-        assert!(n.access.is_none() && n.open.is_none() && !n.asking);
     }
 }

@@ -432,7 +432,7 @@ pub struct CatState {
 }
 
 impl CatState {
-    /// Forget everything (sign-out, team switch, the option turned off); the generation moves on.
+    /// Forget everything (team switch, the option turned off); the generation moves on.
     pub fn reset(&mut self) {
         *self = Self { life: self.life + 1, ..Default::default() };
     }

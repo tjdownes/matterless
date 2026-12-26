@@ -45,7 +45,7 @@ Score = (have + half of partial) / rows in scope, over sections 1 and 2; `built`
 | Pinned messages | have | `GET /channels/{c}/pinned`, `POST /posts/{id}/pin` | | 025, follow-up mtl-2u7 |
 | Saved (flagged) messages | have | `GET /users/{u}/posts/flagged` | | 025 |
 | Recent mentions | have | `POST /teams/{t}/posts/search` with `@me` terms | | 069, mtl-i46 |
-| Drafts (persisted, synced) | partial | `/users/{u}/drafts`, `PUT /teams/{t}/drafts` | | 049; list and server sync are built; draft attachments are not shared |
+| Drafts (persisted, synced) | partial | `/users/{u}/drafts`, `PUT /teams/{t}/drafts` | | 049; list and server sync are built, with priority and files; a draft of files alone is not synced (the server keeps none without text) |
 | Scheduled messages | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | | `mtl-9zd`; setting up weekly repeats is not offered |
 | Post reminders ("Remind") | have | `POST /users/{u}/posts/{p}/reminder` | | mtl-1xm |
 | Forward a message | have | `POST /posts` with permalink | | mtl-1xm |
@@ -78,7 +78,7 @@ Score = (have + half of partial) / rows in scope, over sections 1 and 2; `built`
 | Desktop notifications, badge, tray, autostart | have | | | 003, mtl-htv, mtl-grx, mtl-aer |
 | Link previews, YouTube | have | `GET /posts/{id}/...`, post metadata | | 039, 042 |
 | Bot message attachment cards | have | post props.attachments | | mtl-bje, mtl-38ky |
-| Multiple servers | partial | | | switching between servers (spec 077) |
+| Multiple servers | partial | | | add, switch, rename, remove; live unread counts, mentions and notifications from the others, one on screen at a time (spec 077) |
 | Plugin UI: Calls, Boards, Playbooks, Polls (Matterpoll), GitHub, Copilot, Dice Roller | out | `/plugins/...` | | plugins; names only. Calls and Copilot were listed on the server |
 | Channel banner, classification markings, data spillage (content flagging), auto-translation, AI recaps | out | | | enterprise / advanced features, feature-flagged on this server |
 | Guest accounts (invite guests) | out | | | enterprise |
@@ -115,7 +115,7 @@ Phase column: P1/P2/P3 = delivery phase (see `spec.md`); L = later; out = out of
 | Reset password (send email or set) | | have (mtl-b37.5) | `PUT /users/{id}/password` (docs); `POST /users/password/reset/send` (docs, emails the user) | sysconsole_write_user_management_users | P1 (prefer send reset email; typed password masked, never stored or logged) |
 | Remove MFA | | have (mtl-b37.5) | `PUT /users/{id}/mfa` body `{activate:false}` (docs) | | P1 |
 | Verify email | | have (mtl-b37.5); whether it is verified, and the last password change, are sent to nobody but the user (mtl-cl0d) | `POST /users/{id}/email/verify/member` (docs) | | P1 |
-| Revoke sessions (one / all) | "Revoke All Sessions" button on the list | have (mtl-b37.5; single and all users' mtl-b37.25; signing everyone out was not run on a real server) | `POST /users/{id}/sessions/revoke/all`, `POST /users/sessions/revoke/all` (docs) | sysconsole_write_user_management_users | P1 |
+| Revoke sessions (one / all) | "Revoke All Sessions" button on the list | have (mtl-b37.5; single and all users' mtl-b37.25; signing everyone out was run once by hand) | `POST /users/{id}/sessions/revoke/all`, `POST /users/sessions/revoke/all` (docs) | sysconsole_write_user_management_users | P1 |
 | Create user | | have, system administrators (mtl-b37.15) | `POST /users` (docs) | | P2 |
 | Update user fields (name, email, username, position) | | have (mtl-b37.5) | `PUT /users/{id}/patch` (docs) | | P1 |
 | Permanently delete user | Only if the server allows API user deletion | missing | `DELETE /users/{id}?permanent=true` (docs) | | later (very destructive; type-the-name confirm) |

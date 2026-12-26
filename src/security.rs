@@ -344,13 +344,6 @@ pub struct SecurityState {
     seq: u64,
 }
 
-impl SecurityState {
-    /// The next sign-in starts clean; `seq` goes on so that nothing late can match.
-    pub fn next_session(&self) -> Self {
-        Self { seq: self.seq + 1, ..Default::default() }
-    }
-}
-
 fn date(ms: i64, h12: bool) -> String {
     when(ms).filter(|_| ms > 0).map_or_else(|| "unknown".to_string(), |t| crate::settings::full_date(&t, h12))
 }
@@ -831,8 +824,6 @@ mod tests {
         assert!(w.token.is_none() && w.old.0.is_empty() && w.account.is_some());
         app.on_security(app.security.seq, Reply::Done(Err("401 Unauthorized: bad\u{202e} code".into())));
         assert_eq!(app.security.win.as_ref().and_then(|w| w.notice.clone()), Some(Err("401 Unauthorized: bad code".to_string())));
-        app.security = app.security.next_session();
-        assert!(!app.security_modal() && app.security.seq > old);
     }
 
     #[test]

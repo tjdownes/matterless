@@ -77,7 +77,7 @@ impl App {
             self.notice_ui(ui);
             self.file_note_ui(ui);
             if let Some(c) = &self.current {
-                draftsync::note_ui(ui, &self.dsync, &format!("c:{c}"), &mut fa.draft_note);
+                draftsync::note_ui(ui, &self.dsync, &draftsync::BoxKey::Channel(c.clone()), &mut fa.draft_note);
             }
             let mut accept: Option<usize> = self.comp_click.take_if(|c| !c.0).map(|c| c.1);
             let composer = egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {

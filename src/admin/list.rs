@@ -347,14 +347,14 @@ pub(super) fn ms(v: &Value) -> i64 {
 
 /// Why a part of the detail is missing, in a few words.
 pub(super) fn reason(e: &str) -> String {
-    if e.starts_with("403") { "no permission".into() } else { cl(&json!(e), 60) }
+    if crate::api::status(e) == Some(403) { "no permission".into() } else { cl(&json!(e), 60) }
 }
 
 /// The server's refusal in words an administrator can act on (`forbidden`: what a 403 means on this page).
 pub(super) fn friendly(e: &str, forbidden: &str) -> String {
-    if e.starts_with("403") {
+    if crate::api::status(e) == Some(403) {
         forbidden.into()
-    } else if e.starts_with("401") {
+    } else if crate::api::status(e) == Some(401) {
         "Your session has ended. Sign in again.".into()
     } else {
         e.to_string()
@@ -363,7 +363,7 @@ pub(super) fn friendly(e: &str, forbidden: &str) -> String {
 
 /// The error of a write request: without a refusal (a lost connection, a 502 to 504) the server may have made the change anyway.
 pub(super) fn uncertain(e: String) -> String {
-    if crate::scheduled::refused(&e) || e.starts_with("501") { e } else { format!("The change may have been made ({e}). Check what is shown now before trying again.") }
+    if crate::scheduled::refused(&e) || crate::api::status(&e) == Some(501) { e } else { format!("The change may have been made ({e}). Check what is shown now before trying again.") }
 }
 
 /// A team's or channel's title: its display name, or the web name when it has none.
@@ -553,6 +553,56 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Paged for (String, u32) {
+        fn parts(&mut self) -> (&mut String, &mut u32) {
+            (&mut self.0, &mut self.1)
+        }
+    }
+
+    impl Item for &'static str {
+        fn id(&self) -> &str {
+            self
+        }
+    }
+
+    /// The rules for a late answer that Users, Teams and Channels share.
+    #[test]
+    fn only_the_answer_to_the_last_question_counts() {
+        let mut s = Pager::<(String, u32), &str, u32>::default();
+        let (first, _) = s.ask_list();
+        let (second, _) = s.ask_list();
+        s.listed(first, vec!["old1"], true, true);
+        s.failed(first, "boom".into());
+        assert!(s.rows.is_empty() && s.loading && s.err.is_none() && !s.note);
+        s.listed(second, vec!["new1"], true, false);
+        assert_eq!((s.rows.as_slice(), s.loading, s.more), (["new1"].as_slice(), false, true));
+        // the same for the open row
+        let (d1, _) = s.ask_detail("new1");
+        let (d2, _) = s.ask_detail("new1");
+        s.found(d1, "new1", Ok(3));
+        s.failed(d1, "boom".into());
+        s.found(d2, "other", Ok(3));
+        assert!(s.detail.is_none(), "not the older answer, nor one about another row");
+        s.found(d2, "new1", Ok(3));
+        assert_eq!(s.detail, Some(Ok(3)));
+        let (d3, _) = s.ask_detail("new1");
+        s.open = None; // Back
+        s.failed(d3, "boom".into());
+        s.found(d3, "new1", Ok(3));
+        assert!(s.detail.is_none());
+        // the console closed, and opened again
+        let (old, _) = s.ask_list();
+        s.reset();
+        s.listed(old, vec!["late"], false, false);
+        assert!(s.rows.is_empty(), "nothing was asked since");
+        let (new, _) = s.ask_list();
+        assert_ne!(old, new);
+        s.listed(old, vec!["late"], false, false);
+        assert!(s.rows.is_empty() && s.loading);
+        s.listed(new, vec!["new1"], false, false);
+        assert_eq!(s.rows, ["new1"]);
+    }
 
     #[test]
     fn columns_are_left_out_by_priority_and_fill_the_width() {

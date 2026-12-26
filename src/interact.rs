@@ -357,13 +357,6 @@ impl State {
             self.open = Some(Open::new(r, mine.at.elapsed() > LATE, id));
         }
     }
-
-    /// Sign-out: everything goes, typed text included.
-    pub fn reset(&mut self, ctx: &egui::Context) {
-        self.all_open().for_each(|d| d.forget_boxes(ctx));
-        Look::forget(ctx);
-        *self = State { seq: self.seq, ..Default::default() }; // (a late answer must not match a new number)
-    }
 }
 
 impl App {
@@ -750,7 +743,7 @@ mod tests {
                     app.interact.open.as_mut().unwrap().sending = Some(7);
                     app.on_dialog_answer(7, Ok(json!({"type": "form", "form": {"title": "Two"}})));
                 }
-                _ => app.interact.reset(&ctx),
+                _ => app.sign_out_keeping(true, Cmd::Abandon),
             }
             assert!(egui::TextEdit::load_state(&ctx, id).is_none(), "{round}");
             app.interact.open = None;
@@ -1278,10 +1271,12 @@ mod tests {
             frame(&ctx, &mut app, vec![egui::Event::Text("private".into())]);
             frame(&ctx, &mut app, vec![]);
             assert_eq!(ctx.data(|d| d.get_temp::<String>(fid)).as_deref(), Some("private"), "{end}");
-            if end == "closed" { app.close_dialog() } else { app.interact.reset(&ctx) }
+            if end == "closed" { app.close_dialog() } else { app.sign_out_keeping(true, Cmd::Abandon) }
             assert!(ctx.data(|d| d.get_temp::<String>(fid)).is_none() && egui::TextEdit::load_state(&ctx, fid).is_none(), "{end}");
-            opened(&mut app, "t2", menu.clone());
-            assert_ne!(crate::forms_ui::filter_id(menu_salt(open(&mut app).id, "d")), fid, "{end}");
+            if end == "closed" {
+                opened(&mut app, "t2", menu.clone());
+                assert_ne!(crate::forms_ui::filter_id(menu_salt(open(&mut app).id, "d")), fid);
+            }
         }
     }
 }
