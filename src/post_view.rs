@@ -581,7 +581,10 @@ pub(crate) fn draw_notice(ui: &mut egui::Ui, p: &Post, v: &PostView) {
 
 /// The keyboard and screen reader stop of a message (Tab reaches it): its name, and it comes into view when it gets the focus.
 fn message_stop(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, p: &Post, v: &PostView) -> egui::Response {
-    let stop = ui.interact(rect, id, Sense::focusable_noninteractive());
+    name_stop(ui, ui.interact(rect, id, Sense::focusable_noninteractive()), p, v)
+}
+
+fn name_stop(ui: &egui::Ui, stop: egui::Response, p: &Post, v: &PostView) -> egui::Response {
     stop.widget_info(|| {
         let who = clean_to(p.props.bot.name(v.caps).unwrap_or_else(|| v.names.get(&p.user_id).map_or("?", String::as_str)), 40);
         let who = if p.props.bot.bot { format!("{who} (bot)") } else { who };
@@ -804,7 +807,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
     let width = ui.available_width();
     let editing_this = !v.lean && v.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id);
     let mut who_clicked = None;
-    let row = ui.horizontal_top(|ui| {
+    let content = |ui: &mut egui::Ui| {
         let mut body = |ui: &mut egui::Ui| open = post_body(ui, p, v, ask, (threads, editing_this), &mut action);
         if grouped {
             if v.always_time {
@@ -860,15 +863,23 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                 body(ui);
             });
         }
+    };
+    // The message is a keyboard stop of its own (`name_stop`), registered before what is in it: Tab comes to the message first, then to its own
+    // links and buttons, then to its bar.
+    let stops = !p.is_system() && !editing_this;
+    let sense = if stops { Sense::focusable_noninteractive() } else { Sense::hover() };
+    let row = ui.scope_builder(egui::UiBuilder::new().scope_id(ui.make_persistent_id(stop_salt(p))).sense(sense), |ui| {
+        ui.set_min_width(width); // the stop is as wide as the list, whatever the text
+        ui.horizontal_top(content).response.rect
     });
     action.profile = who_clicked;
     if v.reveal.is_some_and(|(a, b)| p.id == a || p.id == b) {
-        ui.painter().rect_filled(row.response.rect.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), pal().accent.gamma_multiply(0.16));
+        ui.painter().rect_filled(row.inner.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), pal().accent.gamma_multiply(0.16));
     }
     let mine = p.user_id == v.me && !p.is_system();
     let saved = v.flags.contains(&p.id);
-    if !p.is_system() && !editing_this {
-        let rect = egui::Rect::from_min_size(row.response.rect.left_top(), vec2(width, row.response.rect.height()));
+    if stops {
+        let rect = egui::Rect::from_min_size(row.inner.left_top(), vec2(width, row.inner.height()));
         // the bar stays while its "more" menu is open, even when the pointer is over the menu
         let menu_id = ui.make_persistent_id(("more-menu", &p.id));
         let flagged = ui.data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
@@ -879,21 +890,26 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         if let Some(s) = v.inline.filter(|s| s.post == p.id) {
             s.avoid(egui::Rect::from_min_size(egui::pos2(rect.right() - 240.0, rect.top()), vec2(240.0, 34.0))); // the hover bar: the web view must not hide it
         }
-        // A keyboard stop for the message (Tab reaches it, and the bar's buttons are the next stops): the bar shows while the message or one
-        // of its buttons has the focus, not only under the pointer.
-        let stop = message_stop(ui, ui.make_persistent_id(stop_salt(p)), rect, p, v);
+        // The bar shows while the keyboard is on the message, in it or on the bar, not only under the pointer. Also in the frame after: in the
+        // frame of a Tab nothing has the focus until the next control is drawn, which is the bar's first button.
+        let stop = name_stop(ui, row.response, p, v);
         let focus_id = ui.make_persistent_id(("bar-focus", &p.id));
-        let bar_focus = ui.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(false);
-        let kbd = stop.has_focus() || bar_focus;
+        let was_in = ui.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(false);
+        // (a click into a code block is not the keyboard)
+        let by_key = ui.memory(|m| m.focused().filter(|_| m.focused_via().is_some_and(|via| via != egui::FocusDirection::None)));
+        let within = by_key.and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| r.layer_id == ui.layer_id() && rect.contains_rect(r.rect));
+        let on = stop.has_focus() || within;
+        let kbd = on || was_in;
         if stop.has_focus() {
             ui.painter().rect_stroke(rect.expand2(vec2(4.0, 1.0)), CornerRadius::same(6), Stroke::new(1.5, pal().accent), StrokeKind::Inside);
         }
-        let mut inside = false;
+        let mut inside = on;
         if ui.rect_contains_pointer(rect) || menu_open || kbd {
-            inside = quick_bar(ui, p, rect, v, QuickBar { threads, mine, saved, menu_id }, &mut action, &mut open);
+            inside |= quick_bar(ui, p, rect, v, QuickBar { threads, mine, saved, menu_id }, &mut action, &mut open);
         }
-        if inside != bar_focus {
-            // only a post whose bar holds the focus keeps an entry (egui never trims its memory: one per post ever drawn would pile up)
+        if inside != was_in {
+            ui.ctx().request_repaint();
+            // only the post that holds the focus keeps an entry (egui never trims its memory: one per post ever drawn would pile up)
             ui.data_mut(|d| if inside { d.insert_temp(focus_id, true); } else { d.remove::<bool>(focus_id); });
         }
     }

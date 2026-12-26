@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Tab reaches a message's action bar again, and comes to a message before the links and buttons in it** (bead mtl-q79g): the bar's buttons could be used only with the mouse. On the statistics pages of the Admin console each Refresh button now says what it refreshes.
 - **Custom statuses show your server's own emoji as pictures, and the open Channel details window follows people who join, leave or are removed** (bead mtl-q084), as well as your own role there. Not run against a real server yet.
 - **Fixed: "While you were offline" could leave messages out on a connection that keeps dropping** (bead mtl-rgbc): replies in threads you follow, and messages of a second outage when the lists of the first one were still on their way. Each is told once.
 - **`App` has 111 fields instead of 223: 132 of them are now in small structs by topic, 21 of them new (developers)** (beads mtl-zmt.10, mtl-9fw, mtl-kink), each in its topic's file, with `src/autocomplete.rs` and `src/pics.rs` new. The sign-out test looks into every new group. The long functions of the direct messages window, the messages, the saved and pinned lists and incoming posts are split, leaving a channel is one function, and the channel list has one change counter instead of two. Nothing changes for users.
