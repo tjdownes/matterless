@@ -314,13 +314,19 @@ impl App {
         let changed = self.drafts.store.update(&owner, &live);
         for i in 0..self.drafts.store.items.len() {
             let d = &self.drafts.store.items[i];
-            if let Some(c) = BoxKey::parse(&d.key).filter(|k| k.root().is_some()).and_then(|k| self.key_channel(&k)).filter(|c| *c != d.channel) {
+            let Some(key) = BoxKey::parse(&d.key) else { continue };
+            let plain = !self.left_by_old_version(&key);
+            if d.plain != plain {
+                self.drafts.store.items[i].plain = plain;
+                self.last.dirty = true;
+            }
+            if let Some(c) = key.root().and_then(|_| self.key_channel(&key)).filter(|c| *c != self.drafts.store.items[i].channel) {
                 self.drafts.store.items[i].channel = c;
                 self.last.dirty = true;
             }
         }
         let (kept_changed, went) = self.drafts.store.set_kept(self.dsync.kept.values().filter(|k| !k.burns).map(|k| &k.draft).collect());
-        let held = self.dsync.held.iter().map(|(k, h)| (k.to_string(), *h)).collect();
+        let held = self.dsync.held.iter().filter(|(_, h)| !h.old).map(|(k, h)| (k.to_string(), h.text)).collect();
         self.last.dirty |= kept_changed || self.drafts.store.held != held;
         self.drafts.store.held = held;
         let copies = self.server_copies(false);
@@ -351,7 +357,8 @@ impl App {
             }
         }
         for d in saved {
-            let (map, id) = match BoxKey::parse(&d.key) {
+            let key = BoxKey::parse(&d.key);
+            let (map, id) = match key.clone() {
                 Some(BoxKey::Channel(id)) => (&mut self.drafts.others, id),
                 Some(BoxKey::Thread(id)) => {
                     if safe_id(&d.channel).is_ok() {
@@ -363,6 +370,9 @@ impl App {
             };
             if !map.contains_key(&id) {
                 map.insert(id, d.text.clone());
+            }
+            if let Some(key) = key.filter(|_| !d.plain) {
+                self.hold_old(key);
             }
         }
         self.sync_drafts(); // another owner's drafts are dropped here

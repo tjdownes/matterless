@@ -196,6 +196,15 @@ pub struct Kept {
     pub burns: bool,
 }
 
+/// A box whose text is not written to the server until it is changed here.
+pub struct Hold {
+    /// `hash` of that text.
+    pub text: u64,
+    /// A version that did not record burn-on-read left it (`store::Draft::plain`). Else: it was typed on in a draft that was deleted
+    /// elsewhere, maybe to make it burn-on-read.
+    pub old: bool,
+}
+
 /// What is known about the server's drafts. Reset with the session.
 #[derive(Default)]
 pub struct SyncState {
@@ -241,9 +250,7 @@ pub struct SyncState {
     posted: HashMap<BoxKey, (i64, String, Vec<String>)>,
     /// The `pending_post_id` of what this device sent burn-on-read: its echo says nothing about the text typed since.
     pub burned_here: HashSet<String>,
-    /// Text typed on in a draft that was deleted elsewhere, maybe to make it burn-on-read: the hash of a box that is not written to the server
-    /// until its text is changed here.
-    pub held: HashMap<BoxKey, u64>,
+    pub held: HashMap<BoxKey, Hold>,
     /// Replies whose draft was made burn-on-read elsewhere while I had typed on: neither saved nor shared until they are sent or emptied.
     pub unshared: HashSet<BoxKey>,
     /// Keys written or changed by an event while the list was being read: the list's word on them is old.
@@ -274,19 +281,20 @@ impl SyncState {
         for (key, d) in saved.kept.iter().filter(|d| d.at >= oldest).filter_map(|d| Some((BoxKey::parse(&d.key)?, d))).take(store::MAX_DRAFTS) {
             self.kept.entry(key).or_insert_with(|| Kept { draft: d.clone(), burns: false });
         }
-        self.held.extend(saved.held.iter().filter_map(|(k, h)| Some((BoxKey::parse(k)?, *h))).take(store::MAX_DRAFTS));
+        self.held.extend(saved.held.iter().filter_map(|(k, h)| Some((BoxKey::parse(k)?, Hold { text: *h, old: false }))).take(store::MAX_DRAFTS));
     }
 }
 
 /// The lines above a box about its draft on other devices; `act` gets what was clicked.
-pub(crate) fn note_ui(ui: &mut egui::Ui, state: &SyncState, key: &BoxKey, act: &mut Option<(BoxKey, bool)>) {
+/// `syncs`: drafts go to the server at all (else there is nothing to hold back).
+pub(crate) fn note_ui(ui: &mut egui::Ui, state: &SyncState, key: &BoxKey, syncs: bool, act: &mut Option<(BoxKey, bool)>) {
     let unshared = state.unshared.contains(key);
     if unshared || state.burns_elsewhere(key) {
         let what = if unshared { "This reply was made burn-on-read on another device. It is not saved or shared with your other devices, and is lost when you quit." } else if key.root().is_some() { "This reply was made burn-on-read on another device. What you type here is not shared with your other devices." } else { "A burn-on-read draft for this channel waits on another of your devices. What you type here is not shared with that device." };
         ui.label(kit::muted(what).size(12.0));
     }
-    if state.held.contains_key(key) {
-        ui.label(kit::muted("This draft was deleted on another device, maybe to make it burn-on-read. Your text is not shared with your other devices until you change it, a draft from another device has all of it, or the server stops offering burn-on-read. If it was meant to burn, clear it.").size(12.0));
+    if let Some(h) = state.held.get(key).filter(|_| syncs) {
+        ui.label(kit::muted(if h.old { "Left from an earlier version of this app: kept on this computer until you change it. If it was meant to burn, clear it." } else { "This draft was deleted on another device, maybe to make it burn-on-read. Your text is not shared with your other devices until you change it, a draft from another device has all of it, or the server stops offering burn-on-read. If it was meant to burn, clear it." }).size(12.0));
     }
     if state.kept.contains_key(key) {
         ui.horizontal_wrapped(|ui| {
@@ -391,7 +399,7 @@ fn common_start(known: &[&Base], place: usize, theirs: &ServerDraft) -> usize {
 }
 
 impl App {
-    fn draft_sync_on(&self) -> bool {
+    pub(crate) fn draft_sync_on(&self) -> bool {
         self.logged_in && self.caps.sync_drafts && self.dsync.prefs_known && !self.settings.local_drafts_only && !self.my_id().is_empty()
     }
 
@@ -403,9 +411,19 @@ impl App {
         text.map_or("", |t| if t.trim().is_empty() { "" } else { t.as_str() })
     }
 
+    /// Is this box's text one that an old version left, not changed since?
+    pub(crate) fn left_by_old_version(&self, key: &BoxKey) -> bool {
+        self.dsync.held.get(key).is_some_and(|h| h.old && h.text == hash(self.box_text(key)))
+    }
+
+    pub(crate) fn hold_old(&mut self, key: BoxKey) {
+        let text = hash(self.box_text(&key));
+        self.dsync.held.insert(key, Hold { text, old: true });
+    }
+
     fn set_box(&mut self, key: &BoxKey, text: String) {
         if let Some(h) = self.dsync.held.get_mut(key) {
-            *h = hash(&text); // only the user ends that
+            h.text = hash(&text); // only the user ends that
         }
         let (open, n, map, id) = match key {
             BoxKey::Channel(id) => ((self.current.as_ref() == Some(id)).then_some(&mut self.draft), 0, &mut self.drafts.others, id),
@@ -533,7 +551,7 @@ impl App {
     fn keep(&mut self, key: &BoxKey, text: String, burns: bool) {
         let channel = key.root().and_then(|_| self.key_channel(key)).unwrap_or_default();
         let burns = burns || self.dsync.kept.get(key).is_some_and(|k| k.burns);
-        self.dsync.kept.insert(key.clone(), Kept { draft: store::Draft { key: key.to_string(), text, at: store::unix_now(), channel }, burns });
+        self.dsync.kept.insert(key.clone(), Kept { draft: store::Draft { key: key.to_string(), text, at: store::unix_now(), channel, plain: true }, burns });
     }
 
     /// Add my text again that a version from elsewhere had replaced; what is in the box stays too.
@@ -662,7 +680,8 @@ impl App {
         }
         let Some(base) = base else { return };
         if burned && !self.box_text(key).is_empty() {
-            self.dsync.held.insert(key.clone(), hash(self.box_text(key))); // (it ends below, if the box is emptied)
+            let old = self.dsync.held.get(key).is_some_and(|h| h.old);
+            self.dsync.held.insert(key.clone(), Hold { text: hash(self.box_text(key)), old }); // (it ends below, if the box is emptied)
         }
         let mine = self.box_text(key).to_string();
         // deleted the moment I wrote: whoever did it had not seen that text (longer would bring back what was sent from the other device),
@@ -1017,8 +1036,8 @@ impl App {
             }
             let burn = self.burns(&key);
             // (`team_read`: only then is it known whether burn-on-read is offered)
-            if self.dsync.held.get(&key).is_some_and(|h| (team_read && !self.caps.burn) || self.box_text(&key).is_empty() || *h != hash(self.box_text(&key))) {
-                self.dsync.held.remove(&key); // changed here, empty, or no draft can be burn-on-read
+            if self.dsync.held.get(&key).is_some_and(|h| (team_read && !self.caps.burn && !h.old) || self.box_text(&key).is_empty() || h.text != hash(self.box_text(&key))) {
+                self.dsync.held.remove(&key); // changed here, empty, or no draft can be burn-on-read (an old one could, when it was typed)
                 self.drafts.fp = None;
             }
             let channel = self.key_channel(&key).filter(|c| self.channels.iter().any(|x| x.id == *c));
@@ -1634,14 +1653,109 @@ mod tests {
 
     /// Quit and start again with what is on disk.
     fn restart(app: &mut App) {
-        let stored = app.config("https://x.test").drafts;
-        let stored: store::Drafts = serde_json::from_str(&serde_json::to_string(&stored).unwrap()).unwrap();
+        let file = serde_json::to_string(&app.config("https://x.test")).unwrap();
+        start_with(app, &file);
+    }
+
+    /// Start with this settings file.
+    fn start_with(app: &mut App, file: &str) {
+        let stored = serde_json::from_str::<store::Config>(file).unwrap().drafts;
         (app.dsync, app.drafts.store, app.drafts.fp) = (Default::default(), stored, None);
         (app.draft, app.current, app.send) = (String::new(), None, Default::default());
         app.drafts.others.clear();
         app.restore_drafts();
         app.open_channel(C.into());
         app.dsync.prefs_known = true;
+    }
+
+    /// config.json as 0.5.0 wrote it (all fields of its `store::Config`), with a draft in the channel and one in a thread.
+    fn file_of_0_5_0(app: &App) -> serde_json::Value {
+        let draft = |key: &str, text: &str| serde_json::json!({"key": key, "text": text, "at": store::unix_now() - 60});
+        serde_json::json!({
+            "server": "https://x.test", "username": "tj", "stay_signed_in": true, "notifications": true, "token_login": false, "last_team": "", "last_channels": {},
+            "drafts": {"owner": format!("https://x.test\n{}", app.my_id()), "items": [draft("c:c-engineering", "a secret"), draft("t:root1", "a secret reply")]},
+            "recent_searches": [], "recent_owner": "", "settings": {"theme": "Dark", "server_categories": false, "forget_drafts": false}, "last_check": 0, "skipped_version": "",
+        })
+    }
+
+    #[test]
+    fn a_draft_of_an_old_version_stays_here_until_it_is_changed() {
+        for burn_offered in [true, false] {
+            let (mut app, rx) = app();
+            app.caps.burn = burn_offered;
+            let file = file_of_0_5_0(&app).to_string();
+            start_with(&mut app, &file);
+            let mut other = theirs("lunch?");
+            other.root = "root1".into();
+            // twice: the first run writes the file in the new form. The server has a draft of its own for both boxes.
+            for run in 0..2 {
+                app.dsync.threads.insert("root1".into(), C.into()); // (known once the thread was opened)
+                fetched(&mut app, vec![theirs("lunch?"), other.clone()]);
+                for _ in 0..4 {
+                    step(&mut app, 3.0);
+                }
+                assert!(writes(&rx).is_empty(), "run {run}, burn {burn_offered}");
+                for (text, mine) in [(app.draft.as_str(), "a secret"), (app.panel.drafts["root1"].as_str(), "a secret reply")] {
+                    assert!(text.contains(mine) && text.matches("lunch?").count() == 1, "{text}");
+                }
+                restart(&mut app);
+            }
+            // a message that could not be sent is saved ahead of it, in one text
+            app.post_message(C.into(), String::new(), "failed".into(), vec![], Default::default());
+            app.give_up_pending();
+            app.sync_drafts();
+            restart(&mut app);
+            app.dsync.threads.insert("root1".into(), C.into());
+            fetched(&mut app, vec![theirs("lunch?"), other]);
+            step(&mut app, 3.0);
+            step(&mut app, 3.0);
+            assert!(app.draft.starts_with("failed\n") && writes(&rx).is_empty());
+            // changed: an ordinary draft from then on, also after a restart; the other one is not
+            app.draft.push('!');
+            step(&mut app, 0.0);
+            step(&mut app, 3.0);
+            assert_eq!(writes(&rx), [(chan(C), Some(app.draft.clone()))]);
+            app.sync_drafts();
+            assert_eq!(app.drafts.store.items.iter().map(|d| (d.key.as_str(), d.plain)).collect::<HashMap<_, _>>(), [("c:c-engineering", true), ("t:root1", false)].into());
+            restart(&mut app);
+            assert_eq!(app.dsync.held.keys().collect::<Vec<_>>(), [&reply()]);
+            // emptied: nothing is left to hold, and what is typed next is an ordinary draft
+            fetched(&mut app, vec![]);
+            app.panel.drafts.remove("root1");
+            step(&mut app, 0.0);
+            assert!(app.dsync.held.is_empty());
+        }
+    }
+
+    #[test]
+    fn only_the_mark_of_a_new_version_makes_a_saved_draft_an_ordinary_one() {
+        for (mark, shared) in [("true", true), ("false", false), ("null", false), ("1", false), (r#""true""#, false), ("[true]", false), ("{}", false)] {
+            let (mut app, rx) = app();
+            let mut file = file_of_0_5_0(&app);
+            file["drafts"]["items"][0]["plain"] = serde_json::from_str(mark).unwrap();
+            start_with(&mut app, &file.to_string());
+            fetched(&mut app, vec![]);
+            step(&mut app, 0.0);
+            step(&mut app, 3.0);
+            assert_eq!(writes(&rx), if shared { vec![(chan(C), Some("a secret".to_string()))] } else { vec![] }, "{mark}");
+        }
+    }
+
+    #[test]
+    fn a_draft_of_an_old_version_is_explained_above_its_box() {
+        let (mut app, _rx) = app();
+        let file = file_of_0_5_0(&app).to_string();
+        start_with(&mut app, &file);
+        let said = |app: &App, syncs| {
+            let mut out = egui::Context::default().run_ui(Default::default(), |ui| note_ui(ui, &app.dsync, &chan(C), syncs, &mut None));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Left from an earlier version")))
+        };
+        assert!(said(&app, true) && !said(&app, false));
+        fetched(&mut app, vec![]);
+        app.draft.push('!');
+        step(&mut app, 0.0);
+        assert!(!said(&app, true));
     }
 
     fn fetched(app: &mut App, list: Vec<ServerDraft>) {
@@ -2240,7 +2354,7 @@ mod tests {
         }
         // a reply: its text comes back, not to the disk or the server
         let (mut app, rx) = app();
-        app.dsync.kept.insert(reply(), Kept { draft: store::Draft { key: "t:root1".into(), text: "my reply".into(), at: 0, channel: C.into() }, burns: false });
+        app.dsync.kept.insert(reply(), Kept { draft: store::Draft { key: "t:root1".into(), text: "my reply".into(), at: 0, channel: C.into(), plain: true }, burns: false });
         app.on_draft_live(false, ServerDraft { root: "root1".into(), burn: true, ..at("other", 20_000) });
         app.restore_mine(&reply());
         step(&mut app, 0.0);
