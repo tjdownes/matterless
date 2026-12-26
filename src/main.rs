@@ -2265,7 +2265,7 @@ impl App {
             }
         }
         for id in &ids {
-            self.forget_kept(&format!("t:{id}")); // that thread cannot be opened any more
+            self.forget_kept(&draftsync::BoxKey::Thread(id.clone())); // that thread cannot be opened any more
         }
         self.pins.live_delete(&ids);
         latex::scrub(&self.ctx);

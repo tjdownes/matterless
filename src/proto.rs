@@ -148,7 +148,7 @@ pub(crate) enum Cmd {
     Mute { id: String, on: bool },
     /// My drafts of a team, then one draft written or (`None`) deleted.
     DraftsFetch(String),
-    DraftSave { key: String, channel: String, root: String, draft: Option<crate::draftsync::Remote> },
+    DraftSave { key: crate::draftsync::BoxKey, channel: String, root: String, draft: Option<crate::draftsync::Remote> },
     /// Save my notification settings for a channel (`prev` is what to show again if the server refuses).
     NotifyProps { id: String, body: serde_json::Value, prev: notify::ChannelProps },
     /// My notification settings for one channel, asked before its dialog shows them.
@@ -362,7 +362,7 @@ pub(crate) enum Evt {
     BurnOffered(bool, u32),
     DraftsFetched { team: String, result: Result<Vec<crate::draftsync::ServerDraft>, String> },
     /// `result`: the server's time of the stored version.
-    DraftSaved { key: String, sent: Option<crate::draftsync::Remote>, result: Result<i64, String> },
+    DraftSaved { key: crate::draftsync::BoxKey, sent: Option<crate::draftsync::Remote>, result: Result<i64, String> },
     DraftLive(bool, Box<crate::draftsync::ServerDraft>),
     /// The live connection was refused by the server: the session is over.
     SessionEnded,

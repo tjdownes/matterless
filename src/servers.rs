@@ -901,7 +901,7 @@ mod tests {
             app.send.kept.insert("c-burn".into(), priority::SendOpts { channel: "c-burn".into(), burn: true, ..Default::default() });
             app.thread_drafts.insert(t(), t());
             app.thread = Some(Thread { root: t(), channel: current, posts: vec![post.clone()], draft: "LEAK reply".into(), attachments: vec![], error: String::new(), cap: 1, cut: false, newest_missing: false, filling: None });
-            app.dsync.unshared.insert("t:LEAK".into());
+            app.dsync.unshared.insert(draftsync::BoxKey::Thread(t()));
             *app.editing.borrow_mut() = Some((t(), t(), true));
             (app.edit_backup, app.edit_stash, app.edit_seen) = (leaks(), leaks(), HashMap::from([(t(), 1)]));
             (app.pass, app.mfa, app.pat) = (t(), t(), t());

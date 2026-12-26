@@ -618,7 +618,7 @@ impl App {
     pub(crate) fn forget_channel(&mut self, id: &str) {
         self.unread.remove(id);
         self.drafts.remove(id);
-        self.dsync.base.remove(&format!("c:{id}")); // dropped, not deleted: the server hides it
+        self.dsync.base.remove(&draftsync::BoxKey::Channel(id.to_string())); // dropped, not deleted: the server hides it
         self.forget_kept_in(id);
         self.send.kept.remove(id);
         self.attach_stash.remove(id);
