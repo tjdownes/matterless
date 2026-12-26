@@ -51,6 +51,18 @@ for bad in "published v1.2.3" "draft main" "none v1.2.3;x"; do
   if attach "${bad% *}" "${bad#* }"; then fail "accepted: $bad"; fi
   did "" "$bad"
 done
+for stray in b.msi "a msi" -c "a.msi
+b"; do
+  echo x > "$d/files/$stray"
+  if attach none v1.2.3; then fail "a file without a checksum was attached: $stray"; fi
+  did "" "$stray"
+  rm "$d/files/$stray"
+done
+# a line that is no checksum lists nothing
+echo x > "$d/files/b.msi"; echo b.msi >> "$d/files/SUMS"
+if attach none v1.2.3; then fail "a file named without a checksum was attached"; fi
+did "" "a name without a checksum"
+rm "$d/files/b.msi"; (cd "$d/files" && sha256sum a.msi > SUMS)
 echo changed > "$d/files/a.msi"
 if attach none v1.2.3; then fail "a file that does not match its checksum was attached"; fi
 did "" "a wrong checksum"

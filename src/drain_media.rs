@@ -12,6 +12,17 @@ const PICTURE_RETRY: [f64; 3] = [30.0, 120.0, 600.0];
 const PICTURE_RETRIES_MAX: usize = 500;
 
 impl App {
+    /// Is a picture of this file (or link) still wanted? Not when its burn-on-read message burned since it was asked for (`scrub_burn`).
+    fn awaits(&self, id: &str) -> bool {
+        self.files.contains_key(id)
+    }
+
+    pub(crate) fn on_video_length(&mut self, id: String, ms: i64) {
+        if self.awaits(&id) {
+            self.video_len.insert(id, ms);
+        }
+    }
+
     pub(crate) fn on_emoji_anim(&mut self, id: String, a: media::Animation) {
         let delays: Vec<u32> = a.frames.iter().map(|f| f.1).collect();
         let frames = a.frames.into_iter().enumerate().map(|(n, (p, _))| self.ctx.load_texture(format!("emoji-{id}-{n}"), egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR)).collect();
@@ -19,6 +30,9 @@ impl App {
     }
 
     pub(crate) fn on_animation(&mut self, id: String, anim: Result<media::Animation, String>) {
+        if !self.awaits(&id) {
+            return;
+        }
         match anim {
             Ok(mut a) if a.frames.len() == 1 => {
                 // a one-frame GIF is just a picture: no repaint timer
@@ -91,6 +105,9 @@ impl App {
     }
 
     pub(crate) fn on_picture(&mut self, key: Key, picture: Result<media::Rgba, String>) {
+        if matches!(&key, Key::Picture(id) | Key::Video(id) | Key::Gif(id) if !self.awaits(id)) {
+            return;
+        }
         match (&picture, &key) {
             (Ok(_), _) => _ = self.picture_retry.remove(&key),
             (Err(why), Key::Picture(id)) if embeds::is_link_key(id) => embeds::note_failure(id, why), // shown on the link's card
@@ -168,6 +185,7 @@ mod tests {
         let mut app = demo::app(&egui::Context::default(), "main");
         let key = Key::Picture("f".into());
         for wait in PICTURE_RETRY {
+            app.files.insert("f".into(), PicState::Loading);
             app.on_picture(key.clone(), Err("offline".into()));
             app.on_picture_later(key.clone());
             app.now += wait - 1.0;
@@ -177,6 +195,7 @@ mod tests {
             app.picture_retry_tick();
             assert!(!app.files.contains_key("f"), "asked for again when next drawn");
         }
+        app.files.insert("f".into(), PicState::Loading);
         app.on_picture(key.clone(), Err("offline".into()));
         app.on_picture_later(key);
         app.now += 1e6;
@@ -190,6 +209,8 @@ mod tests {
         let mut app = demo::app(&ctx, "main");
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
+        ctx.run_ui(egui::RawInput::default(), |ui| app.main_ui(ui)).textures_delta.clear();
+        assert!(matches!(app.files[demo::CHART], PicState::Ready(_)), "the demo's picture was waited for");
         let draw = |app: &mut App| {
             app.want_files.borrow_mut().push(("g".into(), Want::Gif));
             ctx.run_ui(egui::RawInput::default(), |ui| app.main_ui(ui)).textures_delta.clear();

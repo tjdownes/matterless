@@ -164,7 +164,6 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, named: &[(
     // valid while the text and the known names are unchanged (an edit with the same length must still re-render)
     if cache.get(key).is_none_or(|p| p.text != text || p.known_gen != v.known_gen) {
         // a plain text that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
-        // shortcut: copies all known names, once per message that names a channel I am not in; share them if that shows in a profile
         let known = named.iter().any(|(n, _)| !v.known.channels.contains(n)).then(|| markdown::Known { named: named.to_vec(), ..v.known.clone() });
         let (prepared, formulas) = if plain { (text::clean(text).into_owned(), Vec::new()) } else { latex::prepare(ui.ctx(), text, known.as_ref().unwrap_or(v.known)) };
         guard.extend(markdown::disguised_links(&prepared));

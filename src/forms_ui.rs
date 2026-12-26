@@ -300,7 +300,7 @@ impl Pen<'_> {
     fn text(&mut self, ui: &mut egui::Ui, x: &mut Field, label: egui::Id) {
         let Entry::Text(t) = &mut x.value else { return };
         let (area, password) = if let Kind::Text { area, password, .. } = x.kind { (area, password) } else { (false, false) };
-        let edit = if area { egui::TextEdit::multiline(t).desired_rows(4) } else { egui::TextEdit::singleline(t).password(password) };
+        let edit = if area { egui::TextEdit::multiline(t).desired_rows(4) } else { egui::TextEdit::singleline(t) }.password(password);
         let max = if let Kind::When(_) = x.kind { 16 } else { x.max };
         let r = crate::kit::outlined(ui, |ui| ui.add(edit.id_salt(("field", &x.name)).char_limit(max).hint_text(&x.hint).desired_width(f32::INFINITY))).labelled_by(label);
         if self.grab {

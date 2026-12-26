@@ -26,7 +26,7 @@ pub const ME: &str = "u-tj";
 /// The channel that is open at start, the root of the demo thread, and the chart picture.
 pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
-const CHART: &str = "f-chart";
+pub const CHART: &str = "f-chart";
 
 pub const SCENES: [&str; 90] = [
     "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "format", "emojis", "latex", "settings", "setsidebar", "setnotify", "setadvanced", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "cardadd", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "addpeople", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "bookmarkedit", "pdf", "audio", "admincustom", "adminworkspace", "pdfzoom",
@@ -241,6 +241,7 @@ impl crate::App {
             _ => {
                 self.last_channels.insert(team_id().into(), MAIN.into());
                 self.burn.members.insert(MAIN.into(), 4); // as many as the details window lists
+                self.files.insert(CHART.into(), crate::PicState::Loading); // (a picture nobody asked for is dropped)
                 for e in events(scene) {
                     tx.try_send(e).expect("the queue holds the fixtures");
                 }

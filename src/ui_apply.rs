@@ -186,6 +186,9 @@ impl App {
         self.evict_avatars();
         self.ask_team_icons();
         for (id, want) in std::mem::take(&mut *self.want_files.borrow_mut()) {
+            if self.burn.gone_files.contains(&id) {
+                continue; // whatever still lists it: its message burned
+            }
             if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
                 e.insert(PicState::Loading);
                 self.file_last_drawn.insert(id.clone(), self.frame);
