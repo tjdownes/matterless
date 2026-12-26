@@ -123,11 +123,6 @@ impl State {
         !self.storing.is_empty() || self.removing.is_some()
     }
 
-    /// Close what is open (sign-out).
-    pub fn close(&mut self) {
-        (self.dlg, self.act) = (None, None);
-    }
-
     pub fn modal(&self) -> bool {
         self.dlg.is_some()
     }
@@ -433,43 +428,58 @@ impl App {
         // a sign-in that is not kept could never be used again: end it on the server
         let keep = self.keeps_session();
         self.cmd(if keep { Cmd::Abandon } else { Cmd::Logout });
+        self.start_over(cfg);
+        self.ctx.request_repaint();
+    }
+
+    /// A fresh app takes the place of this one, for the server `cfg` names: after a sign-out and at a switch of servers. Only what is
+    /// carried over by name below survives, so nothing of the session does, a field added later included; and its channels go with it, so
+    /// no thread of it reaches the new one. The caller has saved what is to be kept, and told the worker how the session ends.
+    pub(crate) fn start_over(&mut self, cfg: Config) {
+        let ended = self.current_server().to_string();
+        // what does not end or go by being dropped
         self.clean_open_dir();
+        self.fl.reset(); // cancels what is being saved
         self.close_youtube();
-        // text box undo history, cached previews. shortcut: also forgets panel widths and folds egui keeps; keep those if it annoys
         latex::forget(&self.ctx); // (its helper process and thread would outlive the memory cleared here)
+        // text box undo history, cached previews. shortcut: also forgets the folds egui keeps; keep those if it annoys
         self.ctx.data_mut(|d| d.clear());
         self.ctx.forget_all_images();
         spell::forget();
         embeds::forget_failures();
+        social::forget();
         let mut next = App::with_config(self.ctx.clone(), self.ext_inbox.clone(), cfg, self.demo.is_none());
         next.demo = self.demo.take();
         // device-wide things carry over, nothing of a server does
+        (next.now, next.window_focused) = (self.now, self.window_focused);
         next.gate = take(&mut self.gate);
         next.next_gen(); // an attempt of the old worker that is still running stops
         next.quit_hold = self.quit_hold.clone();
         next.update = take(&mut self.update);
-        next.update.checking = false; // the answer of a running check goes nowhere now
         next.video_prefs = take(&mut self.video_prefs);
         (next.badge, next.badge_focused) = (take(&mut self.badge), self.badge_focused);
-        next.servers.clicked = self.servers.clicked.clone();
-        next.servers.unread = take(&mut self.servers.unread); // the badge keeps its count while the connections come back
-        next.servers.unread.retain(|s, _| next.servers.others.iter().any(|p| p.server == *s));
         next.tray = take(&mut self.tray); // the menu, the Dock and the quit hook hold its signals
         next.tray.back = None; // a channel of the old server
-        next.servers.failed = take(&mut self.servers.failed);
-        next.servers.ending = take(&mut self.servers.ending);
-        let old = replace(self, next); // its channels close here, except to hear that the sign-out failed
-        if !keep {
-            let (rx, server, failed, ctx) = (old.rx, old.server, self.servers.failed.clone(), self.ctx.clone());
-            thread::spawn(move || {
-                for e in rx {
-                    if let Evt::LogoutFailed(why) = e {
-                        note_failed(&failed, &ctx, &server, &why);
-                    }
+        let (old, new) = (&mut self.servers, &mut next.servers);
+        new.clicked = old.clicked.clone();
+        new.unread = take(&mut old.unread); // the badge keeps its count while the connections come back
+        new.unread.retain(|s, _| new.others.iter().any(|p| p.server == *s));
+        new.failed = take(&mut old.failed);
+        new.ending = take(&mut old.ending);
+        // (a sign-out can come while the store is asked; a switch waits for it)
+        (new.removing, new.store, new.storing) = (old.removing.take(), old.store.take(), take(&mut old.storing));
+        let old = replace(self, next);
+        // of the old channel only this is heard: that the sign-out failed, and the updater, which belongs to no session
+        let (rx, failed, out, ctx) = (old.rx, self.servers.failed.clone(), self.events.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            for e in rx {
+                match e {
+                    Evt::LogoutFailed(why) => note_failed(&failed, &ctx, &ended, &why),
+                    Evt::Update { .. } | Evt::UpdateStaged(..) => out.send(e),
+                    _ => {}
                 }
-            });
-        }
-        self.ctx.request_repaint();
+            }
+        });
     }
 
     /// Forget another server. Its saved sign-in is read and deleted on a thread, because the system may ask for permission first;
@@ -791,6 +801,190 @@ mod tests {
         app.switch_server(Act::Switch("https://a.test".into()));
         assert!(app.draft_store.items.iter().any(|d| d.text == "typed on a"));
         assert_eq!(app.servers.others[0].server, "https://b.test");
+    }
+
+    /// The fields of a state by name, as text: what is in it, or how much. One that can only be told by its type ends in "?".
+    /// Every field has to be named, or it does not compile: a new one is in the test below at once.
+    macro_rules! fields {
+        ($t:ident of $from:expr => $($f:ident),* $(,)?) => {{
+            let $t { $($f),* } = $from;
+            vec![$((stringify!($f), (&Show($f)).text())),*]
+        }};
+    }
+    struct Show<'a, T>(&'a T);
+    impl<T: std::fmt::Debug> Show<'_, T> {
+        fn text(&self) -> String { format!("{:?}", self.0) }
+    }
+    trait Amount { fn text(&self) -> String; }
+    impl<T> Amount for Show<'_, Option<T>> {
+        fn text(&self) -> String { format!("there: {}", self.0.is_some()) }
+    }
+    impl<T> Amount for Show<'_, Vec<T>> {
+        fn text(&self) -> String { format!("{} in it", self.0.len()) }
+    }
+    impl<K, V> Amount for Show<'_, HashMap<K, V>> {
+        fn text(&self) -> String { format!("{} in it", self.0.len()) }
+    }
+    impl<T> Amount for Show<'_, sidebar::Tracked<Vec<T>>> {
+        fn text(&self) -> String { format!("{} in it", self.0.len()) }
+    }
+    impl<K, V> Amount for Show<'_, sidebar::Tracked<HashMap<K, V>>> {
+        fn text(&self) -> String { format!("{} in it", self.0.len()) }
+    }
+    impl Amount for Show<'_, drafts::DraftMap> {
+        fn text(&self) -> String { format!("{:?}", **self.0) }
+    }
+    trait Opaque { fn text(&self) -> String; }
+    impl<T> Opaque for &Show<'_, T> {
+        fn text(&self) -> String { "?".into() }
+    }
+
+    fn app_fields(app: &App) -> Vec<(&'static str, String)> {
+        use priority::{BurnState, SendState};
+        let mut all = fields!(App of app =>
+        tx, rx, url, user, pass, mfa, logged_in, boot, gate, ext_inbox, ext_pending, quit_hold, ext_focus, me, teams, team, channels, current, posts,
+        names, deactivated, asked, draft, status, ok_status, switcher, unread_only, unread, stay, busy, use_token, sso, pat, token_login, ctx, demo,
+        thread, more_history, loading_older, history_known, window, post_cap, thread_drafts, recall, counted_replies, alerts, settings, settings_open,
+        admin, applied_theme, lang, last_team, last_channels, recent_searches, recent_owner, restore, remember_dirty, remember_saved_at,
+        remember_warned, last_notified, window_focused, badge, badge_focused, tray, md, prepared, known, known_key, known_at, known_gen, guard,
+        link_ask, link_ok, draft_store, dsync, missed, avatars, team_icons, files, picture_retry, still_only, file_last_drawn, avatar_drawn,
+        want_files, video_len, video_ok, seen_files, preview_ok, viewer, player, video_prefs, yt, web, inline, placed, editing, confirm_post, post_dlg,
+        sched, history, unburned, burn_files, picker, search, about, logo, chans, dm, details, details_seq, chan_owed, crt_owed, server_chans,
+        converting, chan_fetched_at, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump,
+        thread_jump, last_thread, visits, focus_reply, confirm_chan, teams_dlg, confirm_team, team_dlg, team_seq, team_epoch, team_admin, team_unread,
+        team_unread_asked, team_unread_soon, team_unread_moved, team_muted, team_order, order_pending, open_team_after, attachments, attach_stash,
+        thread_attach, attach_tx, attach_rx, attach_gen, pickers, my_status_set, cstat, recent, recent_top, recent_loaded, recent_dirty, drafts_fp,
+        drafts_open, recent_saved_at, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, mass_focus, mass_counts, comp,
+        comp_dismissed, comp_remote, comp_sent, comp_due, comp_seq, comp_click, comp_rect, custom, emoji_mgr, emoji_busy, cmdst, interact, preview,
+        box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops,
+        drops_healed, frame, want_avatars, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick,
+        events, update, unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
+        );
+        all.retain(|f| !["send", "burn"].contains(&f.0));
+        all.extend(fields!(SendState of &app.send => opts, kept, in_flight, echo_warn, unsent, next_id));
+        all.extend(fields!(BurnState of &app.burn => burns, burned, act_busy, members, asked, skew, secs));
+        all
+    }
+
+    /// After a sign-out every field is as in an app that has just started with the same settings file, but for what `start_over` and
+    /// `sign_out_keeping` carry over by name: that list is read from their source, so that a longer one has to be agreed to here.
+    #[test]
+    fn nothing_of_the_account_is_there_after_a_sign_out() {
+        let assigned = |source: &str, of: &str| {
+            let (_, body) = source.split_once(&format!("fn {of}(")).unwrap();
+            let body = body.split_once("\n    }\n").unwrap().0;
+            let body = body.split_once("self.start_over(cfg);").map_or(body, |b| b.1);
+            let mut names: Vec<String> = vec![];
+            for line in body.lines().filter(|l| l.contains(" = ")) {
+                let to = line.split(" = ").next().unwrap();
+                names.extend(to.split(['(', ',', ' ', ')']).filter_map(|w| ["next.", "new.", "self."].iter().find_map(|p| w.strip_prefix(p))).map(String::from));
+            }
+            names
+        };
+        assert_eq!(assigned(include_str!("servers.rs"), "start_over"), ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "tray.back", "clicked", "unread", "failed", "ending", "removing", "store", "storing"]);
+        assert_eq!(assigned(include_str!("main.rs"), "sign_out_keeping"), ["url", "stay", "status"]);
+        // the rest of what may differ: the clocks, what is the same by its type only, and `servers`, whose parts are in the list above
+        let carried = ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "url", "stay", "last_tick", "ctx", "servers"];
+
+        for on_purpose in [true, false] {
+            let mut app = on_a();
+            app.me = Some(demo::me());
+            (*app.channels, app.teams) = (demo::channels(), demo::teams());
+            let current = app.current.clone().unwrap();
+            let t = || "LEAK".to_string();
+            let post = app.posts[0].clone();
+            let leaks = || HashMap::from([(t(), t())]);
+            // what was typed, of each kind
+            app.draft = "LEAK open box".into();
+            app.drafts.insert("c-random".into(), "LEAK plain draft".into());
+            app.drafts.insert("c-burn".into(), "LEAK burn-on-read".into());
+            app.send.kept.insert("c-burn".into(), priority::SendOpts { channel: "c-burn".into(), burn: true, ..Default::default() });
+            app.thread_drafts.insert(t(), t());
+            app.thread = Some(Thread { root: t(), channel: current, posts: vec![post.clone()], draft: "LEAK reply".into(), attachments: vec![], error: String::new(), cap: 1, cut: false, newest_missing: false, filling: None });
+            app.dsync.unshared.insert("t:LEAK".into());
+            *app.editing.borrow_mut() = Some((t(), t(), true));
+            (app.edit_backup, app.edit_stash, app.edit_seen) = (leaks(), leaks(), HashMap::from([(t(), 1)]));
+            (app.pass, app.mfa, app.pat) = (t(), t(), t());
+            (app.recent_searches, app.recent_owner) = (vec![t()], t());
+            // burn-on-read
+            app.unburned = Some((t(), t()));
+            app.burn_files.borrow_mut().insert(t());
+            app.burn.burned.insert(t());
+            app.burn.burns.insert(t(), priority::Deadline::after_ms(60_000));
+            app.burn.members.insert(t(), 3);
+            app.burn.asked.insert(t(), std::time::Instant::now());
+            app.burn.act_busy.insert((t(), "ack"), std::time::Instant::now());
+            (app.burn.skew, app.burn.secs) = (Some(5), 600);
+            // caches and pictures
+            app.names.insert(t(), t());
+            let texture = app.ctx.load_texture("LEAK", egui::ColorImage::filled([1, 1], egui::Color32::RED), Default::default());
+            for map in [&mut app.avatars, &mut app.files] {
+                map.insert(t(), PicState::Ready(texture.clone()));
+            }
+            app.team_icons.insert(t(), (1, PicState::Ready(texture)));
+            app.counted_replies.insert(t());
+            app.last_notified.insert(t(), 1.0);
+            app.team_unread.insert(t(), (1, 1));
+            app.typing.insert(t(), vec![(t(), 1.0)]);
+            (app.team_order, app.last_thread, app.link_ok) = (Some(t()), Some((t(), t())), Some(t()));
+            (app.announce, app.ok_status, app.status) = ((t(), t()), t(), t());
+            app.custom.set_list(Ok(vec![]));
+            app.ext_pending.push("mattermost://a.test/t/channels/leak", std::time::Instant::now());
+            let undo = egui::Id::NULL.with("box");
+            app.ctx.data_mut(|d| d.insert_temp(undo, t()));
+            let (events, picked) = (app.events.clone(), app.attach_tx.clone());
+
+            // (as the button does it: in the middle of a frame)
+            app.ctx.clone().run_ui(Default::default(), |_| if on_purpose { app.sign_out() } else { app.sign_out_keeping(true, Cmd::Abandon) }).textures_delta.clear();
+
+            // late words of its threads
+            app.logged_in = true;
+            for e in [Evt::Notice(t()), Evt::PostedLive(post.clone(), "O".into()), Evt::Teams(demo::teams()), Evt::OpenChannel { user: t(), channel: t(), root: t() }] {
+                events.send(e);
+            }
+            assert!(picked.send(attach::Done { dest: Dest::Channel(t()), epoch: 0, result: Err(t()), ours: false, picker: false }).is_err());
+            app.drain();
+            app.logged_in = false;
+
+            let kept = Config { stay_signed_in: false, ..app.config(&app.url) };
+            let texts: Vec<&str> = kept.drafts.items.iter().map(|d| d.text.as_str()).collect();
+            if on_purpose {
+                assert!(texts.is_empty() && kept.recent_searches.is_empty() && kept.recent_owner.is_empty());
+            } else {
+                // a session that the server ended keeps on this computer what a restart would keep: never the burn-on-read text
+                assert!(texts.contains(&"LEAK plain draft") && !texts.iter().any(|t| t.contains("burn-on-read") || *t == "LEAK reply"), "{texts:?}");
+            }
+            let fresh = App::with_config(egui::Context::default(), Default::default(), kept, false);
+            for ((name, now), (_, new)) in app_fields(&app).into_iter().zip(app_fields(&fresh)) {
+                assert!(carried.contains(&name) || now == new, "{name}: {now}, not {new}");
+                assert!(!now.contains("LEAK") || (!on_purpose && ["recent_searches", "recent_owner"].contains(&name)), "{name}: {now}");
+            }
+            assert!(app.ext_pending.take(true, std::time::Instant::now()).is_none());
+            assert_eq!(app.ctx.data_mut(|d| d.get_temp::<String>(undo)), None);
+            assert_eq!(app.boot.phase(), boot::Phase::Login, "the form, not another sign-in with the saved token");
+            demo::frame(&mut app, vec![]);
+        }
+    }
+
+    #[test]
+    fn an_update_goes_on_and_a_failed_sign_out_is_told_after_a_sign_out() {
+        let mut app = on_a();
+        let job = Arc::new(AtomicBool::new(false));
+        app.update.install = update::Install::Busy(job.clone());
+        let old = app.events.clone();
+        app.sign_out();
+        old.send(Evt::LogoutFailed("offline".into()));
+        old.send(Evt::UpdateStaged(job, Err("no room".into())));
+        for _ in 0..500 {
+            app.drain();
+            app.servers_tick();
+            if !app.status.is_empty() && !matches!(app.update.install, update::Install::Busy(_)) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.status.contains("a.test: offline"), "{}", app.status);
+        assert!(matches!(&app.update.install, update::Install::Failed(e) if e == "no room"));
     }
 
     /// Wait for the background thread of `remove_server`, then apply its answer.

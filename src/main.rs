@@ -1189,150 +1189,16 @@ impl App {
         self.sync_drafts(); // what is typed now is saved before the boxes are emptied below
         self.flush_remembered(true);
         self.cmd(end);
-        self.gate.next(); // an error of a request queued before this must not show on the login form
-        // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
-        let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
-        self.logged_in = false;
-        self.unread_only = false;
-        self.dm = None;
-        self.servers.close(); // (the list and its unread marks are not the session's)
-        self.boot.sign_out();
-        self.ext_pending.clear(); // a link that waited for the old session is not for the next one
-        self.me = None;
-        self.teams.clear();
-        self.channels.clear();
-        self.server_chans.clear();
-        self.current = None;
-        self.forget_history();
-        self.unread.clear();
-        self.unread_state.reset(false);
-        self.names.clear();
-        self.deactivated.clear();
-        self.asked.clear();
-        self.switcher = None;
-        self.drafts.clear();
-        self.draft.clear();
-        self.dsync = Default::default(); // emptied boxes are not deletions
-        self.missed = None;
-        self.pending.clear();
         for a in self.all_atts() {
             attach::forget(&a.path); // pasted pictures do not outlive the sign-in
         }
-        self.thread = None;
-        (self.last_thread, self.focus_reply) = (None, false);
-        self.visits = Default::default();
-        self.thread_drafts.clear();
-        self.recall = Default::default();
-        self.prepared.borrow_mut().clear();
-        self.guard.borrow_mut().clear();
-        self.link_ask = None;
-        self.link_ok = None;
-        self.known = Default::default();
-        self.known_key = (0, 0, 0, 0, 0);
-        self.known_at = (0, 0, 0, 0, 0);
-        self.avatars.clear(); // drops the textures
-        self.team_icons.clear();
-        self.avatar_drawn.borrow_mut().clear();
-        self.files.clear();
-        self.picture_retry.clear();
-        self.still_only.clear();
-        self.video_len.clear();
-        self.file_last_drawn.clear();
-        self.want_files.borrow_mut().clear();
-        self.seen_files.borrow_mut().clear();
-        self.preview_ok.borrow_mut().clear();
-        self.viewer = None;
-        self.player = None; // stops the helper and the sound
-        self.close_youtube();
-        *self.editing.borrow_mut() = None;
-        self.confirm_post = None;
-        self.post_dlg = None;
-        self.history = self.history.next_session();
-        self.converting.clear();
-        self.picker = None;
-        self.cstat = CStatState::default();
-        self.search = None;
-        self.chans = None;
-        self.details = None;
-        self.about = false;
-        self.pins = PinState::default();
-        self.bm = Default::default();
-        self.clean_open_dir();
-        self.fl.reset();
-        self.threads.reset();
-        self.profile = ProfileState::default();
-        self.security = self.security.next_session();
-        self.fav = FavState::default();
-        self.rows = Default::default();
-        self.sp = self.sp.next_session(); // an answer from before is told apart by its number
-        self.cats.reset();
-        self.notif = NotifState::default();
-        self.settings_open = None;
-        self.admin = self.admin.next_session();
-        self.comp = None;
-        self.comp_dismissed = None;
-        (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
-        self.announce = Default::default();
-        self.caps = Default::default();
-        self.sched = Default::default();
-        (self.send.opts, self.send.kept, self.send.in_flight, self.send.echo_warn, self.send.unsent) = Default::default(); // (`next_id` goes on counting)
-        self.burn = Default::default();
-        (self.unburned, self.burn_files) = Default::default();
-        self.typing_sent = (String::new(), -100.0);
-        self.mass = None;
-        self.mass_counts.clear();
-        self.jump = None;
-        self.confirm_chan = None;
-        self.teams_dlg = None;
-        self.confirm_team = None;
-        self.team_dlg = None;
-        self.team_admin.clear();
-        self.team_epoch += 1;
-        self.team_unread.clear();
-        self.team_muted.clear();
-        self.team_unread_asked = -1000.0;
-        self.open_team_after = None;
-        self.attachments.clear();
-        self.attach_stash.clear();
-        self.thread_attach.clear();
-        self.pickers = 0;
-        self.attach_gen += 1; // a picker or paste that is still running belongs to the old sign-in
-        self.typing.clear();
-        self.cmdst = Default::default();
-        self.interact.reset(&self.ctx);
-        self.presence.clear();
-        self.presence_asked = -1000.0;
-        self.recent.clear();
-        self.recent_top = recent::top(&[], 3);
-        self.recent_loaded = false;
-        self.recent_dirty = false;
-        self.custom = Default::default(); // drops the textures
-        (self.emoji_mgr, self.emoji_busy) = (None, false);
-        for id in self.box_ids.into_iter().flatten() {
-            self.ctx.data_mut(|d| d.remove::<(u64, latex::Prepared)>(id.with("prepared"))); // the cached preview of a draft
-            self.ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id)); // undo history must not outlive the sign-in
-        }
-        spell::forget();
-        latex::forget(&self.ctx);
-        embeds::forget_failures();
-        self.preview = [false; 2];
-        self.box_ids = [None; 2];
-        self.reactions_in_flight = ReactionTracker::default();
-        self.row_heights.clear();
-        self.thread_heights.clear();
-        self.anchor.reset();
-        self.edit_backup.clear();
-        self.edit_stash.clear();
-        self.edit_seen.clear();
-        self.deleted.clear();
-        self.want_avatars.borrow_mut().clear();
-        *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
-        (self.ws_fails, self.drops_healed) = (0, self.drops);
-        self.lookups_blocked_until = 0.0;
-        self.refresh_channels = false;
-        self.unknown_channels.clear();
-        self.server.clear();
-        self.status.clear();
+        // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
+        let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
+        // (`stay_signed_in` would sign in again at once, with the saved token)
+        let cfg = Config { stay_signed_in: false, ..self.config(&server) };
+        let (url, stay) = (self.url.clone(), self.stay);
+        self.start_over(cfg);
+        (self.url, self.stay) = (url, stay); // the form as it was filled in
         if !keep_saved {
             let server = server.clone();
             self.change_store(false, move || store::token_clear(&server));

@@ -622,7 +622,7 @@ pub fn post_labels(ui: &mut egui::Ui, p: &Post, burn: &Burn, me: &str, st: &Burn
     });
 }
 
-/// What the channel box is about to send and the sends still out. Reset with the session, except `next_id` (a send number is never reused).
+/// What the channel box is about to send and the sends still out. It ends with the session (`App::start_over`).
 #[derive(Default)]
 pub struct SendState {
     /// What the channel box will send with its text.

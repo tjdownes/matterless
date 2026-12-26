@@ -154,11 +154,6 @@ pub struct AdminState {
 }
 
 impl AdminState {
-    /// Empty state for the next sign-in, numbered so that answers meant for this one are recognised.
-    pub fn next_session(&self) -> AdminState {
-        AdminState { epoch: self.epoch + 1, ..Default::default() }
-    }
-
     /// My permissions, once read (the custom emoji window uses them too).
     pub fn emoji_access(&self) -> Option<&Access> {
         self.access.as_ref()
@@ -608,13 +603,5 @@ mod tests {
         assert_eq!(step_index(4, 1, 5), 4);
         assert_eq!(step_index(2, 1, 5), 3);
         assert_eq!(step_index(0, 1, 0), 0);
-    }
-
-    #[test]
-    fn a_new_session_gets_a_new_number_and_forgets_everything() {
-        let s = AdminState { access: Some(Access::default()), open: Some("users"), ..Default::default() };
-        let n = s.next_session();
-        assert_eq!(n.epoch, 1);
-        assert!(n.access.is_none() && n.open.is_none() && !n.asking);
     }
 }

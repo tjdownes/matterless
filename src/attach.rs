@@ -426,7 +426,9 @@ pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64, img
         let result = paste_dir()
             .ok_or_else(|| "No place to keep the picture.".to_string())
             .and_then(|dir| save_png(&dir, &stamp, |f| encode_png(img.pixels(), w, h, std::io::BufWriter::new(f))));
-        let _ = tx.send(Done { dest, epoch, result: result.map(|p| vec![p]), ours: true, picker: false });
+        if let Err(e) = tx.send(Done { dest, epoch, result: result.map(|p| vec![p]), ours: true, picker: false }) {
+            e.0.result.iter().flatten().for_each(|p| forget(p)); // signed out meanwhile: nobody takes it
+        }
         ctx.request_repaint();
     });
 }

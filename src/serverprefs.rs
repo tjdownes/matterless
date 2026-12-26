@@ -244,13 +244,6 @@ pub struct PrefsState {
     pub epoch: u64,
 }
 
-impl PrefsState {
-    /// Empty state for the next sign-in, numbered so that answers meant for this one are recognised.
-    pub fn next_session(&self) -> PrefsState {
-        PrefsState { epoch: self.epoch + 1, ..Default::default() }
-    }
-}
-
 impl App {
     /// Ask for my preferences (after sign-in).
     pub fn load_prefs(&mut self) {
