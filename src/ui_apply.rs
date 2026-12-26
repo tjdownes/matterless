@@ -151,8 +151,8 @@ impl App {
         }
         self.lookup_dm_names();
         // presence of my direct-message partners: ask now and then (live changes arrive as events after the first answer)
-        if self.now - self.presence_asked > 60.0 && !self.channels.is_empty() {
-            self.presence_asked = self.now;
+        if self.now - self.who.presence_asked > 60.0 && !self.channels.is_empty() {
+            self.who.presence_asked = self.now;
             let me = self.my_id().to_string();
             let ids: Vec<String> = std::iter::once(me.as_str()).chain(self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me))).map(String::from).take(500).collect(); // me and 499 partners
             if !ids.is_empty() {

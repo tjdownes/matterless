@@ -869,9 +869,9 @@ mod tests {
         badge_focused, tray, md, prepared, links, draft_store, dsync, missed, pics, media, edit, post_dlg, sched, history, unburned, burn_files,
         picker, search, about, logo, chan, dm, details, details_seq, crt_owed, pins, bm, fl, threads, profile, security, fav, rows, sp, cats,
         chan_rev, row_cache, notif, unread_state, jump, thread_jump, last_thread, visits, focus_reply, team_state, attach, attach_tx, attach_rx,
-        my_status_set, cstat, recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass,
-        comp, custom, emoji_mgr, emoji_busy, cmdst, interact, boxes, reactions_in_flight, caps, send, burn, dels, frame, thread_heights, ws_fails,
-        announce, announce_flip, last_tick, last_tick_at, events, update, drafts, now, lookups_blocked_until, pending, server, servers,
+        who, cstat, recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, boxes,
+        reactions_in_flight, caps, send, burn, dels, frame, thread_heights, ws_fails, announce, announce_flip, last_tick, last_tick_at, events,
+        update, drafts, now, lookups_blocked_until, pending, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -894,6 +894,7 @@ mod tests {
         part("list", fields!(around::List of &app.list => more, loading_older, known, window, cap, heights, anchor, at_bottom, fresh, counted));
         part("dels", fields!(drain_posts::Deletes of &app.dels => ids, known, drops, healed));
         part("boxes", fields!(composer::Boxes of &app.boxes => preview, ids, last, refocus));
+        part("who", fields!(drain_misc::Who of &app.who => presence, presence_asked, my_status_set, typing, typing_sent));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }
@@ -961,7 +962,7 @@ mod tests {
             app.list.counted.insert(t());
             app.last_notified.insert(t(), 1.0);
             app.team_state.unread.insert(t(), (1, 1));
-            app.typing.insert(t(), vec![(t(), 1.0)]);
+            app.who.typing.insert(t(), vec![(t(), 1.0)]);
             (app.team_state.order, app.last_thread, app.links.ok) = (Some(t()), Some((t(), t())), Some(t()));
             (app.announce, app.ok_status, app.status) = ((t(), t()), t(), t());
             app.custom.set_list(Ok(vec![]));

@@ -156,7 +156,7 @@ impl App {
             }
             // the picture, its presence dot and the name are one button that opens the account menu
             let row = egui::Rect::from_min_max(foot.left_top() + vec2(8.0, 4.0), egui::pos2(foot.right() - 102.0, foot.top() + 44.0));
-            let mine = self.presence.get(self.my_id()).copied().unwrap_or(Presence::Online);
+            let mine = self.who.presence.get(self.my_id()).copied().unwrap_or(Presence::Online);
             let (fill, label) = profile::presence_look(mine);
             let r = ui.interact(row, ui.make_persistent_id("my-account"), Sense::click());
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Account menu, {name}, status {label}")));
@@ -237,8 +237,8 @@ impl App {
             }
             if let Some(s) = new_status {
                 self.dnd_cleared();
-                self.my_status_set = Some(std::time::Instant::now());
-                self.presence.insert(self.my_id().to_string(), Presence::parse(s)); // shown at once; the server's answer or a refresh corrects it
+                self.who.my_status_set = Some(std::time::Instant::now());
+                self.who.presence.insert(self.my_id().to_string(), Presence::parse(s)); // shown at once; the server's answer or a refresh corrects it
                 let me = self.my_id().to_string();
                 self.cmd(Cmd::SetStatus(me, s.to_string()));
             }

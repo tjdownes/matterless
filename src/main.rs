@@ -505,8 +505,8 @@ struct App {
     /// Answers of the file picker and of picture pastes (spec 058), and the pickers still open (each is a modal).
     attach_tx: std::sync::mpsc::Sender<attach::Done>,
     attach_rx: Receiver<attach::Done>,
-    /// When I last chose a status myself (an answer that was already on its way must not undo it).
-    my_status_set: Option<std::time::Instant>,
+    /// Who is there, and who is typing.
+    who: drain_misc::Who,
     /// Custom status and timed Do Not Disturb (spec 051).
     cstat: CStatState,
     /// My recently used emoji.
@@ -518,12 +518,6 @@ struct App {
     /// Settings changed by a live preference event and not yet written, and when the last such write went (see `flush_prefs`).
     prefs_dirty: bool,
     prefs_saved_at: f64,
-    /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
-    presence: HashMap<String, Presence>,
-    presence_asked: f64,
-    /// Who is typing where: `typing_scope` -> (user id, time it was last seen); and where and when I last told the server I am typing.
-    typing: HashMap<String, Vec<(String, f64)>>,
-    typing_sent: (String, f64),
     /// The question before a message to everybody.
     mass: massmention::State,
     /// The suggestion list of the message boxes.
@@ -730,12 +724,8 @@ impl App {
             drafts_open: false,
             prefs_dirty: false,
             prefs_saved_at: -100.0,
-            my_status_set: None,
+            who: drain_misc::Who { presence_asked: -1000.0, typing_sent: (String::new(), -100.0), ..Default::default() },
             cstat: CStatState::default(),
-            presence: HashMap::new(),
-            presence_asked: -1000.0,
-            typing: HashMap::new(),
-            typing_sent: (String::new(), -100.0),
             mass: Default::default(),
             comp: Default::default(),
             custom: Default::default(),
@@ -1659,10 +1649,10 @@ impl App {
             self.want_burn_info(&p.channel_id.clone());
         }
         let scope = typing_scope(&p.channel_id, &p.root_id);
-        if let Some(list) = self.typing.get_mut(&scope) {
+        if let Some(list) = self.who.typing.get_mut(&scope) {
             list.retain(|(u, _)| *u != p.user_id); // a message ends "is typing" (a reply: in its thread)
             if list.is_empty() {
-                self.typing.remove(&scope);
+                self.who.typing.remove(&scope);
             }
         }
         let Some(channel) = self.channels.iter().find(|c| c.id == p.channel_id).cloned() else {

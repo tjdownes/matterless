@@ -169,7 +169,7 @@ impl App {
                     self.deactivated.remove(&u.id);
                 }
             }
-            let ask: Vec<String> = rows.iter().filter(|u| !self.presence.contains_key(&u.id)).map(|u| u.id.clone()).collect();
+            let ask: Vec<String> = rows.iter().filter(|u| !self.who.presence.contains_key(&u.id)).map(|u| u.id.clone()).collect();
             for u in rows {
                 self.names.entry(u.id.clone()).or_insert_with(|| u.username.clone());
             }
@@ -344,7 +344,7 @@ impl App {
                                 if !self.pics.avatars.contains_key(&u.id) {
                                     self.pics.want_avatars.borrow_mut().push(u.id.clone());
                                 }
-                                if let Some(p) = self.presence.get(&u.id) {
+                                if let Some(p) = self.who.presence.get(&u.id) {
                                     let col = match p {
                                         Presence::Online => pal().online,
                                         Presence::Away => pal().away,

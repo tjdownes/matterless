@@ -16,15 +16,15 @@ pub(crate) fn typing_row(ui: &mut egui::Ui, text: &str) {
 impl App {
     /// "x is typing…" for a `typing_scope` ("" when nobody is).
     pub(crate) fn typing_text(&self, scope: Option<&str>) -> String {
-        let who: Vec<String> = scope.and_then(|s| self.typing.get(s)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
+        let who: Vec<String> = scope.and_then(|s| self.who.typing.get(s)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
         typing_line(&who.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     /// Tell the others I am typing, at most every 4 seconds per box.
     pub(crate) fn say_typing(&mut self, channel: String, root: String) {
         let scope = typing_scope(&channel, &root);
-        if self.typing_sent.0 != scope || self.now - self.typing_sent.1 > 4.0 {
-            self.typing_sent = (scope, self.now);
+        if self.who.typing_sent.0 != scope || self.now - self.who.typing_sent.1 > 4.0 {
+            self.who.typing_sent = (scope, self.now);
             self.cmd(Cmd::Typing(channel, root));
         }
     }

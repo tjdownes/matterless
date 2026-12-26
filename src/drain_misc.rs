@@ -9,6 +9,19 @@ use crate::proto::CompRows;
 /// How long after a failed completion the same word, still at the cursor, is asked for again (seconds).
 const COMP_AGAIN: f64 = 3.0;
 
+/// Who is there, and who is typing.
+#[derive(Default)]
+pub struct Who {
+    /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
+    pub presence: HashMap<String, Presence>,
+    pub presence_asked: f64,
+    /// When I last chose a status myself (an answer that was already on its way must not undo it).
+    pub my_status_set: Option<std::time::Instant>,
+    /// Who is typing where: `typing_scope` -> (user id, time it was last seen); and where and when I last told the server I am typing.
+    pub typing: HashMap<String, Vec<(String, f64)>>,
+    pub typing_sent: (String, f64),
+}
+
 impl App {
     pub(crate) fn on_recent(&mut self, l: Vec<(String, u32)>) {
         self.recent.loaded = true;
@@ -24,12 +37,12 @@ impl App {
 
     pub(crate) fn on_status_failed(&mut self, e: String) {
         self.status = format!("Could not change your status: {e}");
-        self.my_status_set = None;
-        self.presence_asked = -1000.0; // ask now so the dot shows the real one
+        self.who.my_status_set = None;
+        self.who.presence_asked = -1000.0; // ask now so the dot shows the real one
     }
 
     pub(crate) fn on_statuses(&mut self, list: Vec<(String, String, Option<i64>)>) {
-        let mine_recent = self.my_status_set.is_some_and(|t| t.elapsed().as_secs() < 5);
+        let mine_recent = self.who.my_status_set.is_some_and(|t| t.elapsed().as_secs() < 5);
         let me = self.my_id().to_string();
         self.notif.status_known |= list.iter().any(|(u, ..)| *u == me);
         let list: Vec<_> = list.into_iter().filter(|(u, _, _)| !(mine_recent && *u == me)).collect(); // an older answer must not undo my click
@@ -39,8 +52,8 @@ impl App {
                 self.cstat.away_office = status == "ooo";
                 self.cstat.dnd_until = custom_status::dnd_end_after(&status, end); // the server's word: never a stale end
             }
-            if polled || self.presence.len() < 2000 || self.presence.contains_key(&user) {
-                self.presence.insert(user, Presence::parse(&status));
+            if polled || self.who.presence.len() < 2000 || self.who.presence.contains_key(&user) {
+                self.who.presence.insert(user, Presence::parse(&status));
             }
         }
     }
@@ -50,15 +63,15 @@ impl App {
         let age = arrived.elapsed().as_secs_f64();
         if user != self.my_id() && age < TYPING_SHOWN {
             let now = self.now;
-            self.typing.retain(|_, l| {
+            self.who.typing.retain(|_, l| {
                 l.retain(|(_, t)| now - t < TYPING_SHOWN);
                 !l.is_empty()
             });
-            if self.typing.contains_key(&channel) || self.typing.len() < 200 {
+            if self.who.typing.contains_key(&channel) || self.who.typing.len() < 200 {
                 if !self.names.contains_key(&user) {
                     self.lookup(&user);
                 }
-                let list = self.typing.entry(channel).or_default();
+                let list = self.who.typing.entry(channel).or_default();
                 list.retain(|(u, _)| *u != user);
                 list.push((user, now - age));
                 if list.len() > 20 {

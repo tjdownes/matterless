@@ -331,8 +331,8 @@ impl App {
             return;
         }
         if STATUS_TRIGGERS.contains(&trigger.as_str()) {
-            self.my_status_set = None;
-            self.presence_asked = -1000.0; // the dot shows what the server says now
+            self.who.my_status_set = None;
+            self.who.presence_asked = -1000.0; // the dot shows what the server says now
         }
         if CHANNEL_TRIGGERS.contains(&trigger.as_str()) {
             self.cmd(Cmd::Channels(team));

@@ -448,7 +448,7 @@ impl App {
     fn card_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut card) = self.profile.card.take() else { return };
         let known = self.names.get(&card.id).map(|n| clean_name(n));
-        let presence = self.presence.get(&card.id).copied();
+        let presence = self.who.presence.get(&card.id).copied();
         let custom = self.custom_of(&card.id).map(custom_status::line).filter(|l| !l.is_empty());
         let (mut message, mut mention, mut copy, mut pick_toggle, mut pick) = (false, false, false, false, None);
         let none = HashMap::new();

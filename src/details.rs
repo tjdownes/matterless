@@ -576,7 +576,7 @@ impl App {
         let may_group = ch.kind == "G" && self.may_create_channel(true);
         let title = format!("{} {}", if ch.kind == "D" { "@" } else { "#" }, clean_name(&self.label(&ch)));
         self.search_people(ui, &mut d);
-        let v = View { ch: &ch, me: &me, now, presence: &self.presence, editable, may_rename, may_convert, member_roles: rights.member_roles };
+        let v = View { ch: &ch, me: &me, now, presence: &self.who.presence, editable, may_rename, may_convert, member_roles: rights.member_roles };
         let mut a = Acts::default();
         let count = match &d.roster {
             Some(Ok(r)) => format!(" · {} members", r.count),

@@ -124,7 +124,7 @@ impl App {
         self.flags_resync();
         self.load_prefs();
         self.ask_away();
-        self.presence_asked = -1000.0; // events may have been missed: ask again now
+        self.who.presence_asked = -1000.0; // events may have been missed: ask again now
         let partners = self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| crate::dm_other(&c.name, self.my_id()));
         let ask = self.cstat.reread(partners);
         if !ask.is_empty() {

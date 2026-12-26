@@ -67,7 +67,7 @@ fn app_with(ctx: &egui::Context, posts: usize) -> App {
     }
     for n in 0..500 {
         app.channels.push(serde_json::from_value(serde_json::json!({"id": id("d", n), "display_name": "", "name": format!("{}__{me}", id("u", n)), "type": "D"})).unwrap());
-        app.presence.insert(id("u", n), [Presence::Online, Presence::Away, Presence::Dnd, Presence::Offline][n % 4]);
+        app.who.presence.insert(id("u", n), [Presence::Online, Presence::Away, Presence::Dnd, Presence::Offline][n % 4]);
     }
     for n in (0..800).step_by(9) {
         app.unread.insert(if n < 300 { id("c", n) } else { id("d", n - 300) }, (3, (n % 4 == 0) as i64));

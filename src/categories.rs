@@ -1228,7 +1228,7 @@ impl App {
         let g = match c.kind.as_str() {
             "P" => Glyph::Ring,
             "O" => Glyph::Hash,
-            "D" => dm_other(&c.name, self.my_id()).map_or(Glyph::Dot, |u| Glyph::Person(self.presence.get(u).copied().unwrap_or(Presence::Offline))),
+            "D" => dm_other(&c.name, self.my_id()).map_or(Glyph::Dot, |u| Glyph::Person(self.who.presence.get(u).copied().unwrap_or(Presence::Offline))),
             _ => Glyph::Dot,
         };
         let (n, m) = self.unread.get(&c.id).copied().unwrap_or_default();
@@ -1238,7 +1238,7 @@ impl App {
             lead,
             pic: person.and_then(|u| avatar_texture(&self.pics.avatars, u)).map(|t| t.id()),
             color: avatar_color(person.unwrap_or("")),
-            presence: person.and_then(|u| self.presence.get(u).copied()).unwrap_or(Presence::Offline),
+            presence: person.and_then(|u| self.who.presence.get(u).copied()).unwrap_or(Presence::Offline),
         });
         let blocked = self.menus_blocked();
         let status = dm_other(&c.name, self.my_id()).filter(|_| c.kind == "D").and_then(|u| if u == self.my_id() { self.my_custom() } else { self.custom_of(u) });
