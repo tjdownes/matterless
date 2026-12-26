@@ -286,6 +286,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/teamdlg.rs` | The team menu's windows: Create a team, Invite people, Team settings, Manage members (pure rules with tests, one request type, geometry tests) |
 | `src/teams.rs` | Teams like the desktop client: order (`teams_order`, drag to reorder), per-team unread and mention badges, open teams to join, leave, live team events (pure logic with tests) and the Join and Leave windows |
 | `src/search.rs` | The "Search messages" window: the box and its suggestions, recent searches, results and their keys |
+| `src/switcher.rs` | The quick switcher (Ctrl/Cmd+K): channels, direct messages and people by name |
 | `src/searchq.rs` | Message search, the pure parts: Mattermost search syntax read locally, request body, match highlighting (unicode-safe), recent-searches list |
 | `src/recent.rs` | Recently used emoji (the quick bar), shared with the web app's preference |
 | `src/emoji.rs`, `assets/emoji-names.tsv` | Emoji names the way Mattermost writes them (list from iamcal/emoji-data, MIT) plus GitHub and Unicode spellings |
