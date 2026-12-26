@@ -259,7 +259,7 @@ mod tests {
             let reads = || sent.try_iter().filter(|c| matches!(c, Cmd::Read(_))).count();
             reads();
             let mut p = posts(&ch, 960..961).remove(0);
-            p.message = format!("@{} look", app.me.as_ref().unwrap().username);
+            p.names = vec![app.my_id().into()];
             app.on_posted(p, Some("O".into()));
             let mut notice = posts(&ch, 961..962).remove(0);
             notice.kind = "system_header_change".into();

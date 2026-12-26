@@ -66,7 +66,10 @@ impl App {
                 Evt::Recent(l) if self.logged_in => self.on_recent(l),
                 Evt::Recent(_) => {}
                 Evt::StatusFailed(e) => self.on_status_failed(e),
-                Evt::UserProps(id, c) => self.on_user_props(id, c),
+                Evt::UserProps(id, c, me) => {
+                    self.on_my_props(me);
+                    self.on_user_props(id, c);
+                }
                 Evt::CustomDone { result, set } => self.on_custom_result(result, set),
                 Evt::Statuses(list) => self.on_statuses(list),
                 Evt::Typing(channel, user, arrived) => self.on_typing(channel, user, arrived),
@@ -148,6 +151,7 @@ impl App {
                 other => self.on_window_event(other),
             }
         }
+        self.tell_missed();
         self.sync_drafts();
         self.draft_sync_tick();
         self.sched_sync();
@@ -205,6 +209,26 @@ mod tests {
         app.drain();
         assert!(app.logged_in);
         assert_eq!(app.status, "fresh", "the new session is heard");
+    }
+
+    #[test]
+    fn a_late_error_of_an_ended_session_is_not_shown_on_the_login_form() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let (tx, rx) = sync_channel(4);
+        app.rx = rx;
+        let n = app.gate.next();
+        tx.send(Evt::Attempt(n)).unwrap();
+        app.drain();
+        app.sign_out_keeping(true, Cmd::Abandon);
+        app.status.clear();
+        tx.send(Evt::Err("a failed send".into())).unwrap();
+        app.drain();
+        assert_eq!(app.status, "");
+        let n = app.gate.next();
+        tx.send(Evt::Attempt(n)).unwrap();
+        tx.send(Evt::Err("wrong password".into())).unwrap();
+        app.drain();
+        assert!(app.status.contains("wrong password"), "{}", app.status);
     }
 
     #[test]

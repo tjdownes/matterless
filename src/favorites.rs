@@ -200,24 +200,12 @@ impl App {
         }
     }
 
-    /// A live membership change. My own click still in flight wins: its answer settles it.
-    pub fn on_member_muted(&mut self, id: &str, user: &str, on: bool) {
-        self.team_muted.clear(); // the event does not name the team: read again when it matters
-        if user == self.my_id() && !self.fav.is_busy(&format!("mute:{id}")) {
-            self.set_muted_here(id, on);
-        }
-    }
-
     pub fn on_mute_result(&mut self, id: String, on: bool, error: Option<String>) {
         if !self.fav.busy.remove(&format!("mute:{id}")) {
             return;
         }
-        if let Some(e) = error {
-            if on {
-                self.fav.muted.remove(&id);
-            } else {
-                self.fav.muted.insert(id);
-            }
+        let prev = crate::notify::ChannelProps { mark_mentions_only: !on, ..self.props_of(&id) };
+        if self.change_failed(&id, prev, error.is_some(), |p| p.muted() == on) && let Some(e) = error {
             self.status = format!("Could not {} the channel: {}", if on { "mute" } else { "unmute" }, clean_to(&e, 200));
         } else {
             self.fav.settled.insert(id, std::time::Instant::now());

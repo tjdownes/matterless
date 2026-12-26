@@ -153,6 +153,10 @@ pub(crate) enum Cmd {
     NotifyProps { id: String, body: serde_json::Value, prev: notify::ChannelProps },
     /// My notification settings for one channel, asked before its dialog shows them.
     NotifyLoad(String),
+    /// Read my own user again (the connection was down): answered like a live change, by `Evt::UserProps`.
+    MyProps,
+    /// My channels of all teams, for notifications about the teams not open. The number comes back with the answer.
+    Away(u64),
     /// The ids of my favorite channels.
     Favs,
     /// All my preferences (spec 059).
@@ -338,8 +342,8 @@ pub(crate) enum Evt {
     CustomDone { result: Result<Option<Me>, String>, set: Option<serde_json::Value> },
     /// Presence answers and live changes: (user id, status text).
     Statuses(Vec<(String, String, Option<i64>)>),
-    /// A live user update carrying `props`: (user id, custom status).
-    UserProps(String, Option<custom_status::CustomStatus>),
+    /// A live user update carrying `props`: (user id, custom status, the user when it brings notification settings).
+    UserProps(String, Option<custom_status::CustomStatus>, Option<Box<Me>>),
     /// Someone is typing (`api::typing_scope`, user id, when the event arrived).
     Typing(String, String, std::time::Instant),
     ReactionFailed { reaction: Reaction, add: bool, error: String },
@@ -437,9 +441,11 @@ pub(crate) enum Evt {
     PrefsLive(Vec<serde_json::Value>, bool),
     FavoriteResult { id: String, on: bool, error: Option<String> },
     MuteResult { id: String, on: bool, error: Option<String> },
-    /// The server says whether a channel is muted for a user (live).
-    MemberMuted(String, String, bool),
+    /// A user's notification settings for a channel changed (live): (channel, user, settings).
+    MemberMuted(String, String, notify::ChannelProps),
     NotifyResult { id: String, prev: notify::ChannelProps, error: Option<String> },
+    /// The answer to `Cmd::Away`; `None`: it failed.
+    Away(u64, Option<HashMap<String, crate::notifprefs::Away>>),
     NotifyLoaded { id: String, result: Result<notify::ChannelProps, String> },
     Favs(Result<Vec<String>, String>),
     /// My sidebar categories of a team, or why they could not be read (the sidebar then keeps its own grouping).

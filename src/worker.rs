@@ -625,10 +625,11 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
         };
         match e {
             WsEvent::Post(p, kind, data) => {
+                let p = p.told_by(&data);
                 if let Some(t) = teams::team_post(&p, &kind, data) {
                     live(Evt::TeamPost(t));
                 }
-                live(Evt::PostedLive(*p, kind));
+                live(Evt::PostedLive(p, kind));
             }
             WsEvent::PostEdited(p) => live(Evt::PostEdited(*p)),
             WsEvent::Ephemeral(p) => live(Evt::Ephemeral(*p)),
@@ -638,8 +639,8 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
             WsEvent::BurnRead(id, who) => live(Evt::BurnRead(id, who)),
             WsEvent::BurnAllRead(id, at) => live(Evt::BurnAllRead(id, at)),
             WsEvent::Status(u, s, e) => live(Evt::Statuses(vec![(u, s, e)])),
-            WsEvent::UserProps(u, c) => live(Evt::UserProps(u, c)),
-            WsEvent::MemberMuted(c, u, on) => live(Evt::MemberMuted(c, u, on)),
+            WsEvent::UserProps(u, c, me) => live(Evt::UserProps(u, c, me)),
+            WsEvent::MemberMuted(c, u, p) => live(Evt::MemberMuted(c, u, p)),
             WsEvent::EmojiAdded(e) => live(Evt::EmojiLive(e)),
             WsEvent::Unread(c, at) => live(Evt::UnreadAt(c, at)),
             WsEvent::Prefs(list, deleted) => live(Evt::PrefsLive(list, deleted)),
@@ -1181,6 +1182,15 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
                 out.send(Evt::NotifyPatched { epoch, result: r });
             });
         }
+        // inline: before the lists that are judged by it; without an answer the old settings stay
+        Cmd::MyProps => {
+            if let Ok(m) = c.me() {
+                out.send(Evt::UserProps(m.id.clone(), m.custom_status.clone(), Some(Box::new(m))));
+            }
+        }
+        Cmd::Away(seq) => {
+            bg_rest(c, out, fail!(; |_e| Evt::Away(seq, None)), move |c, out| out.send(Evt::Away(seq, c.away().ok())));
+        }
         Cmd::Flags => {
             bg(c, out, fail!(; |e| Evt::Flags(Err(e))), move |c, out| out.send(Evt::Flags(c.flagged_ids().map_err(|e| e.to_string()))));
         }
@@ -1437,7 +1447,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
         Cmd::Deleted { channel, since, drops } => out.send(Evt::Deleted(drops, c.deleted_since(&channel, since)?)),
         Cmd::Posts(ch) => out.send(Evt::Posts(ch.clone(), c.posts(&ch)?)),
         Cmd::Send { channel, root, msg, files, opts, pending_id, send_id } => match c.send_unless(ended, &channel, &root, &msg, &attach::ids(&files), &opts, &pending_id) {
-            Ok(p) => out.send(Evt::Posted(p, send_id)),
+            Ok(p) => out.send(Evt::Posted(priority::confirmed(p, |p| priority::unapplied(&opts, p).is_some(), |p| c.post_by_id(&p.id).ok()), send_id)),
             Err(e) => out.send(Evt::SendFailed { channel, root, msg, error: e.to_string(), send_id }),
         },
         // slow (a file can be 50 MB): its own thread, so the worker keeps serving everything else (and sign-out). The answer is always sent,

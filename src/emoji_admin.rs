@@ -169,7 +169,8 @@ impl App {
         let me = self.my_id().to_string();
         let now = ui.input(|i| i.time);
         let screen = ui.ctx().content_rect().size();
-        let add = may_add(access);
+        let off = self.caps.no_custom_emoji;
+        let add = may_add(access) && !off;
         let wanted = wanted_name(&m.name);
         let error = if wanted.is_empty() { None } else { name_error(&wanted, self.custom.id(&wanted).is_some()) };
         let busy = self.emoji_busy;
@@ -198,6 +199,8 @@ impl App {
                             ui.add(egui::Label::new(crate::kit::caption(&clean_name(&upload_name(f)))).truncate());
                         }
                     });
+                } else if off {
+                    ui.label(crate::kit::caption("Custom emoji are switched off on this server."));
                 } else if access.is_some() {
                     ui.label(crate::kit::caption("Your account may not add custom emoji on this server."));
                 }
@@ -337,6 +340,14 @@ mod tests {
             let has = |s: &str| labels.iter().any(|l| l == s);
             assert!(has(":party:") && has("added by you"), "{labels:?}");
             assert_eq!((has("Delete :party:"), has("Add emoji")), (offered, offered), "{labels:?}");
+            if offered {
+                a.caps.no_custom_emoji = true;
+                let mut out = ctx.run_ui(input(), |ui| a.show_emoji_manage(ui));
+                out.textures_delta.clear();
+                let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+                let labels: Vec<_> = nodes.iter().filter_map(|(_, n)| n.label().or(n.value())).collect();
+                assert!(!labels.contains(&"Add emoji") && labels.contains(&"Custom emoji are switched off on this server."), "{labels:?}");
+            }
             // the server's yes changes the list
             a.on_emoji_added(Ok(json!({"id": "e2", "name": "wave2", "creator_id": "u1"})));
             a.on_emoji_deleted("e1".into(), Ok(()));

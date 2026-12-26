@@ -475,9 +475,9 @@ impl App {
     }
 
     /// A preference changed elsewhere (`preferences_changed`, `preference_changed`; `deleted` for `preferences_deleted`): conversations I
-    /// closed or opened on another device, favorites, the sidebar settings and the emoji skin tone. My own unconfirmed changes win.
+    /// closed or opened on another device, favorites, saved posts, the sidebar settings and the emoji skin tone. My own unconfirmed changes win.
     pub fn on_prefs_live(&mut self, list: Vec<serde_json::Value>, deleted: bool) {
-        let mut lost = 0;
+        let (mut lost, mut saved) = (0, false);
         for p in &list {
             if p["category"] == "display_settings" && p["name"] == "collapsed_reply_threads" && let Some(default) = self.caps.crt_default {
                 self.crt_changed(if deleted { default } else { p["value"] == "on" });
@@ -492,11 +492,18 @@ impl App {
                 self.on_favorite_live(p["name"].as_str().unwrap_or(""), !deleted && p["value"] == "true");
                 continue;
             }
+            if p["category"] == "flagged_post" {
+                saved |= self.on_flag_live(p["name"].as_str().unwrap_or(""), !deleted && p["value"] == "true");
+                continue;
+            }
             if let Some((name, closed)) = serverprefs::conversation_pref(p) {
                 lost += self.rows.adopt_one(name, closed && !deleted);
             }
         }
         self.note_lost(lost);
+        if saved {
+            self.refresh_saved();
+        }
         if !deleted {
             let skip = serverprefs::inflight(&self.sp);
             let new = serverprefs::merged(&self.settings, &list, &skip);

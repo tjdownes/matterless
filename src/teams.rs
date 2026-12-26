@@ -816,7 +816,7 @@ mod tests {
         assert_eq!(a.team_unread.len(), 1);
 
         // a channel was muted or unmuted: the list is read again before anything is counted
-        a.on_member_muted("c", "me", true);
+        a.on_member_props("c", "me", Default::default());
         assert!(a.team_muted.is_empty());
         a.on_team_muted("t2".into(), HashSet::new());
         assert!(a.team_muted.is_empty(), "an answer from before the change is not used");

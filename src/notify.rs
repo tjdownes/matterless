@@ -61,6 +61,8 @@ pub struct ChannelProps {
     pub desktop: Level,
     pub mark_mentions_only: bool,
     pub ignore: Ignore,
+    /// `desktop_threads`: which replies to followed threads notify at the level "mention" (read only).
+    pub threads: Level,
 }
 
 impl ChannelProps {
@@ -69,6 +71,7 @@ impl ChannelProps {
         let Some(p) = p else { return ChannelProps::default() };
         ChannelProps {
             desktop: Level::parse(p.get("desktop")),
+            threads: Level::parse(p.get("desktop_threads")),
             mark_mentions_only: p.get("mark_unread").and_then(Value::as_str) == Some("mention"),
             ignore: match p.get("ignore_channel_mentions").and_then(Value::as_str) {
                 Some("on") => Ignore::On,
@@ -112,30 +115,21 @@ impl ChannelProps {
     }
 }
 
-/// Which replies in a thread count as mentions of me (`comments`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Comments {
-    #[default]
-    Never,
-    /// Replies to threads I started.
-    Root,
-    /// Replies to threads I started or took part in.
-    Any,
-}
-
 /// My global notification settings (`notify_props` of my user), compiled once so that matching a message costs one pass over its words.
 #[derive(Clone, Debug)]
 pub struct Prefs {
     desktop: Level,
+    threads: Level,
     channel: bool,
-    comments: Comments,
-    /// Lowercase words that mention me: "@username", my first name if enabled, my own keywords.
+    /// My first name if enabled: compared as written, as the server does.
+    first: Option<String>,
+    /// Lowercase words that mention me: "@username", my own keywords.
     keys: HashSet<String>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { desktop: Level::Mention, channel: true, comments: Comments::Never, keys: HashSet::new() }
+        Prefs { desktop: Level::Mention, threads: Level::Default, channel: true, first: None, keys: HashSet::new() }
     }
 }
 
@@ -153,10 +147,14 @@ fn is_mark(c: char) -> bool {
         | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
-/// A word as compared: lowercase, no dots or dashes at its ends (so "@tj." at the end of a sentence still matches).
-fn norm(w: &str) -> Option<String> {
+/// A word as compared: no dots or dashes at its ends (so "@tj." at the end of a sentence still matches).
+fn word_of(w: &str) -> Option<&str> {
     let w = w.trim_matches(['.', '-']);
-    (w.chars().any(char::is_alphanumeric) && w.chars().count() <= KEY_LEN && w.chars().all(word_char)).then(|| w.to_lowercase())
+    (w.chars().any(char::is_alphanumeric) && w.chars().count() <= KEY_LEN && w.chars().all(word_char)).then_some(w)
+}
+
+fn norm(w: &str) -> Option<String> {
+    word_of(w).map(str::to_lowercase)
 }
 
 impl Prefs {
@@ -168,9 +166,6 @@ impl Prefs {
         if !me.username.is_empty() {
             keys.extend(norm(&format!("@{}", me.username)));
         }
-        if get("first_name") == "true" {
-            keys.extend(norm(&crate::text::clean_name(&me.first_name))); // `Me` keeps script joiners, which are no word characters
-        }
         for k in get("mention_keys").split(',').take(KEYS_MAX * 2) {
             if keys.len() >= KEYS_MAX {
                 break;
@@ -179,15 +174,13 @@ impl Prefs {
         }
         Prefs {
             desktop: match Level::parse(p.and_then(|p| p.get("desktop"))) {
-                Level::Default => Level::Mention,
+                Level::Default => Level::All, // absent: as in the web app
                 l => l,
             },
+            threads: Level::parse(p.and_then(|p| p.get("desktop_threads"))),
+            // (`Me` keeps script joiners, which are no word characters)
+            first: if get("first_name") == "true" { word_of(&crate::text::clean_name(&me.first_name)).map(String::from) } else { None },
             channel: get("channel") != "false",
-            comments: match get("comments") {
-                "any" => Comments::Any,
-                "root" => Comments::Root,
-                _ => Comments::Never,
-            },
             keys,
         }
     }
@@ -203,7 +196,10 @@ impl Prefs {
         let mut word = String::new();
         let mut long = false;
         let hit = |w: &mut String, long: &mut bool| {
-            let found = !*long && norm(w).is_some_and(|w| self.keys.contains(&w) || (channel && matches!(w.as_str(), "@channel" | "@all" | "@here")));
+            let found = !*long && word_of(w).is_some_and(|word| {
+                let w = word.to_lowercase();
+                self.first.as_ref().is_some_and(|f| f == word || *f == w) || self.keys.contains(&w) || (channel && matches!(w.as_str(), "@channel" | "@all" | "@here"))
+            });
             w.clear();
             *long = false;
             found
@@ -223,26 +219,32 @@ impl Prefs {
     }
 }
 
-/// My part in the thread a reply belongs to.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Thread {
-    #[default]
-    None,
-    /// The thread's first post is mine.
-    Mine,
-    /// I have written in it.
-    Joined,
-}
-
-/// A new post, as far as the decision needs it.
+/// A new post, as far as the decision needs it. Whom it names and who follows its thread is the server's word (the `posted` event):
+/// the text alone cannot tell (`@channel` without the permission, a name inside code, a reply that counts as a mention).
 pub struct Incoming<'a> {
     pub message: &'a str,
     pub mine: bool,
-    /// A direct or group message.
+    /// A direct or group message, and which.
     pub direct: bool,
-    pub thread: Thread,
-    /// The server says it names me (a keyword, a group, a thread I follow), whatever the words look like here.
+    pub group: bool,
     pub named: bool,
+    /// With collapsed reply threads: a reply, and whether I follow its thread.
+    pub reply: bool,
+    pub follows: bool,
+    /// An integration asked for no notification, or it is the server's own message (an automatic reply too).
+    pub silent: bool,
+}
+
+impl Incoming<'_> {
+    /// `kind`: the channel's type; `named`, `follows`: whether the event's `mentions` and `followers` have me.
+    pub fn of<'a>(p: &'a crate::api::Post, me: &str, kind: &str, crt: bool, named: bool, follows: bool) -> Incoming<'a> {
+        let reply = crt && !p.root_id.is_empty();
+        Incoming { message: &p.message, mine: p.user_id == me, direct: matches!(kind, "D" | "G"), group: kind == "G", named, reply, follows: reply && follows, silent: p.props.silent || p.kind.starts_with("system_") }
+    }
+
+    fn unfollowed(&self) -> bool {
+        self.reply && !self.follows
+    }
 }
 
 /// What a new post does for me.
@@ -256,22 +258,24 @@ pub struct Verdict {
     pub mention: bool,
 }
 
-/// The rules: the channel's settings first, then my global ones. A muted channel (`mark_unread: mention`) sends no notification unless
-/// its desktop level was set on purpose; my own posts do nothing.
+/// The rules, as in the web app (`shouldSkipNotification`): the channel's settings first, then my global ones. A muted channel
+/// (`mark_unread: mention`) never notifies, whatever its own level; my own posts do nothing.
 pub fn decide(post: &Incoming, channel: &ChannelProps, prefs: &Prefs) -> Verdict {
     if post.mine {
         return Verdict::default();
     }
-    let by_thread = matches!((prefs.comments, post.thread), (Comments::Any, Thread::Mine | Thread::Joined) | (Comments::Root, Thread::Mine));
-    let named = post.named || by_thread || prefs.names_me(post.message, channel.ignores_channel_mentions());
     let level = if channel.desktop == Level::Default { prefs.desktop } else { channel.desktop };
-    let desktop = match level {
-        Level::All => true,
-        Level::Mention | Level::Default => post.direct || named,
+    let desktop = !post.silent && !channel.muted() && match level {
         Level::Nothing => false,
-    } && !(channel.muted() && channel.desktop == Level::Default);
-    // a muted direct message stays quiet: only being named brings the unread mark back (as before this module)
-    Verdict { desktop, unread: !channel.mark_mentions_only || named, mention: post.direct || named }
+        Level::All => !post.unfollowed(),
+        // the server counts every group message as a mention: with the group's own level at "mention" the text decides
+        // shortcut: a name inside code counts here
+        _ if post.group && channel.desktop == Level::Mention => prefs.names_me(post.message, channel.ignores_channel_mentions()),
+        _ if post.group => !post.unfollowed(),
+        _ => post.direct || post.named || post.follows,
+    };
+    // a muted direct message stays quiet: it brings no unread mark back
+    Verdict { desktop, unread: !channel.mark_mentions_only || (post.named && !post.direct), mention: post.direct || post.named }
 }
 
 /// My app-wide choice from Settings on top of the rules: "nothing" silences everything; "all" also raises a notification for ordinary
@@ -279,7 +283,7 @@ pub fn decide(post: &Incoming, channel: &ChannelProps, prefs: &Prefs) -> Verdict
 pub fn apply_mode(v: Verdict, mode: NotifyMode, post: &Incoming, channel: &ChannelProps) -> Verdict {
     match mode {
         NotifyMode::Nothing => Verdict { desktop: false, ..v },
-        NotifyMode::All if !post.mine && channel.desktop == Level::Default && !channel.muted() => Verdict { desktop: true, ..v },
+        NotifyMode::All if !post.mine && !post.silent && channel.desktop == Level::Default && !channel.muted() => Verdict { desktop: v.desktop || !post.unfollowed(), ..v },
         _ => v,
     }
 }
@@ -289,7 +293,7 @@ pub fn apply_mode(v: Verdict, mode: NotifyMode, post: &Incoming, channel: &Chann
 /// mentions waiting; `before`: the total and the mentions as known before. Older backlog never counts.
 pub fn missed(now: (i64, i64, i64), before: (i64, i64), channel: &ChannelProps, prefs: &Prefs, mode: NotifyMode) -> i64 {
     let level = match channel.desktop {
-        Level::Default if channel.muted() => Level::Nothing,
+        _ if channel.muted() => Level::Nothing,
         Level::Default if mode == NotifyMode::All => Level::All,
         Level::Default => prefs.desktop,
         l => l,
@@ -302,6 +306,12 @@ pub fn missed(now: (i64, i64, i64), before: (i64, i64), channel: &ChannelProps, 
         Level::Mention | Level::Default => arrived.min(now.2.saturating_sub(before.1)),
     };
     n.max(0)
+}
+
+/// Whether every reply to a thread I follow is worth a notification at the level "mention", or only one that names me. The server applies
+/// this to a live reply itself (`followers`, `addFollowerToNotify`); anything but "all" means mentions, as there.
+pub fn every_reply(channel: &ChannelProps, prefs: &Prefs) -> bool {
+    if channel.desktop == Level::Default { prefs.threads == Level::All } else { channel.threads == Level::All && prefs.threads != Level::Mention }
 }
 
 /// Whether the app may show a notification now: the verdict says yes, alerts are on, I am not looking at that channel, and Do Not Disturb is
@@ -327,17 +337,21 @@ pub fn escape_markup(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// A function to run when the user clicks the notification (macOS only: see `show`).
+/// A function to run when the user clicks the notification (see `show`).
 pub type OnClick = Box<dyn FnOnce() + Send + 'static>;
 
 /// Queue a notification. One background thread delivers them in order, so a flood cannot spawn a flood of threads.
 ///
-/// `on_click` runs when the user clicks the notification, on macOS only: notify-rust reports the click there through
-/// `wait_for_action`, which blocks until the notification is clicked or closed, so each such wait gets its own thread, at most
-/// `MAX_WAITERS` at once (beyond that the notification is still shown, just without the click). Elsewhere it is dropped unused: the
-/// Linux server would need an action button, and Windows toasts have no callback in this library.
+/// `on_click` runs when the user clicks the notification: notify-rust reports the click through `wait_for_response`, which blocks until
+/// the notification is clicked or closed, so each such wait gets its own thread, at most `MAX_WAITERS` recent ones (beyond that the
+/// notification is still shown, just without the click). On Linux the server must support actions.
+/// shortcut: on Windows only while the banner is on screen (the library stops listening when it moves to the notification centre);
+/// lifting that needs an app id and a COM activator, registered by the installer.
 pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + Send + 'static) {
     use std::sync::{OnceLock, mpsc};
+    if cfg!(test) {
+        return; // a test run shows nothing on the developer's desktop
+    }
     static TX: OnceLock<mpsc::Sender<(String, String, bool, OnClick)>> = OnceLock::new();
     let tx = TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<(String, String, bool, OnClick)>();
@@ -384,21 +398,21 @@ pub fn delivery_failed() -> bool {
 }
 
 /// The hint under the Alerts switch: only while alerts are on and the last delivery failed.
+/// shortcut: macOS does not report blocked notifications as failed. Its permission query (UNUserNotificationCenter) answers for this app,
+/// but notify-rust sends as Finder: use it once the app sends under its own bundle id (mtl-kel).
 pub fn show_blocked_hint(alerts_on: bool, failed: bool) -> bool {
     alerts_on && failed
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // click-waits exist on macOS only
 const MAX_WAITERS: usize = 8;
 /// A click-wait older than this stops counting against the cap (macOS may never return from it for an ignored banner).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SLOT_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+/// Threads that wait for a click, old ones included.
+const MAX_THREADS: usize = 200;
 
-/// Take a click-wait slot: drop the expired ones, then claim a new one unless `max` are in use. Returns its id.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the waits are macOS only; the rule is tested everywhere
+/// Take a click-wait slot, unless `max` newer than `ttl` or `MAX_THREADS` in all are in use. Returns its id; the thread gives it back.
 fn claim_slot(slots: &mut Vec<(u64, std::time::Instant)>, next_id: &mut u64, now: std::time::Instant, max: usize, ttl: std::time::Duration) -> Option<u64> {
-    slots.retain(|(_, at)| now.duration_since(*at) < ttl);
-    if slots.len() >= max {
+    if slots.len() >= MAX_THREADS || slots.iter().filter(|(_, at)| now.duration_since(*at) < ttl).count() >= max {
         return None;
     }
     *next_id += 1;
@@ -413,10 +427,20 @@ fn build(title: &str, body: &str, sound: bool) -> notify_rust::Notification {
     if sound {
         n.sound_name(if cfg!(target_os = "macos") { "default" } else { "message-new-instant" });
     }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if has_actions() {
+        n.action("default", "Open"); // a click on the notification itself, by the freedesktop spec
+    }
     n
 }
 
-#[cfg(target_os = "macos")]
+/// Whether the notification server knows clicks (one without actions may open a dialog for them instead).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn has_actions() -> bool {
+    static YES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *YES.get_or_init(|| notify_rust::get_capabilities().is_ok_and(|c| c.iter().any(|c| c == "actions")))
+}
+
 fn deliver(title: String, body: String, sound: bool, on_click: OnClick) {
     use std::sync::Mutex;
     static SLOTS: Mutex<(Vec<(u64, std::time::Instant)>, u64)> = Mutex::new((Vec::new(), 0));
@@ -441,20 +465,19 @@ fn deliver(title: String, body: String, sound: bool, on_click: OnClick) {
     let spawned = std::thread::Builder::new().name("notification-wait".into()).spawn(move || {
         let _guard = guard;
         if let Some(h) = seen(build(&title, &body, sound).show()) {
-            h.wait_for_action(|action| {
-                if action == "default" {
+            let end = h.wait_for_response(|r: &notify_rust::NotificationResponse| {
+                if r.is_default_action() {
                     on_click();
                 }
             });
+            // on macOS `show` always succeeds and this is what sends; elsewhere an error only means that the wait broke off
+            if cfg!(target_os = "macos") && end.is_err() {
+                seen(end);
+            }
         }
     });
     // if the thread could not start, the closure (and its guard) was dropped and the slot is free again
     let _ = spawned;
-}
-
-#[cfg(not(target_os = "macos"))]
-fn deliver(title: String, body: String, sound: bool, _on_click: OnClick) {
-    let _ = seen(build(&title, &body, sound).show());
 }
 
 #[cfg(test)]
@@ -466,7 +489,7 @@ mod tests {
     }
 
     fn post<'a>(message: &'a str) -> Incoming<'a> {
-        Incoming { message, mine: false, direct: false, thread: Thread::None, named: false }
+        Incoming { message, mine: false, direct: false, group: false, named: false, reply: false, follows: false, silent: false }
     }
 
     fn prefs(props: &str) -> Prefs {
@@ -485,13 +508,13 @@ mod tests {
         assert_eq!(n(&muted, NotifyMode::All), 0);
         assert_eq!(n(&ChannelProps { desktop: Level::Nothing, ..Default::default() }, NotifyMode::All), 0);
         let loud = ChannelProps { desktop: Level::All, mark_mentions_only: true, ..Default::default() };
-        assert_eq!(n(&loud, NotifyMode::Mentions), 6, "a muted chat with its own level: not its backlog");
+        assert_eq!(n(&loud, NotifyMode::Mentions), 0, "a mute wins over the channel's own level");
         assert_eq!(missed((206, 206, 0), (200, 2), &chat, &p, NotifyMode::All), 0, "read elsewhere meanwhile");
     }
 
     #[test]
     fn the_global_mode_sits_on_top_of_the_channel_rules() {
-        let p = prefs("{}");
+        let p = prefs(r#"{"desktop":"mention"}"#);
         let chat = post("hello");
         let off = decide(&chat, &NONE, &p);
         assert!(!off.desktop);
@@ -510,7 +533,7 @@ mod tests {
         assert!(!silenced.desktop && silenced.mention && silenced.unread); // badges are unaffected
     }
 
-    const NONE: ChannelProps = ChannelProps { desktop: Level::Default, mark_mentions_only: false, ignore: Ignore::Default };
+    const NONE: ChannelProps = ChannelProps { desktop: Level::Default, mark_mentions_only: false, ignore: Ignore::Default, threads: Level::Default };
 
     #[test]
     fn blocked_hint_needs_alerts_on_and_a_failed_delivery() {
@@ -537,63 +560,125 @@ mod tests {
             ("tj without the at sign", false),
             ("anything", false),
         ] {
-            assert_eq!(decide(&post(msg), &NONE, &p).mention, want, "{msg}");
+            assert_eq!(p.names_me(msg, false), want, "{msg}");
         }
     }
 
     #[test]
     fn first_name_and_custom_keywords_need_to_be_enabled_and_match_whole_words() {
         let off = prefs(r#"{"first_name":"false","mention_keys":""}"#);
-        assert!(!decide(&post("Timothy, are you there"), &NONE, &off).mention);
+        assert!(!off.names_me("Timothy, are you there", false));
         let on = prefs(r#"{"first_name":"true","mention_keys":"deploy, Release-Day ,not a word,,c++"}"#);
-        assert!(decide(&post("timothy, are you there"), &NONE, &on).mention);
-        assert!(decide(&post("the DEPLOY failed"), &NONE, &on).mention);
-        assert!(decide(&post("it is release-day!"), &NONE, &on).mention);
-        assert!(!decide(&post("redeploy it"), &NONE, &on).mention);
-        assert!(!decide(&post("timothys cat"), &NONE, &on).mention);
-        assert!(!decide(&post("not a word"), &NONE, &on).mention); // keywords with spaces can never match
+        assert!(on.names_me("Timothy, are you there", false) && !on.names_me("timothy, are you there", false), "as written, like the server");
+        assert!(on.names_me("the DEPLOY failed", false));
+        assert!(on.names_me("it is release-day!", false));
+        assert!(!on.names_me("redeploy it", false));
+        assert!(!on.names_me("timothys cat", false));
+        assert!(!on.names_me("not a word", false)); // keywords with spaces can never match
     }
 
     #[test]
     fn a_first_name_with_joiners_still_alerts() {
         let p = Prefs::of(&me(r#"{"first_name":"true"}"#, "Ti\u{200C}m\u{200F}"));
-        assert!(decide(&post("tim, look"), &NONE, &p).mention);
+        assert!(p.names_me("Tim, look", false));
     }
 
     #[test]
     fn channel_mentions_follow_the_setting_and_the_channel_override() {
         let on = prefs(r#"{"channel":"true"}"#);
         for m in ["@channel look", "hey @all", "@here now", "@HERE."] {
-            assert!(decide(&post(m), &NONE, &on).mention, "{m}");
+            assert!(on.names_me(m, false), "{m}");
         }
-        assert!(!decide(&post("@channelx"), &NONE, &on).mention);
-        assert!(!decide(&post("@channel"), &NONE, &prefs(r#"{"channel":"false"}"#)).mention);
+        assert!(!on.names_me("@channelx", false));
+        assert!(!prefs(r#"{"channel":"false"}"#).names_me("@channel", false));
         let ignore = ChannelProps { ignore: Ignore::On, ..NONE };
-        assert!(!decide(&post("@channel"), &ignore, &on).mention);
-        assert!(decide(&post("@channel @tj"), &ignore, &on).mention); // my name still counts
+        assert!(!on.names_me("@channel", ignore.ignores_channel_mentions()));
+        assert!(on.names_me("@channel @tj", ignore.ignores_channel_mentions())); // my name still counts
         // default: ignored exactly when muted
         let muted = ChannelProps { mark_mentions_only: true, ..NONE };
-        assert!(!decide(&post("@all"), &muted, &on).mention);
-        assert!(decide(&post("@all"), &ChannelProps { ignore: Ignore::Off, ..muted }, &on).mention);
+        assert!(!on.names_me("@all", muted.ignores_channel_mentions()));
+        assert!(on.names_me("@all", ChannelProps { ignore: Ignore::Off, ..muted }.ignores_channel_mentions()));
     }
 
     #[test]
-    fn threads_count_as_mentions_as_the_comments_setting_says() {
-        let mut p = post("a reply");
-        p.thread = Thread::Joined;
-        assert!(!decide(&p, &NONE, &prefs(r#"{"comments":"never"}"#)).mention);
-        assert!(!decide(&p, &NONE, &prefs(r#"{"comments":"root"}"#)).mention);
-        assert!(decide(&p, &NONE, &prefs(r#"{"comments":"any"}"#)).mention);
-        p.thread = Thread::Mine;
-        assert!(decide(&p, &NONE, &prefs(r#"{"comments":"root"}"#)).mention);
-        p.thread = Thread::None;
-        assert!(!decide(&p, &NONE, &prefs(r#"{"comments":"any"}"#)).mention);
+    fn the_servers_word_decides_whether_i_am_named() {
+        let p = prefs(r#"{"desktop":"mention"}"#);
+        for text in ["@channel without the permission", "`@tj` in code", "@tj"] {
+            let v = decide(&post(text), &NONE, &p);
+            assert!(!v.desktop && !v.mention, "{text}");
+        }
+        let v = decide(&Incoming { named: true, ..post("a group of mine") }, &NONE, &p);
+        assert!(v.desktop && v.mention);
+        let silent = Incoming { named: true, silent: true, ..post("@tj") };
+        for props in [NONE, ChannelProps { desktop: Level::All, ..NONE }] {
+            assert!(!apply_mode(decide(&silent, &props, &p), NotifyMode::All, &silent, &props).desktop);
+        }
+    }
+
+    #[test]
+    fn a_silent_or_automatic_message_is_known_by_its_json() {
+        let p = Prefs::default();
+        let told = |extra: Value| {
+            let mut v = json!({"id": "p", "user_id": "bob", "channel_id": "c", "message": "hi"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let post: crate::api::Post = serde_json::from_value(v).unwrap();
+            let i = Incoming::of(&post, "me", "D", false, true, false);
+            apply_mode(decide(&i, &NONE, &p), NotifyMode::All, &i, &NONE).desktop
+        };
+        assert!(told(json!({})) && told(json!({"props": {"silent_notification": false}})));
+        assert!(!told(json!({"props": {"silent_notification": true}})));
+        assert!(told(json!({"props": {"silent_notification": true, "force_notification": "x"}})), "an ordinary message again");
+        assert!(!told(json!({"type": "system_auto_responder"})));
+    }
+
+    #[test]
+    fn desktop_threads_is_read_as_the_server_does() {
+        let all = |account: &str, channel: &str| every_reply(&ChannelProps::from_map(serde_json::from_str(channel).ok().as_ref()), &prefs(account));
+        assert!(all(r#"{"desktop_threads":"all"}"#, "{}") && !all(r#"{"desktop_threads":"mention"}"#, "{}") && !all("{}", "{}"));
+        // a channel with a level of its own has its own choice, but the account's "mention" wins
+        let own = r#"{"desktop":"mention","desktop_threads":"all"}"#;
+        assert!(all(r#"{"desktop_threads":"all"}"#, own) && all("{}", own) && !all(r#"{"desktop_threads":"mention"}"#, own));
+        assert!(!all(r#"{"desktop_threads":"all"}"#, r#"{"desktop":"mention"}"#));
+    }
+
+    #[test]
+    fn a_group_message_is_told_as_the_web_app_does() {
+        let group = |message| Incoming { direct: true, group: true, named: true, ..post(message) }; // (the server names everyone in it)
+        let mention = ChannelProps { desktop: Level::Mention, ..NONE };
+        for global in ["mention", "all"] {
+            let p = prefs(&format!(r#"{{"desktop":"{global}"}}"#));
+            assert!(decide(&group("hi"), &NONE, &p).desktop);
+            assert!(!decide(&group("hi"), &mention, &p).desktop);
+            assert!(decide(&group("hi @tj"), &mention, &p).desktop);
+        }
+        let dm = Incoming { group: false, ..group("hi") };
+        assert!(decide(&dm, &mention, &prefs("{}")).desktop, "a direct message is always one");
+    }
+
+    #[test]
+    fn collapsed_threads_are_told_to_who_follows_them() {
+        let (all, mention) = (ChannelProps { desktop: Level::All, ..NONE }, ChannelProps { desktop: Level::Mention, ..NONE });
+        let p = prefs(r#"{"desktop":"mention"}"#);
+        let told = |r: &Incoming, props: &ChannelProps, mode| apply_mode(decide(r, props, &p), mode, r, props).desktop;
+        let other = Incoming { reply: true, ..post("hi") };
+        assert!(!told(&other, &all, NotifyMode::Mentions) && !told(&other, &mention, NotifyMode::Mentions) && !told(&other, &NONE, NotifyMode::All));
+        let followed = Incoming { follows: true, ..other };
+        assert!(told(&followed, &all, NotifyMode::Mentions) && told(&followed, &mention, NotifyMode::Mentions) && told(&followed, &NONE, NotifyMode::Mentions));
+        assert!(!told(&followed, &ChannelProps { mark_mentions_only: true, ..all }, NotifyMode::All), "muted");
+        assert!(!told(&Incoming { named: true, ..other }, &all, NotifyMode::Mentions), "named, but not followed: at \"all\" the thread decides");
+        // the server names everyone in a direct or group message, so there following decides as well, except for a direct one at "mention"
+        let direct = |group, follows| Incoming { direct: true, group, named: true, reply: true, follows, ..post("hi") };
+        for (group, follows, at_all, at_default) in [(true, false, false, false), (true, true, true, true), (false, false, false, true), (false, true, true, true)] {
+            let m = direct(group, follows);
+            let global = prefs(r#"{"desktop":"mention"}"#);
+            assert_eq!((decide(&m, &all, &global).desktop, decide(&m, &NONE, &global).desktop), (at_all, at_default), "group: {group}, follows: {follows}");
+        }
     }
 
     #[test]
     fn desktop_level_is_the_channels_then_the_global_one() {
         let chatter = post("ordinary chatter");
-        let named = post("hi @tj");
+        let named = Incoming { named: true, ..post("hi") };
         let mut dm = post("ordinary chatter");
         dm.direct = true;
         let global = |d: &str| prefs(&format!(r#"{{"desktop":"{d}"}}"#));
@@ -617,20 +702,19 @@ mod tests {
     }
 
     #[test]
-    fn muted_channels_are_quiet_unless_the_desktop_level_was_set_on_purpose() {
-        let muted = ChannelProps { mark_mentions_only: true, ..NONE };
-        let p = prefs("{}");
-        let named = decide(&post("hi @tj"), &muted, &p);
-        assert!(!named.desktop && named.unread && named.mention);
-        let chatter = decide(&post("chatter"), &muted, &prefs(r#"{"desktop":"all"}"#));
-        assert!(!chatter.desktop && !chatter.unread && !chatter.mention);
-        let mut dm = post("hello");
-        dm.direct = true;
-        let v = decide(&dm, &muted, &p);
-        assert!(!v.desktop && !v.unread && v.mention); // muted DM: no popup, no unread mark
-        let on_purpose = ChannelProps { desktop: Level::All, ..muted };
-        let v = decide(&post("chatter"), &on_purpose, &p);
-        assert!(v.desktop && !v.unread); // popups for everything, but the mark only for mentions
+    fn a_mute_always_wins() {
+        let p = prefs(r#"{"desktop":"all"}"#);
+        let (chatter, named) = (post("chatter"), Incoming { named: true, ..post("hi @tj") });
+        let dm = Incoming { direct: true, named: true, ..post("hello") };
+        for desktop in [Level::Default, Level::All, Level::Mention, Level::Nothing] {
+            let muted = ChannelProps { desktop, mark_mentions_only: true, ..NONE };
+            for mode in [NotifyMode::All, NotifyMode::Mentions] {
+                assert!([&chatter, &named, &dm].iter().all(|m| !apply_mode(decide(m, &muted, &p), mode, m, &muted).desktop), "{desktop:?}");
+                assert_eq!(missed((9, 0, 9), (0, 0), &muted, &p, mode), 0, "{desktop:?}");
+            }
+            let (c, n, d) = (decide(&chatter, &muted, &p), decide(&named, &muted, &p), decide(&dm, &muted, &p));
+            assert!(!c.unread && !c.mention && n.unread && n.mention && !d.unread && d.mention, "only a mention brings the mark back");
+        }
     }
 
     #[test]
@@ -639,19 +723,19 @@ mod tests {
         assert!(decide(&post("chatter"), &NONE, &p).unread);
         let mentions_only = ChannelProps { mark_mentions_only: true, ..NONE };
         assert!(!decide(&post("chatter"), &mentions_only, &p).unread);
-        assert!(decide(&post("@tj"), &mentions_only, &p).unread);
+        assert!(decide(&Incoming { named: true, ..post("x") }, &mentions_only, &p).unread);
     }
 
     #[test]
     fn combining_marks_belong_to_their_word() {
         let p = prefs(r#"{"mention_keys":"cafe\u0301,\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35,\u0928\u092e\u0938\u094d\u0924\u0947"}"#);
-        assert!(decide(&post("un CAFE\u{301}!"), &NONE, &p).mention); // decomposed é
-        assert!(!decide(&post("cafe"), &NONE, &p).mention);
-        assert!(!decide(&post("cafe\u{301}s"), &NONE, &p).mention); // a longer word
-        assert!(decide(&post("\u{e2a}\u{e27}\u{e31}\u{e2a}\u{e14}\u{e35} ครับ"), &NONE, &p).mention); // Thai, with vowel marks
-        assert!(!decide(&post("\u{e2a}\u{e27}\u{e31}\u{e2a}\u{e14}\u{e35}ครับ"), &NONE, &p).mention);
-        assert!(decide(&post("\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}, friend"), &NONE, &p).mention); // Devanagari
-        assert!(!decide(&post("\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}\u{92f}"), &NONE, &p).mention);
+        assert!(p.names_me("un CAFE\u{301}!", false)); // decomposed é
+        assert!(!p.names_me("cafe", false));
+        assert!(!p.names_me("cafe\u{301}s", false)); // a longer word
+        assert!(p.names_me("\u{e2a}\u{e27}\u{e31}\u{e2a}\u{e14}\u{e35} ครับ", false)); // Thai, with vowel marks
+        assert!(!p.names_me("\u{e2a}\u{e27}\u{e31}\u{e2a}\u{e14}\u{e35}ครับ", false));
+        assert!(p.names_me("\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}, friend", false)); // Devanagari
+        assert!(!p.names_me("\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}\u{92f}", false));
     }
 
     #[test]
@@ -666,25 +750,25 @@ mod tests {
         let many: String = (0..500).map(|i| format!("k{i}")).collect::<Vec<_>>().join(",");
         let p = prefs(&format!(r#"{{"mention_keys":"{many}"}}"#));
         assert_eq!(p.keys.len(), KEYS_MAX);
-        assert!(decide(&post("k3"), &NONE, &p).mention);
-        assert!(!decide(&post("k400"), &NONE, &p).mention);
+        assert!(p.names_me("k3", false));
+        assert!(!p.names_me("k400", false));
         let huge = "x".repeat(1_000_000);
-        assert!(!decide(&post(&huge), &NONE, &p).mention);
+        assert!(!p.names_me(&huge, false));
         let late = format!("{} @tj", "a ".repeat(SCAN_MAX)); // past the scanned part
-        assert!(!decide(&post(&late), &NONE, &p).mention);
+        assert!(!p.names_me(&late, false));
         let long_key = "a".repeat(KEY_LEN + 1);
         assert!(prefs(&format!(r#"{{"mention_keys":"{long_key}"}}"#)).keys.len() == 1); // only @tj
         assert!(!decide(&post(&long_key), &NONE, &prefs(&format!(r#"{{"mention_keys":"{long_key}"}}"#))).mention);
         // odd types in the props mean defaults
         let odd = prefs(r#"{"desktop":5,"channel":[],"comments":null,"mention_keys":7,"first_name":true}"#);
-        assert!(odd.desktop() == Level::Mention && decide(&post("@all"), &NONE, &odd).mention);
+        assert!(odd.desktop() == Level::All && odd.names_me("@all", false));
     }
 
     #[test]
     fn channel_props_read_and_write_the_servers_names() {
         let m: HashMap<String, Value> = serde_json::from_str(r#"{"desktop":"none","mark_unread":"mention","ignore_channel_mentions":"on","push":"all"}"#).unwrap();
         let c = ChannelProps::from_map(Some(&m));
-        assert_eq!(c, ChannelProps { desktop: Level::Nothing, mark_mentions_only: true, ignore: Ignore::On });
+        assert_eq!(c, ChannelProps { desktop: Level::Nothing, mark_mentions_only: true, ignore: Ignore::On, threads: Level::Default });
         assert_eq!(c.diff(&ChannelProps::default()), Some(json!({"desktop": "none", "mark_unread": "mention", "ignore_channel_mentions": "on"})));
         assert_eq!(c.diff(&ChannelProps { desktop: Level::All, ..c }), Some(json!({"desktop": "none"}))); // untouched keys are not sent
         assert_eq!(c.diff(&c), None);
@@ -721,7 +805,10 @@ mod tests {
         assert_eq!(ids, [Some(1), Some(2)]);
         assert_eq!(claim_slot(&mut slots, &mut next, t0 + Duration::from_secs(299), 2, ttl), None); // full
         assert_eq!(claim_slot(&mut slots, &mut next, t0 + ttl, 2, ttl), Some(3)); // both expired
-        assert_eq!(slots.len(), 1);
+        while slots.len() < MAX_THREADS {
+            slots.push((0, t0));
+        }
+        assert_eq!(claim_slot(&mut slots, &mut next, t0 + 9 * ttl, 2, ttl), None, "waits that never end are bounded too");
     }
 
     #[test]

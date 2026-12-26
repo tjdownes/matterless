@@ -115,13 +115,22 @@ impl App {
         }
     }
 
-    /// The server has this post (the answer to the send, or the live event, whichever is first): its pending row goes.
+    /// The server has this post (the answer to the send, or the live event, whichever is first): its pending row goes (`true`: there was one).
     pub(crate) fn delivered(&mut self, p: &Post) -> bool {
-        let before = self.send.unsent.len();
-        if !p.pending_post_id.is_empty() && p.user_id == self.my_id() {
-            self.send.unsent.retain(|u| u.pending_id != p.pending_post_id);
+        if p.pending_post_id.is_empty() || p.user_id != self.my_id() {
+            return false;
         }
-        self.send.unsent.len() < before
+        let Some(i) = self.send.unsent.iter().position(|u| u.pending_id == p.pending_post_id) else { return false };
+        let u = self.send.unsent.remove(i);
+        // A missing burn-on-read is certain, and a failed send gets no answer any more. A missing priority waits for the answer: the
+        // server reads it for the event from a database copy that can be behind.
+        if u.error.is_some() || (u.opts.burn && !priority::is_burn(p)) {
+            self.send.in_flight.remove(&u.send_id);
+            self.warn_unapplied(&u.opts, p);
+        } else if let Some(warn) = priority::unapplied(&u.opts, p) {
+            self.send.echo_warn.insert(u.send_id, warn);
+        }
+        true
     }
 }
 
@@ -198,6 +207,41 @@ mod tests {
         app.events.send(Evt::Posted(p, id));
         app.drain();
         assert!(app.send.unsent.is_empty());
+    }
+
+    #[test]
+    fn a_lost_burn_or_priority_is_told_whichever_of_echo_and_answer_comes_first() {
+        let mut app = app();
+        let urgent = priority::SendOpts { channel: "c-engineering".into(), prio: priority::Prio { level: priority::Level::Urgent, ..Default::default() }, ..Default::default() };
+        let burn = priority::SendOpts { channel: "c-engineering".into(), burn: true, ..Default::default() };
+        // `first`: "echo" before the failure, or "fail" before the echo
+        let mut run = |opts: &priority::SendOpts, first: &str| {
+            app.status.clear();
+            app.unburned = None;
+            app.post_message("c-engineering".into(), String::new(), "hi".into(), vec![], opts.clone());
+            let (p, id) = (echo(&app, first), app.send.unsent[0].send_id);
+            if first == "fail" {
+                fail(&mut app, id);
+            }
+            app.events.send(Evt::PostedLive(p, "O".into()));
+            app.drain();
+            let early = std::mem::take(&mut app.status);
+            fail(&mut app, id);
+            assert!(app.send.unsent.is_empty() && app.send.in_flight.is_empty() && app.send.echo_warn.is_empty());
+            (early, app.status.clone(), app.unburned.is_some())
+        };
+        assert!(matches!(run(&urgent, "echo"), (e, l, false) if e.is_empty() && l.contains("urgent")));
+        assert!(matches!(run(&urgent, "fail"), (e, l, false) if e.contains("urgent") && l.is_empty()));
+        assert!(matches!(run(&burn, "echo"), (e, l, true) if e.contains("burn-on-read") && l.is_empty()));
+        assert!(matches!(run(&Default::default(), "echo"), (e, l, false) if e.is_empty() && l.is_empty()));
+        // the answer has the priority the event lacked: nothing to say
+        app.post_message("c-engineering".into(), String::new(), "hi".into(), vec![], urgent);
+        let (mut p, id) = (echo(&app, "p9"), app.send.unsent[0].send_id);
+        app.events.send(Evt::PostedLive(p.clone(), "O".into()));
+        p.metadata.priority = Some(priority::Prio { level: priority::Level::Urgent, ..Default::default() });
+        app.events.send(Evt::Posted(p, id));
+        app.drain();
+        assert!(app.status.is_empty() && app.send.echo_warn.is_empty(), "{}", app.status);
     }
 
     #[test]

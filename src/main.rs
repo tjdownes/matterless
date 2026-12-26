@@ -1186,6 +1186,7 @@ impl App {
         self.sync_drafts(); // what is typed now is saved before the boxes are emptied below
         self.flush_remembered(true);
         self.cmd(end);
+        self.gate.next(); // an error of a request queued before this must not show on the login form
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         self.logged_in = false;
@@ -1271,7 +1272,7 @@ impl App {
         self.announce = Default::default();
         self.caps = Default::default();
         self.sched = Default::default();
-        (self.send.opts, self.send.kept, self.send.in_flight, self.send.unsent) = Default::default(); // (`next_id` goes on counting)
+        (self.send.opts, self.send.kept, self.send.in_flight, self.send.echo_warn, self.send.unsent) = Default::default(); // (`next_id` goes on counting)
         self.burn = Default::default();
         (self.unburned, self.burn_files) = Default::default();
         self.typing_sent = (String::new(), -100.0);
@@ -1767,6 +1768,7 @@ impl App {
     /// Drop everything that belongs to the open team (before another team opens, or when none is left). Unsent text and attachments of the
     /// open channel are kept per channel, like on a channel switch.
     fn drop_team_view(&mut self) {
+        self.away_leaves();
         self.drafts_stale(); // back in this team, its list is read again and every draft looked at
         self.comp = None;
         self.preview = [false; 2];
@@ -2271,18 +2273,26 @@ impl App {
     }
 
     /// Raise a desktop notification for `p` if the rules say so (see `notify::decide`), at most once per channel every 3 s.
-    fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, v: notify::Verdict) {
+    fn maybe_notify(&mut self, p: &Post, kind: &str, v: notify::Verdict) {
         // collapsed reply threads: a reply is only on screen if its thread is
         let open = if self.caps.crt && !p.root_id.is_empty() {
             !self.chat_hidden() && self.current.as_deref() == Some(&p.channel_id) && self.thread.as_ref().is_some_and(|t| t.root == p.root_id)
         } else {
             self.on_screen(&p.channel_id)
         };
-        if !notify::should_show(v, self.alerts, open, self.window_focused, self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
+        if !notify::should_show(v, self.alerts, open, self.window_focused, self.notif.status_known && self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }
         self.last_notified.insert(p.channel_id.clone(), self.now);
         self.threads_told(&p.root_id, v.mention);
+        if self.notif.status_known {
+            self.show_post(p, kind);
+        } else {
+            self.hold_post(p, kind); // the connection just came back: Do Not Disturb may have been switched on meanwhile
+        }
+    }
+
+    fn show_post(&mut self, p: &Post, kind: &str) {
         let who = match self.names.get(&p.user_id) {
             Some(n) => n.clone(),
             None => {
@@ -2290,9 +2300,9 @@ impl App {
                 "Someone".to_string()
             }
         };
-        let title = match channel {
-            Some(c) if !is_dm => format!("{who} in # {}", self.label(c)),
-            _ => who,
+        let title = match self.channels.iter().find(|c| c.id == p.channel_id) {
+            Some(c) if !matches!(kind, "D" | "G") => format!("{who} in # {}", self.label(c)),
+            _ => self.away_title(&p.channel_id).map_or(who.clone(), |place| format!("{who} in # {place}")),
         };
         let (out, channel, user, root) = (self.events.clone(), p.channel_id.clone(), self.my_id().to_string(), p.root_id.clone());
         notify::show(title, priority::alert_text(p).map_or_else(|| notify::preview(p.preview_text(), 120), String::from), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel, root }));
@@ -2510,7 +2520,12 @@ impl App {
         match e {
             Evt::Posts(_, v) | Evt::Older(_, _, v) | Evt::Around { result: Ok((v, _)), .. } | Evt::Newer { result: Ok(v), .. } | Evt::ThreadPage { result: Ok(v), .. } => list(v),
             Evt::ThreadPosts(_, _, f) => list(&mut f.posts),
-            Evt::Posted(p, _) | Evt::PostedLive(p, _) | Evt::PostEdited(p) => seal(p),
+            Evt::PostedLive(p, _) => {
+                p.names = if p.names.contains(&me) { vec![me.clone()] } else { vec![] };
+                p.followers = if p.followers.contains(&me) { vec![me.clone()] } else { vec![] };
+                seal(p);
+            }
+            Evt::Posted(p, _) | Evt::PostEdited(p) => seal(p),
             Evt::Resolved { result: Ok(p), .. } => seal(p),
             Evt::SearchResults { result: Ok((v, _)), .. } | Evt::PinnedList { result: Ok(v), .. } | Evt::SavedList { result: Ok(v), .. } => list(v),
             _ => {}
@@ -2558,10 +2573,7 @@ impl App {
         let Some(channel) = self.channels.iter().find(|c| c.id == p.channel_id).cloned() else {
             // Another team's channel, or a new DM/channel we have not loaded: reload the list soon (see ui()).
             // The server tells us a post's channel type even for channels we do not know, so a first DM still notifies.
-            if matches!(channel_type.as_deref(), Some("D" | "G")) && !p.is_system() {
-                let v = self.verdict(&p, true);
-                self.maybe_notify(&p, None, true, v);
-            }
+            self.posted_away(&p, channel_type.as_deref().unwrap_or_default());
             // a direct message is in every team's list, so one still missing after a reload is worth asking for again
             let again = if matches!(channel_type.as_deref(), Some("D" | "G")) { drain_posts::UNKNOWN_RETRIES } else { 0 };
             self.unknown_channels.entry(p.channel_id).or_insert_with(|| {
@@ -2594,8 +2606,8 @@ impl App {
         if is_dm {
             self.reopen_conversation(&p.channel_id); // a message shows a closed conversation again, as on the web (the write happens once)
         }
-        let v = self.verdict(&p, is_dm); // the channel's settings, then mine (spec 043)
-        self.maybe_notify(&p, Some(&channel), is_dm, v);
+        let v = self.verdict(&p, &channel.kind); // the channel's settings, then mine (spec 043)
+        self.maybe_notify(&p, &channel.kind, v);
         // with collapsed reply threads a reply is no channel message: not listed there, not counted, not a reason to mark the channel read
         let threaded = self.caps.crt && !p.root_id.is_empty();
         if !p.root_id.is_empty() {
@@ -3476,7 +3488,7 @@ mod tests {
         assert_eq!(pick_team("t2", &teams), 1);
         assert_eq!(pick_team("gone", &teams), 0);
         assert_eq!(pick_team("", &teams), 0);
-        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: 0 };
+        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: 0, team_id: String::new() };
         let list = [chan("c1", "general", "O"), chan("c2", "town-square", "O"), chan("c3", "secret", "P")];
         assert_eq!(pick_channel(Some("c3"), &list).as_deref(), Some("c3"));
         assert_eq!(pick_channel(Some("gone"), &list).as_deref(), Some("c2")); // the default channel

@@ -6,7 +6,7 @@
 ## User Scenarios & Testing
 
 1. A mention arrives while the app is in the background: the Dock icon shows its count; with only unread (no mention) messages it shows a dot; after reading or signing out it is clear.
-2. A notification appears for a message in another channel; clicking it opens that channel and brings the window forward (macOS).
+2. A notification appears for a message in another channel; clicking it opens that channel and brings the window forward (Windows: while the banner is on the screen; Linux: where the notification server supports actions; mtl-gty).
 3. A message contains `mattermost://my-server/team/channels/name` or `.../pl/<id>`: clicking opens it in the app. For another host nothing opens and the status line names the host.
 4. The server goes away: nothing shows for the first two failed attempts; from the third in a row the banner "Connection lost, retrying…" shows until the link is back.
 5. The window is minimised or covered: messages, counts, notifications and the badge keep updating.

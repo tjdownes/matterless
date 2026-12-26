@@ -138,7 +138,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    fn of(seq: u64, rows: &[Row]) -> Snapshot {
+    pub(crate) fn of(seq: u64, rows: &[Row]) -> Snapshot {
         Snapshot { seq, newest: rows.iter().map(|r| r.last_reply_at).max().unwrap_or(0), rows: rows.iter().map(|r| (r.id.clone(), (r.unread, r.mentions))).collect() }
     }
 
@@ -190,7 +190,7 @@ pub struct ThreadsState {
     unread_only: bool,
     /// The thread I marked unread: nothing marks it read again until I open it anew.
     hold: Option<String>,
-    missed: Option<Snapshot>,
+    pub(crate) missed: Option<Snapshot>,
     /// The thread last opened and how many replies were unread then (opening reads them).
     fresh: Option<(String, i64)>,
 }
@@ -301,6 +301,7 @@ impl App {
         let Some(on) = self.crt_owed.take() else { return };
         self.caps.crt = on;
         self.cmd(Cmd::SetCrt(on));
+        self.ask_away(); // its counts are of the other kind
         if !self.teams.is_empty() {
             self.select_team(self.team);
         }
@@ -899,15 +900,13 @@ mod tests {
         app.demo_threads(Page { total_unread: 1, total_mentions: 3, ..Default::default() });
         assert_eq!(app.threads.waiting(), (3, true));
 
-        // a thread I follow is one I took part in, though no reply of mine is in the channel list
-        app.notif.prefs = notify::Prefs::of(&serde_json::from_value(json!({"id": "me", "username": "me", "notify_props": {"comments": "any"}})).unwrap());
+        // a reply notifies when the server lists me as a follower of its thread
         let reply: Post = serde_json::from_value(json!({"id": "r", "user_id": "other", "channel_id": app.current, "root_id": "old", "message": "hi"})).unwrap();
-        assert!(!app.verdict(&reply, false).mention);
+        assert!(!app.verdict(&reply, "O").desktop);
+        assert!(app.verdict(&Post { followers: vec!["me".into()], ..reply }, "O").desktop);
         app.threads.rows = vec![Row { unread: 4, ..row("unr", 1) }];
         app.thread_opened("unr");
         assert_eq!((app.threads.new_on_open("unr"), app.threads.new_on_open("old")), (Some(4), None));
-        app.threads.joined("old");
-        assert!(app.verdict(&reply, false).mention);
 
         // the first reply in the open thread is read at once, the next ones wait their turn, and a tick sends the held one
         app.now = 100.0;

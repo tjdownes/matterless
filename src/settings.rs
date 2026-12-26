@@ -834,6 +834,9 @@ pub struct Account<'a> {
     pub me: Option<&'a crate::api::Me>,
     /// A change to the account's notification settings is on its way to the server.
     pub saving: bool,
+    /// The server sends no push notifications / no email at all: the setting is shown, but cannot be changed.
+    pub no_push: bool,
+    pub no_email: bool,
 }
 
 #[derive(Default)]
@@ -961,7 +964,7 @@ fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut O
     } else if a.saving {
         note(ui, "Saving…");
     }
-    acct_choice(ui, a, "Desktop notifications (\"As my account is set\" above)", "desktop", "mention", &[("all", "All messages"), ("mention", "Mentions, direct messages"), ("none", "Nothing")], o);
+    acct_choice(ui, a, "Desktop notifications (\"As my account is set\" above)", "desktop", "all", &[("all", "All messages"), ("mention", "Mentions, direct messages"), ("none", "Nothing")], o);
     acct_bool(ui, a, "My first name triggers a mention", "first_name", "false", o);
     acct_bool(ui, a, "@channel, @all and @here trigger a mention", "channel", "true", o);
     ui.add_space(kit::sp::S1);
@@ -982,8 +985,15 @@ fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut O
     acct_choice(ui, a, "Replies to threads trigger a notification", "comments", "never", &[("any", "Threads I started or joined"), ("root", "Threads I started"), ("never", "Never")], o);
     heading(ui, "On my other devices");
     note(ui, "These are kept on your server and used by your phone and by email. This app does not send either.");
-    acct_choice(ui, a, "Mobile push notifications", "push", "mention", &[("all", "All messages"), ("mention", "Mentions, direct messages"), ("none", "Nothing")], o);
-    acct_bool(ui, a, "Email notifications", "email", "true", o);
+    let off = |ui: &mut egui::Ui, off: bool, what: &str| {
+        if off {
+            note(ui, &format!("This server sends no {what}, so this cannot be changed."));
+        }
+    };
+    ui.add_enabled_ui(!a.no_push, |ui| acct_choice(ui, a, "Mobile push notifications", "push", "mention", &[("all", "All messages"), ("mention", "Mentions, direct messages"), ("none", "Nothing")], o));
+    off(ui, a.no_push, "push notifications");
+    ui.add_enabled_ui(!a.no_email, |ui| acct_bool(ui, a, "Email notifications", "email", "true", o));
+    off(ui, a.no_email, "email notifications");
     ui.add_space(8.0);
     na(ui, "Notification sound and duration", "the sound is the Play a sound switch above.");
     na(ui, "Automatic replies", "an enterprise feature of the server.");
@@ -1188,7 +1198,7 @@ mod tests {
             let events = press.map(|target_node| egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None })).into_iter().collect();
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))), events, ..Default::default() };
             let (mut o, mut tab) = (Outcome::default(), tab);
-            let mut out = ctx.run_ui(input, |ui| o = show(ui, s, &mut tab, &Account { me: Some(&me), saving: false }));
+            let mut out = ctx.run_ui(input, |ui| o = show(ui, s, &mut tab, &Account { me: Some(&me), saving: false, no_push: false, no_email: false }));
             out.textures_delta.clear();
             let nodes = out.platform_output.accesskit_update.unwrap().nodes;
             let switches: Vec<(NodeId, String, bool)> = nodes.iter().filter(|(_, n)| n.role() == Role::Switch && !n.is_disabled()).map(|(id, n)| (*id, n.label().unwrap_or_default().to_string(), n.toggled() == Some(Toggled::True))).collect();
@@ -1303,7 +1313,7 @@ mod tests {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)), ..Default::default() };
                 for _ in 0..2 {
                     let mut out = ctx.run_ui(input.clone(), |ui| {
-                        got = show(ui, &mut s, &mut tab, &Account { me: None, saving: false }).size;
+                        got = show(ui, &mut s, &mut tab, &Account { me: None, saving: false, no_push: true, no_email: false }).size;
                     });
                     out.textures_delta.clear();
                 }
