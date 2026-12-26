@@ -10,7 +10,9 @@ use crate::commands::notice_text;
 use crate::post_view::{PostView, clean_to};
 use crate::settings::pal;
 use crate::embeds;
-use crate::interact::{self, Click, Source};
+use crate::forms::{OPTION_VALUE_MAX, Source, options};
+use crate::forms_ui::Menu;
+use crate::interact::{self, Click};
 use eframe::egui::{self, Color32, RichText};
 use serde_json::Value;
 
@@ -42,12 +44,12 @@ fn act(a: &Value) -> Option<Act> {
         "" | "button" => None,
         "select" => {
             let source = match a["data_source"].as_str().unwrap_or("") {
-                "" => Source::Options(interact::options(&a["options"])),
+                "" => Source::Options(options(&a["options"])),
                 "users" => Source::Users,
                 "channels" => Source::Channels,
                 _ => return None,
             };
-            let chosen = a["default_option"].as_str().filter(|d| d.len() <= interact::OPTION_VALUE_MAX && !d.is_empty()).map(String::from).into_iter().collect();
+            let chosen = a["default_option"].as_str().filter(|d| d.len() <= OPTION_VALUE_MAX && !d.is_empty()).map(String::from).into_iter().collect();
             Some((source, chosen))
         }
         _ => return None,
@@ -204,7 +206,7 @@ fn actions(ui: &mut egui::Ui, acts: &[Act], v: &PostView, target: Option<(&str, 
                     Some((source, chosen)) => {
                         let salt = ui.make_persistent_id(("action", i));
                         let hint = if a.name.is_empty() { "Choose" } else { &a.name };
-                        interact::menu(ui, salt, hint, chosen, false, source, (v.names, v.channels)).map(Some)
+                        Menu { salt, hint, chosen, multi: false, source, known: &[] }.show(ui, (v.names, v.channels)).map(|(_, v)| Some(v))
                     }
                     None => {
                         let mut text = RichText::new(&a.name);

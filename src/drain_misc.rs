@@ -111,7 +111,7 @@ impl App {
                 let rows = posts
                     .into_iter()
                     .map(|p| {
-                        let text = if priority::is_burn(&p) { String::from("Burn-on-read message") } else { clean_to(&p.preview_text().chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160) };
+                        let text = if priority::is_burn(&p) { String::from("Burn-on-read message") } else { pins::one_line(p.preview_text()) };
                         SearchRow {
                             channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
                             when: when(p.create_at).map(|d| settings::format_date_time(&d, hour12, true)).unwrap_or_default(),
