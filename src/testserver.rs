@@ -6,6 +6,7 @@
 
 pub(crate) mod device;
 mod drafts;
+mod reading;
 mod security_window;
 
 use crate::admin::testserver::{new_user, off, password, revoke_sessions, set};
