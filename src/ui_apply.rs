@@ -125,7 +125,7 @@ impl App {
         }
         if let Some((root, channel)) = fa.thread_pick.take() {
             self.pickers += 1;
-            attach::pick(ui.ctx(), &self.attach_tx, Dest::Thread(root, channel), self.attach_gen);
+            attach::pick(ui.ctx(), &self.attach_tx, Dest::Thread(root, channel));
         }
         if std::mem::take(&mut fa.earlier_replies) {
             self.fetch_thread();

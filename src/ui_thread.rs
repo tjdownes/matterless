@@ -20,7 +20,7 @@ impl App {
                         (Some(th), true) => Dest::Thread(th.root.clone(), th.channel.clone()),
                         _ => Dest::Channel(self.current.clone().unwrap_or_default()),
                     };
-                    let _ = self.attach_tx.send(attach::Done { dest, epoch: self.attach_gen, result: Ok(files), ours: false, picker: false });
+                    let _ = self.attach_tx.send(attach::Done { dest, result: Ok(files), ours: false, picker: false });
                     ui.ctx().request_repaint();
                 }
             }

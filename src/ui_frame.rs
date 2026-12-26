@@ -216,7 +216,7 @@ impl App {
             };
             if let Some(dest) = dest {
                 self.pickers += 1;
-                attach::pick(ui.ctx(), &self.attach_tx, dest, self.attach_gen);
+                attach::pick(ui.ctx(), &self.attach_tx, dest);
             }
         }
         if free && ui.input_mut(|i| !i.modifiers.shift && !i.modifiers.alt && i.consume_key(cmd, egui::Key::Period)) {

@@ -799,11 +799,11 @@ pub(super) fn account(cmd: Cmd, c: &Session, out: &Out) {
                 out.send(Evt::PrefsPut { cat, items, error });
             });
         }
-        Cmd::NotifyPatch { key, value, epoch } => {
+        Cmd::NotifyPatch { key, value } => {
             // the server replaces the whole map of notification settings, so change one key of the fresh copy (another device may have changed the rest)
-            bg(c, out, fail!(; |e| Evt::NotifyPatched { epoch, result: Err(e) }), move |c, out| {
+            bg(c, out, fail!(; |e| Evt::NotifyPatched(Err(e))), move |c, out| {
                 let r = c.me().map_err(|e| e.to_string()).and_then(|m| serverprefs::account_body(&m, &key, &value).ok_or_else(|| "the server did not give your current notification settings".to_string())).and_then(|body| c.patch_me(body).map_err(|e| e.to_string()));
-                out.send(Evt::NotifyPatched { epoch, result: r });
+                out.send(Evt::NotifyPatched(r));
             });
         }
         // inline: before the lists that are judged by it; without an answer the old settings stay
@@ -832,58 +832,58 @@ pub(super) fn account(cmd: Cmd, c: &Session, out: &Out) {
 /// The Admin console.
 pub(super) fn admin(cmd: Cmd, c: &Session, out: &Out) {
     match cmd {
-        Cmd::AdminAccess(epoch) => {
-            bg(c, out, fail!(; |e| Evt::AdminAccess { epoch, result: Err(e) }), move |c, out| out.send(Evt::AdminAccess { epoch, result: admin::load_access(c) }));
+        Cmd::AdminAccess => {
+            bg(c, out, fail!(; |e| Evt::AdminAccess(Err(e))), move |c, out| out.send(Evt::AdminAccess(admin::load_access(c))));
         }
-        Cmd::AdminUsers { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminUsers { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminUsers { epoch, seq, result: admin::fetch_users(c, req) }));
+        Cmd::AdminUsers { seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminUsers { seq, result: Err(e) }), move |c, out| out.send(Evt::AdminUsers { seq, result: admin::fetch_users(c, req) }));
         }
-        Cmd::AdminMembers { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminMembers { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminMembers { epoch, seq, result: admin::fetch_members(c, req) }));
+        Cmd::AdminMembers { seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminMembers { seq, result: Err(e) }), move |c, out| out.send(Evt::AdminMembers { seq, result: admin::fetch_members(c, req) }));
         }
-        Cmd::AdminSpaceWrite { epoch, write } => {
+        Cmd::AdminSpaceWrite(write) => {
             let (space, id) = (write.space, write.id.clone());
-            bg(c, out, fail!(id; |e| Evt::AdminSpaceWrote { epoch, space, id, result: Err(e), fresh: None }), move |c, out| {
+            bg(c, out, fail!(id; |e| Evt::AdminSpaceWrote { space, id, result: Err(e), fresh: None }), move |c, out| {
                 let (result, fresh) = admin::write_space(c, *write);
-                out.send(Evt::AdminSpaceWrote { epoch, space, id, result, fresh });
+                out.send(Evt::AdminSpaceWrote { space, id, result, fresh });
             });
         }
-        Cmd::AdminUserWrite { epoch, write } => {
+        Cmd::AdminUserWrite(write) => {
             let id = write.id.clone();
-            bg(c, out, fail!(id; |e| Evt::AdminUserWrote { epoch, id, result: Err(e), detail: None }), move |c, out| {
+            bg(c, out, fail!(id; |e| Evt::AdminUserWrote { id, result: Err(e), detail: None }), move |c, out| {
                 let (result, detail) = admin::write_user(c, *write);
-                out.send(Evt::AdminUserWrote { epoch, id, result, detail });
+                out.send(Evt::AdminUserWrote { id, result, detail });
             });
         }
-        Cmd::AdminHooks { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminHooks { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminHooks { epoch, seq, result: admin::fetch_hooks(c, req) }));
+        Cmd::AdminHooks { seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminHooks { seq, result: Err(e) }), move |c, out| out.send(Evt::AdminHooks { seq, result: admin::fetch_hooks(c, req) }));
         }
-        Cmd::AdminAccounts { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminAccounts { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminAccounts { epoch, seq, result: admin::fetch_accounts(c, req) }));
+        Cmd::AdminAccounts { seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminAccounts { seq, result: Err(e) }), move |c, out| out.send(Evt::AdminAccounts { seq, result: admin::fetch_accounts(c, req) }));
         }
-        Cmd::AdminOauth { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminOauth { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminOauth { epoch, seq, result: admin::fetch_oauth(c, req) }));
+        Cmd::AdminOauth { seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminOauth { seq, result: Err(e) }), move |c, out| out.send(Evt::AdminOauth { seq, result: admin::fetch_oauth(c, req) }));
         }
-        Cmd::AdminPlugins { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminPlugins { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminPlugins { epoch, seq, result: admin::fetch_plugins(c, req) }));
+        Cmd::AdminPlugins { seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminPlugins { seq, result: Err(e) }), move |c, out| out.send(Evt::AdminPlugins { seq, result: admin::fetch_plugins(c, req) }));
         }
-        Cmd::AdminConfig { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminConfig { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminConfig { epoch, seq, result: admin::fetch_config(c, req) }));
+        Cmd::AdminConfig { seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminConfig { seq, result: Err(e) }), move |c, out| out.send(Evt::AdminConfig { seq, result: admin::fetch_config(c, req) }));
         }
-        Cmd::AdminStats { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminStats { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminStats { epoch, seq, result: admin::fetch_stats(c, req) }));
+        Cmd::AdminStats { seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminStats { seq, result: Err(e) }), move |c, out| out.send(Evt::AdminStats { seq, result: admin::fetch_stats(c, req) }));
         }
-        Cmd::AdminReports { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminReports { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminReports { epoch, seq, result: admin::fetch_reports(c, req, &|| out.closed()) }));
+        Cmd::AdminReports { seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminReports { seq, result: Err(e) }), move |c, out| out.send(Evt::AdminReports { seq, result: admin::fetch_reports(c, req, &|| out.closed()) }));
         }
-        Cmd::AdminSchemes { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminSchemes { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminSchemes { epoch, seq, result: admin::fetch_schemes(c, req) }));
+        Cmd::AdminSchemes { seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminSchemes { seq, result: Err(e) }), move |c, out| out.send(Evt::AdminSchemes { seq, result: admin::fetch_schemes(c, req) }));
         }
-        Cmd::AdminTeams { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminTeams { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminTeams { epoch, seq, result: admin::fetch_teams(c, req) }));
+        Cmd::AdminTeams { seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminTeams { seq, result: Err(e) }), move |c, out| out.send(Evt::AdminTeams { seq, result: admin::fetch_teams(c, req) }));
         }
-        Cmd::AdminChannels { epoch, seq, req } => {
-            bg(c, out, fail!(; |e| Evt::AdminChannels { epoch, seq, result: Err(e) }), move |c, out| out.send(Evt::AdminChannels { epoch, seq, result: admin::fetch_channels(c, req) }));
+        Cmd::AdminChannels { seq, req } => {
+            bg(c, out, fail!(; |e| Evt::AdminChannels { seq, result: Err(e) }), move |c, out| out.send(Evt::AdminChannels { seq, result: admin::fetch_channels(c, req) }));
         }
         _ => unreachable!("not a command of this family"),
     }

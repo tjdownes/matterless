@@ -759,7 +759,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             | Cmd::MayAddTo(..) | Cmd::Users(..) => run::people(cmd, c, out),
         Cmd::SetStatus(..) | Cmd::SetDnd(..) | Cmd::SetCustom(..) | Cmd::ClearCustom | Cmd::Prefs | Cmd::PrefsPut { .. } | Cmd::NotifyPatch { .. }
             | Cmd::MyProps | Cmd::Security(..) | Cmd::PatchMe(..) | Cmd::SetPicture(..) => run::account(cmd, c, out),
-        Cmd::AdminAccess(..) | Cmd::AdminUsers { .. } | Cmd::AdminMembers { .. } | Cmd::AdminSpaceWrite { .. } | Cmd::AdminUserWrite { .. }
+        Cmd::AdminAccess | Cmd::AdminUsers { .. } | Cmd::AdminMembers { .. } | Cmd::AdminSpaceWrite(..) | Cmd::AdminUserWrite(..)
             | Cmd::AdminHooks { .. } | Cmd::AdminAccounts { .. } | Cmd::AdminOauth { .. } | Cmd::AdminPlugins { .. } | Cmd::AdminConfig { .. }
             | Cmd::AdminStats { .. } | Cmd::AdminReports { .. } | Cmd::AdminSchemes { .. } | Cmd::AdminTeams { .. }
             | Cmd::AdminChannels { .. } => run::admin(cmd, c, out),
