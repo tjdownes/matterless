@@ -517,7 +517,7 @@ struct App {
     draft_store: store::Drafts,
     /// What the server holds of my drafts (see `draftsync`).
     dsync: draftsync::SyncState,
-    /// Unread counts when the connection dropped (and when), to tell what arrived while it was down: set when it is back (`missed_starts`).
+    /// When the connection came back, and the unread counts from when it dropped, to tell what arrived while it was down (`missed_starts`).
     missed: Option<(f64, UnreadCounts)>,
     avatars: HashMap<String, PicState>,
     /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
@@ -2493,10 +2493,11 @@ impl App {
             }
             return;
         }
+        let total = i64::from(channel_type.is_some() && !(self.caps.crt && !p.root_id.is_empty()));
         if let Some(c) = self.channels.iter_mut().find(|c| c.id == p.channel_id) {
             c.last_post_at = c.last_post_at.max(p.create_at); // "recent" sorting follows live posts
             // so a reconnect counts only what arrived after this (with collapsed reply threads the server's total has no replies)
-            c.total_msg_count += i64::from(channel_type.is_some() && !(self.caps.crt && !p.root_id.is_empty()));
+            c.total_msg_count += total;
         }
         let mine = p.user_id == self.my_id();
         let is_dm = channel.kind == "D" || channel.kind == "G";
@@ -2505,6 +2506,7 @@ impl App {
         }
         let v = self.verdict(&p, &channel.kind); // the channel's settings, then mine (spec 043)
         self.maybe_notify(&p, &channel.kind, v);
+        self.counted_live(&p.channel_id, total, i64::from(v.mention));
         // with collapsed reply threads a reply is no channel message: not listed there, not counted, not a reason to mark the channel read
         let threaded = self.caps.crt && !p.root_id.is_empty();
         if !p.root_id.is_empty() {
