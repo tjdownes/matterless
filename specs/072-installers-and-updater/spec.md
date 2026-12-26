@@ -1,6 +1,6 @@
 # Feature Specification: Installers for Windows, macOS and Linux, and a signed self-updater
 
-Status: draft (owner decisions 2026-12-20: all three platforms together; Windows MSI; Linux AppImage + .deb; signed update manifest; Apple Developer account for RadioDig for macOS signing).
+**Status**: Built. 0.5.0 (2026-12-21) was the first release with the installers; the update check and the in-app install come with the release after it. Not tried: an update from a real release, and anything by hand on Windows after 0.5.0 or on Linux. Owner decisions 2026-12-20: all three platforms together; Windows MSI; Linux AppImage + .deb; signed update manifest; Apple Developer account for RadioDig for macOS signing.
 
 ## User story
 

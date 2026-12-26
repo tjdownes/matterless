@@ -25,7 +25,7 @@ No Electron, no embedded web app: it talks to your server's REST API and WebSock
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-> **Early software (0.5.0).** The maintainer has used it against a self-hosted Mattermost server (Entry edition) from the start, but only that one server; burn-on-read is still being tested there (see the known limits). The Windows installer of 0.5.0 has been installed and used by the maintainer and works; on Linux it only builds and passes its tests in CI, and nobody has run it there yet. Read the [known limits](CHANGELOG.md) before you rely on it. matterless is an independent, unofficial client; it is not made or endorsed by Mattermost, Inc.
+> **Early software.** The maintainer has used it on macOS from the start, but only against one self-hosted Mattermost server (Entry edition), and automated tests run against a real Mattermost 12.2.1 server ([what they cover](docs/testing.md)). The Windows installer of 0.5.0 was installed and used by the maintainer; nothing newer has been tried by hand on Windows, and nobody has run the Linux packages by hand. Read what is not tested in the [changelog](CHANGELOG.md) before you rely on it. matterless is an independent, unofficial client; it is not made or endorsed by Mattermost, Inc.
 
 ## Why matterless
 
@@ -46,18 +46,20 @@ Made from the offline demo mode with fixture data (no real server); see [docs/de
 
 ## Get matterless
 
-**There is no prebuilt download yet.** The [GitHub Releases page](https://github.com/tjdownes/matterless/releases) is the only place binaries will ever be published. v0.4.0 is tagged there with source code only: no installers are attached. Anything else that claims to be a matterless binary is not from this project.
+Installers are on the [GitHub Releases page](https://github.com/tjdownes/matterless/releases), since 0.5.0 (v0.4.0 has source code only). It is the only place binaries are published: anything else that claims to be a matterless binary is not from this project.
 
-Planned installers (epic `mtl-ff4v`, in the issue tracker; none of these is published yet):
-
-| Platform | Planned artifact | Status |
+| Platform | Download | Install |
 |---|---|---|
-| macOS (Apple silicon) | Signed and notarized `.dmg` | build scripts and release workflow written, never run on GitHub yet; nothing published |
-| Windows | `.msi` (per user, no admin) and a portable `.zip`, both unsigned: SmartScreen will warn | built and test-installed (install, upgrade, uninstall) in CI; a version tag build attaches both to a DRAFT release that the maintainer publishes |
-| Linux (x86_64) | AppImage and `.deb` | built and test-installed in CI; a version tag build attaches both to a DRAFT release that the maintainer publishes |
-| All | In-app update check with a signed manifest | the check and the notice are built (`update-core`, `update-tool`, `src/update.rs`); it is on in releases built after the maintainer set the signing key (0.5.0 does not check). A signed macOS app and the Linux AppImage can **install the update and restart** from the bar (not yet run against a real release); a copy from the Windows MSI hands the checked MSI to Windows Installer, and one from the `.deb` opens the checked package in the system's installer (neither run on a real desktop yet); portable and unsigned copies download the file in your browser |
+| macOS (Apple silicon only) | `matterless-<version>-arm64.dmg` | Signed and notarized. Open it and drag matterless to Applications. |
+| Windows (x86_64) | `matterless-<version>-windows-x86_64.msi`, or the portable `.zip` | The `.msi` installs for your user and needs no administrator. **Neither file is signed, so SmartScreen warns**: choose **More info**, then **Run anyway**, after checking the file (below). |
+| Debian, Ubuntu (x86_64, Ubuntu 22.04 or newer) | `matterless_<version>_amd64.deb` | `sudo apt install ./matterless_<version>_amd64.deb` |
+| Other Linux (x86_64, glibc 2.35 or newer) | `matterless-<version>-x86_64.AppImage` | `chmod +x` it and run it. It needs FUSE 2; without that, add `--appimage-extract-and-run`. Single sign-on also needs your distribution's WebKitGTK 4.1. |
 
-### Build from source (the way that works today)
+- **Check a download:** `SHA256SUMS` (macOS), `SHA256SUMS-windows` and `SHA256SUMS-linux` on the same page hold the checksums, for example `shasum -a 256 -c SHA256SUMS`.
+- **mattermost:// links:** the app installed from the `.dmg` (and in versions after 0.5.0 from the `.msi` or `.deb`) takes them over from the official Mattermost client; [how to give them back](docs/help.md#links-to-messages).
+- **Updates:** 0.5.0 has no update check, so install the next version by hand. Later versions look for a new release about once a day and say so; the signed macOS app, the AppImage, a copy from the `.msi` and one from the `.deb` can fetch and install it when you ask, a portable or unsigned copy opens the download in your browser. This has been tested in parts, not yet with a real release ([details](docs/help.md#updates)).
+
+### Build from source
 
 You need Rust 1.96 or newer and a C compiler (the TLS library builds C code; `cmake` on some systems).
 
@@ -74,7 +76,7 @@ cargo build --release        # the program: target/release/matterless
   ```
 - **PDF pages (optional, macOS and Linux).** A small sandboxed helper program draws them; `cargo build --release -p pdf-helper` puts it next to the app (`--workspace` above includes it). Without it a PDF only has Save and Open.
 - **A macOS app.** On an Apple silicon Mac with Homebrew in `/opt/homebrew`, `tools/bundle-macos.sh` builds `target/bundle/matterless.app` (icon, bundle id, the video helper and the FFmpeg libraries it needs inside, copied from Homebrew), then `open target/bundle/matterless.app`. The bundle is **signed ad hoc**: it opens on the Mac that built it, but macOS blocks a copy on another Mac until you allow it in System Settings, Privacy and Security, Open Anyway. It is not notarized. It also takes over `mattermost://` links on that Mac (the official Mattermost Desktop uses the same scheme); see [docs/help.md](docs/help.md#links-to-messages).
-- **Windows and Linux.** CI builds, lints and tests the app on Windows and Linux. The 0.5.0 Windows installer was installed and used by the maintainer on a Windows machine and worked; nobody has run the Linux packages yet. Video is off on both, and the Windows files are unsigned, so SmartScreen warns. Linux build prerequisites are the apt packages in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (pkg-config, GTK 3, ALSA, xkbcommon, Wayland, OpenSSL, D-Bus and xcb development packages); Windows needs only the Rust MSVC toolchain. Expect to fix things; reports are welcome.
+- **Windows and Linux.** CI builds, lints and tests the app on Windows and Linux. Video and sound files are off on both, PDF pages on Windows. Linux build prerequisites are the apt packages in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (pkg-config, GTK 3, ALSA, xkbcommon, Wayland, OpenSSL, D-Bus and xcb development packages); Windows needs only the Rust MSVC toolchain. Expect to fix things; reports are welcome.
 
 ## Features
 
@@ -82,13 +84,13 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 **Messaging**
 - Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS), taskbar badge (Windows) and launcher count (Linux), and the same count in the window title.
-- Formatted messages: tables, task lists, code blocks with copy and a language label and syntax colours for common languages, LaTeX formulas where the server allows them (not in 0.5.0; experimental and off by default: Settings > Display > Show LaTeX formulas (experimental). The library that reads them is young, so a separate small program with hard limits on memory and time draws them), images written in a message loaded on a click, Show more, large emoji-only messages, colour emoji.
+- Formatted messages: tables, task lists, code blocks with copy and a language label and syntax colours for common languages, LaTeX formulas where the server allows them (experimental and off by default: Settings > Display > Show LaTeX formulas (experimental). The library that reads them is young, so a separate small program with hard limits on memory and time draws them), images written in a message loaded on a click, Show more, large emoji-only messages, colour emoji.
 - Reactions (with who reacted), custom emoji (shown as pictures in messages too; add and delete them from the emoji picker where your account may), emoji skin tones, recall of sent messages (Ctrl/Cmd+Up), edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar) and follow you to your other devices (where the server allows it), scheduled messages (where the server is licensed for them: schedule, repeat every week, list, edit, reschedule, send now, delete), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
 - Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, bot cards with their buttons and menus, forms opened by integrations, and private "only visible to you" messages, files that upload as soon as you attach them (drop, paperclip, paste).
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them; a burn-on-read message loads no card or link pictures from other sites).
 
 **Navigation**
-- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message (switching team, or asking before joining a public channel), forwarding a message (only a public channel's can leave it) and reminders about one, `mattermost://` links (macOS bundle), pinned and saved messages, channel bookmarks (licensed servers; newer than 0.5.0, not in a release yet), a Threads list with All and Unreads tabs (Up / Down and Enter); with collapsed reply threads on, replies stay out of the channel.
+- Quick switcher (Cmd+K), message search with Mattermost operators, links to messages that jump to the message (switching team, or asking before joining a public channel), forwarding a message (only a public channel's can leave it) and reminders about one, `mattermost://` links (macOS bundle), pinned and saved messages, channel bookmarks (licensed servers), a Threads list with All and Unreads tabs (Up / Down and Enter); with collapsed reply threads on, replies stay out of the channel.
 - Favorites, mute, per-channel notification preferences, sidebar row and section menus, the server's sidebar categories (drag and drop to move channels and categories; can be switched off).
 - Teams: rail with unread counts, create, join (open teams, or by invite link or code), leave, invite, team settings, members.
 - Channels: browse (paged, as you scroll; all, public, private or archived; hide joined or archived; member counts; add members), create, join, leave, archive, restore, rename, make public or private, turn a group message into a channel, make channel admins, details with members, a Files list. Direct and group messages (2 to 7 people).
@@ -107,11 +109,11 @@ Features newer than the last release are listed under Unreleased in the changelo
 **Experimental or not finished**
 - The Admin console preview (a full screen beside the team icons; Edition, Statistics, System Roles and Server Logs pages read-only; permissions, team override schemes and channel moderation can be changed; Users can also add and change accounts, team memberships and sessions; teams and channels can be changed; bot accounts, webhooks, slash commands, OAuth apps and installed plugins can be managed, server settings can be viewed and changed, and connection tests and maintenance actions (caches, config reload, database connections, email invites, public link salt, non-compliant tokens) run, each confirmed; the rest placeholders) is off by default.
 - Several servers: add, rename, remove and switch between them from the button under the teams; each of the others keeps a live connection, so its unread messages and mentions show there and in the app badge, and direct messages and mentions raise a notification that names the server.
-- Not supported yet: mobile-push settings per channel, a time-zone setting, SOCKS proxies. The list is in [docs/help.md](docs/help.md#not-supported-yet).
+- Not supported yet: mobile-push settings per channel, SOCKS proxies, video and sound files outside macOS, PDF pages on Windows. The list is in [docs/help.md](docs/help.md#not-supported-yet).
 
 ## Quick start
 
-1. Build and start it (`cargo run --release`, or open the macOS bundle).
+1. [Install it](#get-matterless), or build and start it (`cargo run --release`).
 2. Enter your server address (`https://` is added; plain `http://` only for `localhost`), your username and password, and the MFA code if you use one. Accounts that sign in with GitLab, Google, Office 365, OpenID or SAML use **Sign in with your browser (single sign-on)**, labelled **Single sign-on** on Linux (needs the packaged app; on Linux a window of the app; [how it works](docs/help.md#single-sign-on)), or a personal access token.
 3. Leave **Stay signed in** on to be signed in automatically next time (the token goes to the OS keychain).
 
@@ -142,17 +144,17 @@ Features newer than the last release are listed under Unreleased in the changelo
 | Platform | Status |
 |---|---|
 | macOS (Apple silicon) | Supported; the platform matterless is developed and used on. Video, YouTube playback, notification clicks, Dock badge and `mattermost://` links work here. |
-| Windows, Linux | Build, lint and tests pass in CI; the Windows installer of 0.5.0 was installed and used by the maintainer, Linux has never been run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), a second launch hands its `mattermost://` link to the running app (one instance per user; the Windows MSI and the Linux desktop file register the scheme, which takes it from the official Mattermost client), but this is written, not run: video, YouTube playback in the window, notification clicks are not available there. The unread count in the window title, the Windows taskbar overlay badge and the Linux launcher count are written but untried on real machines. |
+| Windows, Linux | Build, lint and tests pass in CI; the Windows installer of 0.5.0 was installed and used by the maintainer, Linux has never been run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), a second launch hands its `mattermost://` link to the running app (one instance per user; the Windows MSI and the Linux desktop file register the scheme, which takes it from the official Mattermost client), Clicking a notification opens its channel (Windows: while the banner is on the screen; Linux: where the desktop supports it), and the unread count shows on the taskbar or launcher. All of this is written and compiled but untried on real machines. Not available there: video and sound files, YouTube playback in the window, and PDF pages on Windows. |
 
 ## The numbers
 
-Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-25 at commit `d3e1fd9`. Run it to refresh them.
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-26 at commit `a5bfea0` (the macOS bundle earlier). Run it to refresh them.
 
 | What | Value |
 |---|---|
-| Lines of Rust (all crates of the project) | 101,085 in 186 files |
-| Unit tests (`cargo test --workspace`) | 1,720 |
-| Commits | 1,207 |
+| Lines of Rust (all crates of the project) | 107,852 in 211 files |
+| Unit tests (`cargo test --workspace`) | 1,804 |
+| Commits | 1,371 |
 | Feature specs (`specs/`) | 77 |
 | Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 691 |
 | Release binary (`target/release/matterless`, stripped) | 25 MB |
@@ -162,10 +164,16 @@ Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-25 at commit `d3e1fd9`
 
 ## Security and privacy
 
-- Only `https://` servers (`http://` for `localhost`). Passwords, MFA codes and secrets and newly created access tokens are never stored; the session or personal access token lives in the OS keychain. The settings file (`config.json`) holds, **as plain text**, the server addresses and usernames, your settings, the ids of the team and channel you had open, your unsent drafts (also your earlier text of a draft that another device changed, until you restore or dismiss it, and a short fingerprint of the drafts the server holds) and your last 10 searches. Only your user account can read it (mode 0600 in a 0700 folder on macOS and Linux, your profile folder on Windows); programs you run, administrators and unencrypted backups can. Drafts and searches can be switched off in Settings, and text typed with Burn on read on is never in it. Beside it, `forget.json` holds the addresses of servers whose saved sign-in is still to be deleted from the keychain (never the sign-in). Two explicit development opt-ins exist: `MATTERLESS_TOKEN_FILE=1` (an owner-only file) and `MATTERLESS_NO_KEYCHAIN=1` (nothing stored).
+- Only `https://` servers (`http://` for `localhost`). Passwords, MFA codes and secrets and newly created access tokens are never stored; the session or personal access token lives in the OS keychain. The settings file (`config.json`, with a spare copy without drafts and searches in `config.prev.json`) holds, **as plain text**, the server addresses and usernames, your settings, the ids of the team and channel you had open, your unsent drafts (also your earlier text of a draft that another device changed, until you restore or dismiss it, and a short fingerprint of the drafts the server holds) and your last 10 searches. Only your user account can read it (mode 0600 in a 0700 folder on macOS and Linux, your profile folder on Windows); programs you run, administrators and unencrypted backups can. Keeping drafts and searches there can be switched off in Settings > Advanced, and text typed with Burn on read on is never in it. Separately from that file, drafts are synced with your account on the server when it allows that (on by default; Settings > Advanced > Sync drafts with the server). Beside it, `forget.json` holds the addresses of servers whose saved sign-in is still to be deleted from the keychain (never the sign-in). Two explicit development opt-ins exist: `MATTERLESS_TOKEN_FILE=1` (an owner-only file) and `MATTERLESS_NO_KEYCHAIN=1` (nothing stored).
 - Single sign-on happens in your own browser (macOS, Windows) or in a sign-in window that is a separate process (Linux); the app never sees your password. A sign-in link is accepted only while you are waiting for it, for the same server and with that attempt's random value. On Linux the sign-in code is never on a command line; Google refuses that window. With the browser (macOS, Windows), Mattermost's design leaves limits: whatever program is registered for `mattermost://` receives the one-time code, and someone who learns the attempt's random value can try to sign you in to their account (login CSRF). See the [help](docs/help.md#single-sign-on).
 - Certificates are checked against the operating system's trust store (a company CA works); there is no switch to ignore errors.
-- **No telemetry, no analytics.** The app contacts your Mattermost server. It also contacts other hosts in these cases, all described in the [user guide](docs/help.md#formatted-messages): **single sign-on** (when you start it, the browser, or the Linux sign-in window, loads your server's sign-in service); **links to posts on X** (on by default: it asks `publish.x.com` for the author and text of a post shown on screen, so X sees your IP address and which post; Settings > Advanced switches it off); the **update check** (about once a day, and from About: it asks `github.com` for `latest.json` and its signature, sends only a `matterless/<version>` User-Agent and your IP address as any web request does, never your server, name or token, and installs nothing until you press **Install update**; Settings > Advanced > Check for updates switches it off; it is also off in any build that has no update key set); link pictures from servers without an image proxy are loaded straight from their sites by default (those sites see your IP address; a switch in Settings > Display turns it off; images written in a message always wait for a click), and YouTube cards load YouTube and Google pages when you press Play (they may include ads and tracking).
+- **No telemetry, no analytics.** The app contacts your Mattermost server. It also contacts other sites, which then see your IP address but never your token, and, apart from your server's own sign-in service, not your server or name. The [user guide has the full table](docs/help.md#what-matterless-contacts-and-when) with every case and its switch. **By itself**, all on by default:
+  - the **update check** (about once a day: `github.com` and its download host; Settings > Advanced > Check for updates);
+  - **links to posts on X** shown on screen (`publish.x.com`, so X learns which post; Settings > Advanced > Ask X for previews of its links);
+  - the **thumbnail of a YouTube link** from `i.ytimg.com`, when your server's image proxy is missing or fails (Settings > Display > Website link previews);
+  - on a server **without an image proxy**, the pictures of link previews, linked pictures, bot cards and webhooks, from their own sites (Settings > Advanced > Load link pictures straight from their sites…), and pictures from the hosts you put on your own always-load list (empty at first).
+
+  **Only when you click or start it:** images written in a message (unless their host is on that list), **Load directly**, the YouTube player (YouTube and Google pages, which may include ads and tracking), single sign-on (your server's sign-in service) and installing an update.
 - Hostile text is cleaned (reordering and hidden characters), links that show one address but open another ask first, received files are never executed, video and sound decoding runs in a sandboxed helper with limits on memory and processor time, and a PDF is read only after you press Preview, by a separate program in a sandbox with a memory and time limit (macOS: `sandbox-exec`; Linux: seccomp, and Landlock where the kernel has it). LaTeX formulas are drawn the same way. Video and sound are off on Windows and Linux and PDF pages on Windows, because there is no sandbox for them there yet; on Windows the formula program has limits only.
 - Regular audits (hostile review of every branch; Ponytail, security and performance audits per release) are written down in [docs/audits](docs/audits/README.md). `tools/audit.sh` runs `cargo audit` and `cargo deny`; `tools/check-secrets.sh` keeps secrets out of git, in the pre-commit hook and in CI.
 
@@ -257,7 +265,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/permalink.rs` | Message links: building, recognising links to this server and the others of the list, jumping to a message |
 | `src/around.rs` | The messages around a linked one, when it is too far back to page to |
 | `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader names and live regions, a test that every control in the demo scenes has a name |
-| `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings), the theme set there, and my notification settings and time zone |
+| `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, followed live, written from Settings), the theme set there, and my notification settings and time zone |
 | `src/custom_theme.rs` | Custom colours: reads a pasted Mattermost theme or the account's, derives the palettes, contrast warnings |
 | `src/settings.rs` | Preferences (theme, clock, density, notifications), the theme palettes and the fixed-size Settings window |
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
@@ -301,7 +309,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/userdirs.rs`, `clippy.toml` | The user's folders, a scratch copy in a test run; the calls that are refused elsewhere ([docs/testing.md](docs/testing.md)) |
 | `src/testhttp.rs` | Tests: the one small HTTP server |
 | `src/testserver.rs` | Ignored integration tests against a local Mattermost ([docs/testing.md](docs/testing.md)) |
-| `src/perfbench.rs`, `src/demo.rs` | Developer tools: the headless frame-cost benchmark and its regression test; demo mode and the screenshot harness (`docs/dev-screenshots.md`) |
+| `src/perfbench.rs`, `src/demo.rs`, `src/demo_off.rs` | Developer tools: the headless frame-cost benchmark and its regression test; demo mode and the screenshot harness (`docs/dev-screenshots.md`), and what stands in for it in a release build |
 | `src/dialog.rs`, `src/kit.rs` | The dialog frame (title, close, body, footer, sizes) and the parts every window is made of; rules in [docs/design/design-system.md](docs/design/design-system.md), audit in [docs/design/dialogs-audit.md](docs/design/dialogs-audit.md) |
 | `docs/` | User help and design notes |
 | `specs/` | One spec per feature (`001-…` onward) |
@@ -315,9 +323,9 @@ The design mock-ups live in a design canvas; the main window follows them.
 
 ## Roadmap
 
-- **Installers and a signed self-updater** for macOS, Windows and Linux (epic `mtl-ff4v`, [spec 072](specs/072-installers-and-updater/spec.md); the Windows and Linux CI is in place).
+- **Installers and updates** (epic `mtl-ff4v`, [spec 072](specs/072-installers-and-updater/spec.md)): signing the Windows files, and trying the update with a real release and on Windows and Linux.
 - **Admin console** pages (today Edition and License, Site and Team Statistics, Workspace Optimization, Users, Teams, Channels, Bot Accounts, Server Logs, Permissions, System Roles, webhooks and slash commands, OAuth apps, plugins, and the server settings with their test and maintenance actions; only user accounts, teams, channels, permissions, bots, webhooks, slash commands, OAuth apps, plugins and settings can be changed so far; the rest are placeholders).
-- **More server testing.** Most of 0.4.0 and 0.5.0, including message priority, team creation and invitations, member and team settings and sidebar categories, has been used by the maintainer against one self-hosted Entry-edition server. Still to confirm: burn-on-read (testing now), and other servers, versions and editions.
+- **More server testing.** The maintainer uses it with one self-hosted Entry-edition server, and automated tests run against Mattermost 12.2.1 with the free Entry licence ([docs/testing.md](docs/testing.md)). Still to confirm: other versions and editions, and the features that need a paid licence (delegated administrator roles, team override schemes, group-synced teams and channels).
 - The open work is tracked in beads (`bd list`) and the longer list of gaps is in [docs/help.md](docs/help.md#not-supported-yet).
 
 ## Contributing
@@ -329,7 +337,7 @@ Issues and pull requests are welcome on [GitHub](https://github.com/tjdownes/mat
 matterless is free software under the **GNU General Public License, version 3 or (at your option) any later version** (`GPL-3.0-or-later`). Copyright (C) 2026 TJ Downes. The full text is in [LICENSE](LICENSE). You may use, change and share it; if you distribute it or something built from it, you must release that under the GPL with its source. For use in a product that is not released under the GPL, contact the author ([tjdownes](https://github.com/tjdownes)) about a separate commercial licence.
 
 - **Parts.** [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists every library and bundled file with its licence text; the About window shows it too, and every installer (dmg, deb, AppImage, MSI, zip) carries it. It covers the macOS, Linux and Windows builds. Regenerate it with `tools/third-party-notices.sh` after any change to `Cargo.lock`; `tools/audit.sh` (CI) fails when the checked-in copy is stale. [docs/licence-audit.md](docs/licence-audit.md) judges whether each licence combines into a GPL-3.0-or-later work.
-- **Fonts and data.** Inter (SIL Open Font License, `assets/Inter-LICENSE.txt`) and, from egui's default fonts, Noto Emoji (SIL OFL) and Ubuntu-Light (Ubuntu Font Licence) are embedded as data. The emoji name list comes from iamcal/emoji-data (MIT, `assets/emoji-data-LICENSE.txt`). The logo (`assets/logo/`) is an original work under the same licence and is not Mattermost's logo. Open point: the FSF regards the SIL OFL and the Ubuntu Font Licence as GPL-incompatible as licences for programs; the fonts are embedded as data and kept by the owner's decision, to be revisited before any binary distribution to others ([docs/licence-audit.md](docs/licence-audit.md)).
+- **Fonts and data.** Inter (SIL Open Font License, `assets/Inter-LICENSE.txt`) and, from egui's default fonts, Noto Emoji (SIL OFL) and Ubuntu-Light (Ubuntu Font Licence) are embedded as data; the program that draws formulas carries KaTeX's fonts (SIL OFL) and the one that draws PDF pages the Foxit fonts (BSD). The emoji name list comes from iamcal/emoji-data (MIT, `assets/emoji-data-LICENSE.txt`). The logo (`assets/logo/`) is an original work under the same licence and is not Mattermost's logo. Open point: the FSF regards the SIL OFL and the Ubuntu Font Licence as GPL-incompatible as licences for programs; the fonts are embedded as data and kept by the owner's decision, also in the published installers ([docs/licence-audit.md](docs/licence-audit.md)).
 - **YouTube** playback on macOS uses the system web view through the `wry` crate (MIT or Apache-2.0); the video is played by YouTube's own embedded player, which belongs to Google.
 - **FFmpeg**, used by the video helper, is not part of the source. A development build uses Homebrew's copy; `tools/bundle-macos.sh` copies Homebrew's FFmpeg libraries (a GPL-3.0-or-later build with x264 and x265, plus ten more libraries) into the macOS app bundle; the owner's decision (2026-12-20) is to ship that build with notices and a source offer. Their licences and texts are in [THIRD-PARTY-FFMPEG.md](THIRD-PARTY-FFMPEG.md) and the written offer of their source (upstream URLs and checksums, FFmpeg's configuration, how to rebuild or replace them) is [SOURCE-OFFER.md](SOURCE-OFFER.md); both are generated by `tools/ffmpeg-notices.sh`, are inside the app (Resources) and the dmg (`Licenses` folder), and the source archives are attached to the release ([docs/licence-audit.md](docs/licence-audit.md)).
 - Files made by third-party tools (`.specify/` from Spec Kit; `.beads/`, `AGENTS.md`, `.agents/` and the agent hook files from beads) keep their own licences; they are development aids, not part of the program.

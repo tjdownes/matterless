@@ -138,6 +138,8 @@ Phase column: P1/P2/P3 = delivery phase (see `spec.md`); L = later; out = out of
 | Session Attributes | out | | L |
 | Attribute-Based Access (enable, audit logging for policy decisions, sync job interval, refresh interval, user-managed attributes) | out | `/access_control_policies/...` (obs: autocomplete/fields) | L |
 
+For the settings pages below, "one setting of it server-tested" means that the test saves, reads back and puts back one harmless setting of the page. Tried on the test server for these pages as a whole (`src/admin/testserver/console.rs`): 35 settings with a value the server refuses, each named and nothing saved; a setting locked by the environment; one the server silently keeps.
+
 ### Environment
 
 | Page | Fields (names only) | Special actions | Status | Perm area | Phase |

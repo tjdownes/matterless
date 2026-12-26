@@ -1,5 +1,7 @@
 # Multiple servers (bead mtl-v69)
 
+**Status**: Implemented. The live connection runs against the test server, one server under two names (docs/testing.md); two different servers were not tried.
+
 Add, switch, rename and remove Mattermost servers, and see which of the others has something unread.
 
 ## What the user sees

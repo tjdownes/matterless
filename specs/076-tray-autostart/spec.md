@@ -1,5 +1,7 @@
 # 076: Tray icon and start at login
 
+**Status**: Implemented on macOS; the Windows and Linux parts are only built and unit-tested in CI.
+
 Bead `mtl-dm6`.
 
 ## What

@@ -59,7 +59,7 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   `tools/check-secrets.sh` refuses to commit files with those names, and the script's `curl` calls never use a proxy.
 - The tests run only with `MATTERLESS_TEST_SERVER` set (`server.sh test` sets it) and refuse any address other than
   `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files (see "What a test run may touch").
-- A run (129 tests) takes about 16 minutes; two of them are the wait for a refused sign-in to be believed.
+- A run (130 tests) takes about 16 minutes; two of them are the wait for a refused sign-in to be believed.
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
 - Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
   cannot be put back. Test channels (over 200 per run) and teams are archived and test users and
@@ -107,7 +107,7 @@ What each row of the parity matrices is checked by, one by one: [server-coverage
   elsewhere is known as such; two devices typing in one box at once lose nothing (words can come twice, bead mtl-zxa7).
 - **Drafts between two whole apps** (`src/testserver/drafts.rs`; window code, worker and live connection of each, without a screen): changes in two
   places are merged; a send from one empties the other; a file goes along and is sent from the other; words taken out elsewhere a minute later
-  can be restored, in the message box and the reply box; a quit with a write still out, and text typed without a connection. Burn-on-read: such a text is never a draft
+  can be restored, in the message box and the reply box; a quit with a write still out, and text typed without a connection; drafts in a settings file of 0.5.0 stay off the server until something is added to them. Burn-on-read: such a text is never a draft
   on the server, a draft made or sent burn-on-read elsewhere (both orders of the events, a crossing write, a reply) is plain neither there nor in
   the settings file, except text typed on in a draft that was deleted first: that is held back (the line above the box says so); switched on by the
   administrator, it is known after a reconnect.
