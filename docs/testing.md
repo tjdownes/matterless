@@ -32,8 +32,8 @@ handler. Under `cfg!(test)` each of these is a scratch folder of the test proces
 
 # Testing against a local Mattermost server
 
-`cargo test` never needs a server. `src/testserver.rs` holds integration tests that drive the app's own client (`src/api.rs`), and
-`src/admin/testserver.rs` ones for the Admin console's worker functions, against a throwaway Mattermost on this computer. They are `#[ignore]`d and not part of CI.
+`cargo test` never needs a server. `src/testserver.rs` holds integration tests that drive the app's own client (`src/api.rs`), or
+the whole app without a screen (`Device` in `src/testserver/device.rs`), and `src/admin/testserver.rs` ones for the Admin console's worker functions, against a throwaway Mattermost on this computer. They are `#[ignore]`d and not part of CI.
 
 Run so far only against Mattermost 12.2.1 on an Apple Silicon Mac (the amd64 image under emulation starts in about 35 seconds).
 
@@ -89,6 +89,12 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - **Threads window:** unread and mention counts of a followed thread, mark read, mark unread from a reply, mark all read, follow and unfollow.
 - **Drafts:** channel and thread drafts with priority and a file, edited and deleted, read from a second session; one written as burn-on-read
   elsewhere is known as such; two devices typing in one box at once lose nothing (words can come twice, bead mtl-zxa7).
+- **Drafts between two whole apps** (`src/testserver/drafts.rs`; window code, worker and live connection of each, without a screen): changes in two
+  places are merged; a send from one empties the other; a file goes along and is sent from the other; words taken out elsewhere a minute later
+  can be restored, in the message box and the reply box; a quit with a write still out, and text typed without a connection. Burn-on-read: such a text is never a draft
+  on the server, a draft made or sent burn-on-read elsewhere (both orders of the events, a crossing write, a reply) is plain neither there nor in
+  the settings file, except text typed on in a draft that was deleted first: that is held back (the line above the box says so); switched on by the
+  administrator, it is known after a reconnect.
 - **Scheduled messages:** priority and burn-on-read are kept by the server's answer and by Send now, priority also by an edit, persistent notifications
   in a direct message; an edit of an old copy is refused; the burn-on-read message is opened and burned. An edit
   keeps a weekly repeat; Send now posts nothing when the message is gone, and once when two devices send the same one
