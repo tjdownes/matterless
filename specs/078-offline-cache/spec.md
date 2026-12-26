@@ -9,7 +9,7 @@ Bead `mtl-ybrw`. This is the first time message text goes on the disk, so what i
 - When the connection returns the channel is loaded as usual and takes the place of the copy.
 
 ## What is stored
-Per channel opened: its newest messages as loaded (id, author, text, times, reply count, whether a bot wrote it, how many files and cards it had) and the newest replies of the threads opened in it, with the user names of the authors. Per account: my id and user name, my teams' names, and the channels that have a copy.
+Per channel opened: its newest messages as loaded (id, author, text, times, reply count, when it last changed, whether a bot wrote it, how many files and cards it had) and the newest replies of the threads opened in it, with the user names of the authors. Per account: my id and user name, my teams' names, the channels that have a copy, and when the server last answered for the account. Private channels and direct messages are channels like any other here.
 
 | Bound | Value |
 |---|---|
@@ -18,32 +18,37 @@ Per channel opened: its newest messages as loaded (id, author, text, times, repl
 | One file | 1 MiB: threads go first, then the oldest messages |
 | Channels per account | 50; the one opened longest ago goes |
 | One account | 50 MiB, and a list of at most 256 KiB |
+| Age | 14 days since the server last answered for the account |
 
-Not stored: burn-on-read messages, not even that there was one; notices such as "joined the channel"; messages only I can see; pictures, files, cards and previews; reactions; drafts and unsent messages; the sign-in token, email address or anything else of the sign-in.
+Only the message types known as ordinary are stored (none, `slack_attachment`, `me`, `system_auto_responder`), so a type that a later server adds is not. Not stored: burn-on-read messages, not even that there was one; notices such as "joined the channel"; messages only I can see; pictures, files, cards and previews; reactions; drafts and unsent messages; the sign-in token, email address or anything else of the sign-in.
 
 ## Where, and what protects it
 `<cache folder>/matterless/offline/<hash of the server address>/<my user id>/`: `index.json` and one file per channel. The cache folder is the system's own (`~/Library/Caches`, `~/.cache`, `%LOCALAPPDATA%`), so it is not in roaming profiles, and most backups leave it out.
 
 **The copy is plain text.** What protects it is: folders 0700 and files 0600 (on Windows the user profile's access list, which lets in the user, administrators and the system), and the disk's encryption if that is on. Programs the user runs can read it. It is not encrypted by the app: a key beside the data would protect nothing, and one in the keychain (as for the token) is more than this version takes on. Settings and the help say so.
 
-A file read back is taken for hostile: at most its size limit is read, unknown fields, too many entries, a bad id, another owner or another channel make it invalid, and texts and names go through the same readers as the server's. An invalid file is deleted and ignored. It holds no picture addresses and no buttons.
+A file read back is taken for hostile: at most its size limit is read, unknown fields, too many entries, a bad id, another owner or another channel make it invalid, and texts and names go through the same readers as the server's. An invalid file is deleted and ignored. It holds no picture addresses and no buttons, and for a message shown from a copy nothing is fetched from other sites (no video, picture or X previews).
+
+Before anything is listed, read, written or deleted, `offline`, the server's folder and the user's must each be a real folder that belongs to this user (Unix: the owner's id). A link in the place of one is unlinked, never followed. Files are opened without following a link or waiting for a pipe, and what they are is asked of the open file. If a folder cannot be made owner-only, nothing is written.
 
 ## Rules
 1. Nothing is written unless the switch is on, **Stay signed in** is on, and the app may store a sign-in (so not with `MATTERLESS_NO_KEYCHAIN=1` nor in the demo).
-2. One folder per server and user id, with both inside each file. The copy shown without a connection is that of the user who signed in last on that server (`offline_user` in the settings); signing in as somebody else deletes the other's.
-3. **Deleted or burned:** out of every file as soon as the event is handled. **Edited:** the text is replaced. If the event was missed: when a channel is loaded again, its file holds only what was loaded in this session. In the threads kept from before, a reply that should be among the loaded messages and is not goes; a thread goes as a whole when its first message is missing so, or counts fewer replies than it did.
-4. **Left, removed, archived:** the file goes with the event, and when the team's channel list no longer has the channel or I am no longer in its team.
-5. Signing out (also when the server ends the session, or refuses the saved one, also on a server that is not on screen) deletes this account's copies. So do removing a server and signing in to another one in its place. Switching servers keeps them. What a crash or a failed deletion left is deleted at the next start.
+2. One folder per server and user id, with both inside each file. The copy shown without a connection is that of the user who signed in last on that server (`offline_user` in the settings); signing in as somebody else deletes the other's. The id is in the settings only while copies are kept.
+3. **Deleted or burned:** out of every file as soon as the event is handled. **Edited:** the text is replaced. If the event was missed: when a channel is loaded again, its file holds only what was loaded in this session. In the threads kept from before, a reply that should be among the loaded messages and is not goes; a thread goes as a whole when its first message is missing so, counts fewer replies than it did, or was changed since (the server marks it when a reply is edited, deleted or added). Messages in kept threads take the text that was loaded.
+4. **Left, removed, archived:** the file goes with the event, whichever team is open, and when the list of my channels (the open team's, or that of all teams, read at sign-in and after a reconnect) no longer has the channel or I am no longer in its team.
+5. Signing out (also when the server ends the session, or refuses the saved one, also on a server that is not on screen) deletes this account's copies. So do removing a server and signing in to another one in its place. Switching servers keeps them. So does a start that finds no saved sign-in. What a crash or a failed deletion left, half-written files too, is deleted at the next start: the settings then name nobody whose copy may stay.
+   **A session that was ended while this computer had no connection** cannot say so. Its copy is deleted when the app next reaches the server and learns of it, or 14 days after the server last answered for the account: at a start, at each failed try to connect, and before a copy is shown. Until then, or for as long as the app is not started, whoever can open this user account on the computer can read the files. A server in the list that is not opened for 14 days loses its copy as well.
 6. A copy never notifies, counts as unread or marks anything as read. Its messages cannot be edited here. They are not saved again.
 7. Real messages replace the copy as a whole; the view stays where it is if its first message is among them.
 8. Writing is done on the app's own pool, at most every 5 seconds for the open channel, in order. Reading is one bounded file at the click that opens the channel. Nothing is read before the first frame, or per frame.
+9. Of several running apps of one user only the first writes or shows copies: it holds `matterless/offline.lock` in the cache folder until it ends. (Windows and Linux have one app per user anyway, unless its own lock fails; macOS does not stop a second one started by hand.)
 
 ## Starting without a connection
 If the saved sign-in cannot be tried because the server is unreachable (not: refused), and there is a copy, the session starts anyway with the unverified token. It behaves like a session whose connection dropped: the live connection is tried again by itself, commands fail in their usual ways, and a server that answers "session over" twice ends it. Once the connection is up the account is read as at a sign-in. If it is not the copy's user, everything shown is dropped.
 
 ## Known limits
 - A message deleted or edited while this app was not connected to its server, or while another server was on screen, stays in the copy of a channel until that channel is loaded again, or its copy is evicted.
-- With collapsed reply threads a channel's page has no replies, only their number: when one reply was deleted unnoticed and another one written, the deleted one stays until the thread is opened again.
+- A reply that was deleted or edited unnoticed stays, in its old text, if neither it nor its thread's first message is among the messages loaded (a thread that began long ago): until the thread is opened again, five others of the channel are, or the copy ends.
 - After a reload only what was loaded since is in the copy: often the last 60 messages, not 200.
 - With the list scrolled to its very top the view can move by a few rows when older messages arrive above it, as with **Load earlier messages** (`mtl-8ye9`).
 - Files that were deleted can be recovered from an unencrypted disk, as with any file.

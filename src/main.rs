@@ -763,7 +763,7 @@ impl App {
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         // (`stay_signed_in` would sign in again at once, with the saved token)
-        let cfg = Config { stay_signed_in: false, ..self.config(&server) };
+        let cfg = Config { stay_signed_in: false, offline_user: String::new(), ..self.config(&server) };
         let (url, stay) = (self.login.url.clone(), self.login.stay);
         self.start_over(cfg);
         (self.login.url, self.login.stay) = (url, stay); // the form as it was filled in

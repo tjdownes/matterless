@@ -217,21 +217,22 @@ fn is_picture_name(lower: &str) -> bool {
 
 /// A file to upload, open, with its size (it may have changed since it was attached, so it is checked again here).
 pub fn open_file(p: &Path) -> Result<(File, u64), String> {
-    let mut o = std::fs::OpenOptions::new();
-    o.read(true);
-    #[cfg(unix)]
-    {
-        // never wait for a writer if the path was swapped for a named pipe since it was checked, and never follow a link it was swapped for
-        // (the kind is checked on the open file).
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    let f = o.open(p).map_err(|e| format!("cannot read {}: {e}", upload_name(p)))?;
+    let f = open_plain(p).map_err(|e| format!("cannot read {}: {e}", upload_name(p)))?;
     let meta = f.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() > MAX_UPLOAD {
         return Err(format!("{} is not a file or is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64)));
     }
     Ok((f, meta.len()))
+}
+
+/// Open for reading. Never waits for a writer if the path was swapped for a named pipe since it was checked, and never follows a link it was
+/// swapped for. (The kind is still to be checked on the open file.)
+pub fn open_plain(p: &Path) -> std::io::Result<File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    o.open(p)
 }
 
 /// Size and modification time of an open file: taken before and after an upload to see whether it was changed meanwhile.

@@ -6,7 +6,7 @@
 //! written is refused by `Saved::of`, and what is read back is taken for hostile.
 
 use crate::api::{Channel, Me, Post, Team, safe_id};
-use crate::{priority, store, text};
+use crate::{attach, store, text};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -24,6 +24,8 @@ pub const CHANNELS: usize = 50;
 pub const FILE_MAX: usize = 1 << 20;
 const INDEX_MAX: usize = 256 * 1024;
 const TEAMS: usize = 100;
+/// Seconds a copy may be read after the server last answered for the account: a session that was ended meanwhile cannot say so.
+pub const MAX_AGE: i64 = 14 * 24 * 3600;
 /// Longest name written (characters); the server allows 64.
 const NAME_MAX: usize = 128;
 
@@ -36,6 +38,8 @@ pub struct Saved {
     pub text: String,
     pub at: i64,
     pub edited: i64,
+    /// Also moved by the server when a reply is edited or deleted, or a new one comes.
+    pub updated: i64,
     pub root: String,
     pub replies: i64,
     pub bot: bool,
@@ -44,13 +48,14 @@ pub struct Saved {
 }
 
 impl Saved {
-    /// `None`: never written. A burn-on-read message leaves no trace, and notices (also those only I can see) are not worth keeping.
+    /// `None`: never written. Only the types of ordinary messages are: not burn-on-read ones, nor any type this app does not know, which
+    /// could be the next of that kind; notices (also those only I can see) are not worth keeping.
     pub fn of(p: &Post) -> Option<Saved> {
-        if priority::is_burn(p) || p.is_system() {
+        if !matches!(p.kind.as_str(), "" | "slack_attachment" | "me" | "system_auto_responder") {
             return None;
         }
         let left_out = p.metadata.files.len() + p.props.cards.len();
-        Some(Saved { id: p.id.clone(), user: p.user_id.clone(), text: p.message.clone(), at: p.create_at, edited: p.edit_at, root: p.root_id.clone(), replies: p.reply_count, bot: p.props.bot.bot, left_out }).filter(Saved::valid) // (one bad id would make the whole file unreadable)
+        Some(Saved { id: p.id.clone(), user: p.user_id.clone(), text: p.message.clone(), at: p.create_at, edited: p.edit_at, updated: p.update_at, root: p.root_id.clone(), replies: p.reply_count, bot: p.props.bot.bot, left_out }).filter(Saved::valid) // (one bad id would make the whole file unreadable)
     }
 
     /// Read like a message from the server, by the same code.
@@ -61,7 +66,8 @@ impl Saved {
             n => format!("\n\n*({n} attachments, not in the saved copy)*"),
         };
         let props = if self.bot { json!({"from_bot": "true"}) } else { json!({}) };
-        serde_json::from_value(json!({"id": self.id, "user_id": self.user, "channel_id": channel, "message": format!("{}{note}", self.text).trim_start(), "create_at": self.at, "edit_at": self.edited, "root_id": self.root, "reply_count": self.replies, "props": props})).ok()
+        let post = serde_json::from_value::<Post>(json!({"id": self.id, "user_id": self.user, "channel_id": channel, "message": format!("{}{note}", self.text).trim_start(), "create_at": self.at, "edit_at": self.edited, "update_at": self.updated, "root_id": self.root, "reply_count": self.replies, "props": props}));
+        post.ok().map(|p| Post { saved_copy: true, ..p })
     }
 
     fn valid(&self) -> bool {
@@ -163,6 +169,8 @@ pub struct Index {
     server: String,
     owner: String,
     username: String,
+    /// When the server last answered for this account (seconds, this computer's clock).
+    confirmed: i64,
     /// Id, URL name, name.
     teams: Vec<(String, String, String)>,
     /// The one opened longest ago first.
@@ -171,8 +179,15 @@ pub struct Index {
 
 impl Index {
     fn valid(&self, place: &Place) -> bool {
-        self.server == place.server && self.owner == place.user && self.teams.len() <= TEAMS && self.channels.len() <= CHANNELS
+        // (a time in the future: the clock was set back, so the age is not known)
+        let fresh = (-24 * 3600..=MAX_AGE).contains(&(store::unix_now() - self.confirmed));
+        fresh && self.server == place.server && self.owner == place.user && self.teams.len() <= TEAMS && self.channels.len() <= CHANNELS
             && self.teams.iter().all(|t| safe_id(&t.0).is_ok()) && self.channels.iter().all(Entry::valid)
+    }
+
+    #[cfg(test)]
+    pub fn confirmed(&self) -> i64 {
+        self.confirmed
     }
 
     pub fn me(&self) -> Option<Me> {
@@ -196,6 +211,7 @@ pub struct Open {
     pub replies: bool,
     pub thread: Option<(String, Vec<Saved>)>,
     pub username: String,
+    pub confirmed: i64,
     pub teams: Vec<Team>,
 }
 
@@ -205,6 +221,9 @@ pub type Change = (String, Option<(String, i64)>);
 /// Where the copies of one account are.
 #[derive(Clone)]
 pub struct Place {
+    root: PathBuf,
+    /// The server's folder in it.
+    home: PathBuf,
     dir: PathBuf,
     server: String,
     user: String,
@@ -218,8 +237,9 @@ pub fn of_server(root: &Path, server: &str) -> PathBuf {
 
 impl Place {
     pub fn new(root: &Path, server: &str, user: &str) -> Option<Place> {
-        let dir = of_server(root, server).join(format!("u-{}", safe_id(user).ok()?));
-        (!server.is_empty()).then(|| Place { dir, server: server.into(), user: user.into() })
+        let home = of_server(root, server);
+        let dir = home.join(format!("u-{}", safe_id(user).ok()?));
+        (!server.is_empty()).then(|| Place { root: root.into(), home, dir, server: server.into(), user: user.into() })
     }
 
     fn index_file(&self) -> PathBuf {
@@ -231,60 +251,100 @@ impl Place {
         Some(self.dir.join(format!("c-{}.json", safe_id(channel).ok()?)))
     }
 
-    pub fn exists(&self) -> bool {
-        self.index_file().is_file()
+    /// Every folder down to the files is a real one of mine.
+    fn usable(&self) -> bool {
+        [&self.root, &self.home, &self.dir].into_iter().all(|d| ours(d))
     }
 
-    /// Nothing usable: whatever is there is deleted.
+    /// The same before a write: what is missing is made, owner only.
+    fn prepare(&self) -> bool {
+        let made = |d: &PathBuf| {
+            let mut b = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            (ours(d) || b.create(d).is_ok() && ours(d)) && private(d)
+        };
+        self.root.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) && [&self.root, &self.home, &self.dir].into_iter().all(made)
+    }
+
+    /// The account's list, if it may still be read. Nothing usable: whatever is there is deleted.
     pub fn index(&self) -> Option<Index> {
+        let _disk = lock(&DISK);
+        self.read_index()
+    }
+
+    /// A channel's file, if the list has it.
+    pub fn page(&self, channel: &str) -> Option<Page> {
+        let _disk = lock(&DISK);
+        self.read_index()?.channels.iter().any(|c| c.id == channel).then(|| self.read_page(channel))?
+    }
+
+    fn read_index(&self) -> Option<Index> {
+        if !self.usable() {
+            return None;
+        }
         let ix = read(&self.index_file(), INDEX_MAX).filter(|ix: &Index| ix.valid(self));
         if ix.is_none() {
-            let _ = std::fs::remove_dir_all(&self.dir);
+            let _ = remove(&self.dir);
         }
         ix
     }
 
-    pub fn page(&self, channel: &str) -> Option<Page> {
-        let file = self.file(channel)?;
+    fn read_page(&self, channel: &str) -> Option<Page> {
+        let file = self.file(channel).filter(|_| self.usable())?;
         let page = read(&file, FILE_MAX).filter(|p: &Page| p.valid(self, channel));
         if page.is_none() {
-            let _ = std::fs::remove_file(file);
+            let _ = remove(&file);
         }
         page
     }
 
     fn write_index(&self, ix: &Index) {
-        let done = serde_json::to_vec(ix).ok().filter(|b| b.len() <= INDEX_MAX).is_some_and(|b| store::write_private(&self.index_file(), &b, false).is_ok());
-        if !done {
-            let _ = std::fs::remove_dir_all(&self.dir); // rather no copy than one that lists what is gone
+        let done = self.prepare() && serde_json::to_vec(ix).ok().filter(|b| b.len() <= INDEX_MAX).is_some_and(|b| store::write_private(&self.index_file(), &b, false).is_ok());
+        if !done && self.usable() {
+            let _ = remove(&self.dir); // rather no copy than one that lists what is gone
         }
     }
 
     /// A file that cannot be written goes: the old one may hold a message that was deleted.
     fn write_page(&self, page: &mut Page) -> bool {
-        let Some(file) = self.file(&page.channel) else { return false };
+        let Some(file) = self.file(&page.channel).filter(|_| self.prepare()) else { return false };
         let done = page.bytes().is_some_and(|b| store::write_private(&file, &b, false).is_ok());
         if !done {
-            let _ = std::fs::remove_file(file);
+            let _ = remove(&file);
         }
         done
     }
 
+    /// The server has just answered for this account.
+    pub fn confirm(&self, now: i64) {
+        if let Some(mut ix) = self.read_index() {
+            ix.confirmed = now;
+            self.write_index(&ix);
+        }
+    }
+
     /// The open channel, as it is now, becomes the newest. Only what was loaded in this session is written, so a message that was deleted
-    /// unnoticed goes. Threads opened before stay without the replies that should be among these and are not; one whose first message is
-    /// missing so, or counts fewer replies than it did, goes.
+    /// unnoticed goes. Threads opened before take the new text of what is among these, and lose the replies that should be and are not. One
+    /// goes as a whole when its first message is missing so, counts fewer replies, or was updated since: the server does that when a reply
+    /// is edited, deleted or added, and with collapsed threads nothing else tells of it.
     pub fn save(&self, open: Open) {
-        let mut ix = self.index().unwrap_or_default();
-        let old = self.page(&open.entry.id);
+        let mut ix = self.read_index().unwrap_or_default();
+        let old = self.read_page(&open.entry.id);
         let mut page = Page { server: self.server.clone(), owner: self.user.clone(), channel: open.entry.id.clone(), at: open.at, names: open.names, posts: open.posts, threads: vec![] };
         if let Some(old) = old {
-            let now: HashMap<&str, i64> = page.posts.iter().map(|p| (p.id.as_str(), p.replies)).collect();
+            let now: HashMap<&str, &Saved> = page.posts.iter().map(|p| (p.id.as_str(), p)).collect();
             let oldest = if open.whole { i64::MIN } else { page.posts.first().map_or(i64::MAX, |p| p.at) };
-            let stays = |p: &Saved| now.get(p.id.as_str()).map_or(p.at < oldest, |n| *n >= p.replies);
+            let stays = |p: &Saved| now.get(p.id.as_str()).map_or(p.at < oldest, |n| n.replies >= p.replies && n.updated <= p.updated);
             page.threads = old.threads;
             page.threads.retain_mut(|(root, posts)| {
                 let first = posts.iter().find(|p| p.id == *root).is_some_and(stays);
-                posts.retain(|p| p.id == *root || !open.replies || stays(p));
+                posts.retain(|p| p.id == *root || !open.replies || now.contains_key(p.id.as_str()) || p.at < oldest);
+                for p in posts {
+                    if let Some(n) = now.get(p.id.as_str()) {
+                        p.clone_from(n);
+                    }
+                }
                 first && open.thread.as_ref().is_none_or(|n| n.0 != *root)
             });
             for (id, name) in old.names {
@@ -298,7 +358,7 @@ impl Place {
             ix.channels.push(open.entry);
         }
         ix.channels.drain(..ix.channels.len().saturating_sub(CHANNELS));
-        (ix.server, ix.owner, ix.username) = (self.server.clone(), self.user.clone(), open.username);
+        (ix.server, ix.owner, ix.username, ix.confirmed) = (self.server.clone(), self.user.clone(), open.username, open.confirmed);
         ix.teams = open.teams.iter().take(TEAMS).map(|t| (t.id.clone(), Name::new(&t.name).0, Name::new(&t.display_name).0)).collect();
         self.write_index(&ix);
         self.sweep(&ix);
@@ -306,30 +366,26 @@ impl Place {
 
     /// Keep only the channels that `keep` says.
     pub fn retain(&self, keep: impl Fn(&Entry) -> bool) {
-        if !self.exists() {
-            return;
-        }
-        let Some(mut ix) = self.index() else { return };
+        let Some(mut ix) = self.read_index() else { return };
         let before = ix.channels.len();
         ix.channels.retain(keep);
         if ix.channels.len() != before {
             self.write_index(&ix);
-            self.sweep(&ix);
         }
+        self.sweep(&ix);
     }
 
     /// Messages were deleted, burned or edited, whichever channel is open.
     /// shortcut: a delete does not say in which channel, so up to 50 files are read, in the background; note the ids if that is ever slow
     pub fn change(&self, changes: &HashMap<String, Change>) {
-        if !self.exists() {
-            return;
-        }
-        for c in self.index().unwrap_or_default().channels {
+        let Some(ix) = self.read_index() else { return };
+        self.sweep(&ix);
+        for c in &ix.channels {
             let here = |channel: &str| channel.is_empty() || channel == c.id;
             if !changes.values().any(|(channel, _)| here(channel)) {
                 continue;
             }
-            let Some(mut page) = self.page(&c.id) else { continue };
+            let Some(mut page) = self.read_page(&c.id) else { continue };
             let gone = |id: &str| changes.get(id).is_some_and(|(channel, new)| here(channel) && new.is_none());
             let mut changed = false;
             let threads = page.threads.len();
@@ -351,22 +407,79 @@ impl Place {
         }
     }
 
-    /// Delete the files that the list does not have: channels that are gone, and what a crash left.
+    /// Delete the files that the list does not have: channels that are gone, and what a crash left while it was written.
     fn sweep(&self, ix: &Index) {
         let keep: HashSet<PathBuf> = ix.channels.iter().filter_map(|c| self.file(&c.id)).chain([self.index_file()]).collect();
-        for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten().filter(|e| !keep.contains(&e.path())) {
-            let _ = std::fs::remove_file(e.path());
+        if self.usable() {
+            entries(&self.dir).iter().filter(|e| !keep.contains(*e)).for_each(|e| drop(remove(e)));
         }
     }
 }
 
-/// At most `max` bytes of an ordinary file (a link or a pipe is not opened), read strictly.
+/// Who owns this file or folder is who runs the app. (As the owner of the home folder: asking the system for my own id needs `unsafe`.)
+#[cfg(unix)]
+fn mine(m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    crate::userdirs::home().and_then(|h| std::fs::metadata(h).ok()).is_some_and(|h| h.uid() == m.uid())
+}
+
+/// (Windows: the access list of the user's profile keeps others out.)
+#[cfg(not(unix))]
+fn mine(_: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// Whether `dir` is a real folder of mine: the one check before anything in it is listed, read, written or deleted. A link (or a file) in its
+/// place is unlinked, never followed. shortcut: between this and the use somebody could swap it, but only who may write in my cache folder
+/// can, and that is me.
+fn ours(dir: &Path) -> bool {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => mine(&m),
+        Ok(_) => {
+            let _ = remove(dir);
+            false
+        }
+        Err(_) => false,
+    }
+}
+
+/// Nobody else may look into this folder of mine. A failure is one: then nothing is written there.
+fn private(dir: &Path) -> bool {
+    #[cfg(unix)]
+    return std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).is_ok();
+    #[cfg(not(unix))]
+    return dir.is_dir();
+}
+
+/// What is in a folder of mine; nothing, if it is not.
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    if !ours(dir) {
+        return vec![];
+    }
+    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect()
+}
+
+/// Delete a file, a link (not what it leads to) or a folder with all that is in it.
+fn remove(p: &Path) -> std::io::Result<()> {
+    let gone = std::fs::symlink_metadata(p).and_then(|m| {
+        if m.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p).or_else(|_| std::fs::remove_dir(p)) } // (Windows: a link to a folder)
+    });
+    gone.or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) })
+}
+
+/// At most `max` bytes of an ordinary file of mine, read strictly. What it is, is asked of the open file; a link is not followed and a pipe
+/// not waited for.
 fn read<T: DeserializeOwned>(file: &Path, max: usize) -> Option<T> {
     if !std::fs::symlink_metadata(file).ok()?.is_file() {
         return None;
     }
+    let f = attach::open_plain(file).ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file() || !mine(&m) || m.len() > max as u64 {
+        return None;
+    }
     let mut data = Vec::new();
-    std::fs::File::open(file).ok()?.take(max as u64 + 1).read_to_end(&mut data).ok()?;
+    f.take(max as u64 + 1).read_to_end(&mut data).ok()?;
     if data.len() > max { None } else { serde_json::from_slice(&data).ok() }
 }
 
@@ -402,30 +515,55 @@ pub fn run() {
     }
 }
 
-/// Delete everything below `dir` now, and whatever was still to be written there.
-pub fn wipe(dir: &Path) -> Result<(), String> {
-    lock(&JOBS).retain(|j| !j.0.starts_with(dir));
+/// Delete all copies of `server` (`None`: of every server) now, and whatever was still to be written there.
+pub fn wipe(root: &Path, server: Option<&str>) -> Result<(), String> {
+    let dir = server.map_or_else(|| root.to_path_buf(), |s| of_server(root, s));
+    lock(&JOBS).retain(|j| !j.0.starts_with(&dir));
     let _disk = lock(&DISK); // a job that runs has ended
-    let folder = std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
-    match if folder { std::fs::remove_dir_all(dir) } else { std::fs::remove_file(dir) } {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("The messages saved for reading offline could not be deleted: {e}. They are in {}", dir.display())),
-        _ => Ok(()),
+    if server.is_some() && !ours(root) {
+        return Ok(()); // (nothing in it is a copy of mine)
     }
+    remove(&dir).map_err(|e| format!("The messages saved for reading offline could not be deleted: {e}. They are in {}", dir.display()))
 }
 
 /// `user` has signed in on `server`: nobody else's copies stay there (`None`: nobody's).
 pub fn claim(root: &Path, server: &str, user: Option<&str>) -> Result<(), String> {
-    let dir = of_server(root, server);
-    let Some(mine) = user.and_then(|u| Place::new(root, server, u)) else { return wipe(&dir) };
-    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| *p != mine.dir).try_for_each(|p| wipe(&p))
+    let Some(mine) = user.and_then(|u| Place::new(root, server, u)) else { return wipe(root, Some(server)) };
+    lock(&JOBS).retain(|j| !j.0.starts_with(&mine.home) || j.0 == mine.dir);
+    let _disk = lock(&DISK);
+    if !ours(root) {
+        return Ok(());
+    }
+    entries(&mine.home).iter().filter(|p| **p != mine.dir || !ours(p)).try_for_each(|p| remove(p)).map_err(|e| format!("Messages that somebody else saved for reading offline could not be deleted: {e}. They are in {}", mine.home.display()))
 }
 
-/// At the start: only the copies on these servers stay, the rest is what a crash or a failed deletion left.
-pub fn tidy(root: &Path, servers: &[String]) {
-    let keep: Vec<PathBuf> = servers.iter().map(|s| of_server(root, s)).collect();
-    for e in std::fs::read_dir(root).into_iter().flatten().flatten().filter(|e| !keep.contains(&e.path())) {
-        let _ = wipe(&e.path());
+/// At the start: only the copies of these users on these servers stay, unless they are too old. The rest is what a crash or a failed deletion
+/// left, half-written files too.
+pub fn tidy(root: &Path, keep: &[(String, String)]) {
+    let _disk = lock(&DISK);
+    let keep: Vec<Place> = keep.iter().filter_map(|(server, user)| Place::new(root, server, user)).collect();
+    entries(root).iter().filter(|e| !keep.iter().any(|p| p.home == **e)).for_each(|e| drop(remove(e)));
+    for p in keep {
+        if ours(root) {
+            entries(&p.home).iter().filter(|e| **e != p.dir).for_each(|e| drop(remove(e)));
+        }
+        if let Some(ix) = p.read_index() {
+            p.sweep(&ix);
+        }
     }
+}
+
+/// The lock that one running app holds until it ends (the system drops it). `None`: another has it, or it cannot be had.
+fn hold(file: &Path) -> Option<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    std::fs::create_dir_all(file.parent()?).ok()?;
+    o.open(file).ok().filter(|f| f.try_lock().is_ok())
 }
 
 #[cfg(test)]
@@ -442,13 +580,24 @@ pub fn folder() -> Option<PathBuf> {
     crate::userdirs::cache().filter(|_| !store::demo()).map(|d| d.join("matterless").join("offline"))
 }
 
-/// `folder`, if the app may store a sign-in: what is not to leave the sign-in on this computer leaves no messages either.
+/// `folder`, if the app may store a sign-in: what is not to leave the sign-in on this computer leaves no messages either. Of several apps that
+/// run at once only the first has it, so none writes what another has just deleted (on macOS nothing else keeps a second one from running).
 pub fn root() -> Option<PathBuf> {
     #[cfg(test)]
     let storage = TEST.with_borrow(|t| t.as_ref().map_or(store::Storage::Off, |t| t.1));
     #[cfg(not(test))]
     let storage = store::storage();
-    folder().filter(|_| storage != store::Storage::Off)
+    let folder = folder().filter(|_| storage != store::Storage::Off)?;
+    #[cfg(not(test))]
+    {
+        // (tried again each time: at a restart the app before may still be ending)
+        static HELD: Mutex<Option<std::fs::File>> = Mutex::new(None);
+        let mut held = lock(&HELD);
+        if held.is_none() {
+            *held = Some(hold(&folder.with_file_name("offline.lock"))?);
+        }
+    }
+    Some(folder)
 }
 
 #[cfg(test)]
@@ -489,7 +638,7 @@ pub mod tests {
 
     fn open(channel: &str, posts: &[Post], thread: Option<(&str, &[Post])>) -> Open {
         let thread = thread.map(|(root, p)| (root.to_string(), newest(p, REPLIES + 1)));
-        Open { entry: entry(channel, "t1"), at: 7, names: HashMap::from([("u2".into(), Name::new("bob")), ("u9".into(), Name::new("not an author"))]), posts: newest(posts, POSTS), whole: false, replies: true, thread, username: "me".into(), teams: vec![] }
+        Open { entry: entry(channel, "t1"), at: 7, names: HashMap::from([("u2".into(), Name::new("bob")), ("u9".into(), Name::new("not an author"))]), posts: newest(posts, POSTS), whole: false, replies: true, thread, username: "me".into(), confirmed: store::unix_now(), teams: vec![] }
     }
 
     fn plain(channel: &str, ids: std::ops::Range<i64>) -> Vec<Post> {
@@ -549,28 +698,34 @@ pub mod tests {
             post("c1", "secret1", 1, json!({"type": "burn_on_read", "user_id": "burner"})),
             post("c1", "notice1", 2, json!({"type": "system_ephemeral"})),
             post("c1", "notice2", 3, json!({"type": "system_join_channel"})),
+            post("c1", "later1", 3, json!({"type": "burn_after_reading"})),
+            post("c1", "plugin1", 3, json!({"type": "custom_secret"})),
             post("c1", "shown", 4, json!({"pending_post_id": "pend", "metadata": {"files": [{"id": "file1", "name": "salary.pdf"}], "embeds": [{"type": "image", "url": "https://pic.test/x.png"}], "reactions": [{"user_id": "u7", "post_id": "shown", "emoji_name": "tada"}]},
                 "props": {"from_webhook": "true", "override_icon_url": "https://pic.test/i.png", "attachments": [{"title": "card title", "text": "card text"}]}})),
         ];
         p.save(open("c1", &posts, Some(("shown", &posts))));
         let all = on_disk(&root);
         assert!(all.contains("text of shown"));
-        for never in ["secret1", "burner", "burn_on_read", "notice", "pend", "file1", "salary", "pic.test", "tada", "u7", "card t"] {
+        for never in ["secret1", "burner", "burn", "later1", "plugin1", "notice", "pend", "file1", "salary", "pic.test", "tada", "u7", "card t"] {
             assert!(!all.contains(never), "{never}: {all}");
         }
         let back = p.page("c1").unwrap().posts[0].post("c1").unwrap();
         assert_eq!(back.message, "text of shown\n\n*(2 attachments, not in the saved copy)*");
+        for kind in ["", "slack_attachment", "me", "system_auto_responder"] {
+            assert!(Saved::of(&post("c1", "p1", 1, json!({"type": kind}))).is_some(), "{kind}");
+        }
         assert!(Saved::of(&post("c1", "../x", 1, json!({}))).is_none());
         assert!(back.props.bot.bot && back.metadata.files.is_empty() && back.metadata.embeds.is_empty() && back.props.cards.is_empty());
     }
 
     #[test]
     fn a_message_comes_back_as_the_server_sent_it() {
-        let hostile = json!({"message": "a\u{202e}b", "edit_at": 9, "root_id": "r1", "reply_count": 2});
+        let hostile = json!({"message": "a\u{202e}b", "edit_at": 9, "update_at": 11, "root_id": "r1", "reply_count": 2});
         let (sent, p) = (post("c1", "p1", 5, hostile), mine(&place_for_copies("same")));
         p.save(open("c1", std::slice::from_ref(&sent), None));
         let back = p.page("c1").unwrap().posts[0].post("c1").unwrap();
-        assert_eq!(format!("{back:?}"), format!("{sent:?}")); // (cleaned where it is drawn, like every message)
+        assert!(back.saved_copy && !sent.saved_copy);
+        assert_eq!(format!("{:?}", Post { saved_copy: false, ..back }), format!("{sent:?}")); // (cleaned where it is drawn, like every message)
     }
 
     #[test]
@@ -617,7 +772,7 @@ pub mod tests {
         let reply = |id: &str, at| post("c1", id, at, json!({"root_id": "p1"}));
         let thread = [first(3), reply("early", 2), reply("kept", 5), reply("gone", 6)];
         let left = |now: &[Post], replies| {
-            wipe(&root).unwrap();
+            wipe(&root, None).unwrap();
             p.save(open("c1", &thread, Some(("p1", &thread))));
             p.save(Open { replies, ..open("c1", now, None) });
             p.page("c1").unwrap().threads.iter().flat_map(|t| ids(&t.1).iter().map(|s| s.to_string()).collect::<Vec<_>>()).collect::<Vec<_>>()
@@ -652,7 +807,7 @@ pub mod tests {
         p.save(open("c1", &plain("c1", 0..2), None));
         for (server, user) in [("https://a.test", "me2"), ("https://b.test", "me1")] {
             let other = Place::new(&root, server, user).unwrap();
-            assert!(!other.exists() && other.index().is_none() && other.page("c1").is_none());
+            assert!(other.index().is_none() && other.page("c1").is_none());
             // not even with the files put in its place
             std::fs::create_dir_all(&other.dir).unwrap();
             for f in ["index.json", "c-c1.json"] {
@@ -667,11 +822,13 @@ pub mod tests {
         // somebody else signs in
         Place::new(&root, "https://b.test", "me1").unwrap().save(open("c1", &plain("c1", 0..2), None));
         claim(&root, "https://a.test", Some("me1")).unwrap();
-        assert!(p.exists());
+        assert!(p.index().is_some());
         claim(&root, "https://a.test", Some("me2")).unwrap();
-        assert!(!p.dir.exists() && Place::new(&root, "https://b.test", "me1").unwrap().exists());
-        tidy(&root, &["https://a.test".into()]);
-        assert!(!of_server(&root, "https://b.test").exists());
+        assert!(!p.dir.exists() && Place::new(&root, "https://b.test", "me1").unwrap().index().is_some());
+        p.save(open("c1", &plain("c1", 0..2), None));
+        Place::new(&root, "https://a.test", "me3").unwrap().save(open("c1", &plain("c1", 0..2), None));
+        tidy(&root, &[("https://a.test".into(), "me1".into()), ("https://b.test".into(), String::new())]);
+        assert!(p.page("c1").is_some() && std::fs::read_dir(&p.home).unwrap().count() == 1 && !of_server(&root, "https://b.test").exists());
     }
 
     #[test]
@@ -700,7 +857,7 @@ pub mod tests {
         std::fs::write(p.file("c1").unwrap(), with("/names/u2", json!("b\u{202e}o\nb"))).unwrap();
         assert_eq!(p.page("c1").unwrap().names["u2"].0, "bob");
         // a damaged list takes all of the account with it
-        for data in [&b"{"[..], &vec![b' '; INDEX_MAX + 1], br#"{"server":"https://a.test","owner":"me1","username":"me","teams":[["../t","n","N"]],"channels":[]}"#] {
+        for data in [&b"{"[..], &vec![b' '; INDEX_MAX + 1], format!(r#"{{"server":"https://a.test","owner":"me1","username":"me","confirmed":{},"teams":[["../t","n","N"]],"channels":[]}}"#, store::unix_now()).as_bytes()] {
             good("c1");
             std::fs::write(p.index_file(), data).unwrap();
             assert!(p.index().is_none() && !p.dir.exists());
@@ -727,11 +884,11 @@ pub mod tests {
         let p = mine(&root);
         p.save(open("c1", &plain("c1", 0..3), None));
         push(&p, |p| p.save(open("c1", &plain("c1", 0..3), None)));
-        wipe(&of_server(&root, "https://a.test")).unwrap();
+        wipe(&root, Some("https://a.test")).unwrap();
         run();
         assert_eq!(on_disk(&root), "");
-        wipe(&root).unwrap();
-        wipe(&root).unwrap(); // (nothing there is no error)
+        wipe(&root, None).unwrap();
+        wipe(&root, None).unwrap(); // (nothing there is no error)
     }
 
     #[test]
@@ -742,6 +899,173 @@ pub mod tests {
         assert_eq!((root(), folder()), (None, Some(place)));
         TEST.set(None);
         assert_eq!((root(), folder()), (None, None), "no other test has any");
+    }
+
+    #[cfg(unix)]
+    type Work = (&'static str, Box<dyn Fn()>);
+
+    /// Every kind of work on the files, by its name.
+    #[cfg(unix)]
+    fn all_work(root: &Path) -> Vec<Work> {
+        fn on(root: &Path, f: impl Fn(&Place) + 'static) -> Box<dyn Fn()> {
+            let p = mine(root);
+            Box::new(move || f(&p))
+        }
+        let (r, me) = (root.to_path_buf(), || vec![("https://a.test".to_string(), "me1".to_string())]);
+        let at = |f: fn(&Path)| { let r = r.clone(); Box::new(move || f(&r)) as Box<dyn Fn()> };
+        vec![
+            ("tidy, switch off", at(|r| tidy(r, &[]))),
+            ("tidy", { let r = r.clone(); Box::new(move || tidy(&r, &me())) }),
+            ("claim", at(|r| claim(r, "https://a.test", Some("me1")).unwrap())),
+            ("claim, switch off", at(|r| claim(r, "https://a.test", None).unwrap())),
+            ("sign-out", at(|r| wipe(r, Some("https://a.test")).unwrap())),
+            ("switch off", at(|r| wipe(r, None).unwrap())),
+            ("save", on(root, |p| p.save(open("c1", &plain("c1", 0..2), None)))),
+            ("index", on(root, |p| drop(p.index()))),
+            ("page", on(root, |p| drop(p.page("c1")))),
+            ("read_page", on(root, |p| drop(p.read_page("c1")))),
+            ("retain", on(root, |p| p.retain(|_| false))),
+            ("change", on(root, |p| p.change(&HashMap::from([("p1".to_string(), (String::new(), None))])))),
+            ("confirm", on(root, |p| p.confirm(store::unix_now()))),
+        ]
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_place_of_a_folder_is_never_followed() {
+        for level in 0..3 {
+            let works = all_work(&place_for_copies("links")).len();
+            for n in 0..works {
+                let root = place_for_copies("links");
+                let p = mine(&root);
+                // what a link leads to: a folder that looks like a copy, with more in it
+                p.save(open("c1", &plain("c1", 0..3), None));
+                let (link, target) = ([&p.root, &p.home, &p.dir][level].clone(), root.with_file_name("offline-links-elsewhere"));
+                let _ = std::fs::remove_dir_all(&target);
+                std::fs::rename(&link, &target).unwrap();
+                std::fs::create_dir(target.join("photos")).unwrap();
+                for f in ["thesis.txt", "photos/cat.txt"] {
+                    std::fs::write(target.join(f), "mine").unwrap();
+                }
+                let before = on_disk(&target);
+                std::os::unix::fs::symlink(&target, &link).unwrap();
+                let (what, work) = all_work(&root).swap_remove(n);
+                work();
+                assert_eq!(on_disk(&target), before, "{what}, level {level}");
+                assert!(!link.is_symlink(), "{what}, level {level}: the link stays");
+                assert_eq!(link.exists(), what == "save", "{what}, level {level}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_the_place_of_a_file_holds_nobody_up() {
+        let root = place_for_copies("pipe");
+        let p = mine(&root);
+        for file in [p.file("c1").unwrap(), p.index_file()] {
+            p.save(open("c1", &plain("c1", 0..3), None));
+            let pipe = || {
+                let _ = std::fs::remove_file(&file);
+                assert!(std::process::Command::new("mkfifo").arg(&file).status().unwrap().success());
+            };
+            pipe();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (p2, f2) = (p.clone(), file.clone());
+            std::thread::spawn(move || {
+                let opened = attach::open_plain(&f2).map(|f| f.metadata().unwrap().is_file()); // (swapped in after the first look at it)
+                let _ = tx.send((opened.is_ok_and(|file| file), p2.page("c1").is_some()));
+            });
+            assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)), Ok((false, false)));
+            assert!(!file.exists());
+        }
+        p.save(open("c1", &plain("c1", 0..3), None));
+        assert!(p.page("c1").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_somebody_else_is_not_mine() {
+        let system = Path::new("/");
+        assert!(ours(&place_for_copies("mine").with_file_name("")));
+        if std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(crate::userdirs::home().unwrap()).unwrap()) != 0 {
+            assert!(!ours(system) && entries(system).is_empty() && !private(system));
+        }
+    }
+
+    #[test]
+    fn a_copy_ends_two_weeks_after_the_servers_last_word() {
+        let root = place_for_copies("age");
+        let p = mine(&root);
+        let day = 24 * 3600;
+        let saved = |days: i64| p.save(Open { confirmed: store::unix_now() - days * day, ..open("c1", &plain("c1", 0..3), None) });
+        saved(13);
+        assert!(p.index().is_some() && p.page("c1").is_some());
+        for (days, look) in [(15, 0), (15, 1), (15, 2), (15, 3), (-3, 0)] {
+            saved(days); // (-3: the clock was set back)
+            match look {
+                0 => assert!(p.page("c1").is_none()),
+                1 => assert!(p.index().is_none()),
+                2 => tidy(&root, &[("https://a.test".into(), "me1".into())]),
+                _ => p.confirm(store::unix_now()), // too late
+            }
+            assert!(!p.dir.exists(), "{days} {look}");
+        }
+        saved(13);
+        p.confirm(store::unix_now());
+        assert!(p.index().unwrap().confirmed >= store::unix_now() - 5);
+    }
+
+    #[test]
+    fn an_edit_that_was_missed_leaves_the_old_text_nowhere() {
+        let root = place_for_copies("missed-edit");
+        let p = mine(&root);
+        let first = |updated: i64| post("c1", "p1", 1, json!({"reply_count": 2, "update_at": updated}));
+        let reply = |id: &str, at: i64, more| post("c1", id, at, more);
+        let old = [first(5), reply("r1", 2, json!({"root_id": "p1", "message": "the password is hunter2", "update_at": 2})), reply("r2", 3, json!({"root_id": "p1"}))];
+        let edited = reply("r1", 2, json!({"root_id": "p1", "message": "(removed)", "edit_at": 9, "update_at": 9}));
+        // the thread is kept, its first message is older than the page: the edited reply is on it, with and without collapsed threads
+        p.save(open("c1", &old, Some(("p1", &old))));
+        p.save(open("c1", &[edited.clone(), old[2].clone()], None));
+        let page = p.page("c1").unwrap();
+        assert_eq!((ids(&page.threads[0].1), page.threads[0].1[1].text.as_str(), page.threads[0].1[1].edited), (vec!["p1", "r1", "r2"], "(removed)", 9));
+        assert!(!on_disk(&root).contains("hunter2"));
+        // collapsed: the page has the first message only, which the server marked as updated
+        p.save(Open { replies: false, ..open("c1", &old[..1], Some(("p1", &old))) });
+        p.save(Open { replies: false, ..open("c1", &[first(5)], None) });
+        assert_eq!(p.page("c1").unwrap().threads.len(), 1, "nothing changed");
+        p.save(Open { replies: false, ..open("c1", &[first(9)], None) });
+        assert!(p.page("c1").unwrap().threads.is_empty() && !on_disk(&root).contains("hunter2"));
+        // the first message itself
+        p.save(Open { replies: false, ..open("c1", &old[..1], Some(("p1", &old))) });
+        p.save(Open { replies: false, ..open("c1", &[post("c1", "p1", 1, json!({"message": "(removed too)", "reply_count": 2, "edit_at": 9, "update_at": 9}))], None) });
+        assert!(!on_disk(&root).contains("text of p1") && on_disk(&root).contains("(removed too)"));
+    }
+
+    #[test]
+    fn what_a_crash_left_half_written_goes() {
+        let root = place_for_copies("crash");
+        let p = mine(&root);
+        let work: [(&str, &dyn Fn()); 3] = [
+            ("start", &|| tidy(&root, &[("https://a.test".into(), "me1".into())])),
+            ("a message is deleted", &|| p.change(&HashMap::from([("other".to_string(), (String::new(), None))]))),
+            ("the team list", &|| p.retain(|_| true)),
+        ];
+        for (what, work) in work {
+            p.save(open("c1", &plain("c1", 0..2), None));
+            std::fs::write(p.dir.join("c-c1.tmp4711"), "half a secret").unwrap();
+            work();
+            assert!(!on_disk(&root).contains("half a secret") && p.page("c1").is_some(), "{what}");
+        }
+    }
+
+    #[test]
+    fn only_the_first_of_two_apps_has_copies() {
+        let file = place_for_copies("two").with_file_name("two.lock");
+        let first = hold(&file);
+        assert!(first.is_some() && hold(&file).is_none());
+        drop(first);
+        assert!(hold(&file).is_some(), "it goes with the app that has it");
     }
 
     /// `cargo test --release perf_offline -- --ignored --nocapture`

@@ -73,7 +73,12 @@ impl App {
             Evt::Converted { id, win, result } => self.on_converted(id, win, result),
             Evt::Archived { team, seq, result } => self.on_archived(team, seq, result),
             Evt::Restored { team, id, win, result } => self.on_restored(team, id, win, result),
-            Evt::ChannelsStale(u, t) => self.chan.owed |= crate::channels::stale_for(u.as_deref(), t.as_deref(), self.my_id(), self.team_id()),
+            Evt::ChannelsStale(u, t, gone) => {
+                self.chan.owed |= crate::channels::stale_for(u.as_deref(), t.as_deref(), self.my_id(), self.team_id());
+                if let Some(id) = gone.filter(|_| u.is_none_or(|u| u == self.my_id())) {
+                    self.keep_copies(move |c| c.id != id); // also in a team that is not open
+                }
+            }
             Evt::MemberDone { channel, win, user, act, error } => self.on_member_done(channel, win, user, act, error),
             Evt::GroupConverted { id, win, team, result } => self.on_group_converted(id, win, team, result),
             Evt::Dm(c) => self.on_dm_opened(c),

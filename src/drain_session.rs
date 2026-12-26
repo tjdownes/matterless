@@ -26,6 +26,8 @@ impl App {
         self.server = server;
         self.claim_recent_searches();
         self.keep_team_copies();
+        self.offline.confirmed = 0;
+        self.account_confirmed();
         self.restore_drafts(); // before the first channel opens: it takes its draft from here
     }
 
@@ -44,7 +46,10 @@ impl App {
                 self.boot.resume_sent();
                 self.cmd(Cmd::Resume { url: self.login.url.clone(), token, pat, attempt, offline: self.has_copies() });
             }
-            Ok(None) => self.boot.stored(false),
+            Ok(None) => {
+                self.boot.stored(false);
+                self.wipe_copies(&self.login.url.clone()); // (deleted in the keychain, or a deletion at sign-out that failed)
+            }
             Err(e) => {
                 self.status = e;
                 self.boot.failed();
@@ -107,6 +112,7 @@ impl App {
         self.ws_fails = fails;
         if fails > 0 {
             self.note_drop();
+            self.expire_copy();
             self.show_copy(); // (the open channel may still be loading)
         }
         self.dels.drops = self.dels.drops.wrapping_add(u32::from(fails > 0));

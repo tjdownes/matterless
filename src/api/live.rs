@@ -62,8 +62,8 @@ pub enum WsEvent {
     MemberMuted(String, String, crate::notify::ChannelProps),
     /// Somebody added a custom emoji (`emoji_added`).
     EmojiAdded(crate::custom_emoji::Emoji),
-    /// I was added to or removed from a channel, or one was deleted (`user_added`, `user_removed`, `channel_deleted`): refetch the list. Carries the user and the team the event names (`None` when it names none).
-    ChannelMember(Option<String>, Option<String>),
+    /// I was added to or removed from a channel, or one was deleted (`user_added`, `user_removed`, `channel_deleted`): refetch the list. Carries the user and the team the event names (`None` when it names none), and the channel that the user, or everybody, lost.
+    ChannelMember(Option<String>, Option<String>, Option<String>),
     /// A team event (`added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`).
     Team(crate::teams::TeamEvent),
     /// The server's settings changed (`config_changed`): whether burn-on-read is offered now, and its seconds.
@@ -231,14 +231,14 @@ pub(super) fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if matches!(v["event"].as_str(), Some("user_added" | "user_removed")) {
         let key = |k: &str| v["data"][k].as_str().map(String::from);
-        return Some(WsEvent::ChannelMember(key("user_id"), key("team_id")));
+        return Some(WsEvent::ChannelMember(key("user_id"), key("team_id"), key("channel_id").filter(|_| v["event"] == "user_removed")));
     }
     if matches!(v["event"].as_str(), Some("channel_bookmark_created" | "channel_bookmark_updated" | "channel_bookmark_deleted" | "channel_bookmark_sorted")) {
         let channel = v["broadcast"]["channel_id"].as_str().filter(|c| safe_id(c).is_ok())?;
         return Some(WsEvent::Bookmarks(channel.to_string()));
     }
     if v["event"] == "channel_deleted" {
-        return Some(WsEvent::ChannelChanged);
+        return Some(WsEvent::ChannelMember(None, None, v["data"]["channel_id"].as_str().map(String::from)));
     }
     if v["event"] == "multiple_channels_viewed" {
         return Some(WsEvent::Viewed);

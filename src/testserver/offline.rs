@@ -126,17 +126,21 @@ fn a_start_without_the_server_shows_the_copy_and_only_to_its_user() {
     assert!(shows(&d[0], &sent[2]) && !has_line(&mut d[0]) && d[0].app.current.as_deref() == Some(&room.id));
     until(&mut d, "the file without the deleted message", |_| !on_disk(&root).contains(&sent[1]));
 
-    // somebody else's sign-in, with the settings as they are and with settings that were changed
+    // somebody else's sign-in, with settings that still name the first user
     relay.cut(true);
     drop(d);
-    let mut d = [restarted(&relay, &other.c, Config { offline_user: other.id.clone(), ..cfg() })];
-    until(&mut d, "the failed sign-in", |d| d[0].app.status.contains("Could not reach"));
-    assert!(!d[0].app.logged_in && d[0].app.posts.is_empty());
     let mut d = [restarted(&relay, &other.c, cfg())];
     until(&mut d, "the copy", |d| shows(&d[0], &sent[2]));
     relay.cut(false);
     within(90, &mut d, "the end of it", |d| !d[0].app.logged_in);
     assert!(d[0].app.posts.is_empty() && d[0].app.names.is_empty() && on_disk(&root).is_empty());
+    // and with settings that name the other one: the start deletes the first user's copy
+    drop((d, visited(&relay, &me.c, &root, &[&room.id])));
+    relay.cut(true);
+    let mut d = [restarted(&relay, &other.c, Config { offline_user: other.id.clone(), ..cfg() })];
+    until(&mut d, "the failed sign-in", |d| d[0].app.status.contains("Could not reach") && on_disk(&root).is_empty());
+    assert!(!d[0].app.logged_in && d[0].app.posts.is_empty());
+    relay.cut(false);
     // signed in properly over the first user's copy
     drop((d, visited(&relay, &me.c, &root, &[&room.id])));
     assert!(on_disk(&root).contains(&sent[2]));

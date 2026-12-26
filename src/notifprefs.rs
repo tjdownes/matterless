@@ -189,6 +189,7 @@ impl App {
                         a.props = ChannelProps { mark_mentions_only: self.fav.muted.contains(id), ..self.notif.member.get(id).copied().unwrap_or(a.props) };
                     }
                 }
+                self.keep_known_copies(&all);
                 self.notif.away = all;
                 self.notify_missed_away();
             }

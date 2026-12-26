@@ -161,6 +161,9 @@ const MAX_ALLOWED: usize = 256;
 
 /// The previews of a message. An unknown author of a quoted message is pushed to `ask`.
 pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>) {
+    if p.saved_copy {
+        return; // perhaps only this server cannot be reached: other sites are not asked about its messages meanwhile
+    }
     // YouTube videos get their own card (spec 039); the server's plain preview of the same link is not drawn twice
     // a burn-on-read post loads no picture from elsewhere (the sender picks the address)
     let burn = crate::priority::is_burn(p);
