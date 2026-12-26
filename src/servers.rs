@@ -336,7 +336,7 @@ impl App {
         if let Some(i) = self.servers.others.iter().position(|p| p.server == server) {
             let p = self.servers.others.remove(i);
             self.servers.unread.remove(server);
-            (self.servers.name, self.draft_store, self.recent_searches, self.recent_owner) = (p.name, p.drafts, p.recent_searches, p.recent_owner);
+            (self.servers.name, self.draft_store, self.find.recent, self.find.owner) = (p.name, p.drafts, p.recent_searches, p.recent_owner);
             (self.last.team, self.last.channels) = (p.last_team, p.last_channels);
             // the team list came first and opened another team (the channel list has not arrived yet)
             if !self.teams.is_empty() && self.current.is_none() {
@@ -699,7 +699,7 @@ mod tests {
         app.server = "https://a.test".into();
         app.login.stay = true;
         app.draft_store = draft("https://a.test\nu1", "words for a");
-        (app.recent_searches, app.recent_owner) = (vec!["looked for a".into()], "a".into());
+        (app.find.recent, app.find.owner) = (vec!["looked for a".into()], "a".into());
         app.servers.others = vec![Profile { recent_searches: vec!["looked for b".into()], recent_owner: "b".into(), ..two().others.remove(0) }];
         for (drafts, searches) in [(true, true), (true, false), (false, true)] {
             (app.settings.forget_drafts, app.settings.forget_searches) = (!drafts, !searches);
@@ -865,12 +865,12 @@ mod tests {
         let mut all: Vec<(String, String)> = fields!(App of app =>
         tx, rx, login, logged_in, boot, gate, ext_inbox, ext_pending, quit_hold, ext_focus, me, teams, team, channels, current, posts, names,
         deactivated, lookups, draft, status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, list, panel, recall, alerts,
-        settings, settings_open, admin, applied_theme, lang, last, recent_searches, recent_owner, last_notified, window_focused, badge,
-        badge_focused, tray, md, prepared, links, draft_store, dsync, missed, pics, media, edit, post_dlg, sched, history, unburned, burn_files,
-        picker, search, about, logo, chan, dm, details, details_seq, crt_owed, pins, bm, fl, threads, profile, security, fav, rows, sp, cats,
-        chan_rev, row_cache, notif, unread_state, jump, visits, team_state, attach, attach_tx, attach_rx, who, cstat, recent, drafts_fp,
-        drafts_open, prefs_dirty, prefs_saved_at, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, boxes, reactions_in_flight, caps,
-        send, burn, dels, frame, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, drafts, now, server, servers,
+        settings, settings_open, admin, applied_theme, lang, last, find, last_notified, window_focused, badge, badge_focused, tray, md, prepared,
+        links, draft_store, dsync, missed, pics, media, edit, post_dlg, sched, history, unburned, burn_files, picker, about, logo, chan, dm,
+        details, details_seq, crt_owed, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state,
+        jump, visits, team_state, attach, attach_tx, attach_rx, who, cstat, recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, mass,
+        comp, custom, emoji_mgr, emoji_busy, cmdst, interact, boxes, reactions_in_flight, caps, send, burn, dels, frame, ws_fails, announce,
+        announce_flip, last_tick, last_tick_at, events, update, drafts, now, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -896,6 +896,7 @@ mod tests {
         part("who", fields!(drain_misc::Who of &app.who => presence, presence_asked, my_status_set, typing, typing_sent));
         part("panel", fields!(ui_thread::Panel of &app.panel => drafts, heights, jump, last, focus));
         part("lookups", fields!(drain_misc::Lookups of &app.lookups => asked, pending, blocked_until));
+        part("find", fields!(search::State of &app.find => open, recent, owner));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }
@@ -941,7 +942,7 @@ mod tests {
             *app.edit.open.borrow_mut() = Some((t(), t(), true));
             (app.edit.backup, app.edit.stash, app.edit.seen) = (leaks(), leaks(), HashMap::from([(t(), 1)]));
             (app.login.pass, app.login.mfa, app.login.pat) = (t(), t(), t());
-            (app.recent_searches, app.recent_owner) = (vec![t()], t());
+            (app.find.recent, app.find.owner) = (vec![t()], t());
             // burn-on-read
             app.unburned = Some((t(), t()));
             app.burn_files.borrow_mut().insert(t());
@@ -1013,7 +1014,7 @@ mod tests {
             fresh.drain(); // (it sets `servers.level`, and ran above)
             for ((name, now), (_, new)) in app_fields(&app).into_iter().zip(app_fields(&fresh)) {
                 assert!(carried.contains(&name.as_str()) || now == new, "{name}: {now}, not {new}");
-                assert!(!now.contains("LEAK") || (!on_purpose && ["recent_searches", "recent_owner"].contains(&name.as_str())), "{name}: {now}");
+                assert!(!now.contains("LEAK") || (!on_purpose && ["find.recent", "find.owner"].contains(&name.as_str())), "{name}: {now}");
             }
             assert!(app.ext_pending.take(true, std::time::Instant::now()).is_none());
             assert_eq!(app.ctx.data_mut(|d| d.get_temp::<String>(undo)), None);

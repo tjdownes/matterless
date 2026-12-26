@@ -418,7 +418,7 @@ impl crate::App {
             ("status", false) => self.open_cstat_dialog(),
             ("notif", false) => self.open_notif_dialog(MAIN.into()),
             ("notif", true) => self.on_notify_loaded(MAIN.into(), Ok(Default::default())),
-            ("search", false) => self.search = Some(Default::default()),
+            ("search", false) => self.find.open = Some(Default::default()),
             ("files", false) => self.open_files(),
             ("files", true) => {
                 let row = |id: &str, name: &str, size: i64, user: &str| crate::files::Row { id: id.into(), post: String::new(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - 40 * MIN, thumb: false };

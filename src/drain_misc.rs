@@ -119,7 +119,7 @@ impl App {
     }
 
     pub(crate) fn on_suggested_people(&mut self, prefix: String, users: Vec<Me>) {
-        if let Some(s) = self.search.as_mut() {
+        if let Some(s) = self.find.open.as_mut() {
             s.people_busy = false;
             if s.people_asked == prefix {
                 let p = prefix.to_lowercase();
@@ -129,8 +129,8 @@ impl App {
     }
 
     pub(crate) fn on_search_results(&mut self, team: String, terms: String, all: bool, page: u32, result: Result<(Vec<Post>, bool), String>) {
-        if self.search.as_ref().is_some_and(|s| s.asked == (team.clone(), terms.clone(), all) && s.page == page) {
-            let marks = self.search.as_ref().map(|s| s.marks.clone()).unwrap_or_default();
+        if self.find.open.as_ref().is_some_and(|s| s.asked == (team.clone(), terms.clone(), all) && s.page == page) {
+            let marks = self.find.open.as_ref().map(|s| s.marks.clone()).unwrap_or_default();
             let rows = result.map(|(posts, full)| {
                 let rows = posts
                     .into_iter()
@@ -154,7 +154,7 @@ impl App {
                     self.lookup(&id);
                 }
             }
-            if let Some(s) = self.search.as_mut() {
+            if let Some(s) = self.find.open.as_mut() {
                 s.loading_more = false;
                 match rows {
                     Ok((rows, full)) => {

@@ -420,7 +420,7 @@ impl App {
     pub fn pins_ui(&mut self, ui: &mut egui::Ui) -> (Option<FileInfo>, Option<FileInfo>) {
         let mut media = (None, None);
         // the keys belong to this window only while nothing that is drawn above it is open
-        let top = !(self.windows_over_lists() || self.media.yt.is_some() || self.switcher.is_some() || self.search.is_some());
+        let top = !(self.windows_over_lists() || self.media.yt.is_some() || self.switcher.is_some() || self.find.open.is_some());
         let both = self.pins.pinned.is_some() && self.pins.saved.is_some();
         for saved in [false, true] {
             let Some(mut d) = (if saved { self.pins.saved.take() } else { self.pins.pinned.take() }) else { continue };

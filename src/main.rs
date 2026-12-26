@@ -419,9 +419,8 @@ struct App {
     lang: String,
     /// Where I was when the app was last used, and when that is saved.
     last: store::Last,
-    /// The last searches (bounded, see `searchq`), kept in the config file.
-    recent_searches: Vec<String>,
-    recent_owner: String,
+    /// The message search, and the last searches.
+    find: search::State,
     last_notified: HashMap<String, f64>,
     window_focused: bool,
     /// The badge label last sent to the title and the app icon, and whether the window was focused then (see `desktop::badge_due`).
@@ -455,8 +454,6 @@ struct App {
     burn_files: std::cell::RefCell<HashSet<String>>,
     /// The emoji picker for a reaction: (post id, search text, needs focus).
     picker: Option<(PickFor, String, bool)>,
-    /// The message search window (Ctrl/Cmd+Shift+F).
-    search: Option<PostSearch>,
     /// The About window is open, and the logo picture it and the login screen show.
     about: bool,
     logo: Option<egui::TextureHandle>,
@@ -677,7 +674,7 @@ impl App {
             ok_status: String::new(),
             burn_files: Default::default(),
             picker: None,
-            search: None,
+            find: search::State { recent: searchq::clean_recent(cfg.recent_searches), owner: cfg.recent_owner, ..Default::default() },
             about: false,
             logo,
             chan: channels::State { fetched_at: -1000.0, refreshed_at: -100.0, ..Default::default() },
@@ -740,8 +737,6 @@ impl App {
             applied_theme: None,
             lang: settings::system_lang(),
             last: store::Last { team: remembered_id(&cfg.last_team), channels: cfg.last_channels.iter().filter(|(t, c)| api::safe_id(t).is_ok() && api::safe_id(c).is_ok()).take(50).map(|(t, c)| (t.clone(), c.clone())).collect(), restore: true, saved_at: -100.0, ..Default::default() },
-            recent_searches: searchq::clean_recent(cfg.recent_searches),
-            recent_owner: cfg.recent_owner,
             last_notified: HashMap::new(),
             window_focused: true,
             badge: String::new(), // the window opens as plain "matterless"
@@ -760,8 +755,8 @@ impl App {
 
     fn sign_out(&mut self) {
         // an explicit sign-out forgets the search history too (before the save inside `wipe_drafts`, so the file loses it as well)
-        self.recent_searches.clear();
-        self.recent_owner.clear();
+        self.find.recent.clear();
+        self.find.owner.clear();
         let failed = self.wipe_drafts(); // signing out on purpose leaves no unsent text on the disk (a session that the server ended keeps it)
         self.sign_out_keeping(false, Cmd::Logout);
         if let Some(e) = failed {
@@ -809,7 +804,7 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        let recents = searchq::persisted(self.keeps_searches(), &self.recent_searches, &self.recent_owner);
+        let recents = searchq::persisted(self.keeps_searches(), &self.find.recent, &self.find.owner);
         Config { server: server.to_string(), username: self.login.user.clone(), stay_signed_in: self.login.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last.team.clone(), last_channels: self.last.channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.login.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
     }
 
@@ -819,7 +814,7 @@ impl App {
             return;
         }
         let owner = format!("{}|{}", self.server, self.my_id());
-        if searchq::claim_recent(&mut self.recent_searches, &mut self.recent_owner, &owner) {
+        if searchq::claim_recent(&mut self.find.recent, &mut self.find.owner, &owner) {
             let _ = self.config(&self.server).save();
         }
     }
@@ -902,7 +897,7 @@ impl App {
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.switcher.is_some() || self.search.is_some() || self.pins_modal() || self.windows_over_lists()
+        self.switcher.is_some() || self.find.open.is_some() || self.pins_modal() || self.windows_over_lists()
     }
 
     /// The one list of windows: all but the switcher, search and the pinned and saved lists, which some keys treat differently.
@@ -1004,7 +999,7 @@ impl App {
         self.post_dlg = None;
         self.history.open = None;
         self.picker = None;
-        self.search = None;
+        self.find.open = None;
         self.chan.dlg = None;
         self.profile.close(); // an upload on its way stays counted
         self.details = None;
@@ -2772,7 +2767,7 @@ mod tests {
         ctx.output_mut(|o| o.commands.push(egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("ml-tag:release"))));
         app.guard_links(&ctx);
         ctx.end_pass().textures_delta.clear();
-        assert_eq!(app.search.as_ref().map(|s| (s.query.as_str(), s.quiet)), Some(("#release", true)));
+        assert_eq!(app.find.open.as_ref().map(|s| (s.query.as_str(), s.quiet)), Some(("#release", true)));
     }
 
     #[test]

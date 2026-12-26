@@ -995,10 +995,10 @@ mod tests {
         assert!(app.caps.crt && matches!(sent.first(), Some(Cmd::SetCrt(true))) && sent.iter().any(|c| matches!(c, Cmd::Channels(_))));
         app.on_prefs_live(pref("on"), false);
         assert_eq!(rx.try_iter().count(), 0, "unchanged");
-        app.search = Some(PostSearch::default());
+        app.find.open = Some(PostSearch::default());
         app.on_prefs_live(pref("on"), true);
         assert!(app.caps.crt && rx.try_iter().count() == 0, "a window with typed text stays");
-        app.search = None;
+        app.find.open = None;
         app.threads_tick();
         assert!(!app.caps.crt, "removed: the server's default");
     }

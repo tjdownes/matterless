@@ -168,30 +168,30 @@ impl App {
             self.leave_admin(true);
         }
         let other_modal = self.windows_over_lists() || self.pins_modal() || self.media.yt.is_some();
-        if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+        if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.find.open.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
         }
-        if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Slash)) {
+        if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.find.open.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Slash)) {
             self.settings_open = Some(settings::Tab::Shortcuts);
         }
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
-            self.search = Some(PostSearch::default());
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
+            self.find.open = Some(PostSearch::default());
         }
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L)) {
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L)) {
             self.open_chans();
         }
         // (Ctrl+Shift+K is the message box's link button off the Mac: there it works only while no text box has the focus)
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && (cfg!(target_os = "macos") || !ui.ctx().egui_wants_keyboard_input()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::K)) {
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && (cfg!(target_os = "macos") || !ui.ctx().egui_wants_keyboard_input()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::K)) {
             self.open_dm();
         }
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
             self.open_saved();
         }
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::T)) {
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::T)) {
             self.open_threads();
         }
         // Cmd+Shift+A, Cmd+Shift+M, Cmd+Shift+E, Cmd+U, Cmd+. (the web client's keys)
-        let free = !other_modal && self.switcher.is_none() && self.search.is_none();
+        let free = !other_modal && self.switcher.is_none() && self.find.open.is_none();
         let cmd = egui::Modifiers::COMMAND;
         let shifted = cmd | egui::Modifiers::SHIFT;
         let in_reply = self.thread.is_some() && self.boxes.ids[1].is_some() && ui.memory(|m| m.focused()) == self.boxes.ids[1];
@@ -224,10 +224,10 @@ impl App {
             self.toggle_thread();
         }
         // (Ctrl+Shift+U is the IBus/GTK unicode chord: off the Mac it works only while no text box has the focus)
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && (cfg!(target_os = "macos") || !ui.ctx().egui_wants_keyboard_input()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::U)) {
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && !self.teams.is_empty() && (cfg!(target_os = "macos") || !ui.ctx().egui_wants_keyboard_input()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::U)) {
             self.unread_only = !self.unread_only;
         }
-        let other_modal = other_modal || self.search.is_some();
+        let other_modal = other_modal || self.find.open.is_some();
         if !other_modal && self.switcher.is_none() {
             let (up, down, shift) = ui.input_mut(|i| {
                 let shift = i.modifiers.shift;
@@ -238,7 +238,7 @@ impl App {
                 self.step_channel(down, shift);
             }
         }
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && let Some(i) = self.team_shortcut(ui) {
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && let Some(i) = self.team_shortcut(ui) {
             self.select_team(i);
         }
         if !other_modal && ui.input_mut(|i| !i.modifiers.alt && !i.modifiers.shift && i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) { // (Cmd+Alt+K / Ctrl+Shift+K is the link button)
@@ -529,6 +529,6 @@ mod tests {
         assert!(app.settings_open.is_some());
         press(&mut app, &ctx, Key::Escape, M::NONE);
         press(&mut app, &ctx, Key::M, M::COMMAND | M::SHIFT);
-        assert!(app.search.is_some());
+        assert!(app.find.open.is_some());
     }
 }

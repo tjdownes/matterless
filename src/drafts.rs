@@ -89,7 +89,7 @@ pub(crate) fn preview(text: &str) -> String {
 impl App {
     /// Recent mentions: the ordinary message search for `@me`, started at once (spec 069).
     pub(crate) fn open_mentions(&mut self) {
-        if self.search.is_some() {
+        if self.find.open.is_some() {
             return; // the search window is open: what was typed there stays
         }
         // the server's own username (the login text may be an email, or empty for a token sign-in)
@@ -104,7 +104,7 @@ impl App {
     pub(crate) fn open_search(&mut self, query: String) {
         let mut s = PostSearch { query, quiet: true, ..Default::default() };
         self.run_search(&mut s, 0);
-        self.search = Some(s);
+        self.find.open = Some(s);
     }
 
     /// The two entries at the top of the sidebar list: Recent mentions, and Drafts (count) with the unsent messages of channels, newest
@@ -403,17 +403,17 @@ mod tests {
         assert!(app.draft.is_empty() && app.draft_store.items.is_empty());
         fa.open_mentions = true;
         app.apply_entries(&mut fa);
-        assert!(app.search.is_none() && app.status.contains("not known"), "no team: a note, not a silent nothing");
+        assert!(app.find.open.is_none() && app.status.contains("not known"), "no team: a note, not a silent nothing");
         app.teams = demo::teams();
         app.team = 0;
         fa.open_mentions = true;
         app.apply_entries(&mut fa);
-        assert_eq!(app.search.as_ref().map(|s| s.query.as_str()), Some("@tj"), "the server's username, not the login text");
-        assert!(app.recent_searches.is_empty(), "the mention search is not a recent search");
-        app.search.as_mut().unwrap().query = "typed".into();
+        assert_eq!(app.find.open.as_ref().map(|s| s.query.as_str()), Some("@tj"), "the server's username, not the login text");
+        assert!(app.find.recent.is_empty(), "the mention search is not a recent search");
+        app.find.open.as_mut().unwrap().query = "typed".into();
         fa.open_mentions = true;
         app.apply_entries(&mut fa);
-        assert_eq!(app.search.as_ref().map(|s| s.query.as_str()), Some("typed"), "an open search keeps its text");
+        assert_eq!(app.find.open.as_ref().map(|s| s.query.as_str()), Some("typed"), "an open search keeps its text");
     }
 
     #[test]

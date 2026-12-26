@@ -1386,7 +1386,7 @@ fn perf_search() {
         let mut app = app_with(&ctx, 500);
         many_channels(&mut app, 800, 3500);
         let asked = (id("t", 1), "message".to_string(), false);
-        app.search = Some(PostSearch { query: "message".into(), asked: asked.clone(), marks: searchq::terms("message"), ..Default::default() });
+        app.find.open = Some(PostSearch { query: "message".into(), asked: asked.clone(), marks: searchq::terms("message"), ..Default::default() });
         let posts = (0..rows).map(|i| serde_json::from_value(post_json(i, &id("c", i % 300), 50, "", false)).unwrap()).collect();
         app.on_search_results(asked.0, asked.1, false, 0, Ok((posts, false)));
         let mut t = 1.0;
