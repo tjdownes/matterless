@@ -120,7 +120,7 @@ impl App {
             Ok(r) => r,
             Err(e) => return self.fail(&e),
         };
-        apply_delete(&mut page, &self.deleted);
+        apply_delete(&mut page, &self.dels.ids);
         if !page.iter().any(|p| p.id == post) {
             return self.fail("it is not in this channel's history (it may have been deleted)");
         }
@@ -195,7 +195,7 @@ impl App {
             }
         };
         let short = page.len() < PAGE;
-        apply_delete(&mut page, &self.deleted);
+        apply_delete(&mut page, &self.dels.ids);
         self.list.counted.extend(page.iter().filter(|p| !p.root_id.is_empty()).map(|p| p.id.clone()));
         self.list.heights.remove(after);
         self.add_page(page);
@@ -547,7 +547,7 @@ mod tests {
         app.on_around("elsewhere", &id, Ok((posts("elsewhere", 40..160), true)));
         assert!(app.list.window.is_none() && ids(&app).2 == 60 && app.seeking(&id));
         // the message was deleted while the page was on its way
-        app.deleted.insert("p101".into());
+        app.dels.ids.insert("p101".into());
         app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
         assert!(ids(&app).2 == 119 && !app.posts.iter().any(|p| p.id == "p101"));
         app.on_newer(&ch, "p159", Ok(posts(&ch, 160..220))); // nothing was asked for

@@ -103,7 +103,7 @@ impl App {
         if fails > 0 {
             self.note_drop();
         }
-        self.drops = self.drops.wrapping_add(u32::from(fails > 0));
+        self.dels.drops = self.dels.drops.wrapping_add(u32::from(fails > 0));
     }
 
     pub(crate) fn on_resync(&mut self) {
@@ -138,13 +138,13 @@ impl App {
             // before the page, whose reply counts are without the deleted replies already (0: the channel had no posts, so everything
             // held came since; the server takes a `since` of 0 for none)
             if self.list.known {
-                self.cmd(Cmd::Deleted { channel: ch.clone(), since: self.deletes_known.max(1), drops: self.drops });
+                self.cmd(Cmd::Deleted { channel: ch.clone(), since: self.dels.known.max(1), drops: self.dels.drops });
             } else {
-                self.drops_healed = self.drops; // nothing to ask
+                self.dels.healed = self.dels.drops; // nothing to ask
             }
             self.cmd(Cmd::Posts(ch));
         } else {
-            self.drops_healed = self.drops;
+            self.dels.healed = self.dels.drops;
         }
         self.fetch_thread();
     }

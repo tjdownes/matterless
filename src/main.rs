@@ -549,14 +549,8 @@ struct App {
     caps: priority::Caps,
     send: priority::SendState,
     burn: priority::BurnState,
-    /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
-    deleted: std::collections::HashSet<String>,
-    /// Every delete in the open channel up to this server time is known: the newest post of its first page, or heard live since.
-    deletes_known: i64,
-    /// How often the live connection dropped, and up to which drop the missed deletes are known. While these differ, what is heard live
-    /// says nothing about what was missed.
-    drops: u32,
-    drops_healed: u32,
+    /// What is known of deleted messages in the open channel.
+    dels: drain_posts::Deletes,
     frame: u64,
     /// The same for the thread panel's replies.
     thread_heights: rowcache::Heights,
@@ -762,10 +756,7 @@ impl App {
             caps: Default::default(),
             send: Default::default(),
             burn: Default::default(),
-            deleted: Default::default(),
-            deletes_known: 0,
-            drops: 0,
-            drops_healed: 0,
+            dels: Default::default(),
             frame: 0,
             thread_heights: Default::default(),
             ws_fails: 0,
@@ -1187,7 +1178,7 @@ impl App {
         self.media.player = None; // another channel: the video stops
         self.close_youtube();
         self.edit.backup.clear();
-        self.deleted.clear();
+        self.dels.ids.clear();
         self.picker = None;
         self.details = None;
         self.pins.close_lists();
@@ -1429,7 +1420,7 @@ impl App {
             // a deleted reply lowers its root's reply count (the event carries the root even when the reply is not loaded)
             let root = if event_root.is_empty() { known_root } else { event_root };
             // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
-            if self.deleted.insert(id.clone()) && !root.is_empty() {
+            if self.dels.ids.insert(id.clone()) && !root.is_empty() {
                 self.list.counted.remove(&id);
                 *fewer.entry(root).or_default() += 1;
             }
@@ -1441,8 +1432,8 @@ impl App {
         if !files.is_empty() {
             self.cmd(Cmd::ForgetVideos(files));
         }
-        if self.deleted.len() > 5000 {
-            self.deleted.clone_from(&ids); // events cover every channel; the set only needs to outlive a refetch in flight
+        if self.dels.ids.len() > 5000 {
+            self.dels.ids.clone_from(&ids); // events cover every channel; the set only needs to outlive a refetch in flight
         }
         if !fewer.is_empty() {
             for p in &mut self.posts {
@@ -1669,8 +1660,8 @@ impl App {
         if p.user_id == self.my_id() && !p.is_system() {
             self.note_sent(&p);
         }
-        if channel_type.is_some() && self.drops == self.drops_healed && self.current.as_deref() == Some(&p.channel_id) {
-            self.deletes_known = self.deletes_known.max(p.create_at);
+        if channel_type.is_some() && self.dels.drops == self.dels.healed && self.current.as_deref() == Some(&p.channel_id) {
+            self.dels.known = self.dels.known.max(p.create_at);
         }
         if p.user_id == self.my_id() && priority::is_burn(&p) {
             self.want_burn_info(&p.channel_id.clone());

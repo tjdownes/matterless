@@ -870,9 +870,9 @@ mod tests {
         picker, search, about, logo, chan, dm, details, details_seq, crt_owed, pins, bm, fl, threads, profile, security, fav, rows, sp, cats,
         chan_rev, row_cache, notif, unread_state, jump, thread_jump, last_thread, visits, focus_reply, team_state, attach, attach_tx, attach_rx,
         my_status_set, cstat, recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass,
-        comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, deleted,
-        deletes_known, drops, drops_healed, frame, thread_heights, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update,
-        drafts, now, lookups_blocked_until, pending, server, servers,
+        comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, dels,
+        frame, thread_heights, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, drafts, now, lookups_blocked_until,
+        pending, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -893,6 +893,7 @@ mod tests {
         part("media", fields!(viewers::State of &app.media => viewer, player, prefs, yt, web, inline, placed));
         part("chan", fields!(channels::State of &app.chan => dlg, confirm, owed, server, converting, fetched_at, unknown, refresh, refreshed_at));
         part("list", fields!(around::List of &app.list => more, loading_older, known, window, cap, heights, anchor, at_bottom, fresh, counted));
+        part("dels", fields!(drain_posts::Deletes of &app.dels => ids, known, drops, healed));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }

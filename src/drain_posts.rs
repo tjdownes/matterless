@@ -8,6 +8,19 @@ use super::*;
 /// How many more times the channel list is read for a new direct message that it does not have yet.
 pub(crate) const UNKNOWN_RETRIES: u8 = 2;
 
+/// What is known of deleted messages in the open channel.
+#[derive(Default)]
+pub struct Deletes {
+    /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
+    pub ids: std::collections::HashSet<String>,
+    /// Every delete in the open channel up to this server time is known: the newest post of its first page, or heard live since.
+    pub known: i64,
+    /// How often the live connection dropped, and up to which drop the missed deletes are known. While these differ, what is heard live
+    /// says nothing about what was missed.
+    pub drops: u32,
+    pub healed: u32,
+}
+
 impl App {
     pub(crate) fn on_post_sent(&mut self, p: Post, send_id: u64) {
         self.send.unsent.retain(|u| u.send_id != send_id);
@@ -190,7 +203,7 @@ impl App {
         if !self.list.known {
             self.list.known = true;
             self.list.more = p.len() >= PAGE;
-            self.deletes_known = p.iter().map(|x| x.create_at).max().unwrap_or(0);
+            self.dels.known = p.iter().map(|x| x.create_at).max().unwrap_or(0);
         }
         if !self.posts.is_empty() {
             latex::scrub(&self.ctx); // a refetch: a held message may be gone or changed
@@ -206,7 +219,7 @@ impl App {
         }
         // posts deleted meanwhile (and the replies of such a root) must not come back from a fetch that started before the delete
         let mut p = p;
-        apply_delete(&mut p, &self.deleted);
+        apply_delete(&mut p, &self.dels.ids);
         // keep live posts that arrived while the list was loading, drop ones the page no longer has
         let held = reconcile(std::mem::take(&mut self.posts), &p);
         self.posts = merge_posts(p, held, self.list.cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
@@ -222,8 +235,8 @@ impl App {
     /// What was deleted while the live connection was down. Only this answer ends the gap: after a failed request the next reconnect asks
     /// from the same time again. (A channel opened since then has a page newer than the gap.)
     pub(crate) fn on_deleted(&mut self, drops: u32, list: Vec<(String, String)>) {
-        if drops == self.drops {
-            self.drops_healed = drops; // an answer for an older drop has nothing to end
+        if drops == self.dels.drops {
+            self.dels.healed = drops; // an answer for an older drop has nothing to end
         }
         // shortcut: the root's count may have been read after this delete, so it is lowered only for a reply known here; for another
         // one it can stay too high until the root is loaded again (a held reply knows its root itself)
@@ -242,7 +255,7 @@ impl App {
         }
         self.list.cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
         let mut p = p;
-        apply_delete(&mut p, &self.deleted);
+        apply_delete(&mut p, &self.dels.ids);
         self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.list.cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
     }
 
@@ -260,7 +273,7 @@ impl App {
                 latex::scrub(&self.ctx); // as in `on_posts`
             }
             let mut p = fetch.posts;
-            apply_delete(&mut p, &self.deleted);
+            apply_delete(&mut p, &self.dels.ids);
             let held = reconcile(std::mem::take(&mut th.posts), &p);
             th.posts = merge_posts(p, held, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
             self.thread_loaded(&root);
@@ -371,7 +384,7 @@ mod tests {
         assert_eq!(asked(), [(100, 3)]);
         app.on_deleted(3, vec![]);
         app.on_deleted(2, vec![]); // a late answer for an older drop does not reopen the gap
-        assert_eq!(app.drops_healed, app.drops);
+        assert_eq!(app.dels.healed, app.dels.drops);
     }
 
     #[test]
@@ -419,6 +432,6 @@ mod tests {
         // a reply twice, and a root whose loaded reply is not named
         app.on_deleted(0, vec![gone("r1", "root"), gone("r2", "root"), gone("r1", "root"), gone("other", "")]);
         assert_eq!(app.posts.iter().map(|p| (p.id.as_str(), p.reply_count)).collect::<Vec<_>>(), [("root", 3), ("kept", 0)]);
-        assert!(app.edit.open.borrow().is_none() && ["r1", "r2", "other"].iter().all(|id| app.deleted.contains(*id)));
+        assert!(app.edit.open.borrow().is_none() && ["r1", "r2", "other"].iter().all(|id| app.dels.ids.contains(*id)));
     }
 }

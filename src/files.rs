@@ -825,7 +825,7 @@ impl App {
             Ok(p) => {
                 d.error = None;
                 for r in p.rows {
-                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.deleted.contains(&r.post) && !d.rows.iter().any(|x| x.id == r.id) {
+                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.dels.ids.contains(&r.post) && !d.rows.iter().any(|x| x.id == r.id) {
                         d.rows.push(r);
                     }
                 }
