@@ -522,6 +522,7 @@ pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, add
     }
     // made for every row, in view or not: what is drawn inside must not move the ids of the rows after it (Tab would lose its place)
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    child.style_mut().interaction.selectable_labels = false; // text that can be selected would take the row's clicks
     if ui.is_rect_visible(rect) {
         let fill = if selected { p.accent.gamma_multiply(0.08) } else if ui.rect_contains_pointer(rect) { p.strong.gamma_multiply(0.06) } else { Color32::TRANSPARENT };
         ui.painter().rect_filled(rect, RADIUS, fill);
@@ -661,6 +662,22 @@ mod tests {
             }
         }
         assert_eq!((rows.len(), buttons.len()), (40, 40));
+    }
+
+    #[test]
+    fn a_click_on_the_text_of_a_row_is_a_click_on_the_row() {
+        let ctx = egui::Context::default();
+        crate::theme(&ctx);
+        let (pos, mut clicked) = (egui::pos2(40.0, 26.0), false);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for events in [vec![], vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]] {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                clicked |= list_row(ui, "row", 36.0, false, |ui, row| row.text(ui, |ui| drop(ui.add(egui::Label::new("a text that is long enough").truncate())))).clicked();
+            });
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.visual_bounding_rect().contains(pos))), "the text is not there");
+            out.textures_delta.clear();
+        }
+        assert!(clicked);
     }
 
     #[test]
