@@ -382,6 +382,19 @@ pub fn is_burn(p: &Post) -> bool {
     p.kind == "burn_on_read"
 }
 
+/// What is kept of a burn-on-read message to clean up after it: its ids, and the ids of its files and the addresses of its previews. None of its text.
+pub fn burn_note(p: &Post) -> Post {
+    use crate::embeds::Embed;
+    let files = p.metadata.files.iter().map(|f| crate::api::FileInfo { id: f.id.clone(), ..Default::default() }).collect();
+    let bare = |e: &Embed| match e {
+        Embed::Card { url, image, .. } => Some(Embed::Card { site: String::new(), title: String::new(), text: String::new(), url: url.clone(), image: image.clone() }),
+        Embed::Image { .. } => Some(e.clone()),
+        Embed::Quote { .. } => None,
+    };
+    let metadata = crate::api::Metadata { files, embeds: p.metadata.embeds.iter().filter_map(bare).collect(), ..Default::default() };
+    Post { message: String::new(), props: Default::default(), metadata, ..p.clone() }
+}
+
 /// What the server answered differently from what a send asked for (burn-on-read, priority level): a warning for the status line, or
 /// `None` when it matches. A server that ignores the burn type would otherwise leave a "burning" secret in the channel for good.
 pub fn unapplied(o: &SendOpts, p: &Post) -> Option<String> {
@@ -662,9 +675,9 @@ impl SendState {
 pub struct BurnState {
     /// Messages I opened here: when each burns for me (a local monotonic deadline).
     pub burns: std::collections::HashMap<String, Deadline>,
-    /// The same messages, and my own that were loaded, without their text: what to forget when one burns, also while another channel is open.
+    /// The same messages, and my own that were loaded, without their content (`burn_note`): what to forget when one burns, also while another channel is open.
     pub opened: std::cell::RefCell<std::collections::HashMap<String, Post>>,
-    /// Files of burned messages: never asked for or listed again.
+    /// Files of burned messages: not asked for or listed again, until about 5,000 have burned (then the list starts over).
     pub gone_files: std::collections::HashSet<String>,
     /// Messages burned or timed out this session: a refetch must not show them again.
     pub burned: std::collections::HashSet<String>,

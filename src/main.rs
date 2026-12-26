@@ -2494,6 +2494,7 @@ impl App {
         // frame (requested here)
         self.ctx.memory_mut(|m| m.caches = Default::default());
         self.ctx.request_repaint();
+        // shortcut: emptied whole past 5,000; an old Files window could then ask for one of them again: drop the oldest first if that matters
         if self.burn.gone_files.len() > 5000 {
             self.burn.gone_files.clear();
         }
@@ -2555,6 +2556,7 @@ impl App {
 
     /// Remember the files of a burn-on-read post before they are sealed away (see `burn_files`), and my own post, which I never open
     /// (`BurnState::opened`). shortcut: at most OWN_BURNS_MAX; one past that is cleaned up only if it burns while it is loaded.
+    /// Nor is one that burns while the connection is down and its channel is not open: the reconnect asks for the deletions of the open channel only.
     fn note_burn_files(&self, p: &Post) {
         if priority::is_burn(p) {
             let mut set = self.burn_files.borrow_mut();
@@ -2564,7 +2566,7 @@ impl App {
             // (a copy that names no files must not replace one that does)
             let fits = if opened.contains_key(&p.id) { !p.metadata.files.is_empty() } else { opened.len() < OWN_BURNS_MAX };
             if p.user_id == self.my_id() && fits && !self.burn.burned.contains(&p.id) {
-                opened.insert(p.id.clone(), Post { message: String::new(), ..p.clone() });
+                opened.insert(p.id.clone(), priority::burn_note(p));
             }
         }
     }
@@ -3698,14 +3700,23 @@ mod tests {
         let (tx, sent) = channel();
         app.tx = tx;
         let me = app.my_id().to_string();
-        let mut e = Evt::Posts("c-engineering".into(), vec![burn_post("a", &me, "secret")]);
+        let mut post = burn_post("a", &me, "secret");
+        post.metadata.files[0].name = "secret.png".into();
+        post.metadata.embeds = vec![
+            embeds::Embed::Card { site: "secret".into(), title: "secret".into(), text: "secret".into(), url: Some("https://a.example/".into()), image: None },
+            embeds::Embed::Quote { user: "u".into(), channel: "c".into(), text: "secret".into(), bot: Default::default() },
+        ];
+        post.props.cards = serde_json::from_value::<Post>(serde_json::json!({"id": "x", "user_id": "u", "channel_id": "c", "message": "", "props": {"attachments": [{"text": "secret"}]}})).unwrap().props.cards;
+        assert!(format!("{:?}", post.props).contains("secret"));
+        let mut e = Evt::Posts("c-engineering".into(), vec![post.clone()]);
         app.seal_event(&mut e);
         let Evt::Posts(_, page) = e else { unreachable!() };
         assert_eq!(page[0].message, "secret");
         app.posts = page;
         app.files.insert("f-1".into(), PicState::Loading);
         app.forget_history(); // another channel is opened
-        assert!(app.burn.opened.borrow()["a"].message.is_empty());
+        let note = format!("{:?}", app.burn.opened.borrow()["a"]);
+        assert!(!note.contains("secret") && note.contains("f-1") && note.contains("https://a.example/"), "{note}");
         app.drop_post("a".into(), String::new());
         app.on_picture(Key::Picture("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
         assert!(!app.files.contains_key("f-1") && app.burn.burned.contains("a") && app.burn.opened.borrow().is_empty());
