@@ -29,9 +29,7 @@ pub enum Embed {
 
 /// Plain text from a third party: one line, no control or invisible characters, at most `max` characters.
 pub(crate) fn plain(t: &str, max: usize) -> String {
-    let bounded: String = t.chars().take(max * 4).map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
-    let squeezed = bounded.split_whitespace().collect::<Vec<_>>().join(" ");
-    let t = clean_to(&squeezed, max);
+    let t = crate::text::one_line(t, max);
     if t.chars().any(char::is_alphanumeric) { t } else { String::new() } // only marks, spaces or invisible filler: nothing to show
 }
 

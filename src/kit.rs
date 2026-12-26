@@ -243,9 +243,8 @@ impl<'a> Field<'a> {
         if self.rows == 1 {
             submits(ui, &r);
         }
-        // egui's undo history would keep what was typed: a password box empties it in every frame
-        if self.password && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
-            state.clear_undoer();
+        if self.password {
+            forget_undo(ui.ctx(), r.id);
         }
         #[cfg(test)]
         crate::icons::SEEN.with(|s| s.borrow_mut().push((format!("field {}", self.label), r.rect)));
@@ -327,6 +326,13 @@ pub fn switch_row(ui: &mut egui::Ui, label: &str, desc: &str, on: &mut bool) -> 
         }
     }
     r
+}
+
+/// Empty the undo history of a text box, which would keep what was typed in it: called in every frame for passwords and other secrets.
+pub fn forget_undo(ctx: &egui::Context, id: egui::Id) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        state.clear_undoer(); // (the history is shared with the stored state)
+    }
 }
 
 /// egui's own radio buttons and check boxes in `f` with a ring around the empty ones: its grey fill alone is hard to see, most of all on white.

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 use crate::draftsync::{Remote, ServerDraft};
+use crate::{clean_to, forms::{self, Choice}, interact::Lookup};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}};
@@ -965,6 +966,20 @@ impl Client {
     /// Send an integration's form (or that it was cancelled). The server answers an object; anything else did not get there.
     pub fn submit_dialog(&self, body: Value) -> R<Value> {
         listing(self.call("POST", "/actions/dialogs/submit", Some(body))?)
+    }
+
+    /// The choices a menu searches for: the integration's own, people of a team, or its channels.
+    pub fn dialog_lookup(&self, what: Lookup) -> R<Vec<Choice>> {
+        Ok(match what {
+            Lookup::Form(body) => forms::options(&listing(self.call("POST", "/actions/dialogs/lookup", Some(body))?)?["items"]),
+            Lookup::People { team, term } => self.search_people(&team, &term)?.into_iter().map(|u| (clean_to(format!("{}  {} {}", u.username, u.first_name, u.last_name).trim(), 60), u.id)).collect(),
+            Lookup::Channels { team, term } => self.autocomplete_channels(&team, &term)?.into_iter().map(|c| (clean_to(&c.display_name, 60), c.id)).collect(),
+        })
+    }
+
+    /// Press a button in a form; the answer is the trigger id of the form it opens.
+    pub fn execute_dialog(&self, body: Value) -> R<String> {
+        Ok(listing(self.call("POST", "/actions/dialogs/execute", Some(body))?)?["trigger_id"].as_str().unwrap_or("").to_string())
     }
 
     /// Tell the server I am typing in a channel, or (`root` not empty) in a thread of it (best effort; the caller ignores failure).

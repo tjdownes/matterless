@@ -11,11 +11,12 @@ I type Mattermost search syntax (`from:`, `in:`, `on:`, `before:`, `after:`, `-t
 **Acceptance Scenarios**:
 1. **Given** results, **Then** each snippet shows matches of plain words, phrases, `term*` and `#tag` highlighted, never of `-terms` or operators.
 2. **Given** a full page, **When** I click "Load more", **Then** the next page (`page`, `per_page: 50`) is appended without duplicates, to at most 200.
-3. **Given** I type `from:an` or `in:to`, **Then** people (server `/users/search`) or my channels are suggested; click or Tab inserts the name and a space.
+3. **Given** I type `from:an` or `in:to`, **Then** people (server `/users/search`) or my channels are suggested; click, Tab or (after choosing with Up and Down) Enter inserts the name and a space; Enter without a choice searches.
 4. **Given** `before:2026-13-01`, **Then** a hint says a date is wanted; the search is still allowed.
 5. **Given** the toggle "Include other teams and archived channels", **Then** `POST /posts/search` with `include_deleted_channels: true` is used; a server that refuses shows its reason.
 6. **Given** an empty box, **Then** the last 10 searches show as chips; a click runs one, "Clear" forgets them.
-7. Clicking a result uses the existing `jump_to` (spec 030); results whose channel is not in the current team's list are not clickable.
+7. Clicking a result uses the existing `jump_to` (spec 030); a result whose channel is not in the current team's list says "another team or archived channel" and opens the same way, which switches to its team. Nothing switches before a click or Enter.
+8. **Given** results, **Then** Down in the box goes to the first, Up, Down, Home and End move between them, Enter opens, and a screen reader hears each as one button and the number found.
 
 ## Requirements
 - **FR-001**: `src/searchq.rs` holds the pure logic: `parse`, `problem`, `request_body`, `completing`/`apply`, `terms`/`highlight`, `push_recent`/`clean_recent`. All with unit tests (emoji, combining marks, `İ`).
@@ -28,4 +29,4 @@ I type Mattermost search syntax (`from:`, `in:`, `on:`, `before:`, `after:`, `-t
 - Modal guards are unchanged (the window was already listed everywhere).
 
 ## Out of scope
-Date picker, file search, jumping to results of other teams, keyboard selection among suggestions beyond Tab for the first.
+Date picker, file search, opening a message of an archived channel.

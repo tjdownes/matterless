@@ -229,6 +229,9 @@ pub(crate) enum Cmd {
     PostAction(Box<crate::interact::Click>),
     /// Send (or cancel) an integration's form; `seq` comes back with the answer.
     DialogSubmit { seq: u64, body: serde_json::Value },
+    /// The choices of a menu (`interact.rs`), and a press of a button in a form; both answer with their own event.
+    DialogLookup { seq: u64, what: crate::interact::Lookup },
+    DialogExecute { seq: u64, body: serde_json::Value },
     /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
     CustomEmoji,
     /// Upload a custom emoji (`emoji_admin.rs`).
@@ -497,6 +500,9 @@ pub(crate) enum Evt {
     Dialog(Box<crate::interact::Request>),
     ActionDone(Box<crate::interact::Click>, Result<serde_json::Value, String>),
     DialogAnswer(u64, Result<serde_json::Value, String>),
+    DialogLookup(u64, Result<Vec<crate::forms::Choice>, String>),
+    /// The trigger id of the form that the button opens.
+    DialogExecuted(u64, Result<String, String>),
     Posts(String, Vec<Post>),
     Posted(Post, u64),
     /// A post from the live connection, with its channel type.
