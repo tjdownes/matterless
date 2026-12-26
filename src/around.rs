@@ -132,7 +132,8 @@ impl App {
             if grown.contains(p.id.as_str()) {
                 h.reply_count = h.reply_count.max(p.reply_count);
             }
-            if p.edit_at > h.edit_at && !self.edit_backup.contains_key(&p.id) { // (not over an edit of mine on its way)
+            // (not over an edit of mine on its way, nor the text of a burn-on-read message I opened, which a page does not have)
+            if p.edit_at > h.edit_at && !self.edit_backup.contains_key(&p.id) && !priority::is_burn(p) {
                 apply_edit(std::slice::from_mut(h), p, true);
                 self.row_heights.remove(&p.id);
             }
@@ -464,11 +465,14 @@ mod tests {
             (page[at(906)].message, page[at(906)].edit_at) = ("older".into(), 8);
             (page[at(907)].message, page[at(907)].edit_at) = ("edited".into(), 9);
             page[at(960)].root_id = "p959".into();
+            app.posts[9].message = "opened".into();
+            (page[at(909)].kind, page[at(909)].edit_at) = ("burn_on_read".into(), 9);
             let late = page[at(960)].clone();
             app.on_around(&ch, &id, Ok((page, true)));
             app.on_posted(late, Some("O".into()));
             let held = |n: &str| app.posts.iter().find(|p| p.id == n).unwrap();
             assert_eq!((held("p959").reply_count, held("p905").reply_count), (2, 1));
+            assert_eq!(held("p909").message, "opened");
             assert_eq!((held("p906").message.as_str(), held("p907").message.as_str()), ("hi", if mine { "hi" } else { "edited" }));
         }
     }

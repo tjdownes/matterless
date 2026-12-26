@@ -278,6 +278,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `latex-helper/` | The program `matterless-latex`: parses, lays out and paints formulas (RaTeX, KaTeX fonts) with hard limits on memory, time and open files (`src/limits.rs`). Also the sandbox it shares with `pdf-helper` (`src/sandbox.rs`), the capped heap it shares with it (`src/heap.rs`) and the closing of inherited files all helpers share (`src/inherited.rs`); its unsafe code is in these four |
 | `src/helper.sb` | The macOS sandbox profile of all helper programs |
 | `vendor/ratex-parser` | The LaTeX parser (MIT) with tighter limits for hostile text; the changes are in its README |
+| `vendor/egui_commonmark` | The Markdown viewer (MIT or Apache-2.0) with one change: table columns follow their alignment |
 | `src/custom_emoji.rs`, `src/emoji_admin.rs` | The server's custom emoji: list, on-demand pictures with a bounded cache, name search, pictures in message text; the window that adds and deletes them |
 | `src/teamadd.rs` | The tab Add people of Invite people: search, pick, the question, who was added or refused |
 | `src/teamdlg.rs` | The team menu's windows: Create a team, Invite people, Team settings, Manage members (pure rules with tests, one request type, geometry tests) |
