@@ -6,7 +6,7 @@
 
 use crate::api::Post;
 use crate::icons::{self, Icon};
-use crate::settings::pal;
+use crate::settings::{PRESETS, Theme, pal};
 use eframe::egui::{self, Color32, FontId, Sense, vec2};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -134,7 +134,34 @@ pub struct Caps {
     /// The server shows nobody when people were last active.
     pub last_active: bool,
     /// The theme of an account that has set none (None: Mattermost's own default).
-    pub default_theme: Option<crate::settings::Theme>,
+    pub default_theme: Option<Theme>,
+    /// For an account whose theme follows the system (newer servers).
+    pub theme_rules: ThemeRules,
+}
+
+/// What a server lets an account choose whose theme follows the system. A server that says nothing has no such accounts.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ThemeRules {
+    pub no_choice: bool,
+    /// The default dark and light theme.
+    pub defaults: [Option<Theme>; 2],
+    /// The presets that may be used, light ones first; empty: all.
+    pub allowed: Vec<Theme>,
+    /// Themes with colours of their own may be used.
+    pub custom: bool,
+}
+
+impl ThemeRules {
+    fn parse(v: &Value) -> ThemeRules {
+        let text = |k: &str| v[k].as_str().unwrap_or("");
+        let preset = |k: &str| Theme::preset(text(k).trim());
+        let names = || text("AllowedThemes").split(',').map(str::trim).filter(|n| !n.is_empty());
+        let mut allowed: Vec<Theme> = PRESETS.into_iter().filter(|t| names().any(|n| Theme::preset(n) == Some(*t))).collect();
+        if allowed.is_empty() && names().next().is_some() {
+            allowed.push(preset("DefaultTheme").unwrap_or(Theme::Denim)); // only names that nobody knows
+        }
+        ThemeRules { no_choice: text("EnableThemeSelection") == "false", defaults: [preset("DefaultDarkTheme"), preset("DefaultLightTheme")], allowed, custom: text("AllowCustomThemes") == "true" }
+    }
 }
 
 impl Caps {
@@ -159,7 +186,8 @@ impl Caps {
             scheduled: on("ScheduledPosts"),
             weekly: on("FeatureFlagRecurringScheduledPosts"),
             last_active: on("EnableLastActiveTime"),
-            default_theme: v["DefaultTheme"].as_str().and_then(crate::settings::Theme::preset),
+            default_theme: v["DefaultTheme"].as_str().and_then(Theme::preset),
+            theme_rules: ThemeRules::parse(v),
             crt: false,
             crt_default: None,
             sync_drafts: on("AllowSyncedDrafts"),

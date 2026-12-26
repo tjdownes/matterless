@@ -228,14 +228,18 @@ fn theme(ctx: &egui::Context) {
     let _ = egui_commonmark_backend::misc::HANG.set(latex::hang_of);
     let _ = egui_commonmark_backend::misc::LINK_STYLE.set(markdown::mention_style);
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
-    set_visuals(ctx, &Settings::default());
+    set_visuals(ctx, &[Settings::default(), Settings::default()]);
     ctx.all_styles_mut(|s| s.url_in_tooltip = true); // hovering a link shows where it really goes
 }
 
-/// Installs both of egui's looks for a theme; which one is used follows `ctx.theme()` (see `main_ui`).
-/// Returns the palettes for the dark and the light one.
-fn set_visuals(ctx: &egui::Context, s: &Settings) -> [settings::Scheme; 2] {
-    [(egui::Theme::Dark, false), (egui::Theme::Light, true)].map(|(slot, light)| {
+/// Installs both of egui's looks, for a dark and a light system (usually of the same theme); which one is used follows `ctx.theme()` (see
+/// `main_ui`). Returns the palettes of the two.
+fn set_visuals(ctx: &egui::Context, of: &[Settings; 2]) -> [settings::Scheme; 2] {
+    [(egui::Theme::Dark, &of[0]), (egui::Theme::Light, &of[1])].map(|(slot, s)| {
+        let light = match s.theme_preference() {
+            egui::ThemePreference::System => slot == egui::Theme::Light,
+            fixed => fixed == egui::ThemePreference::Light,
+        };
         let scheme = s.scheme(light);
         ctx.set_visuals_of(slot, scheme.visuals(light));
         scheme
@@ -485,7 +489,7 @@ struct App {
     settings_open: Option<settings::Tab>,
     admin: admin::AdminState,
     /// Which theme egui was last set up for, and its palettes (dark, light).
-    applied_theme: Option<(settings::Look, [settings::Scheme; 2])>,
+    applied_theme: Option<([settings::Look; 2], [settings::Scheme; 2])>,
     /// The locale as the environment gives it, read once.
     lang: String,
     /// Where I was when the app was last used (see `Config`), and whether the next channel list should reopen it.
@@ -744,6 +748,8 @@ struct App {
     announce_flip: bool,
     /// Time of the last `logic` call, to advance `now` while the window is hidden (egui's clock stands still then).
     last_tick: std::time::Instant,
+    /// egui's time then: `unseen_tick`.
+    last_tick_at: f64,
     /// Sender for events from desktop callbacks (a clicked notification).
     events: Out,
     /// The update check: the offer on screen, the schedule, the saved time and skipped version (`update.rs`, `update_ui.rs`).
@@ -1102,6 +1108,7 @@ impl App {
             announce: Default::default(),
             announce_flip: false,
             last_tick: std::time::Instant::now(),
+            last_tick_at: -1.0,
             events: out2,
             update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, seen: cfg.update_seen, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
             alerts: cfg.notifications,
@@ -1949,7 +1956,30 @@ impl App {
         }
     }
 
-    /// What goes on while the window is hidden, where no frame is drawn.
+    /// What goes on while no frame is drawn: the window is hidden, or the system does not ask for one and does not say why (Wayland, for a
+    /// covered window). eframe then calls `logic` outside a pass, where egui's clock stands still. The events must be read there too, or the
+    /// threads that wait for room in a full queue would wait until the window is seen again.
+    fn unseen_tick(&mut self, ctx: &egui::Context) {
+        let dt = self.last_tick.elapsed().as_secs_f64();
+        self.last_tick = std::time::Instant::now();
+        let (hidden, at) = ctx.input(|i| (i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true), i.time));
+        let hidden = hidden || self.tray.hidden;
+        // (a second pass of a drawn frame, after `request_discard`, has the time of the first)
+        let undrawn = std::mem::replace(&mut self.last_tick_at, at) == at && ctx.current_pass_index() == 0;
+        // a window that is said to be hidden keeps its rule: its open channel is read as messages come. One that was withheld before waits.
+        self.tray.withheld = undrawn && (!hidden || self.tray.withheld);
+        if !hidden && !undrawn {
+            return;
+        }
+        self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
+        let newest = |a: &App| (a.posts.last().map(|p| p.id.clone()), a.thread.as_ref().and_then(|t| Some((t.root.clone(), t.posts.last()?.id.clone()))));
+        let before = newest(self);
+        self.hidden_tick(ctx);
+        if self.tray.withheld && !self.admin_open() && newest(self) != before {
+            self.tray.back = Some(self.current.clone()); // read by `read_after_show`, once a frame is drawn
+        }
+    }
+
     fn hidden_tick(&mut self, ctx: &egui::Context) {
         self.window_focused = false; // nobody is looking: notify even for the open channel
         self.drain();
@@ -2463,13 +2493,7 @@ impl eframe::App for App {
         self.open_external_links(ctx);
         self.poll_sso_window(ctx);
         self.update_tick(ctx);
-        let dt = self.last_tick.elapsed().as_secs_f64();
-        self.last_tick = std::time::Instant::now();
-        let hidden = self.tray.hidden || ctx.input(|i| i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true));
-        if hidden {
-            self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
-            self.hidden_tick(ctx);
-        }
+        self.unseen_tick(ctx);
         self.tray_tick(ctx);
         self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed); // (`ui` does not run while hidden)
     }

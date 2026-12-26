@@ -777,6 +777,12 @@ impl Client {
         Ok(teams)
     }
 
+    /// Whether the server refuses everything (but `/users/me`) because it requires multi-factor authentication and my account has none
+    /// (`MFARequired` in its `app/authentication.go`, a 403). Asks for the teams again, because that error had no words.
+    pub fn wants_mfa(&self) -> bool {
+        self.request("GET", "/users/me/teams", None, Duration::from_secs(SIGN_IN_SECS)).is_err_and(|e| matches!(e.downcast_ref(), Some(Refusal { id, .. }) if id == "api.context.mfa_required.app_error"))
+    }
+
     /// My `teams_order` preference (comma-separated ids; "" when unset). Read only.
     pub fn teams_order(&self) -> R<String> {
         Ok(crate::teams::order_value(&self.call("GET", "/users/me/preferences/teams_order", None)?))
@@ -999,16 +1005,17 @@ impl Client {
 
     /// Whether collapsed reply threads are on for me, for the server's `CollapsedThreads` setting.
     fn crt_for(&self, server: &str) -> R<bool> {
-        // my own choice only matters where the server leaves it to me; unset means the server's default (it answers 400 then, not 404)
-        let mine = if server.starts_with("default_") {
-            match self.get::<Value>("/users/me/preferences/display_settings/name/collapsed_reply_threads") {
-                Err(e) if !matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(400 | 404))) => return Err(e),
-                r => r.ok(),
+        // my own choice only matters where the server leaves it to me. The whole category is read: one preference that is unset is a 400,
+        // the same as a database that fails; a category with nothing in it is a 404
+        let mine: Vec<Value> = if server.starts_with("default_") {
+            match self.get("/users/me/preferences/display_settings") {
+                Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => vec![],
+                r => r?,
             }
         } else {
-            None
+            vec![]
         };
-        Ok(crate::threads::crt_on(server, mine.as_ref().and_then(|p| p["value"].as_str())))
+        Ok(crate::threads::crt_on(server, mine.iter().find(|p| p["name"] == "collapsed_reply_threads").and_then(|p| p["value"].as_str())))
     }
 
     /// `caps().crt`, but not being able to tell is an error.

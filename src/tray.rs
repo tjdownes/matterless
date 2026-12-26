@@ -38,6 +38,8 @@ pub struct State {
     pub signals: Arc<Signals>,
     /// The window is hidden to the tray: `ui` may not run, so `logic` does its work.
     pub hidden: bool,
+    /// The system does not ask for the frame it was asked for (`App::unseen_tick`): what arrives is not seen until one is drawn.
+    pub withheld: bool,
     /// The window came back with this channel behind it: `read_after_show` reads it once it is clear that it stays.
     pub back: Option<Option<String>>,
     icon: Option<TrayIcon>,
@@ -139,7 +141,7 @@ fn build(label: &str) -> Result<TrayIcon, String> {
 impl App {
     pub(crate) fn show_window(&mut self, ctx: &egui::Context) {
         // nothing is read here: a link or a click may be about to open another channel (the console reads what it covers when it closes)
-        if std::mem::take(&mut self.tray.hidden) && !self.admin_open() {
+        if (std::mem::take(&mut self.tray.hidden) | std::mem::take(&mut self.tray.withheld)) && !self.admin_open() {
             self.tray.back = Some(self.current.clone());
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -174,6 +176,9 @@ impl App {
     /// settled, and only if the same channel is still there. A channel that was opened instead has been read by opening it.
     fn read_after_show(&mut self) {
         use permalink::Jump;
+        if self.tray.withheld {
+            return;
+        }
         if self.jump.as_ref().is_some_and(Jump::asking) || matches!(self.jump, Some(Jump::Switching { .. } | Jump::Finding { .. } | Jump::Joining { .. } | Jump::Resolving { .. })) {
             return; // a link is still on its way
         }

@@ -75,16 +75,17 @@ pub(crate) fn day_divider(ui: &mut egui::Ui, text: &str) {
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), pal().faint);
 }
 
-/// The "New messages" line: like a day divider, in the accent color.
+/// The "New messages" line: like a day divider, in the accent color or the theme's own.
 pub(crate) fn new_messages_line(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
     let font = FontId::proportional(12.0);
-    let w = ui.painter().layout_no_wrap("New messages".into(), font.clone(), pal().accent).size().x;
+    let col = crate::settings::extra().new_line.unwrap_or(pal().accent);
+    let w = ui.painter().layout_no_wrap("New messages".into(), font.clone(), col).size().x;
     let (y, mid) = (rect.center().y, rect.center().x);
-    let line = Stroke::new(1.0, pal().accent);
+    let line = Stroke::new(1.0, col);
     ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(mid - w / 2.0 - 12.0, y)], line);
     ui.painter().line_segment([egui::pos2(mid + w / 2.0 + 12.0, y), egui::pos2(rect.right(), y)], line);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "New messages", font, pal().accent);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "New messages", font, col);
 }
 
 pub(crate) fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password: bool) -> egui::Response {

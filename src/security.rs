@@ -12,11 +12,16 @@ use crate::admin::{Answer as Confirmed, Confirm, Secret};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 
-/// The server's longest password (bytes), username, token description (bytes) and most rows asked for.
+/// The server's longest password (bytes), username and token description (bytes).
 const PASSWORD_MAX: usize = 72;
 const USERNAME_MAX: usize = 64;
 const DESCRIPTION_MAX: usize = 255;
+/// Rows shown at first and with each "Show more"; also the size of a page of tokens.
 const ROWS: usize = 100;
+/// The most kept of a list. The server ends the oldest sessions past 500 (`maxSessionsLimit`); tokens have no limit there.
+const LIST_MAX: usize = 500;
+/// What the server calls a program it does not know, this one included.
+const UNKNOWN_APP: &str = "Unknown/0.0";
 /// Longest MFA secret or token taken from the server (it sends 32 and 26 characters).
 const SECRET_MAX: usize = 128;
 /// Largest QR picture (base64 bytes, then pixels per side) the server is believed about.
@@ -24,6 +29,9 @@ const QR_MAX: usize = 64 << 10;
 const QR_EDGE: u32 = 1024;
 const DAY_MS: i64 = 86_400_000;
 const OWN_TOKEN: &str = "If this app signed in with it, you are signed out here.";
+/// The new secret of the app's own token would go with the window when the old one ends the session, and the server does not say which it is.
+const BY_TOKEN: &str = "This app is signed in with a token, so it cannot give one a new secret. Do that in the browser, or sign in here with your password first.";
+const NO_ROTATE: &str = "This server cannot do that (Mattermost 12.0 and later).";
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 enum Tab {
@@ -81,6 +89,8 @@ pub enum Act {
     MfaRemove,
     Revoke(String),
     TokenCreate { description: String, expires_at: i64 },
+    /// A new secret for a token; its description and expiry stay.
+    TokenRotate { id: String, expires_at: i64 },
     TokenRevoke(String),
     TokenDisable(String),
     TokenEnable(String),
@@ -132,12 +142,29 @@ pub fn perform(c: &Client, req: Req) -> Reply {
     match req {
         Req::Account => Reply::Account(c.get_value("/users/me").and_then(|me| Ok(account(&me, &c.get_value("/config/client?format=old")?))).map_err(e)),
         Req::Sessions => Reply::Sessions(c.get_value("/users/me/sessions").map(|v| sessions(&v)).map_err(e)),
-        Req::Tokens => Reply::Tokens(c.get_value(&format!("/users/me/tokens?page=0&per_page={ROWS}")).map(|v| tokens(&v)).map_err(e)),
+        Req::Tokens => Reply::Tokens(all_tokens(|page| c.get_value(&format!("/users/me/tokens?page={page}&per_page={ROWS}"))).map_err(e)),
         Req::Do(act) => {
             let (method, path, body) = request(&act);
             Reply::Done(outcome(&act, c.raw(method, path, Some(body))))
         }
     }
+}
+
+/// Page after page until a short one, at most `LIST_MAX`. The server gives no order: a token that moved between two pages is listed once.
+fn all_tokens(read: impl Fn(usize) -> crate::api::R<Value>) -> crate::api::R<Vec<Token>> {
+    let mut all: Vec<Token> = vec![];
+    for page in 0..LIST_MAX / ROWS {
+        let v = read(page)?;
+        for t in tokens(&v) {
+            if !all.iter().any(|a| a.id == t.id) {
+                all.push(t);
+            }
+        }
+        if v.as_array().is_none_or(|a| a.len() < ROWS) {
+            break;
+        }
+    }
+    Ok(all)
 }
 
 fn request(act: &Act) -> (&'static str, &'static str, Value) {
@@ -150,6 +177,7 @@ fn request(act: &Act) -> (&'static str, &'static str, Value) {
         Act::MfaRemove => ("PUT", "/users/me/mfa", json!({"activate": false})),
         Act::Revoke(id) => ("POST", "/users/me/sessions/revoke", json!({"session_id": id})),
         Act::TokenCreate { description, expires_at } => ("POST", "/users/me/tokens", json!({"description": description, "expires_at": expires_at})),
+        Act::TokenRotate { id, expires_at } => ("POST", "/users/tokens/rotate", json!({"token_id": id, "expires_at": expires_at})),
         Act::TokenRevoke(id) => ("POST", "/users/tokens/revoke", json!({"token_id": id})),
         Act::TokenDisable(id) => ("POST", "/users/tokens/disable", json!({"token_id": id})),
         Act::TokenEnable(id) => ("POST", "/users/tokens/enable", json!({"token_id": id})),
@@ -162,6 +190,11 @@ fn outcome(act: &Act, r: Result<Value, Box<dyn std::error::Error>>) -> Result<Do
         Ok(v) => done(act, v).or_else(|e| Ok(Done::Lost(e))),
         Err(x) => {
             let e = x.to_string();
+            // (a token that is gone is a 404 too, with a reason of its own)
+            let gone = matches!(x.downcast_ref(), Some(crate::api::Refusal { id, .. }) if id == "app.user_access_token.get_by_user.app_error");
+            if matches!(act, Act::TokenRotate { .. }) && crate::api::status(&e) == Some(404) && !gone {
+                return Err(NO_ROTATE.into());
+            }
             if crate::api::may_have_happened(x.as_ref()) { Ok(Done::Lost(e)) } else { Err(e) }
         }
     }
@@ -194,7 +227,7 @@ fn done(act: &Act, mut v: Value) -> Result<Done, String> {
         Act::MfaActivate(_) => Done::Note("Multi-factor authentication is on."),
         Act::MfaRemove => Done::Note("Multi-factor authentication is off."),
         Act::Revoke(_) => Done::Note("That session was signed out."),
-        Act::TokenCreate { expires_at, .. } => {
+        Act::TokenCreate { expires_at, .. } | Act::TokenRotate { expires_at, .. } => {
             // released servers (10.11 to 11.7) ignore `expires_at` and make a token that lives for ever
             let endless = (*expires_at > 0 && v["expires_at"].as_i64().unwrap_or(0) <= 0).then(|| v["id"].as_str().and_then(|i| safe_id(i).ok()).unwrap_or("").to_string());
             Done::Token { token: take(&mut v["token"])?, endless }
@@ -256,7 +289,7 @@ pub(crate) fn sessions(v: &Value) -> Vec<Sess> {
     let mut list: Vec<Sess> = list_of(v)
         .map(|(x, id)| {
             let p = |k: &str| clean_to(x["props"][k].as_str().unwrap_or(""), 60);
-            let app = [p("browser"), p("platform")].into_iter().find(|s| !s.is_empty());
+            let app = [p("browser"), p("platform")].into_iter().find(|s| !s.is_empty()).map(|a| if a == UNKNOWN_APP { "Unknown program (matterless is listed like this)".into() } else { a });
             let mut label = match (app, p("os")) {
                 (Some(a), o) if !o.is_empty() => format!("{a} on {o}"),
                 (Some(a), _) => a,
@@ -274,7 +307,7 @@ pub(crate) fn sessions(v: &Value) -> Vec<Sess> {
         })
         .collect();
     list.sort_by_key(|s| std::cmp::Reverse(s.active));
-    list.truncate(ROWS);
+    list.truncate(LIST_MAX);
     list
 }
 
@@ -314,6 +347,8 @@ struct Window {
     token: Option<Secret>,
     /// That token was asked to expire and will not: its id ("" if the server gave none).
     endless: Option<String>,
+    /// How often "Show more" was pressed.
+    more: usize,
     confirm: Option<(Confirm, Act)>,
     notice: Option<Result<String, String>>,
 }
@@ -357,204 +392,261 @@ fn failed<T>(ui: &mut egui::Ui, list: &Option<Result<T, String>>) -> bool {
     true
 }
 
+/// Under a list of `n` rows of which `shown` are drawn: a button for more, or that there may be others.
+fn rest(ui: &mut egui::Ui, n: usize, shown: usize, more: &mut usize) {
+    if n > shown {
+        *more += usize::from(crate::kit::secondary(ui, &format!("Show more ({} left)", n - shown), true));
+    } else if n >= LIST_MAX {
+        ui.label(crate::kit::muted(&format!("Only {LIST_MAX} are shown.")));
+    }
+}
+
+/// What a page needs to know: the server's name, whether its buttons work now, the clock, and whether this app signed in with a token.
+#[derive(Clone, Copy)]
+struct View<'a> {
+    server: &'a str,
+    on: bool,
+    h12: bool,
+    by_token: bool,
+}
+
 /// The page of the open tab. Returns a change to send at once; changes that need a yes are left in `w.confirm`.
-fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) -> Option<Act> {
-    let mut act = None;
-    match w.tab {
-        Tab::Sessions => {
-            if failed(ui, &w.sessions) {
-                return None;
-            }
-            ui.label(crate::kit::muted("Places signed in to your account. The server does not say which one is this app."));
-            for s in w.sessions.iter().flatten().flatten() {
-                ui.add_space(6.0);
-                ui.label(RichText::new(&s.label).strong().color(pal().text));
-                ui.label(crate::kit::caption(&format!("Last active {} · signed in {}", date(s.active, h12), date(s.created, h12))));
-                if s.token {
-                    ui.label(crate::kit::caption("Signing this out would not stop the token. Disable or delete it under Access tokens."));
-                } else {
-                    crate::kit::in_row(ui, &s.label, |ui| {
-                        if crate::kit::secondary(ui, "Sign out…", on) {
-                            let c = Confirm::new(server, "Sign out", &format!("the session \"{}\"", s.label), &format!("Last active {}. That device must sign in again.", date(s.active, h12))).button("Sign out").risk("If it is the one this app uses, you are signed out here.");
-                            w.confirm = Some((c, Act::Revoke(s.id.clone())));
-                        }
-                    });
-                }
-            }
-            if w.sessions.iter().flatten().flatten().count() >= ROWS {
-                ui.label(crate::kit::muted(&format!("Only the {ROWS} most recently active are shown.")));
-            }
-            return None;
-        }
-        _ => {
-            if failed(ui, &w.account) {
-                return None;
-            }
-        }
+fn page(ui: &mut egui::Ui, w: &mut Window, v: View) -> Option<Act> {
+    if w.tab == Tab::Sessions {
+        sessions_page(ui, w, v);
+        return None;
+    }
+    if failed(ui, &w.account) {
+        return None;
     }
     let Some(Ok(a)) = w.account.clone() else { return None };
     let managed = |ui: &mut egui::Ui, what: &str| drop(ui.label(format!("{what} of this account is managed by your sign-in service ({}). Change it there.", a.auth)));
     match w.tab {
         Tab::Password if !a.auth.is_empty() => managed(ui, "The password"),
-        Tab::Password => {
-            crate::kit::Field::new("Current password", &mut w.old.0).password().max(PASSWORD_MAX).show(ui);
-            crate::kit::Field::new("New password", &mut w.new.0).password().max(PASSWORD_MAX).show(ui);
-            let last = crate::kit::Field::new("New password again", &mut w.again.0).password().max(PASSWORD_MAX).show(ui);
-            let differ = !w.again.0.is_empty() && w.new.0 != w.again.0;
-            if differ {
-                ui.colored_label(pal().danger, "The two new passwords differ.");
-            }
-            let ready = on && !w.old.0.is_empty() && !w.new.0.is_empty() && w.new.0 == w.again.0 && w.new.0.len() <= PASSWORD_MAX;
-            let enter = last.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(8.0);
-            if (crate::kit::primary(ui, "Change password", ready) || enter) && ready {
-                act = Some(Act::Password { current: std::mem::take(&mut w.old), new: std::mem::take(&mut w.new) });
-                w.again = Secret::default();
-            }
-        }
+        Tab::Password => return password_page(ui, w, v.on),
         Tab::Email if !a.auth.is_empty() => managed(ui, "The email address"),
-        Tab::Email => {
-            ui.label(format!("Your email address is {}.", a.email));
-            crate::kit::Field::new("New email address", &mut w.email).max(128).show(ui);
-            let last = crate::kit::Field::new("Current password", &mut w.email_password.0).password().max(PASSWORD_MAX).show(ui);
-            let email = w.email.trim();
-            let ready = on && email.contains('@') && !email.eq_ignore_ascii_case(&a.email) && !w.email_password.0.is_empty();
-            let enter = last.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(8.0);
-            if (crate::kit::primary(ui, "Change email", ready) || enter) && ready {
-                act = Some(Act::Email { email: email.to_string(), password: std::mem::take(&mut w.email_password) });
-            }
-        }
+        Tab::Email => return email_page(ui, w, &a, v.on),
         Tab::Username if !a.auth.is_empty() => managed(ui, "The username"),
-        Tab::Username => {
-            ui.label(format!("Your username is @{}.", a.username));
-            let field = crate::kit::Field::new("New username", &mut w.username).help("The server may lock usernames. Text that mentions the old name stays as it is.").max(USERNAME_MAX).show(ui);
-            let name = w.username.trim().to_lowercase();
-            let problem = username_problem(&name).filter(|_| !name.is_empty());
-            if let Some(p) = problem {
-                ui.colored_label(pal().danger, p);
-            }
-            let ready = on && !name.is_empty() && problem.is_none() && name != a.username;
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(8.0);
-            if (crate::kit::primary(ui, "Change username", ready) || enter) && ready {
-                act = Some(Act::Username(name));
-            }
-        }
+        Tab::Username => return username_page(ui, w, &a, v.on),
         Tab::Mfa if !matches!(a.auth.as_str(), "" | "ldap") => managed(ui, "Multi-factor authentication"),
-        Tab::Mfa if a.mfa_on => {
-            ui.label("Multi-factor authentication is on: signing in asks for a code from your authenticator app.");
-            if a.mfa_enforced {
-                ui.label(crate::kit::muted("This server requires it: if you remove it, you must set it up again to go on using the server."));
-            }
-            ui.add_space(8.0);
-            if crate::kit::secondary(ui, "Remove…", on) {
-                let c = Confirm::new(server, "Remove multi-factor from", "your account", "Multi-factor authentication is switched off.").button("Remove").risk(if a.mfa_enforced { "This server requires it: you must set it up again before you can go on using the server." } else { "Your password alone will sign in." });
-                w.confirm = Some((c, Act::MfaRemove));
-            }
-        }
-        Tab::Mfa if !a.mfa_allowed => drop(ui.label("Multi-factor authentication is switched off on this server.")),
-        Tab::Mfa => match &w.mfa {
-            None => {
-                ui.label("Protect your account with a second step: a code from an authenticator app.");
-                ui.add_space(8.0);
-                if crate::kit::primary(ui, "Set up", on) {
-                    act = Some(Act::MfaSetup);
-                }
-            }
-            Some((secret, qr)) => {
-                ui.label("1. Scan this with your authenticator app, or type the key in.");
-                if let Some(t) = qr {
-                    ui.add(egui::Image::new(t).max_width(200.0).alt_text("QR code of the key below"));
-                }
-                ui.add(egui::Label::new(RichText::new(&secret.0).monospace()).selectable(true).wrap());
-                ui.add_space(8.0);
-                ui.label("2. Type the code the app shows.");
-                let field = crate::kit::Field::new("Code", &mut w.code.0).password().max(16).show(ui);
-                let ready = on && !w.code.0.trim().is_empty();
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (crate::kit::primary(ui, "Turn on", ready) || enter) && ready {
-                    act = Some(Act::MfaActivate(std::mem::take(&mut w.code)));
-                }
-            }
-        },
-        Tab::Tokens => {
-            if let Some(t) = &w.token {
-                ui.label(RichText::new("Your new token. Copy it now: it will not be shown again.").strong().color(pal().warn_text));
-                ui.add(egui::Label::new(RichText::new(&t.0).monospace()).selectable(true).wrap());
-                if let Some(id) = &w.endless {
-                    ui.colored_label(pal().danger, "This server ignored the expiry: this token NEVER expires.");
-                    if !id.is_empty() && crate::kit::secondary(ui, "Delete it…", on) {
-                        let c = Confirm::new(server, "Delete", "the new token", "It stops working. This cannot be undone.");
-                        w.confirm = Some((c, Act::TokenRevoke(id.clone())));
-                    }
-                }
-                let mut saved = false;
-                ui.horizontal(|ui| {
-                    if crate::kit::primary(ui, "Copy", true) {
-                        ui.ctx().copy_text(t.0.clone());
-                    }
-                    saved = crate::kit::secondary(ui, "I have saved it", true);
-                });
-                if saved {
-                    (w.token, w.endless) = (None, None);
-                }
-                return None;
-            }
-            ui.label(crate::kit::muted("A token signs a script or app in as you. Treat it like your password."));
-            if a.tokens_allowed {
-                crate::kit::Field::new("What is it for", &mut w.description).max(DESCRIPTION_MAX).show(ui);
-                let help = if a.max_days > 0 { format!("At most {} days.", a.max_days) } else { "0 or empty: it never expires. Older servers ignore this and make tokens that never expire.".to_string() };
-                crate::kit::Field::new("Expires after (days)", &mut w.days).help(&help).max(5).show(ui);
-                let description = w.description.trim();
-                let when = expiry(&w.days, a.max_days, jiff::Timestamp::now().as_millisecond());
-                if let Err(e) = &when {
-                    ui.colored_label(pal().danger, e);
-                }
-                if crate::kit::primary(ui, "Create token", on && matches!(w.tokens, Some(Ok(_))) && !description.is_empty() && description.len() <= DESCRIPTION_MAX && when.is_ok())
-                    && let Ok(expires_at) = when
-                {
-                    act = Some(Act::TokenCreate { description: description.to_string(), expires_at });
-                }
-            } else {
-                ui.label("This server does not let you create personal access tokens.");
-            }
-            ui.add_space(12.0);
-            if failed(ui, &w.tokens) {
-                return act;
-            }
-            let list = w.tokens.iter().flatten().flatten();
-            if list.clone().next().is_none() {
-                ui.label(crate::kit::muted("You have no tokens."));
-            }
-            if list.clone().count() >= ROWS {
-                ui.label(crate::kit::muted(&format!("Only the first {ROWS} are shown.")));
-            }
-            for t in list {
-                ui.add_space(6.0);
-                ui.label(RichText::new(&t.description).strong().color(pal().text));
-                let life = if t.expires > 0 { format!("expires {}", date(t.expires, h12)) } else { "never expires".to_string() };
-                ui.label(crate::kit::caption(&format!("{} · {life}", if t.active { "Active" } else { "Disabled" })));
-                ui.horizontal(|ui| crate::kit::in_row(ui, &t.description, |ui| {
-                    let object = format!("the token \"{}\"", t.description);
-                    if t.active && crate::kit::secondary(ui, "Disable…", on) {
-                        let c = Confirm::new(server, "Disable", &object, "Whatever uses it stops working until it is enabled again.").risk(OWN_TOKEN);
-                        w.confirm = Some((c, Act::TokenDisable(t.id.clone())));
-                    }
-                    if !t.active && crate::kit::secondary(ui, "Enable", on) {
-                        let c = Confirm::new(server, "Enable", &object, "Whatever holds it can sign in as you again.");
-                        w.confirm = Some((c, Act::TokenEnable(t.id.clone())));
-                    }
-                    if crate::kit::secondary(ui, "Delete…", on) {
-                        let c = Confirm::new(server, "Delete", &object, "Whatever uses it stops working. This cannot be undone.").risk(OWN_TOKEN);
-                        w.confirm = Some((c, Act::TokenRevoke(t.id.clone())));
-                    }
-                }));
-            }
-        }
+        Tab::Mfa => return mfa_page(ui, w, &a, v),
+        Tab::Tokens => return tokens_page(ui, w, &a, v),
         Tab::Sessions => {}
     }
+    None
+}
+
+fn sessions_page(ui: &mut egui::Ui, w: &mut Window, View { server, on, h12, .. }: View) {
+    let shown = (w.more + 1) * ROWS;
+    if failed(ui, &w.sessions) {
+        return;
+    }
+    ui.label(crate::kit::muted("Places signed in to your account. The server does not say which one is this app."));
+    for s in w.sessions.iter().flatten().flatten().take(shown) {
+        ui.add_space(6.0);
+        ui.label(RichText::new(&s.label).strong().color(pal().text));
+        ui.label(crate::kit::caption(&format!("Last active {} · signed in {}", date(s.active, h12), date(s.created, h12))));
+        if s.token {
+            ui.label(crate::kit::caption("Signing this out would not stop the token. Disable or delete it under Access tokens."));
+        } else {
+            crate::kit::in_row(ui, &s.label, |ui| {
+                if crate::kit::secondary(ui, "Sign out…", on) {
+                    let c = Confirm::new(server, "Sign out", &format!("the session \"{}\"", s.label), &format!("Last active {}. That device must sign in again.", date(s.active, h12))).button("Sign out").risk("If it is the one this app uses, you are signed out here.");
+                    w.confirm = Some((c, Act::Revoke(s.id.clone())));
+                }
+            });
+        }
+    }
+    rest(ui, w.sessions.iter().flatten().map(Vec::len).sum(), shown, &mut w.more);
+}
+
+fn password_page(ui: &mut egui::Ui, w: &mut Window, on: bool) -> Option<Act> {
+    let mut act = None;
+    crate::kit::Field::new("Current password", &mut w.old.0).password().max(PASSWORD_MAX).show(ui);
+    crate::kit::Field::new("New password", &mut w.new.0).password().max(PASSWORD_MAX).show(ui);
+    let last = crate::kit::Field::new("New password again", &mut w.again.0).password().max(PASSWORD_MAX).show(ui);
+    let differ = !w.again.0.is_empty() && w.new.0 != w.again.0;
+    if differ {
+        ui.colored_label(pal().danger, "The two new passwords differ.");
+    }
+    let ready = on && !w.old.0.is_empty() && !w.new.0.is_empty() && w.new.0 == w.again.0 && w.new.0.len() <= PASSWORD_MAX;
+    let enter = last.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.add_space(8.0);
+    if (crate::kit::primary(ui, "Change password", ready) || enter) && ready {
+        act = Some(Act::Password { current: std::mem::take(&mut w.old), new: std::mem::take(&mut w.new) });
+        w.again = Secret::default();
+    }
     act
+}
+
+fn email_page(ui: &mut egui::Ui, w: &mut Window, a: &Account, on: bool) -> Option<Act> {
+    let mut act = None;
+    ui.label(format!("Your email address is {}.", a.email));
+    crate::kit::Field::new("New email address", &mut w.email).max(128).show(ui);
+    let last = crate::kit::Field::new("Current password", &mut w.email_password.0).password().max(PASSWORD_MAX).show(ui);
+    let email = w.email.trim();
+    let ready = on && email.contains('@') && !email.eq_ignore_ascii_case(&a.email) && !w.email_password.0.is_empty();
+    let enter = last.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.add_space(8.0);
+    if (crate::kit::primary(ui, "Change email", ready) || enter) && ready {
+        act = Some(Act::Email { email: email.to_string(), password: std::mem::take(&mut w.email_password) });
+    }
+    act
+}
+
+fn username_page(ui: &mut egui::Ui, w: &mut Window, a: &Account, on: bool) -> Option<Act> {
+    let mut act = None;
+    ui.label(format!("Your username is @{}.", a.username));
+    let field = crate::kit::Field::new("New username", &mut w.username).help("The server may lock usernames. Text that mentions the old name stays as it is.").max(USERNAME_MAX).show(ui);
+    let name = w.username.trim().to_lowercase();
+    let problem = username_problem(&name).filter(|_| !name.is_empty());
+    if let Some(p) = problem {
+        ui.colored_label(pal().danger, p);
+    }
+    let ready = on && !name.is_empty() && problem.is_none() && name != a.username;
+    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.add_space(8.0);
+    if (crate::kit::primary(ui, "Change username", ready) || enter) && ready {
+        act = Some(Act::Username(name));
+    }
+    act
+}
+
+fn mfa_page(ui: &mut egui::Ui, w: &mut Window, a: &Account, View { server, on, .. }: View) -> Option<Act> {
+    let mut act = None;
+    if a.mfa_on {
+        ui.label("Multi-factor authentication is on: signing in asks for a code from your authenticator app.");
+        if a.mfa_enforced {
+            ui.label(crate::kit::muted("This server requires it: if you remove it, you must set it up again to go on using the server."));
+        }
+        ui.add_space(8.0);
+        if crate::kit::secondary(ui, "Remove…", on) {
+            let c = Confirm::new(server, "Remove multi-factor from", "your account", "Multi-factor authentication is switched off.").button("Remove").risk(if a.mfa_enforced { "This server requires it: you must set it up again before you can go on using the server." } else { "Your password alone will sign in." });
+            w.confirm = Some((c, Act::MfaRemove));
+        }
+        return None;
+    }
+    if !a.mfa_allowed {
+        ui.label("Multi-factor authentication is switched off on this server.");
+        return None;
+    }
+    match &w.mfa {
+        None => {
+            ui.label("Protect your account with a second step: a code from an authenticator app.");
+            ui.add_space(8.0);
+            if crate::kit::primary(ui, "Set up", on) {
+                act = Some(Act::MfaSetup);
+            }
+        }
+        Some((secret, qr)) => {
+            ui.label("1. Scan this with your authenticator app, or type the key in.");
+            if let Some(t) = qr {
+                ui.add(egui::Image::new(t).max_width(200.0).alt_text("QR code of the key below"));
+            }
+            ui.add(egui::Label::new(RichText::new(&secret.0).monospace()).selectable(true).wrap());
+            ui.add_space(8.0);
+            ui.label("2. Type the code the app shows.");
+            let field = crate::kit::Field::new("Code", &mut w.code.0).password().max(16).show(ui);
+            let ready = on && !w.code.0.trim().is_empty();
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (crate::kit::primary(ui, "Turn on", ready) || enter) && ready {
+                act = Some(Act::MfaActivate(std::mem::take(&mut w.code)));
+            }
+        }
+    }
+    act
+}
+
+/// The token just made, until it is saved.
+fn new_token(ui: &mut egui::Ui, w: &mut Window, View { server, on, .. }: View) {
+    let Some(t) = &w.token else { return };
+    ui.label(RichText::new("Your new token. Copy it now: it will not be shown again.").strong().color(pal().warn_text));
+    ui.add(egui::Label::new(RichText::new(&t.0).monospace()).selectable(true).wrap());
+    if let Some(id) = &w.endless {
+        ui.colored_label(pal().danger, "This server ignored the expiry: this token NEVER expires.");
+        if !id.is_empty() && crate::kit::secondary(ui, "Delete it…", on) {
+            let c = Confirm::new(server, "Delete", "the new token", "It stops working. This cannot be undone.");
+            w.confirm = Some((c, Act::TokenRevoke(id.clone())));
+        }
+    }
+    let mut saved = false;
+    ui.horizontal(|ui| {
+        if crate::kit::primary(ui, "Copy", true) {
+            ui.ctx().copy_text(t.0.clone());
+        }
+        saved = crate::kit::secondary(ui, "I have saved it", true);
+    });
+    if saved {
+        (w.token, w.endless) = (None, None);
+    }
+}
+
+fn tokens_page(ui: &mut egui::Ui, w: &mut Window, a: &Account, v: View) -> Option<Act> {
+    if w.token.is_some() {
+        new_token(ui, w, v);
+        return None;
+    }
+    let (mut act, on, shown) = (None, v.on, (w.more + 1) * ROWS);
+    ui.label(crate::kit::muted("A token signs a script or app in as you. Treat it like your password."));
+    if a.tokens_allowed {
+        crate::kit::Field::new("What is it for", &mut w.description).max(DESCRIPTION_MAX).show(ui);
+        let help = if a.max_days > 0 { format!("At most {} days.", a.max_days) } else { "0 or empty: it never expires. Older servers ignore this and make tokens that never expire.".to_string() };
+        crate::kit::Field::new("Expires after (days)", &mut w.days).help(&help).max(5).show(ui);
+        let description = w.description.trim();
+        let when = expiry(&w.days, a.max_days, jiff::Timestamp::now().as_millisecond());
+        if let Err(e) = &when {
+            ui.colored_label(pal().danger, e);
+        }
+        if crate::kit::primary(ui, "Create token", on && matches!(w.tokens, Some(Ok(_))) && !description.is_empty() && description.len() <= DESCRIPTION_MAX && when.is_ok())
+            && let Ok(expires_at) = when
+        {
+            act = Some(Act::TokenCreate { description: description.to_string(), expires_at });
+        }
+    } else {
+        ui.label("This server does not let you create personal access tokens.");
+    }
+    ui.add_space(12.0);
+    if failed(ui, &w.tokens) {
+        return act;
+    }
+    let list = w.tokens.iter().flatten().flatten();
+    if list.clone().next().is_none() {
+        ui.label(crate::kit::muted("You have no tokens."));
+    } else if v.by_token && a.tokens_allowed {
+        ui.label(crate::kit::muted(BY_TOKEN));
+    }
+    for t in list.take(shown) {
+        token_row(ui, t, a, v, &mut w.confirm);
+    }
+    rest(ui, w.tokens.iter().flatten().map(Vec::len).sum(), shown, &mut w.more);
+    act
+}
+
+fn token_row(ui: &mut egui::Ui, t: &Token, a: &Account, View { server, on, h12, by_token }: View, confirm: &mut Option<(Confirm, Act)>) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(&t.description).strong().color(pal().text));
+    let life = if t.expires > 0 { format!("expires {}", date(t.expires, h12)) } else { "never expires".to_string() };
+    ui.label(crate::kit::caption(&format!("{} · {life}", if t.active { "Active" } else { "Disabled" })));
+    ui.horizontal(|ui| crate::kit::in_row(ui, &t.description, |ui| {
+        let object = format!("the token \"{}\"", t.description);
+        if t.active && crate::kit::secondary(ui, "Disable…", on) {
+            let c = Confirm::new(server, "Disable", &object, "Whatever uses it stops working until it is enabled again.").risk(OWN_TOKEN);
+            *confirm = Some((c, Act::TokenDisable(t.id.clone())));
+        }
+        let expired = t.expires > 0 && t.expires <= jiff::Timestamp::now().as_millisecond();
+        if t.active && a.tokens_allowed && !expired && !by_token && crate::kit::secondary(ui, "New secret…", on) {
+            let c = Confirm::new(server, "Make a new secret for", &object, "The old one stops working at once. The new one is shown once; the expiry stays.").button("Make a new secret");
+            *confirm = Some((c, Act::TokenRotate { id: t.id.clone(), expires_at: t.expires }));
+        }
+        if !t.active && crate::kit::secondary(ui, "Enable", on) {
+            let c = Confirm::new(server, "Enable", &object, "Whatever holds it can sign in as you again.");
+            *confirm = Some((c, Act::TokenEnable(t.id.clone())));
+        }
+        if crate::kit::secondary(ui, "Delete…", on) {
+            let c = Confirm::new(server, "Delete", &object, "Whatever uses it stops working. This cannot be undone.").risk(OWN_TOKEN);
+            *confirm = Some((c, Act::TokenRevoke(t.id.clone())));
+        }
+    }));
 }
 
 impl App {
@@ -607,7 +699,7 @@ impl App {
             Reply::Done(Ok(Done::Lost(e))) => {
                 let check = match w.tab {
                     Tab::Password => "The password may have been changed: if the old one is refused, use the new one.",
-                    Tab::Tokens => "The change may have been made: check the list. A new token you were not shown should be deleted.",
+                    Tab::Tokens => "The change may have been made: check the list. A new token or secret you were not shown is lost: delete it or make a new secret.",
                     _ => "The change may have been made: check before trying again.",
                 };
                 w.notice = Some(Err(clean_to(&format!("No clear answer from the server. {check} ({e})"), 300)));
@@ -658,7 +750,7 @@ impl App {
 
     pub fn security_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut w) = self.security.win.take() else { return };
-        let (busy, h12) = (self.security.busy, self.settings.is_12h(&self.lang));
+        let (busy, h12, by_token) = (self.security.busy, self.settings.is_12h(&self.lang), self.token_login);
         let mut act = None;
         let mut go = None;
         let before = w.tab;
@@ -685,7 +777,7 @@ impl App {
                             ui.label(crate::kit::muted("Working…"));
                         }
                         let on = !busy && w.confirm.is_none();
-                        act = page(ui, &mut w, &self.server, on, h12);
+                        act = page(ui, &mut w, View { server: &self.server, on, h12, by_token });
                     });
                 });
             });
@@ -751,6 +843,7 @@ mod tests {
         assert_eq!(line(Act::MfaRemove), r#"PUT /users/me/mfa {"activate":false}"#);
         assert_eq!(line(Act::Revoke(id())), format!(r#"POST /users/me/sessions/revoke {{"session_id":"{}"}}"#, id()));
         assert_eq!(line(Act::TokenCreate { description: "ci".into(), expires_at: 0 }), r#"POST /users/me/tokens {"description":"ci","expires_at":0}"#);
+        assert_eq!(line(Act::TokenRotate { id: id(), expires_at: 7 }), format!(r#"POST /users/tokens/rotate {{"expires_at":7,"token_id":"{}"}}"#, id()));
         for (act, verb) in [(Act::TokenRevoke(id()), "revoke"), (Act::TokenDisable(id()), "disable"), (Act::TokenEnable(id()), "enable")] {
             assert_eq!(line(act), format!(r#"POST /users/tokens/{verb} {{"token_id":"{}"}}"#, id()));
         }
@@ -786,6 +879,72 @@ mod tests {
         let t = tokens(&json!([{"id": a, "description": "c\ni", "is_active": true, "token": "leak"}, {"id": "../no"}]));
         assert_eq!(t, [Token { id: a, description: "ci".into(), active: true, expires: 0 }]);
         assert_eq!(sessions(&json!({"x": 1})), []);
+        assert!(sessions(&json!([{"id": t[0].id, "props": {"browser": "Unknown/0.0", "os": "macOS"}}]))[0].label.contains("matterless"));
+    }
+
+    fn many(from: usize, n: usize) -> Value {
+        (from..from + n).map(|i| json!({"id": format!("{i:026}")})).collect()
+    }
+
+    #[test]
+    fn a_long_list_is_read_to_its_end_and_within_a_limit() {
+        let asked = std::cell::Cell::new(0);
+        let read = |pages: &[(usize, usize)]| {
+            asked.set(0);
+            all_tokens(|p| {
+                asked.set(asked.get() + 1);
+                Ok(pages.get(p).map_or(json!([]), |(from, n)| many(*from, *n)))
+            }).map(|l| l.len()).unwrap()
+        };
+        assert_eq!((read(&[(0, 3)]), asked.get()), (3, 1));
+        assert_eq!((read(&[(0, ROWS), (ROWS - 1, 5)]), asked.get()), (ROWS + 4, 2), "one moved to the next page: listed once");
+        assert_eq!((read(&[(0, ROWS); 99]), asked.get()), (ROWS, LIST_MAX / ROWS), "a server that repeats itself for ever");
+        assert!(all_tokens(|p| if p == 0 { Ok(many(0, ROWS)) } else { Err("timeout".into()) }).is_err(), "half a list is not taken for all");
+        assert_eq!(sessions(&many(0, LIST_MAX + 1)).len(), LIST_MAX);
+    }
+
+    const VIEW: View = View { server: "s", on: true, h12: false, by_token: false };
+
+    #[test]
+    fn no_new_secret_is_offered_to_an_app_that_signed_in_with_a_token() {
+        let ctx = egui::Context::default();
+        let list = tokens(&json!([{"id": "a".repeat(26), "description": "d", "is_active": true}]));
+        let mut w = Window { tab: Tab::Tokens, account: Some(Ok(Account { tokens_allowed: true, ..Default::default() })), tokens: Some(Ok(list)), ..Default::default() };
+        let mut seen = |by_token| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drop(page(ui, &mut w, View { by_token, ..VIEW })));
+            out.textures_delta.clear();
+            let has = |what: &str| out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == what));
+            (has("New secret…"), has(BY_TOKEN), has("Delete…"))
+        };
+        assert_eq!((seen(false), seen(true)), ((true, false, true), (false, true, true)));
+    }
+
+    #[test]
+    fn a_server_without_new_secrets_is_told_from_a_token_that_is_gone() {
+        let rotate = |id: &str| {
+            let body = format!(r#"{{"id":"{id}","message":"m"}}"#);
+            let base = crate::api::tests::scripted(move |_, _| Some(crate::api::tests::reply("404 Not Found", 0, &body)));
+            let act = Act::TokenRotate { id: "a".repeat(26), expires_at: 0 };
+            match perform(&Client::from_token(&base, "t").unwrap(), Req::Do(act)) {
+                Reply::Done(Err(e)) => e,
+                _ => panic!("done"),
+            }
+        };
+        assert_eq!(rotate("api.context.404.app_error"), NO_ROTATE);
+        assert_ne!(rotate("app.user_access_token.get_by_user.app_error"), NO_ROTATE);
+    }
+
+    #[test]
+    fn a_long_list_is_drawn_a_part_at_a_time() {
+        let ctx = egui::Context::default();
+        let mut w = Window { tab: Tab::Sessions, sessions: Some(Ok(sessions(&many(0, 250)))), ..Default::default() };
+        let mut rows = |more| {
+            w.more = more;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drop(page(ui, &mut w, VIEW)));
+            out.textures_delta.clear();
+            out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Unknown device")).count()
+        };
+        assert!(rows(0) <= ROWS && rows(9) > ROWS);
     }
 
     #[test]
@@ -962,7 +1121,7 @@ mod tests {
                 }
                 for _ in 0..3 {
                     let mut asked = false;
-                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = page(ui, &mut w, "s", true, false).is_some());
+                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| asked = page(ui, &mut w, VIEW).is_some());
                     out.textures_delta.clear();
                     assert!(!asked && w.confirm.is_none(), "{tab:?}");
                 }

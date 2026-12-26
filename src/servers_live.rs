@@ -195,7 +195,9 @@ impl Live {
                 (self.up, self.me, self.me_stale, self.dnd, self.dirty, self.told) = (true, None, true, None, true, false);
                 self.props.clear();
                 self.unreadable.clear();
-                self.counted = self.counted.filter(|t| *t > Instant::now()); // asked for at once, unless the server wants to be left alone
+                // asked for at once, unless the server wants to be left alone
+                self.counted = self.counted.filter(|t| *t > Instant::now());
+                (self.status_after, self.props_after) = (self.counted, self.counted);
             }
             WsEvent::Retry(_) => {
                 if self.up && self.told && self.before.is_none() {
@@ -869,6 +871,9 @@ pub(crate) mod tests {
     const BROKEN: &str = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
     const THREADS_ON: &str = "HTTP/1.1 200 OK\r\nContent-Length: 33\r\nConnection: close\r\n\r\n{\"CollapsedThreads\":\"default_on\"}";
 
+    const OTHER_PREFS: &str = "HTTP/1.1 200 OK\r\nContent-Length: 38\r\nConnection: close\r\n\r\n[{\"name\":\"use_military\",\"value\":\"on\"}]";
+    const THREADS_OFF: &str = "HTTP/1.1 200 OK\r\nContent-Length: 50\r\nConnection: close\r\n\r\n[{\"name\":\"collapsed_reply_threads\",\"value\":\"off\"}]";
+
     /// What a fresh connection learns in its first tick.
     fn first_tick(l: &mut Live) {
         l.on(WsEvent::Connected);
@@ -895,8 +900,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_thread_setting_i_never_changed_is_the_servers() {
-        for (pref, crt) in [(BAD_REQUEST, Some(true)), (NOT_FOUND, Some(true)), (BUSY, None), (BROKEN, None)] {
-            let (base, _) = fake(mpsc::channel().0, move |p| if p.starts_with("/config/client") { Some(THREADS_ON) } else { p.starts_with("/users/me/preferences/").then_some(pref) });
+        // (a 400 is a failing database: the whole category is asked for, and with nothing in it that is a 404)
+        for (pref, crt) in [(NOT_FOUND, Some(true)), (OTHER_PREFS, Some(true)), (THREADS_OFF, Some(false)), (BAD_REQUEST, None), (BUSY, None), (BROKEN, None)] {
+            let (base, _) = fake(mpsc::channel().0, move |p| if p.starts_with("/config/client") { Some(THREADS_ON) } else { (p == "/users/me/preferences/display_settings").then_some(pref) });
             let (mut l, _rx) = signed_in(&base);
             assert_eq!(l.client.my_crt().ok(), crt);
             first_tick(&mut l);
@@ -913,10 +919,39 @@ pub(crate) mod tests {
         first_tick(&mut l); // (`signed_in` counted a moment ago)
         assert!(l.props.is_empty() && l.unreadable.is_empty());
         assert!(l.me.is_some() && l.dnd.is_some() && matches!(rx.try_recv(), Ok(Evt::ServerUnread(..))));
+        // a wait after a failure ends too
+        (l.status_after, l.props_after) = (Some(Instant::now() + WAIT), Some(Instant::now() + WAIT));
+        first_tick(&mut l);
+        assert!(l.dnd.is_some() && l.props_after.is_none());
+        rx.try_iter().count();
         // but a server that wants to be left alone is
         l.counted = Some(Instant::now() + WAIT);
         first_tick(&mut l);
-        assert!(l.me.is_none() && rx.try_recv().is_err());
+        assert!(l.me.is_none() && l.status_after == l.counted && rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_401_for_my_status_brings_a_count_soon() {
+        let (mut l, _rx, _count) = refused_at("/users/me/status", EXPIRED);
+        l.dnd = None;
+        l.on(WsEvent::Tick);
+        assert!(l.denied.is_some() && l.dirty);
+        l.counted = Instant::now().checked_sub(RECOUNT_GAP);
+        l.on(WsEvent::Tick);
+        assert!(l.denied.is_none(), "the count was answered: not a sign-out");
+    }
+
+    #[test]
+    fn a_channel_whose_settings_changed_is_asked_about_again() {
+        let (mut l, rx, _count) = refused_at("/nothing", BUSY);
+        let mention = || WsEvent::Post(Box::new(message("bob", "x", "", "@ann")), "O".into(), json!({"mentions": "[\"me\"]"}));
+        let notes = |rx: &mpsc::Receiver<Evt>| rx.try_iter().filter(|e| matches!(e, Evt::ServerPost(_))).count();
+        l.unreadable.insert("x".into(), Instant::now() + CHANNEL_WAIT);
+        l.on(mention());
+        assert_eq!(notes(&rx), 0);
+        l.on(WsEvent::MemberMuted("x".into(), "me".into(), ChannelProps::default()));
+        l.on(mention());
+        assert_eq!(notes(&rx), 1);
     }
 
     #[test]

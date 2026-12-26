@@ -878,7 +878,7 @@ mod tests {
         drafts_open, recent_saved_at, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, mass_focus, mass_counts, comp,
         comp_dismissed, comp_remote, comp_sent, comp_due, comp_seq, comp_click, comp_rect, custom, emoji_mgr, emoji_busy, cmdst, interact, preview,
         box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops,
-        drops_healed, frame, want_avatars, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick,
+        drops_healed, frame, want_avatars, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at,
         events, update, unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
         );
         all.retain(|f| !["send", "burn", "servers"].contains(&f.0)); // (their parts instead)
@@ -910,7 +910,7 @@ mod tests {
         assert_eq!(assigned(include_str!("servers.rs"), "start_over"), ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "tray.back", "clicked", "unread", "failed", "ending", "removing", "store", "storing"]);
         assert_eq!(assigned(include_str!("main.rs"), "sign_out_keeping"), ["url", "stay", "status"]);
         // the rest of what may differ: the clocks, and what is the same by its type only
-        let carried = ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "url", "stay", "last_tick", "ctx", "servers.clicked", "servers.unread", "servers.failed", "servers.ending", "servers.removing", "servers.store", "servers.storing"];
+        let carried = ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "url", "stay", "last_tick", "last_tick_at", "ctx", "servers.clicked", "servers.unread", "servers.failed", "servers.ending", "servers.removing", "servers.store", "servers.storing"];
 
         for on_purpose in [true, false] {
             let mut app = on_a();

@@ -16,6 +16,10 @@ pub const TEXT_MAX: usize = 100;
 const DEFAULT_EMOJI: &str = "speech_balloon";
 /// Longest `props.customStatus` string that is parsed at all.
 const RAW_MAX: usize = 4096;
+/// Longest list of recent statuses that is parsed at all.
+const RECENT_RAW_MAX: usize = RAW_MAX * RECENT_MAX;
+/// How many people's statuses are asked for again after a reconnect: one request.
+const REREAD_MAX: usize = 100;
 /// How many recent statuses are offered, and how many other people's statuses are remembered.
 const RECENT_MAX: usize = 5;
 const OTHERS_MAX: usize = 500;
@@ -39,7 +43,7 @@ impl CustomStatus {
     }
 }
 
-/// "Clear after" choices of a custom status (a date and time of one's own is not offered).
+/// "Clear after" choices of a custom status.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Clear {
     Never,
@@ -48,6 +52,8 @@ pub enum Clear {
     Hours4,
     Today,
     ThisWeek,
+    /// A time of one's own (unix seconds; 0: what is typed is not a time ahead).
+    At(i64),
 }
 
 impl Clear {
@@ -61,6 +67,7 @@ impl Clear {
             Clear::Hours4 => "4 hours",
             Clear::Today => "Today",
             Clear::ThisWeek => "This week",
+            Clear::At(_) => "Date and time…",
         }
     }
 
@@ -73,6 +80,7 @@ impl Clear {
             Clear::Hours4 => "four_hours",
             Clear::Today => "today",
             Clear::ThisWeek => "this_week",
+            Clear::At(_) => "date_and_time",
         }
     }
 
@@ -85,6 +93,7 @@ impl Clear {
             Clear::Hours4 => Some(now + 4.hours()),
             Clear::Today => Some(end_of_day(now, 0)),
             Clear::ThisWeek => Some(end_of_day(now, now.weekday().until(Weekday::Sunday).into())),
+            Clear::At(t) => Timestamp::from_second(t).ok().map(|t| t.to_zoned_datetime(now.time_zone().clone())),
         }
     }
 }
@@ -241,7 +250,7 @@ pub struct State {
     pub dnd_until: Option<i64>,
     /// The server says I am out of office.
     pub away_office: bool,
-    /// Statuses I set in this session (not stored anywhere), newest first.
+    /// The statuses I set lately, newest first: my account's (`recent_custom_statuses`, kept by the server), and what was set here since.
     recent: Vec<(String, String)>,
 }
 
@@ -249,6 +258,8 @@ struct Dialog {
     emoji: String,
     text: String,
     clear: Clear,
+    /// The text of `Clear::At`.
+    when: String,
     saving: bool,
     error: String,
 }
@@ -268,6 +279,26 @@ impl State {
     /// Someone's status, as far as we know (expired ones do not show).
     pub fn of(&self, id: &str) -> Option<&CustomStatus> {
         self.others.get(id)?.as_ref().filter(|c| c.active(now_unix()))
+    }
+
+    /// My account's recent statuses, from the preferences at sign-in or live. A value that cannot be read changes nothing.
+    pub fn note_recent(&mut self, p: &Value, deleted: bool) {
+        if p["category"] != "custom_status" || p["name"] != "recent_custom_statuses" {
+            return;
+        }
+        if deleted {
+            self.recent.clear();
+        } else if let Some(l) = p["value"].as_str().filter(|s| s.len() <= RECENT_RAW_MAX).and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok()) {
+            self.recent = l.iter().filter_map(parse).take(RECENT_MAX).map(|c| (c.emoji, c.text)).collect();
+        }
+    }
+
+    /// Whose status to ask for after a reconnect: everyone known to have one, then the people of my direct messages.
+    /// shortcut: someone else's first status set meanwhile shows with their next change; ask for everyone on screen if that is missed.
+    pub fn reread<'a>(&'a self, partners: impl Iterator<Item = &'a str>) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let known = self.others.iter().filter(|o| o.1.is_some()).map(|o| o.0.as_str());
+        known.chain(partners).filter(|id| crate::safe_id(id).is_ok() && seen.insert(*id)).take(REREAD_MAX).map(String::from).collect()
     }
 
     fn remember(&mut self, emoji: &str, text: &str) {
@@ -331,7 +362,7 @@ impl App {
         }
         let (emoji, text) = self.my_custom().map(|c| (c.emoji.clone(), c.text.clone())).unwrap_or_default();
         let clear = default_clear(self.my_custom());
-        self.cstat.dialog = Some(Dialog { emoji, text, clear, saving: false, error: String::new() });
+        self.cstat.dialog = Some(Dialog { emoji, text, clear, when: String::new(), saving: false, error: String::new() });
     }
 
     /// The emoji picker chose a name for the open dialog.
@@ -433,8 +464,17 @@ impl App {
                     for c in Clear::ALL {
                         ui.selectable_value(&mut d.clear, c, c.label());
                     }
+                    let own = matches!(d.clear, Clear::At(_));
+                    if ui.selectable_label(own, Clear::At(0).label()).clicked() && !own {
+                        (d.clear, d.when) = (Clear::At(0), crate::forward::tomorrow_morning());
+                    }
                 });
                 crate::a11y::name(&clear.response, "Clear after");
+                if let Clear::At(at) = &mut d.clear {
+                    let t = crate::forward::reminder_time(&d.when, &crate::dates::now());
+                    *at = t.unwrap_or(0);
+                    save |= crate::forward::when_field(ui, &mut d.when, false, t) && !d.saving;
+                }
                 if !recent.is_empty() {
                     crate::kit::section_header(ui, "Recent");
                     for (e, t) in &recent {
@@ -450,7 +490,7 @@ impl App {
                 }
             });
             dlg.footer(ui, |ui| {
-                let ok = !d.saving && (!d.text.trim().is_empty() || !d.emoji.is_empty());
+                let ok = !d.saving && d.clear != Clear::At(0) && (!d.text.trim().is_empty() || !d.emoji.is_empty());
                 if crate::kit::primary(ui, if d.saving { "Saving…" } else { "Set status" }, ok) {
                     save = true;
                 }
@@ -462,7 +502,7 @@ impl App {
         if pick {
             self.picker = Some((PickFor::Status, String::new(), true));
         }
-        if save && !d.saving && (!d.text.trim().is_empty() || !d.emoji.is_empty()) {
+        if save && !d.saving && d.clear != Clear::At(0) && (!d.text.trim().is_empty() || !d.emoji.is_empty()) {
             match set_body(&d.emoji, &d.text, d.clear, &crate::dates::now()) {
                 Some(body) => {
                     d.saving = true;
@@ -546,6 +586,9 @@ mod tests {
         assert_eq!(Clear::ThisWeek.ends(&sunday).map(|d| rfc(&d)).unwrap(), "2026-12-20T23:59:59+02:00");
         let monday = at(2026, 12, 21, 8, 0);
         assert_eq!(Clear::ThisWeek.ends(&monday).map(|d| rfc(&d)).unwrap(), "2026-12-27T23:59:59+02:00");
+        let own = Clear::At(1_798_000_000);
+        assert_eq!(own.ends(&now).map(|d| d.timestamp().as_second()), Some(1_798_000_000));
+        assert_eq!(set_body("x", "y", own, &now).unwrap()["duration"], "date_and_time");
         let new_year = at(2026, 12, 31, 23, 0);
         assert_eq!(Clear::Today.ends(&new_year).map(|d| rfc(&d)).unwrap(), "2026-12-31T23:59:59+02:00");
     }
@@ -619,6 +662,33 @@ mod tests {
         assert_eq!(s.recent.len(), RECENT_MAX);
         assert_eq!(s.recent[0].1, "7");
         assert_eq!(s.recent.iter().filter(|r| r.1 == "7").count(), 1);
+    }
+
+    #[test]
+    fn my_accounts_recent_statuses_are_offered() {
+        let mut s = State::default();
+        let pref = |v: &str| json!({"category": "custom_status", "name": "recent_custom_statuses", "value": v});
+        let list: Vec<Value> = (0..9).map(|i| json!({"emoji": "calendar", "text": format!("s{i}\u{202E}"), "duration": "", "expires_at": "0001-01-01T00:00:00Z"})).collect();
+        s.note_recent(&pref(&json!(list).to_string()), false);
+        assert_eq!((s.recent.len(), s.recent[0].clone()), (RECENT_MAX, ("calendar".into(), "s0".into())), "cleaned and capped");
+        for bad in ["", "{}", "[", &format!("[{}]", " ".repeat(RECENT_RAW_MAX))] {
+            s.note_recent(&pref(bad), false);
+            assert_eq!(s.recent.len(), RECENT_MAX);
+        }
+        s.note_recent(&json!({"category": "custom_status", "name": "other", "value": "[]"}), false);
+        assert_eq!(s.recent.len(), RECENT_MAX);
+        s.note_recent(&pref(""), true);
+        assert!(s.recent.is_empty());
+    }
+
+    #[test]
+    fn after_a_reconnect_the_known_statuses_and_my_partners_are_asked_for() {
+        let mut s = State::default();
+        s.note("has", parse(&json!({"text": "x"})));
+        s.note("none", None);
+        assert_eq!(s.reread(["has", "dm", "a/b"].into_iter()), ["has", "dm"]);
+        let many: Vec<String> = (0..500).map(|i| format!("u{i}")).collect();
+        assert_eq!(s.reread(many.iter().map(String::as_str)).len(), REREAD_MAX);
     }
 
     #[test]

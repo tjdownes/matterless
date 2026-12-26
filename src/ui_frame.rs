@@ -114,16 +114,17 @@ impl App {
         // Before the login early-return, so signing out resets the title and badge instead of leaking the count.
         self.update_badge(ui.ctx());
         self.sweep_burns(ui.ctx());
-        let look = self.look();
+        let looks = self.looks();
         let schemes = match self.applied_theme {
-            Some((l, schemes)) if l == look => schemes,
+            Some((l, schemes)) if l == looks => schemes,
             _ => {
-                let of = settings::Settings { theme: look.0, custom_theme: look.1, ..Default::default() };
-                ui.ctx().set_theme(of.theme_preference()); // "system" is left to egui, which follows the OS while running
+                let of = looks.map(|(theme, custom_theme)| settings::Settings { theme, custom_theme, ..Default::default() });
+                // "system" is left to egui, which follows the OS while running (a fixed theme would also hide from it what the OS has)
+                ui.ctx().set_theme(if looks[0] == looks[1] { of[0].theme_preference() } else { egui::ThemePreference::System });
                 set_visuals(ui.ctx(), &of)
             }
         };
-        self.applied_theme = Some((look, schemes));
+        self.applied_theme = Some((looks, schemes));
         settings::set_scheme(schemes[(ui.ctx().theme() == egui::Theme::Light) as usize]);
         settings::set_still(self.settings.still_images);
         motion::set_reduced(self.settings.reduce_motion || osprefs::reduced());
@@ -310,6 +311,94 @@ mod tests {
         frame(app, ctx, vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
         frame(app, ctx, vec![egui::Event::ModifiersChanged(Default::default()), egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }]);
         frame(app, ctx, vec![]);
+    }
+
+    /// eframe calls `logic` alone, outside a pass, when the system withholds the frame it was asked for.
+    #[test]
+    fn events_are_read_while_no_frame_is_drawn_and_only_then_outside_the_frame() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        frame(&mut app, &ctx, vec![]); // signed in
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        (app.rx, app.events) = (rx, worker::Out(tx, ctx.clone(), None));
+        let drawn = |app: &mut App| ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.events.send(Evt::Typing("c".into(), "u".into(), std::time::Instant::now()));
+            app.unseen_tick(ui.ctx());
+            assert!(app.rx.try_recv().is_ok(), "a drawn frame reads the events itself");
+        }).textures_delta.clear();
+        drawn(&mut app);
+        drawn(&mut app);
+        let out = app.events.clone();
+        // more answers than there is room for: their thread waits
+        let answers = std::thread::spawn(move || (0..5).for_each(|i| out.send(Evt::Names(vec![(format!("n{i}"), "x".into())]))));
+        let started = std::time::Instant::now();
+        while !answers.is_finished() && started.elapsed().as_secs() < 10 {
+            let _ = ctx.run_logic(&egui::RawInput { focused: true, ..Default::default() }, |ctx| app.unseen_tick(ctx));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(answers.is_finished(), "the threads do not wait for a frame");
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.unseen_tick(ctx));
+        assert!((0..5).all(|i| app.names.contains_key(&format!("n{i}"))), "nothing is lost");
+        drawn(&mut app);
+    }
+
+    /// egui runs a frame again after `request_discard`, with the time of the first pass.
+    #[test]
+    fn a_second_pass_of_a_drawn_frame_is_not_a_withheld_one() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        frame(&mut app, &ctx, vec![]);
+        let mut passes = 0;
+        for time in [5.0, 6.0] {
+            app.events.send(Evt::Names(vec![("n".into(), "x".into())]));
+            ctx.run_ui(egui::RawInput { time: Some(time), focused: true, ..Default::default() }, |ui| {
+                app.window_focused = true;
+                app.unseen_tick(ui.ctx());
+                assert!(!app.names.contains_key("n") && app.window_focused && !app.tray.withheld);
+                passes += 1;
+                if ui.ctx().current_pass_index() == 0 {
+                    ui.ctx().request_discard("test");
+                }
+            }).textures_delta.clear();
+        }
+        assert_eq!(passes, 4);
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.unseen_tick(ctx));
+        assert!(app.names.contains_key("n") && app.tray.withheld);
+    }
+
+    #[test]
+    fn what_arrives_while_the_frame_is_withheld_is_told_and_read_when_one_is_drawn() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        frame(&mut app, &ctx, vec![]);
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.alerts = true;
+        app.unread.remove(demo::MAIN);
+        app.last_notified.clear();
+        let reads = || sent.try_iter().filter(|c| matches!(c, Cmd::Read(ch) if ch == demo::MAIN)).count();
+        let logic = |app: &mut App| {
+            app.unseen_tick(&ctx);
+            app.tray_tick(&ctx);
+        };
+        let input = || egui::RawInput { focused: true, ..Default::default() };
+        let drawn = |app: &mut App| ctx.run_ui(input(), |_| logic(app)).textures_delta.clear();
+        let withheld = |app: &mut App| drop(ctx.run_logic(&input(), |_| logic(app)));
+        drawn(&mut app);
+        withheld(&mut app);
+        drawn(&mut app);
+        assert_eq!(reads(), 0, "nothing came");
+        let mut post: Post = serde_json::from_value(serde_json::json!({"id": "new1", "user_id": "u9", "channel_id": demo::MAIN, "message": "hello", "create_at": i64::MAX})).unwrap();
+        post.names = vec![app.my_id().into()];
+        app.events.send(Evt::PostedLive(post, "O".into()));
+        withheld(&mut app);
+        withheld(&mut app);
+        assert_eq!((reads(), app.unread.get(demo::MAIN).copied()), (0, Some((1, 1))));
+        assert!(app.last_notified.contains_key(demo::MAIN), "also with the keyboard in the window");
+        drawn(&mut app);
+        assert_eq!((reads(), app.unread.get(demo::MAIN)), (1, None));
+        drawn(&mut app);
+        assert_eq!(reads(), 0);
     }
 
     #[test]
