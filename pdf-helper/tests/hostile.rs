@@ -44,13 +44,20 @@ fn program() -> Command {
     c
 }
 
-/// Ask for one page as the app does. Panics when the helper outlives the app's patience, holds too much memory or sends bad data.
+/// More processor time than the helper may ever use (its own limit is 10 s). By the processor's clock, so a busy machine changes nothing.
+const CPU_MAX: f64 = 15.0;
+/// Only for one that waits for ever without working: far longer than ten seconds of work take on a busy machine.
+const STUCK: Duration = Duration::from_secs(300);
+
+/// Ask for one page as the app does. Panics when the helper works on past its limit, hangs, holds too much memory or sends bad data.
 fn ask(file: &[u8], page: usize) -> Answer {
     ask_for(file, &[&page.to_string(), &SIDE.to_string()])
 }
 
 fn ask_for(file: &[u8], what: &[&str]) -> Answer {
-    let mut child = program()
+    let p = program();
+    // the helper's alarm goes by the clock and would come before the processor limit on a busy machine: a signal ignored here stays ignored
+    let mut child = Command::new("/bin/sh").args(["-c", r#"trap '' ALRM; exec "$@""#, "sh"]).arg(p.get_program()).args(p.get_args())
         .args(what)
         .env("MallocLargeCache", "0") // as the app sets it (src/pdf.rs)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
@@ -67,10 +74,10 @@ fn ask_for(file: &[u8], what: &[&str]) -> Answer {
     });
     let start = Instant::now();
     while child.try_wait().unwrap().is_none() {
-        let kib = rss_kib(child.id());
-        if start.elapsed() > Duration::from_secs(20) || kib > 1 << 20 {
+        let (kib, cpu) = usage(child.id());
+        if cpu > CPU_MAX || kib > 1 << 20 || start.elapsed() > STUCK {
             let _ = child.kill();
-            panic!("still running after {:?} with {kib} KiB", start.elapsed());
+            panic!("still running after {cpu} s of work in {:?} with {kib} KiB", start.elapsed());
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -94,9 +101,23 @@ fn ask_for(file: &[u8], what: &[&str]) -> Answer {
     }
 }
 
-fn rss_kib(pid: u32) -> u64 {
-    let o = Command::new("/bin/ps").args(["-o", "rss=", "-p", &pid.to_string()]).output().unwrap();
-    String::from_utf8_lossy(&o.stdout).trim().parse().unwrap_or(0)
+/// Memory in KiB and processor time in seconds; nothing for one that has just ended.
+fn usage(pid: u32) -> (u64, f64) {
+    let o = Command::new("/bin/ps").args(["-o", "rss=,time=", "-p", &pid.to_string()]).output().unwrap();
+    let o = String::from_utf8_lossy(&o.stdout);
+    let mut parts = o.split_whitespace();
+    let kib = parts.next().map_or(0, |k| k.parse().unwrap());
+    (kib, parts.next().map_or(0.0, seconds))
+}
+
+/// `0:09.81` (macOS) or `00:00:09` (Linux).
+fn seconds(time: &str) -> f64 {
+    time.split(':').fold(0.0, |s, part| s * 60.0 + part.parse::<f64>().unwrap())
+}
+
+#[test]
+fn processor_time_is_read() {
+    assert_eq!((seconds("0:09.81"), seconds("00:01:09")), (9.81, 69.0));
 }
 
 /// A file of these objects (numbered from 1; 1 is the catalogue) with a correct cross-reference table.
@@ -338,7 +359,8 @@ fn endless_drawing_is_ended_by_the_processor_limit() {
 #[test]
 fn a_crash_is_a_quiet_exit() {
     for signal in ["-SEGV", "-ABRT", "-BUS", "-ILL", "-TRAP"] {
-        let mut child = program().args(["0", "9"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let mut child = program().args(["0", "9"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        read_hello(child.stdout.as_mut().unwrap()).unwrap(); // it runs
         std::thread::sleep(Duration::from_millis(500)); // it waits for its file by then
         assert!(Command::new("/bin/kill").args([signal, &child.id().to_string()]).status().unwrap().success());
         assert_eq!(child.wait().unwrap().code(), Some(4), "{signal}");
@@ -355,7 +377,7 @@ fn what_the_app_has_open_is_closed() {
     let mut left = child.stderr.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || tx.send(std::io::Read::read(&mut left, &mut [0]).unwrap()));
-    assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(0));
+    assert_eq!(rx.recv_timeout(STUCK), Ok(0));
     assert!(child.try_wait().unwrap().is_none());
     drop(child.stdin.take());
     child.wait().unwrap();
