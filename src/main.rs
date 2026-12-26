@@ -27,6 +27,8 @@ mod signin_window;
 mod sso;
 mod custom_emoji;
 mod custom_theme;
+mod dates;
+#[cfg_attr(not(any(test, feature = "demo")), path = "demo_off.rs")]
 mod demo;
 mod autostart;
 mod desktop;
@@ -101,7 +103,7 @@ mod drafts;
 mod draftsync;
 mod threads;
 mod video;
-#[path = "video_proto.rs"]
+#[allow(dead_code)] // one half is for the helper
 mod video_proto;
 mod widgets;
 mod webplayer;
@@ -159,7 +161,6 @@ use sidebar::{Glyph, Presence, RowArt, RowFlags, SIDEBAR_FOOT, SIDEBAR_HEAD, sec
 use widgets::{avatar, avatar_at, avatar_color, avatar_texture, day_divider, field, initials, new_messages_line};
 use store::Config;
 use teams::{TeamConfirm, TeamsDlg};
-use chrono::{Local, TimeZone};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
 use std::{
     collections::{HashMap, HashSet},
@@ -374,8 +375,9 @@ const MAX_POSTERS: usize = 64;
 /// Webhook pictures kept as textures, apart from the attached ones: decoded at 96 px (36 KB each, about 9 MB in all).
 const MAX_ICONS: usize = 256;
 
-fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
-    Local.timestamp_millis_opt(ms).single()
+/// A time (ms) in the time zone of this computer.
+fn when(ms: i64) -> Option<jiff::ZonedDateTime> {
+    Some(jiff::Timestamp::from_millisecond(ms).ok()?.to_zoned_datetime(jiff::tz::TimeZone::system()))
 }
 
 /// What to fetch for a file that is shown.
@@ -2432,7 +2434,6 @@ impl App {
     /// Links opened from outside the app: remember the latest, and open it once signed in with the channel list loaded (same path as a
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
-        let debug = std::env::var_os("MATTERLESS_DEBUG").is_some();
         if let Some(raw) = extlink::take_inbox(&self.ext_inbox) {
             if sso::is_answer(&raw) {
                 if sso::IN_APP {
@@ -2448,9 +2449,7 @@ impl App {
             }
             let now = std::time::Instant::now();
             let ok = self.ext_pending.push(&raw, now);
-            if debug {
-                eprintln!("[matterless] external link {}", if ok { "queued" } else { "rejected" });
-            }
+            store::debug(|| format!("external link {}", if ok { "queued" } else { "rejected" }));
             if !ok {
                 self.status = "That mattermost:// link is too long or not valid.".into();
             } else {
@@ -2479,9 +2478,7 @@ impl App {
                 }
                 None => self.status = permalink::foreign_note(&self.server, &url),
             }
-            if debug {
-                eprintln!("[matterless] external link handled");
-            }
+            store::debug(|| "external link handled".into());
             ctx.request_repaint();
         }
     }
@@ -3407,7 +3404,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let demo = demo::Run::from_env();
-    let size = demo.as_ref().and_then(|d| d.shot.as_ref()).map_or([1280.0, 800.0], |s| [s.size.0, s.size.1]);
+    let size = demo.as_ref().and_then(demo::Run::window_size).map_or([1280.0, 800.0], <[f32; 2]>::from);
     let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size(osprefs::MIN_WINDOW.min(size.into()));
     if let Some(icon) = about::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
@@ -3457,9 +3454,7 @@ fn main() -> eframe::Result {
     {
         let (inbox, wake2) = (ext_inbox.clone(), wake.clone());
         url_handler::install(move |u| {
-            if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-                eprintln!("[matterless] open-URL event received ({} bytes)", u.len());
-            }
+            store::debug(|| format!("open-URL event received ({} bytes)", u.len()));
             extlink::offer(&inbox, u);
             if let Some(ctx) = wake2.get() {
                 ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
@@ -4130,7 +4125,7 @@ mod tests {
         // the time of the notice, and the time in the header above the message after it: each shows the full date after the pointer rests
         let texts = demo_texts(&ctx, &mut app, secs, None);
         let y_of = |needle: &str| texts.iter().find(|t| t.0.contains(needle)).unwrap_or_else(|| panic!("{needle} is not drawn")).1.y;
-        let time = settings::format_time(&when(at).unwrap(), app.settings.is_12h(&app.lang));
+        let time = settings::format_time(when(at).unwrap().time(), app.settings.is_12h(&app.lang));
         for row in [y_of("zed left"), y_of("after the notice") - 20.0] {
             let pos = texts.iter().filter(|t| t.0 == time).min_by_key(|t| (t.1.y - row).abs() as i32).expect("a time is drawn").1 + vec2(4.0, 4.0);
             demo_texts(&ctx, &mut app, secs, Some(egui::pos2(1.0, 1.0)));

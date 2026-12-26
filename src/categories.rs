@@ -867,6 +867,7 @@ impl App {
         }
     }
 
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_cat(&mut self, delete: bool) {
         self.cats_dialog(if delete { DlgKind::Delete("c1".into()) } else { DlgKind::New }, "Projects".into(), if delete { String::new() } else { "Projects".into() });
     }

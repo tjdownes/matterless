@@ -195,13 +195,13 @@ pub struct Me {
     pub delete_at: i64,
     /// Their time zone (automatic, else manual); only a name the zone database knows is kept.
     #[serde(default, deserialize_with = "zone")]
-    pub timezone: Option<chrono_tz::Tz>,
+    pub timezone: Option<jiff::tz::TimeZone>,
     /// A system administrator (from `roles`).
     #[serde(default, rename = "roles", deserialize_with = "admin")]
     pub admin: bool,
 }
 
-fn zone<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<chrono_tz::Tz>, D::Error> {
+fn zone<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<jiff::tz::TimeZone>, D::Error> {
     Ok(crate::profile::zone_of(&Value::deserialize(d)?))
 }
 
@@ -980,7 +980,7 @@ impl Client {
             Some(t) => format!("/teams/{}/posts/search", safe_id(t)?),
             None => "/posts/search".to_string(),
         };
-        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, chrono::Local::now().offset().local_minus_utc()))?;
+        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, jiff::ZonedDateTime::now().offset().seconds()))?;
         let full = l.order.len() >= crate::searchq::PER_PAGE as usize;
         Ok((newest_first(l), full))
     }
@@ -1268,7 +1268,7 @@ impl Client {
         let mut body = json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids, "pending_post_id": pending_id});
         opts.add_to(&mut body);
         let tried = pending_id.split(':').nth(1).and_then(|ms| ms.parse::<i64>().ok());
-        let mut look = tried.is_some_and(|t| chrono::Utc::now().timestamp_millis() - t > SEND_LATE_MS);
+        let mut look = tried.is_some_and(|t| jiff::Timestamp::now().as_millisecond() - t > SEND_LATE_MS);
         let end = Instant::now() + SEND_WINDOW;
         let left = || end.saturating_duration_since(Instant::now());
         let (mut wait, mut lost) = (Duration::from_secs(1), false);
@@ -1307,7 +1307,7 @@ impl Client {
         let ping = self.fetch_in(format!("{}/api/v4/system/ping", self.base), left().min(SEND_LOOK))?;
         // `tried` by the server's clock, which stamps the posts
         let now = ping.headers().get("date").and_then(|d| d.to_str().ok()).and_then(crate::priority::parse_http_date);
-        let since = (now.map_or(tried, |n| n - (chrono::Utc::now().timestamp_millis() - tried)) - SEND_SLACK_MS).max(1);
+        let since = (now.map_or(tried, |n| n - (jiff::Timestamp::now().as_millisecond() - tried)) - SEND_SLACK_MS).max(1);
         let channel = safe_id(body["channel_id"].as_str().unwrap_or_default())?;
         let mut v: Value = self.fetch_in(format!("{}/api/v4/channels/{channel}/posts?since={}", self.base, since - 1), left().min(SEND_LOOK))?.body_mut().read_json()?;
         let me = body["pending_post_id"].as_str().and_then(|p| p.split(':').next()).unwrap_or_default();
@@ -1626,9 +1626,7 @@ impl Client {
                 Ok(b) => return Ok(b),
                 // only this exact complaint is worth another way of writing the same request
                 Err(e) if e.to_string().contains("cannot be parsed") => {
-                    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-                        eprintln!("matterless: image proxy could not parse the request: trying another way to write it"); // (no address: it comes from message text)
-                    }
+                    crate::store::debug(|| "image proxy could not parse the request: trying another way to write it".into()); // (no address: it comes from message text)
                     last = Some(e);
                 }
                 Err(e) => return Err(e),
@@ -2389,6 +2387,9 @@ fn listing(v: Value) -> R<Value> {
 }
 
 #[cfg(test)]
+mod tls_test;
+
+#[cfg(test)]
 pub(crate) mod tests {
     #[test]
     fn an_unreadable_scheduled_list_is_an_error() {
@@ -2619,8 +2620,21 @@ pub(crate) mod tests {
 
     #[test]
     fn both_connections_can_build_their_certificate_verifier() {
-        let _ = super::agent("https://chat.example.com", Default::default(), None);
         assert!(super::ws_tls().is_ok());
+        // ureq builds its own on the first https request: get as far as an answer that is not TLS
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut c = l.accept().unwrap().0;
+            // the whole hello (one record) first: closing with some of it unread resets the connection on Windows, losing the answer
+            let mut head = [0; 5];
+            c.read_exact(&mut head).unwrap();
+            c.read_exact(&mut vec![0; u16::from_be_bytes([head[3], head[4]]).into()]).unwrap();
+            c.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").unwrap();
+        });
+        let e = super::agent(&url, Default::default(), None).get(&url).call().unwrap_err().to_string();
+        assert!(e.contains("InvalidContentType"), "{e}");
     }
 
     /// Needs the internet. Run with `cargo test -- --ignored`.
@@ -3103,7 +3117,7 @@ pub(crate) mod tests {
 
     /// `body` as a whole answer with `status`, and `clock` (ms) in its `Date`.
     pub(crate) fn reply(status: &str, clock: i64, body: &str) -> String {
-        let date = chrono::DateTime::from_timestamp_millis(clock).unwrap().format("%a, %d %b %Y %H:%M:%S GMT");
+        let date = jiff::Timestamp::from_millisecond(clock).unwrap().strftime("%a, %d %b %Y %H:%M:%S GMT");
         format!("HTTP/1.1 {status}\r\nDate: {date}\r\nX-Version-Id: 12\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
     }
 
@@ -3121,7 +3135,7 @@ pub(crate) mod tests {
         let state = std::sync::Arc::new(std::sync::Mutex::new(Posting { posts, ..Default::default() }));
         let held = state.clone();
         let base = scripted(move |what, body| {
-            let (now, mut s) = (chrono::Utc::now().timestamp_millis() + AHEAD, held.lock().unwrap());
+            let (now, mut s) = (jiff::Timestamp::now().as_millisecond() + AHEAD, held.lock().unwrap());
             if what == "POST /api/v4/posts" {
                 let mut post: serde_json::Value = serde_json::from_str(body).unwrap();
                 s.tries.push(post["pending_post_id"].as_str().unwrap().into());
@@ -3142,11 +3156,11 @@ pub(crate) mod tests {
     }
 
     fn say(c: &super::Client, text: &str, ago_ms: i64) -> super::R<super::Post> {
-        c.send("c1", "", text, &[], &Default::default(), &format!("me:{}:1", chrono::Utc::now().timestamp_millis() - ago_ms))
+        c.send("c1", "", text, &[], &Default::default(), &format!("me:{}:1", jiff::Timestamp::now().as_millisecond() - ago_ms))
     }
 
     fn held(id: &str, text: &str, ago_ms: i64) -> serde_json::Value {
-        serde_json::json!({"id": id, "user_id": "me", "channel_id": "c1", "root_id": "", "message": text, "create_at": chrono::Utc::now().timestamp_millis() + AHEAD - ago_ms})
+        serde_json::json!({"id": id, "user_id": "me", "channel_id": "c1", "root_id": "", "message": text, "create_at": jiff::Timestamp::now().as_millisecond() + AHEAD - ago_ms})
     }
 
     #[test]
@@ -3198,7 +3212,7 @@ pub(crate) mod tests {
     fn one_send_ends_within_its_window_however_slow_the_server_is() {
         let base = scripted(|what, _| {
             std::thread::sleep(std::time::Duration::from_secs(if what.contains("ping") { 4 } else { 20 }));
-            Some(reply("200 OK", chrono::Utc::now().timestamp_millis(), "{}"))
+            Some(reply("200 OK", jiff::Timestamp::now().as_millisecond(), "{}"))
         });
         let started = std::time::Instant::now();
         assert!(say(&super::Client::from_token(&base, "t").unwrap(), "hi", 60_000).is_err());

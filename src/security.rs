@@ -352,7 +352,7 @@ impl SecurityState {
 }
 
 fn date(ms: i64, h12: bool) -> String {
-    chrono::Local.timestamp_millis_opt(ms).single().filter(|_| ms > 0).map_or_else(|| "unknown".to_string(), |t| crate::settings::full_date(&t, h12))
+    when(ms).filter(|_| ms > 0).map_or_else(|| "unknown".to_string(), |t| crate::settings::full_date(&t, h12))
 }
 
 fn failed<T>(ui: &mut egui::Ui, list: &Option<Result<T, String>>) -> bool {
@@ -514,7 +514,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
                 let help = if a.max_days > 0 { format!("At most {} days.", a.max_days) } else { "0 or empty: it never expires. Older servers ignore this and make tokens that never expire.".to_string() };
                 crate::kit::Field::new("Expires after (days)", &mut w.days).help(&help).max(5).show(ui);
                 let description = w.description.trim();
-                let when = expiry(&w.days, a.max_days, chrono::Utc::now().timestamp_millis());
+                let when = expiry(&w.days, a.max_days, jiff::Timestamp::now().as_millisecond());
                 if let Err(e) = &when {
                     ui.colored_label(pal().danger, e);
                 }

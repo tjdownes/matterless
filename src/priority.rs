@@ -445,9 +445,9 @@ impl Deadline {
 /// The time of an HTTP `Date` header in milliseconds: the three forms HTTP allows (IMF-fixdate, RFC 850, asctime); `None` for anything else.
 pub fn parse_http_date(d: &str) -> Option<i64> {
     let d = d.trim();
-    chrono::DateTime::parse_from_rfc2822(d).ok().map(|t| t.timestamp_millis()).or_else(|| {
-        ["%A, %d-%b-%y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"].iter().find_map(|f| chrono::NaiveDateTime::parse_from_str(d, f).ok()).map(|t| t.and_utc().timestamp_millis())
-    })
+    let utc = |f| jiff::civil::DateTime::strptime(f, d).and_then(|t| jiff::tz::TimeZone::UTC.to_timestamp(t));
+    let at = jiff::fmt::rfc2822::parse(d).map(|t| t.timestamp()).or_else(|_| utc("%A, %d-%b-%y %H:%M:%S GMT")).or_else(|_| utc("%a %b %e %H:%M:%S %Y"));
+    at.ok().map(|t| t.as_millisecond())
 }
 
 /// Take the text and files out of a burn-on-read post written by someone else unless I have it open here (a live deadline): the one place

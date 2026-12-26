@@ -4,6 +4,7 @@
 //! Profile card and my own profile (spec 034). The pure rules are at the top, with tests; the windows and handlers are `impl App` blocks
 //! (this module is a child of the crate root, so it can reach `App`'s private fields).
 
+use jiff::{Timestamp, tz::TimeZone};
 use super::*;
 use serde_json::Value;
 
@@ -67,21 +68,21 @@ struct Details {
     nickname: String,
     position: String,
     email: String,
-    zone: Option<chrono_tz::Tz>,
+    zone: Option<TimeZone>,
     admin: bool,
 }
 
 /// The time zone in a user's `timezone` object (automatic, else manual). The name comes from the server, so it is capped and must be one the
 /// zone database knows: anything else is no zone.
-pub fn zone_of(v: &Value) -> Option<chrono_tz::Tz> {
+pub fn zone_of(v: &Value) -> Option<TimeZone> {
     let auto = matches!(v["useAutomaticTimezone"].as_str(), Some("true")) || v["useAutomaticTimezone"] == true;
     let (first, second) = if auto { ("automaticTimezone", "manualTimezone") } else { ("manualTimezone", "automaticTimezone") };
-    [first, second].iter().filter_map(|k| v[k].as_str()).filter(|n| n.len() <= 64).find_map(|n| n.parse().ok())
+    [first, second].iter().filter_map(|k| v[k].as_str()).filter(|n| n.len() <= 64).find_map(crate::dates::zone)
 }
 
 /// Their clock, "3:04 PM CET" or "15:04 CET".
-fn local_time(zone: chrono_tz::Tz, now: chrono::DateTime<chrono::Utc>, h12: bool) -> String {
-    now.with_timezone(&zone).format(if h12 { "%-I:%M %p %Z" } else { "%H:%M %Z" }).to_string()
+fn local_time(zone: TimeZone, now: Timestamp, h12: bool) -> String {
+    now.to_zoned_datetime(zone).strftime(if h12 { "%-I:%M %p %Z" } else { "%H:%M %Z" }).to_string()
 }
 
 /// "3 hours ago" for someone who is not active now (the server gives 0 when it does not know).
@@ -180,7 +181,7 @@ fn details(u: &Me) -> Details {
     let full = field(&format!("{} {}", field(&u.first_name, NAME_MAX), field(&u.last_name, NAME_MAX)), 2 * NAME_MAX + 1);
     let nick = field(&u.nickname, NAME_MAX);
     let title = [full, nick.clone(), username.clone()].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
-    Details { nickname: if nick == title { String::new() } else { nick }, title, username, position: field(&u.position, POSITION_MAX), email: field(&u.email, 128), zone: u.timezone, admin: u.admin }
+    Details { nickname: if nick == title { String::new() } else { nick }, title, username, position: field(&u.position, POSITION_MAX), email: field(&u.email, 128), zone: u.timezone.clone(), admin: u.admin }
 }
 
 /// A username that is safe to put after "@" in a message or on the clipboard (what the server allows: letters, digits, `.`, `-`, `_`).
@@ -323,6 +324,7 @@ impl App {
     }
 
     /// The screenshot scene `cardadd`: the channel list and the question.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_card_add(&mut self) {
         let (Some(c), Some((_, may))) = (self.profile.card.as_mut(), &self.profile.may_add) else { return };
         c.picking = true;
@@ -468,13 +470,13 @@ impl App {
                         Self::row(ui, "Position", &d.position);
                         Self::row(ui, "Email", &d.email);
                         Self::row(ui, "Role", if d.admin { "System admin" } else { "" });
-                        if let Some(z) = d.zone {
-                            Self::row(ui, "Local time", &local_time(z, chrono::Utc::now(), h12));
+                        if let Some(z) = d.zone.clone() {
+                            Self::row(ui, "Local time", &local_time(z, Timestamp::now(), h12));
                             ui.ctx().request_repaint_after(std::time::Duration::from_secs(30)); // the minute moves on while the card is open
                         }
                     }
                 }
-                Self::row(ui, "Last online", &last_online(presence, card.seen, chrono::Utc::now().timestamp()).unwrap_or_default());
+                Self::row(ui, "Last online", &last_online(presence, card.seen, Timestamp::now().as_second()).unwrap_or_default());
                 if card.picking {
                     egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
                         for t in &channels {
@@ -675,7 +677,7 @@ mod tests {
     #[test]
     fn the_zone_is_checked_and_automatic_wins_when_on() {
         use serde_json::json;
-        let paris = Some(chrono_tz::Europe::Paris);
+        let paris = crate::dates::zone("Europe/Paris");
         assert_eq!(zone_of(&json!({"useAutomaticTimezone": "true", "automaticTimezone": "Europe/Paris", "manualTimezone": "Asia/Tokyo"})), paris);
         assert_eq!(zone_of(&json!({"useAutomaticTimezone": "false", "automaticTimezone": "Asia/Tokyo", "manualTimezone": "Europe/Paris"})), paris);
         assert_eq!(zone_of(&json!({"useAutomaticTimezone": "true", "automaticTimezone": "", "manualTimezone": "Europe/Paris"})), paris);
@@ -688,9 +690,13 @@ mod tests {
 
     #[test]
     fn the_local_time_follows_the_zone_and_the_clock_style() {
-        let now = chrono::DateTime::from_timestamp(1_800_000_000 + 13 * 3600, 0).unwrap(); // 2027-01-15 21:00 UTC
-        assert_eq!(local_time(chrono_tz::Asia::Tokyo, now, false), "06:00 JST");
-        assert_eq!(local_time(chrono_tz::Asia::Tokyo, now, true), "6:00 AM JST");
+        let now = Timestamp::from_second(1_800_000_000 + 13 * 3600).unwrap(); // 2027-01-15 21:00 UTC
+        assert_eq!(local_time(crate::dates::zone("Asia/Tokyo").unwrap(), now, false), "06:00 JST");
+        assert_eq!(local_time(crate::dates::zone("Asia/Tokyo").unwrap(), now, true), "6:00 AM JST");
+        let summer = Timestamp::from_second(1_815_000_000).unwrap(); // 2027-07-07 22:40 UTC
+        for (zone, t, want) in [("Europe/Paris", now, "22:00 CET"), ("Europe/Paris", summer, "00:40 CEST"), ("America/New_York", summer, "18:40 EDT"), ("Australia/Lord_Howe", now, "08:00 +11"), ("America/Sao_Paulo", now, "18:00 -03"), ("Asia/Calcutta", now, "02:30 IST"), ("UTC", now, "21:00 UTC"), ("Etc/GMT+5", now, "16:00 -05")] {
+            assert_eq!(local_time(zone_of(&serde_json::json!({"manualTimezone": zone})).unwrap(), t, false), want, "{zone}");
+        }
     }
 
     #[test]

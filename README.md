@@ -29,7 +29,7 @@ No Electron, no embedded web app: it talks to your server's REST API and WebSock
 
 ## Why matterless
 
-- **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 31 MB, a macOS `.app` of about 79 MB including the helper programs and the FFmpeg libraries (measured, see [Numbers](#the-numbers)).
+- **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 25 MB, a macOS `.app` of about 79 MB including the helper programs and the FFmpeg libraries (measured, see [Numbers](#the-numbers)).
 - **Fast by design.** The UI thread never waits for the network: ordered requests go through one worker thread, slow ones through a bounded pool, the WebSocket and each sign-in have their own thread. An idle window with nothing uploading requests no repaint (a focused text box wakes it twice a second for the cursor). Frame cost is measured in a headless benchmark (budgets in [docs/audits](docs/audits/README.md)).
 - **Careful with your data.** Sign-in token in the OS keychain, passwords never stored, certificates checked against the system trust store with no "ignore errors" switch, no telemetry, hostile text and files handled defensively (see [Security and privacy](#security-and-privacy)).
 - **Free software.** GPL-3.0-or-later, with the dependency licences reviewed (open questions, such as the bundled fonts, are listed in [docs/licence-audit.md](docs/licence-audit.md)).
@@ -155,10 +155,10 @@ Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-25 at commit `79e3bee`
 | Commits | 933 |
 | Feature specs (`specs/`) | 77 |
 | Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 693 |
-| Release binary (`target/release/matterless`, stripped) | 31 MB |
+| Release binary (`target/release/matterless`, stripped) | 25 MB |
 | macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
 | Screenshots (`docs/screenshots/`) | 34 |
-| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 0 (6 "unmaintained" notices; see [docs/audits](docs/audits/)) |
+| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 0 (4 "unmaintained" notices; see [docs/audits](docs/audits/)) |
 
 ## Security and privacy
 
@@ -186,7 +186,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 - **Branches.** `main` is production, `next` is development and the primary branch. Work on `feat/<topic>` or `fix/<topic>` cut from `next`; changes reach `next` through a pull request. `next` is merged into `main` only for a release, after a review of the release diff.
 - **Process.** Features are specified with [Spec Kit](.specify/memory/constitution.md) (`specs/`), tasks live in [beads](https://github.com/gastownhall/beads) (`bd ready`). AI agents: read [CLAUDE.md](CLAUDE.md). Docs, `docs/help.md` and the changelog change in the same commit as the code; every change gets a hostile review before it is committed.
 - **Parity with the Mattermost web app.** What is built and what is missing, per area: [everyday client](specs/073-client-parity/parity-matrix.md), [left panel](specs/069-left-panel-parity/parity-matrix.md) and [admin console](specs/060-admin-console/parity-matrix.md); search and settings have their own specs ([047](specs/047-search-parity/spec.md), [059](specs/059-settings-parity/spec.md)).
-- **CI** (`.github/workflows/ci.yml`; macOS, Windows and Linux): secret scan, tests, clippy with warnings denied, release build and a check that demo variables are absent from release builds; `tools/audit.sh` (cargo audit and deny, third-party notices up to date) runs on macOS only. Locally, `tools/check.sh` (the same clippy and tests) runs from the pre-commit and pre-push hooks. `tools/check-docs.sh` (what a merge leaves twice or outdated in the documents) runs there and in CI.
+- **CI** (`.github/workflows/ci.yml`; macOS, Windows and Linux): secret scan, a check for unused dependencies, tests, clippy with warnings denied, release build and a check that demo variables are absent from release builds; `tools/audit.sh` (cargo audit and deny, third-party notices up to date) runs on macOS only. Locally, `tools/check.sh` (the same clippy and tests) runs from the pre-commit and pre-push hooks. `tools/check-docs.sh` (what a merge leaves twice or outdated in the documents) runs there and in CI.
 - **Architecture.** The UI runs on the main thread. One worker thread makes the ordered network calls, a pool of 6 threads per session the slow or independent ones (2 of them only for what you are waiting for), one thread holds the WebSocket (and one more for each other server you stay signed in to), and small threads fetch and decode pictures, emoji and video. They talk over channels, so the UI never blocks on the network.
 
 <details>

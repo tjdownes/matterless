@@ -264,7 +264,7 @@ impl App {
             let my_name = self.me.as_ref().map_or("", |m| m.username.as_str()).to_string();
             let shown = channel_posts(&self.posts, self.settings.hide_join_leave.then_some(my_name.as_str()));
             self.row_heights.filter(self.settings.hide_join_leave);
-            let now = chrono::Local::now();
+            let now = jiff::ZonedDateTime::now();
             // "Today" and "Yesterday" change at midnight, also in a window nobody touches
             if !shown.is_empty() {
                 ui.ctx().request_repaint_after(settings::until_midnight(&now));
@@ -360,11 +360,12 @@ impl App {
                         prev = Some(p);
                         continue;
                     }
-                    let (t, pt) = (when(p.create_at), prev.and_then(|q| when(q.create_at)));
-                    let new_day = t.map(|d| d.date_naive()) != pt.map(|d| d.date_naive());
+                    let day = |p: &Post| when(p.create_at).map(|d| d.date());
+                    let t = day(p);
+                    let new_day = t != prev.and_then(day);
                     if prev.is_none() || new_day {
                         ui.add_space(8.0);
-                        day_divider(ui, &t.map(|d| settings::day_label(d.date_naive(), now.date_naive())).unwrap_or_default());
+                        day_divider(ui, &t.map(|d| settings::day_label(d, now.date())).unwrap_or_default());
                         ui.add_space(8.0);
                     }
                     if line_at == Some(n) {

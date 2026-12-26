@@ -1598,7 +1598,7 @@ mod tests {
     }
 
     fn say(n: u64) -> Cmd {
-        let pending_id = format!("me:{}:{n}", chrono::Utc::now().timestamp_millis());
+        let pending_id = format!("me:{}:{n}", jiff::Timestamp::now().as_millisecond());
         Cmd::Send { channel: "c1".into(), root: String::new(), msg: n.to_string(), files: vec![], opts: Default::default(), pending_id, send_id: n }
     }
 

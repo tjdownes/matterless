@@ -104,13 +104,10 @@ impl Run {
     /// `Some` when demo mode is on (`MATTERLESS_DEMO` set and not `0`, or a screenshot asked for) and this build has it (cargo feature `demo`,
     /// and always in tests); a release build ignores all of these variables. A bad screenshot variable is a hard stop.
     pub fn from_env() -> Option<Run> {
-        Self::parse_env(cfg!(any(feature = "demo", test)), |k| std::env::var(k).ok())
+        Self::parse_env(|k| std::env::var(k).ok())
     }
 
-    fn parse_env(enabled: bool, get: impl Fn(&str) -> Option<String>) -> Option<Run> {
-        if !enabled {
-            return None;
-        }
+    fn parse_env(get: impl Fn(&str) -> Option<String>) -> Option<Run> {
         let shot = Shot::parse(&get).unwrap_or_else(|e| {
             eprintln!("matterless: {e}");
             std::process::exit(2)
@@ -130,6 +127,11 @@ impl Run {
     pub fn for_scene(scene: &'static str) -> Run {
         crate::store::set_demo();
         Run { shot: None, scene, tx: None, frames: 0, asked: false }
+    }
+
+    /// The window's size when a screenshot asks for one.
+    pub fn window_size(&self) -> Option<(f32, f32)> {
+        self.shot.as_ref().map(|s| s.size)
     }
 
     pub fn scene(&self) -> &'static str {
@@ -345,7 +347,7 @@ fn demo_offer() -> update_core::Offer {
 impl crate::App {
     /// The dialog scenes of the design audit: stage 0 opens the window, stage 1 answers its request with fixtures.
     fn demo_dialog(&mut self, scene: &str, answer: bool, _send: &dyn Fn(Evt)) {
-        let person = |id: &str, first: &str, last: &str| Me { id: uid(id), username: id.into(), first_name: first.into(), last_name: last.into(), nickname: "Archie".into(), position: "Staff engineer".into(), email: format!("{id}@example.com"), timezone: Some(chrono_tz::Europe::Paris), admin: id == "ann", ..Default::default() };
+        let person = |id: &str, first: &str, last: &str| Me { id: uid(id), username: id.into(), first_name: first.into(), last_name: last.into(), nickname: "Archie".into(), position: "Staff engineer".into(), email: format!("{id}@example.com"), timezone: crate::dates::zone("Europe/Paris"), admin: id == "ann", ..Default::default() };
         let team = team_id().to_string();
         let ann = person("ann", "Ann", "Archer");
         match (scene, answer) {
@@ -705,18 +707,6 @@ mod tests {
     #[cfg(unix)]
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
-    }
-
-    #[test]
-    #[cfg(unix)] // the test paths are Unix-style
-    fn a_build_without_the_demo_feature_ignores_the_demo_variables() {
-        let get = |k: &str| match k {
-            "MATTERLESS_DEMO" => Some("1".to_string()),
-            "MATTERLESS_SCREENSHOT" => Some("/tmp/never-written.png".to_string()),
-            _ => None,
-        };
-        assert!(Run::parse_env(false, get).is_none(), "off: no demo, no screenshot, no config switch-off");
-        assert!(Run::parse_env(true, get).is_some_and(|r| r.shot.is_some()));
     }
 
     #[test]

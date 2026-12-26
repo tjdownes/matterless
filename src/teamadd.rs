@@ -282,6 +282,7 @@ impl Add {
     }
 
     /// The screenshot scene `addpeople` (and the window tests): a search answered, two people picked.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo() -> Add {
         let user = |id: &str, first: &str, last: &str| json!({"id": format!("u-{id}"), "username": id, "first_name": first, "last_name": last, "roles": if id == "gus" { "system_guest" } else { "system_user" }});
         let mut a = Add { term: "a".into(), want: "a".into(), ..Default::default() };

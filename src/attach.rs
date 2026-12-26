@@ -411,7 +411,7 @@ pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64, img
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         let [w, h] = img.resolution();
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S").to_string();
         let result = paste_dir()
             .ok_or_else(|| "No place to keep the picture.".to_string())
             .and_then(|dir| save_png(&dir, &stamp, |f| encode_png(img.pixels(), w, h, std::io::BufWriter::new(f))));

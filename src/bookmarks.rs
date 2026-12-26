@@ -453,6 +453,7 @@ impl App {
 
     /// The `bookmarks` screenshot scene: a few bookmarks in the open channel, and the right to manage them. `edit` (`bookmarkedit`): the file
     /// bookmark is being edited, with another file chosen.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_bookmarks(&mut self, edit: bool) {
         let Some(channel) = self.current.clone() else { return };
         self.history.rights.insert(channel.clone(), (self.now, history::Rights { known: true, bm_public: ADD | EDIT | DELETE | ORDER, ..Default::default() }));

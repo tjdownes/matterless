@@ -491,6 +491,7 @@ impl App {
     }
 
     /// Screenshot scenes: the window on its Create New Channel form (`taken`: web name refused; `cat`: with a category chosen) or listing the Archived type.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_chans(&mut self, scene: &str) {
         self.open_chans();
         if let Some(d) = self.chans.as_mut() {

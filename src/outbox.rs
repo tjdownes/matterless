@@ -65,7 +65,7 @@ pub fn rows<'a>(ui: &mut egui::Ui, list: impl Iterator<Item = &'a Unsent>, act: 
 impl App {
     /// Show the message as pending and hand it to the worker.
     pub(crate) fn post_message(&mut self, channel: String, root: String, msg: String, files: Vec<Att>, opts: priority::SendOpts) {
-        let pending_id = format!("{}:{}:{}", self.my_id(), chrono::Utc::now().timestamp_millis(), self.send.next_id);
+        let pending_id = format!("{}:{}:{}", self.my_id(), jiff::Timestamp::now().as_millisecond(), self.send.next_id);
         if opts.burn {
             self.dsync.burned_here.insert(pending_id.clone());
         }
