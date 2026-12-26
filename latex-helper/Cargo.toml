@@ -2,7 +2,7 @@
 name = "latex-helper"
 version = "0.5.0"
 edition = "2024"
-description = "Draws the LaTeX formulas of matterless in a process of its own with hard limits (not linked into the app); has unsafe code, in src/limits.rs, src/inherited.rs and src/sandbox.rs only"
+description = "Draws the LaTeX formulas of matterless in a process of its own with hard limits (not linked into the app); has unsafe code, in src/limits.rs, src/heap.rs, src/inherited.rs and src/sandbox.rs only"
 license = "GPL-3.0-or-later"
 publish = false
 
