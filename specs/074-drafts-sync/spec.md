@@ -1,5 +1,7 @@
 # Spec 074: Synced drafts and missed-message notification
 
+**Status**: Implemented. Drafts run against the test server, also between two whole apps, and so does the summary after a lost connection (docs/testing.md).
+
 Beads `mtl-otu`, `mtl-7ie`. Scheduled messages (the other half of `mtl-otu`) were built earlier.
 
 ## Server

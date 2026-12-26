@@ -1,7 +1,7 @@
 # Feature Specification: Teams like the Mattermost desktop client
 
 **Feature Branch**: `feat/teams` (bead `mtl-49k`)
-**Status**: Implemented, not yet checked against a real server or by eye.
+**Status**: Implemented. Invite links, invitations by email, members, team admin and description run against the test server (docs/testing.md).
 
 ## User Scenarios & Testing
 

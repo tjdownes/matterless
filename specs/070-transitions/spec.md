@@ -1,5 +1,7 @@
 # 070 Transitions
 
+**Status**: Implemented; what was left out is listed below.
+
 Owner request: use transitions wherever possible so moving between screens and shifting things is subtler.
 
 ## Design

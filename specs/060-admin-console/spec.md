@@ -1,8 +1,8 @@
 # Feature Specification: Admin console (administer the server from matterless)
 
-**Feature Branch**: `docs/admin-plan` (planning only), then `feat/admin-*` per bead
+**Feature Branch**: `docs/admin-plan` (planning), then `feat/admin-*` per bead
 **Epic bead**: `mtl-b37` (children `mtl-b37.1` to `mtl-b37.24`); non-admin gaps are separate beads (listed at the end)
-**Status**: Plan. The console shell (mtl-b37.1: window, left menu, permission gating, confirm dialog) is built; the Edition, Statistics, Users, Teams, Channels, Server Logs, Permissions, webhook and slash command pages are built; the user actions (mtl-b37.5), the team and channel actions (mtl-b37.6, .7), the webhook and command changes (mtl-b37.16, .17) and the settings pages (mtl-b37.9) change the server. Companion: `parity-matrix.md` (every feature found, with endpoints).
+**Status**: Built: the console shell, the Edition, Statistics, Workspace Optimization, Users, Teams, Channels, Bot Accounts, Server Logs, Permissions with team override schemes, System Roles, webhook, slash command, OAuth app and plugin pages, the server settings pages and the test and maintenance actions; the other pages are placeholders. What each has been run against is in `docs/testing.md` ("Not covered": what needs a paid licence). Companion: `parity-matrix.md` (every feature found, with endpoints).
 
 ## Background
 

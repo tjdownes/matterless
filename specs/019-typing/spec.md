@@ -1,7 +1,7 @@
 # Feature Specification: Typing indicators
 
 **Feature Branch**: `feat/typing` (bead `mtl-a6w`)
-**Status**: Implemented for channels, direct and group messages. Typing in a thread's reply box is neither sent nor shown.
+**Status**: Implemented for channels, direct and group messages, and for the reply box of a thread (sent and shown).
 
 ## User Scenarios & Testing
 

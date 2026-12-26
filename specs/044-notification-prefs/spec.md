@@ -1,7 +1,7 @@
 # Feature Specification: Notification preferences that match Mattermost
 
 **Feature Branch**: `worktree-agent-ab6d1e4b4f709c67e` (beads mtl-b20 part, mtl-lnz)
-**Status**: Implemented and unit-tested; the dialog and buttons were not seen on screen, and nothing was run against a real server.
+**Status**: Implemented and unit-tested. A channel's level, mute and "Ignore @channel" from the dialog run against the test server (docs/testing.md).
 
 ## User Scenarios & Testing
 

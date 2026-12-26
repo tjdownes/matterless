@@ -1,7 +1,7 @@
 # Feature Specification: Channel management
 
 **Feature Branch**: `feat/channel-manage` (beads `mtl-7c6`, `mtl-3pp.2`)
-**Status**: Implemented, unit-tested only (pure rules and the websocket parse). The windows and the API calls have not been run against a real server.
+**Status**: Implemented. Rename, web name, privacy, channel admins, archive and restore run against the test server (docs/testing.md).
 
 ## User Scenarios & Testing
 
@@ -12,7 +12,7 @@ In the Details window of a public or private channel: display name and web name 
 **Make private...** / **Make public...** (not for town square) confirms, then `PUT /channels/{id}/privacy`. Rename and privacy are offered when my roles in the channel allow them, or are unknown. The sidebar copy of the channel is updated and the list is refetched.
 
 ### User Story 3 - Archived channels (P1)
-The browser's **Archived** channel type (and **Hide archived** switched off) lists them (`GET /teams/{id}/channels/deleted`, first 200) with **Restore...** and a confirmation (`POST /channels/{id}/restore`). The restored channel is not opened; the list is refetched and a status line says so.
+The browser's **Archived** channel type (and **Hide archived** switched off) lists them (`GET /teams/{id}/channels/deleted`, up to 5000) with **Restore...** and a confirmation (`POST /channels/{id}/restore`). The restored channel is not opened; the list is refetched and a status line says so.
 
 ### User Story 4 - Live updates (P2)
 `channel_updated`, `channel_converted` and `channel_restored` events refetch the current team's channel list.
