@@ -107,7 +107,6 @@ impl App {
 
     pub(crate) fn on_search_results(&mut self, team: String, terms: String, all: bool, page: u32, result: Result<(Vec<Post>, bool), String>) {
         if self.search.as_ref().is_some_and(|s| s.asked == (team.clone(), terms.clone(), all) && s.page == page) {
-            let hour12 = self.settings.is_12h(&self.lang);
             let marks = self.search.as_ref().map(|s| s.marks.clone()).unwrap_or_default();
             let rows = result.map(|(posts, full)| {
                 let rows = posts
@@ -116,7 +115,7 @@ impl App {
                         let text = if priority::is_burn(&p) { String::from("Burn-on-read message") } else { pins::one_line(p.preview_text()) };
                         SearchRow {
                             channel: self.channels.iter().find(|c| c.id == p.channel_id).map(|c| clean_name(&self.label(c))),
-                            when: when(p.create_at).map(|d| settings::format_date_time(&d, hour12, true)).unwrap_or_default(),
+                            at: p.create_at,
                             marks: searchq::highlight(&text, &marks),
                             text,
                             post_id: p.id,

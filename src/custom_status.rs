@@ -322,7 +322,7 @@ impl App {
     /// When my Do Not Disturb ends ("until 14:30"), if it is on and the end is known.
     pub fn dnd_label(&self) -> Option<String> {
         let end = self.cstat.dnd_until.filter(|_| self.dnd_now())?;
-        Some(until_label(end, &ZonedDateTime::now(), self.settings.is_12h(&self.lang)))
+        Some(until_label(end, &Timestamp::now().to_zoned_datetime(crate::dates::here()), self.settings.is_12h(&self.lang)))
     }
 
     pub fn open_cstat_dialog(&mut self) {

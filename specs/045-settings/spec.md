@@ -12,7 +12,7 @@
 
 ### User Story 2 - Theme, clock, density (P1)
 1. Theme Dark (default, unchanged), Light, or Follow system (dark if the system cannot be asked).
-2. Clock 12-hour, 24-hour, or follow the locale (`LC_ALL`, `LC_TIME`, `LANG`; unknown means 12-hour, as before).
+2. Clock 12-hour, 24-hour, or follow the system: its own setting on macOS, Windows and GNOME (bead mtl-7h3), else the locale (`LC_ALL`, `LC_TIME`, `LANG`; unknown means 12-hour, as before).
 3. Compact density reduces the gap between messages. "Show the time on every message" puts a small time in the avatar gutter of grouped messages.
 
 ### User Story 3 - Notifications (P2)

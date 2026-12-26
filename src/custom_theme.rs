@@ -2,10 +2,11 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Custom colours: a theme pasted in the format Mattermost's web app copies out (a JSON object of colours), checked and turned into the
-//! app's palettes. The text is hostile input (people share themes in messages): only colours are taken from it.
+//! app's palettes. The text is hostile input (people share themes in messages): only colours are taken from it. The theme set in my account
+//! (`of_account`) goes the same way.
 use crate::a11y::contrast;
 use crate::kit;
-use crate::settings::{Palette, Scheme, Settings, Theme, DARK, LIGHT, pal};
+use crate::settings::{Look, Palette, Scheme, Settings, Theme, DARK, LIGHT, pal};
 use eframe::egui::{self, Color32, RichText};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -214,6 +215,46 @@ impl Custom {
     }
 }
 
+impl Theme {
+    /// One of Mattermost's own themes by the name the web app keeps, the names of older versions included (its `themeTypeMap`).
+    pub fn preset(name: &str) -> Option<Theme> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "denim" | "mattermost" => Theme::Denim,
+            "sapphire" | "organization" => Theme::Sapphire,
+            "quartz" => Theme::Quartz,
+            "indigo" | "mattermost dark" => Theme::Indigo,
+            "onyx" | "windows dark" => Theme::Onyx,
+            _ => return None,
+        })
+    }
+}
+
+/// A `theme` preference of my account, as this app draws it: one of Mattermost's presets by its name (as the web app does, whatever colours
+/// came with it), else its colours. The server keeps only `#rgb` and `#rrggbb`, so here anything else counts as missing. None: not a theme.
+/// It comes unasked (any device, any moment) and Settings warns only about a pasted one, so its text, links and sidebar text are made readable.
+pub fn of_account(text: &str) -> Option<Look> {
+    if text.len() > MAX_LEN {
+        return None;
+    }
+    #[cfg(test)]
+    PARSED.set(PARSED.get() + 1);
+    let mut map: serde_json::Map<String, Value> = serde_json::from_str(text).ok()?;
+    if let Some(preset) = map.get("type").and_then(Value::as_str).and_then(Theme::preset) {
+        return Some((preset, None));
+    }
+    map.retain(|_, v| v.as_str().is_some_and(|c| c.starts_with('#')));
+    let (mut c, _) = Custom::read(&Value::Object(map)).ok()?;
+    let all = c.grounds();
+    (c.text, c.link, c.side_text) = (readable(c.text, &all, AA), readable(c.link, &all, AA), readable(c.side_text, &[c.side], AA));
+    Some((Theme::Custom, Some(c)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Texts `of_account` gave to the JSON parser: a refused one must not get there.
+    pub static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl TryFrom<Value> for Custom {
     type Error = &'static str;
     fn try_from(v: Value) -> Result<Self, Self::Error> {
@@ -369,6 +410,36 @@ mod tests {
         for bad in ["", "hello", "[]", "\"#fff\"", "3", "null", "{", "{}", r##"{"type":"Onyx"}"##, r##"{"linkColor":"red"}"##, r##"{"LINKCOLOR":"#fff"}"##, &deep, &long] {
             assert!(Custom::parse(bad).is_err(), "{:.40}", bad);
         }
+    }
+
+    #[test]
+    fn a_theme_of_the_account_is_a_preset_by_name_or_its_hex_colours() {
+        assert_eq!(of_account(PRESETS[4]), Some((Theme::Onyx, None)));
+        assert_eq!(of_account(r##"{"type":"Windows Dark","linkColor":"#123456"}"##), Some((Theme::Onyx, None)), "an old name");
+        let custom = |t: &str| of_account(t).and_then(|(theme, c)| c.filter(|_| theme == Theme::Custom));
+        let c = custom(r##"{"type":"custom","centerChannelBg":"#000","linkColor":"rgb(1,2,3)","buttonBg":" #010203","sidebarText":"url(http://x)","sidebarBg":"#12345678","image":"http://x/y.png","codeTheme":"github"}"##).unwrap();
+        assert_eq!((c.bg, c.link, c.button, c.side_text, c.side), (Color32::BLACK, readable(DENIM.link, &c.grounds(), AA), DENIM.button, DENIM.side_text, DENIM.side));
+        let long = format!("{{\"linkColor\":\"#fff\",\"x\":\"{}\"}}", "a".repeat(MAX_LEN));
+        for bad in ["", "null", "[]", "{}", r#"{"type":"custom"}"#, r#"{"type":{"a":1}}"#, r#"{"linkColor":"rgb(1,2,3)"}"#, &"[".repeat(5_000), &long] {
+            assert_eq!(of_account(bad), None, "{:.40}", bad);
+        }
+        let before = PARSED.get();
+        assert_eq!((of_account(&long), PARSED.get()), (None, before), "too long: not even parsed");
+    }
+
+    #[test]
+    fn a_theme_of_the_account_can_always_be_read() {
+        for bg in ["#fff", "#000", "#777", "#808080", "#f00", "#1e325c"] {
+            let t = format!(r##"{{"type":"custom","centerChannelBg":"{bg}","centerChannelColor":"{bg}","linkColor":"{bg}","sidebarBg":"{bg}","sidebarText":"{bg}"}}"##);
+            assert!(!Custom::parse(&t).unwrap().0.warnings().is_empty(), "a pasted one is drawn as it is, with a warning");
+            let c = of_account(&t).unwrap().1.unwrap();
+            let best = |on: &[Color32]| worst(Color32::WHITE, on).max(worst(Color32::BLACK, on)).min(AA); // on a middle grey nothing reaches AA on all four
+            assert!(worst(c.text, &c.grounds()) >= best(&c.grounds()) && worst(c.link, &c.grounds()) >= best(&c.grounds()) && contrast(c.side_text, c.side) >= AA, "{bg}: {c:?}");
+            assert!(best(&c.grounds()) > 3.5, "{bg}");
+            check_visible(&c);
+        }
+        let fine = of_account(&PRESETS[0].replace("Denim", "custom")).unwrap().1.unwrap();
+        assert_eq!((fine.text, fine.link, fine.side_text), (DENIM.text, DENIM.link, DENIM.side_text), "readable colours stay as they are");
     }
 
     #[test]

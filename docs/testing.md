@@ -16,10 +16,11 @@ handler. Under `cfg!(test)` each of these is a scratch folder of the test proces
 | File dialogs | as if closed | `attach::pick`, `files::download_as` |
 | Notifications, Dock badge, tray icon, Linux session bus | nothing | `notify::show`, `desktop::set_badge`, `tray::build`, `launcher::bus` |
 | Other programs (open, reveal), sign-in window | not started | `files::run_detached`, `signin_window::helper` |
+| The system's 12 or 24-hour clock | not read: the locale's name decides | `osprefs::read_clock` |
 | Updates | no request, download, sweep or install | `update::fetch`, `update_download::download`, `update_install::startup` and `finish` |
 | `mattermost://` | only `main` takes the event, for its own process; the system-wide handler is what the installed app's `Info.plist` says | `url_handler::install` |
 
-- `clippy.toml` refuses the usual calls that reach these (`dirs::…`, the keychain, a notification, a dialog, a tray icon, the clipboard) outside their one
+- `clippy.toml` refuses the usual calls that reach these (`dirs::…`, the keychain, a notification, a dialog, a tray icon, the clipboard, the clock setting) outside their one
   guarded place, so `tools/check.sh` and CI fail on a new one.
   It cannot refuse everything: `std::env::temp_dir`, `env::var("HOME")` and `Command::new` have too many good uses, so a review has to look at those. The tests in `src/userdirs.rs` check the guards, and that a whole session (sign in,
   save, copy, paste, download, start at login, sign out) changes nothing in the real folders
@@ -120,6 +121,7 @@ Every "old copy" case above checks that the app refuses to write over a change m
   (creating one is a 501, which the app explains; that is all that is tested). Group-synced teams and channels need a directory server.
 - Plugins: `compose.yaml` turns them off, so the list, enable, disable and remove are not tested.
 - "Revoke everyone" was run once by hand (2026-12-25; it would sign the other tests out): refused for a plain user, and it ends every session.
+- Not run yet: setting and ending a weekly repeat (`a_scheduled_message_can_start_and_stop_repeating_every_week`, written with bead mtl-1dl1).
 - Not run: a successful S3 test, how formulas look beside the web app, a sign-in through a single sign-on service, and the `null` answer of `/config/environment` (this server always has settings from its environment; a unit test covers it).
 - Two different servers at once (above it is one server under two names), notification clicks and the keychain.
 - Delivery by the server's own schedule was checked once by hand, with priority and with burn-on-read: its job runs only every few minutes.
