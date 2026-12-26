@@ -56,8 +56,8 @@ Installers are on the [GitHub Releases page](https://github.com/tjdownes/matterl
 | Other Linux (x86_64, glibc 2.35 or newer) | `matterless-<version>-x86_64.AppImage` | `chmod +x` it and run it. It needs FUSE 2; without that, add `--appimage-extract-and-run`. Single sign-on also needs your distribution's WebKitGTK 4.1. |
 
 - **Check a download:** `SHA256SUMS` (macOS), `SHA256SUMS-windows` and `SHA256SUMS-linux` on the same page hold the checksums, for example `shasum -a 256 -c SHA256SUMS`.
-- **mattermost:// links:** the app installed from the `.dmg` (and in versions after 0.5.0 from the `.msi` or `.deb`) takes them over from the official Mattermost client; [how to give them back](docs/help.md#links-to-messages).
-- **Updates:** 0.5.0 has no update check, so install the next version by hand. Later versions look for a new release about once a day and say so; the signed macOS app, the AppImage, a copy from the `.msi` and one from the `.deb` can fetch and install it when you ask, a portable or unsigned copy opens the download in your browser. This has been tested in parts, not yet with a real release ([details](docs/help.md#updates)).
+- **mattermost:// links:** the app installed from the `.dmg` (and since 0.6.0 from the `.msi` or `.deb`) takes them over from the official Mattermost client; [how to give them back](docs/help.md#links-to-messages).
+- **Updates:** 0.5.0 has no update check, so install 0.6.0 by hand. From 0.6.0 on, matterless looks for a new release about once a day and says so; the signed macOS app, the AppImage, a copy from the `.msi` and one from the `.deb` can fetch and install it when you ask, a portable or unsigned copy opens the download in your browser. This has been tested in parts, not yet with a real release ([details](docs/help.md#updates)).
 
 ### Build from source
 
@@ -144,7 +144,7 @@ Features newer than the last release are listed under Unreleased in the changelo
 | Platform | Status |
 |---|---|
 | macOS (Apple silicon) | Supported; the platform matterless is developed and used on. Video, YouTube playback, notification clicks, Dock badge and `mattermost://` links work here. |
-| Windows, Linux | Build, lint and tests pass in CI; the Windows installer of 0.5.0 was installed and used by the maintainer, Linux has never been run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), a second launch hands its `mattermost://` link to the running app (one instance per user; the Windows MSI and the Linux desktop file register the scheme, which takes it from the official Mattermost client), Clicking a notification opens its channel (Windows: while the banner is on the screen; Linux: where the desktop supports it), and the unread count shows on the taskbar or launcher. All of this is written and compiled but untried on real machines. Not available there: video and sound files, YouTube playback in the window, and PDF pages on Windows. |
+| Windows, Linux | Build, lint and tests pass in CI; the Windows installer of 0.5.0 was installed and used by the maintainer, Linux has never been run by hand. File handling has fallbacks (Mark-of-the-Web on Windows), a second launch hands its `mattermost://` link to the running app (one instance per user; the Windows MSI and the Linux desktop file register the scheme, which takes it from the official Mattermost client), clicking a notification opens its channel (Windows: while the banner is on the screen; Linux: where the desktop supports it), and the unread count shows on the taskbar or launcher. All of this is written and compiled but untried on real machines. Not available there: video and sound files, YouTube playback in the window, and PDF pages on Windows. |
 
 ## The numbers
 

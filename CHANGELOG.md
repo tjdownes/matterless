@@ -16,7 +16,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 Your settings and saved sign-in stay. These things change without you doing anything:
 
 - **Drafts go to your server** where it allows synced drafts, except those typed with Burn on read on. Drafts left unsent from 0.5.0 or earlier stay on this computer until you change them (0.5.0 did not record whether a draft was meant to burn). Off: Settings > Advanced > **Sync drafts with the server (account)**. Turning off **Keep drafts between runs** does not stop it.
-- **Links to posts on X are looked up at X** (`publish.x.com`), which sees your address and which post. Off: Settings > Advanced > **Ask X for previews of its links**. TikTok is never asked. Everything the app contacts is in a table in [docs/help.md](docs/help.md#what-matterless-contacts-and-when).
+- **Links to posts on X are looked up at X** (`publish.x.com`), which sees your address and which post. Off: Settings > Advanced > **Ask X for previews of its links**. TikTok is never asked. Everything the app contacts: [docs/help.md](docs/help.md#what-matterless-contacts-and-when).
 - **Settings marked (account) change here at once** when you change them in the web app or on another device: clock, compact messages, link previews, pictures, Ctrl+Enter, draft sync. Draft sync turned on there sends this computer's drafts too.
 - **A channel you read on another device** loses its unread badge here at once.
 - **Pictures of webhooks and bot cards** are now shown. If your server has no image proxy they load by themselves from their sites, which see your address. Off: Settings > Advanced > **Load link pictures straight from their sites when my server has no image proxy**.
@@ -28,12 +28,13 @@ Your settings and saved sign-in stay. These things change without you doing anyt
 - **Join and leave notices are listed** in the messages. Off: Settings > Display > **Show join and leave messages (account)**; those about you always show.
 - **Times follow your account's time zone**, not always this computer's, and **Follow system** for the clock asks the system for 12 or 24 hours.
 - **Sidebar categories of your server** show by default in a new installation. If your settings file has them off, as after any use of 0.5.0, they stay off: Settings > Sidebar.
-- **Signing out starts the app afresh.** Folded sections and similar small things start over. If the keychain refuses to delete the saved sign-in, the app notes the server's address, does not use that sign-in and tries again at the next start.
+- **Signing out starts the app afresh.** Folded sections and the like start over. If the keychain refuses to delete the saved sign-in, the app notes the server's address, does not use that sign-in and tries again at the next start.
 - **The chosen row of a list** has a lighter tint and an outline. Text of rows that can be clicked can no longer be selected.
 - **Keys:** **Esc** marks the open channel read; **Shift+Esc** the whole team, after asking. Shift+Up replies in the newest thread instead of editing your last message; on Windows and Linux Ctrl+U attaches files and Alt+Left / Alt+Right go back and forward.
 - **Windows and Linux: `mattermost://` links now open in matterless** instead of the official client, when it was installed with the `.msi` or `.deb`.
 - **Spell check** is on. Nothing you type leaves the computer for it.
-- **Going back to 0.5.0** loses the entries and unsent drafts of any other servers you added. An update that starts and then crashes is not undone for you; the old copy is kept beside it ([docs/help.md](docs/help.md#updates)).
+- **Going back to 0.5.0** loses the entries and unsent drafts of any other servers you added. An update that starts and then crashes is not undone for you; the old copy is kept beside it ([docs/help.md](docs/help.md#updates)). It ignores `forget.json`, so a sign-in whose deletion the keychain never confirmed is used again.
+- **Known: with thousands of channels, rereading the channel list is slow** (8 ms at 3,500, 17 ms at 5,000), as before (bead mtl-i4nh).
 
 ### Fixed, and broken in 0.4.0 and 0.5.0
 
@@ -59,9 +60,10 @@ Your settings and saved sign-in stay. These things change without you doing anyt
 
 - **By hand on Windows and Linux: nothing since 0.5.0**, and Linux never. The code is compiled and unit-tested there in CI only. That includes Away under Wayland, KDE's clock setting, the tray, spell check, PDF pages (Linux), the single sign-on window (Linux) and installing an update.
 - **Installing an update from a real release**, on any system.
+- **Older Macs:** the app says macOS 11.0 or later, but the helper programs (video, PDF pages, formulas) and their sandbox were only tried on macOS 27.2, on Apple silicon. On an older one they may not start (bead mtl-0mpb).
 - **VoiceOver and other screen readers**: names and keyboard order are checked by tests, not yet by a person.
-- **What needs a paid Mattermost licence**: the delegated administrator roles (System Roles), team override schemes, and teams and channels synced with groups. This was written from Mattermost's source code and never ran against a server with such a licence. If you have one you can use it, and [reports](https://github.com/tjdownes/matterless/issues) are welcome.
-- **What has been tested:** 130 automated tests run against a real Mattermost 12.2.1 server with its free Entry licence. They reach 292 of the 393 built features in the comparison with the web app, some only in part: [docs/server-coverage.md](docs/server-coverage.md) says for each what checks it. [docs/testing.md](docs/testing.md) lists what the tests do not cover.
+- **What needs a paid Mattermost licence**: the delegated administrator roles (System Roles), team override schemes, and teams and channels synced with groups. It was written from Mattermost's source code and never run with such a licence; [reports](https://github.com/tjdownes/matterless/issues) are welcome.
+- **What has been tested:** 129 automated tests run against a real Mattermost 12.2.1 server with its free Entry licence. They reach 292 of the 393 built features in the comparison with the web app, some only in part: [docs/server-coverage.md](docs/server-coverage.md) says for each what checks it. [docs/testing.md](docs/testing.md) lists what the tests do not cover.
 
 ### Everything, newest first
 
