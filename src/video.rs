@@ -12,7 +12,7 @@ use crate::video_proto::*;
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command as Process, Stdio};
+use std::process::{Child, ChildStdout, Command as Process, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -102,7 +102,7 @@ fn rss_kib(pid: u32) -> Option<u64> {
     String::from_utf8_lossy(&o.stdout).trim().parse().ok()
 }
 
-fn meta_value(text: &str, key: &str) -> Option<i64> {
+pub(crate) fn meta_value(text: &str, key: &str) -> Option<i64> {
     text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
 }
 
@@ -155,13 +155,13 @@ pub fn poster(media: Arc<Vec<u8>>) -> Result<Poster, String> {
     if too_big(&media) {
         return Err("the video is too big to preview".into());
     }
-    let (picture, ms) = run_once(&mut video_helper(&["poster", &POSTER_SIDE.to_string()])?, media, &Limits { time: TIMEOUT, rss_kib: MAX_RSS_KIB }, POSTER_SIDE, "duration_ms", &|| false)?;
+    let (picture, ms) = run_once(&mut video_helper(&["poster", &POSTER_SIDE.to_string()])?, media, &Limits { time: TIMEOUT, rss_kib: MAX_RSS_KIB }, |r| read_replies(r, POSTER_SIDE, "duration_ms"), &|| false)?;
     Ok(Poster { picture, duration_ms: ms.clamp(0, 24 * 3600 * 1000) })
 }
 
-/// Start `cmd` (a single-use helper), give it `file` and wait for its one picture (see `read_replies`) within `limits`, or until
-/// `cancelled` says that nobody wants it any more. The helper is gone when this returns. Blocking.
-pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, side: u32, key: &'static str, cancelled: &dyn Fn() -> bool) -> Result<(Rgba, i64), String> {
+/// Start `cmd` (a single-use helper), give it `file` and wait within `limits` for what `read` makes of its answer (such as `read_replies`),
+/// or until `cancelled` says that nobody wants it any more. If it had to be stopped, `read` still decides whether what came is worth something. The helper is gone when this returns. Blocking.
+pub(crate) fn run_once<T: Send + 'static>(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, read: impl FnOnce(&mut ChildStdout) -> Result<T, String> + Send + 'static, cancelled: &dyn Fn() -> bool) -> Result<T, String> {
     let mut child = spawn(cmd, Stdio::null())?;
     let (mut stdin, mut stdout) = (child.stdin.take().ok_or("no pipe")?, child.stdout.take().ok_or("no pipe")?);
     std::thread::spawn(move || {
@@ -169,11 +169,11 @@ pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, s
     });
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let _ = tx.send(read_hello(&mut stdout).and_then(|()| read_replies(&mut stdout, side, key)));
+        let _ = tx.send(read_hello(&mut stdout).and_then(|()| read(&mut stdout)));
     });
     // wait in short steps so memory can be watched: av_max_alloc limits one allocation, not the total
     let start = Instant::now();
-    let result = loop {
+    let mut result = loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(r) => break r,
             Err(RecvTimeoutError::Disconnected) => break Err("the helper stopped".into()),
@@ -192,6 +192,11 @@ pub(crate) fn run_once(cmd: &mut Process, file: Arc<Vec<u8>>, limits: &Limits, s
     };
     let _ = child.kill(); // also the normal end: the helper is single-use
     let end = child.wait();
+    if result.is_err() && !cancelled()
+        && let Ok(Ok(some)) = rx.recv_timeout(Duration::from_secs(1))
+    {
+        result = Ok(some);
+    }
     match end {
         Ok(e) if result.is_err() && e.code() == Some(EXIT_TOO_LARGE) => Err("it needs too much memory".into()),
         Ok(e) if result.is_err() && crate::helper::forbidden(e) => Err("the helper was stopped by its sandbox: please report this".into()),
@@ -619,7 +624,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_helper_that_hangs_or_dies_is_ended_and_reported() {
-        let ask = |cmd: &mut Process, ms| run_once(cmd, Arc::new(vec![0; 1 << 20]), &Limits { time: Duration::from_millis(ms), rss_kib: u64::MAX }, 640, "pages", &|| false).err().unwrap();
+        let ask = |cmd: &mut Process, ms| run_once(cmd, Arc::new(vec![0; 1 << 20]), &Limits { time: Duration::from_millis(ms), rss_kib: u64::MAX }, |r| read_replies(r, 640, "pages"), &|| false).err().unwrap();
         let t = Instant::now();
         assert!(ask(Process::new("/bin/sleep").arg("60"), 300).contains("too long"));
         assert!(t.elapsed() < Duration::from_secs(5));
@@ -627,13 +632,22 @@ mod tests {
         assert!(ask(&mut Process::new("/no/such/helper"), 300).contains("cannot start"));
         // more memory than allowed: any process has more than 1 KiB
         let tight = Limits { time: Duration::from_secs(20), rss_kib: 1 };
-        assert!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &tight, 640, "pages", &|| false).err().unwrap().contains("memory"));
+        assert!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &tight, |r| read_replies(r, 640, "pages"), &|| false).err().unwrap().contains("memory"));
         assert!(ask(Process::new("/bin/sh").args(["-c", &format!("exit {EXIT_TOO_LARGE}")]), 10_000).contains("too much memory"));
         // not the fault of the file, and `pdf::draw` does not say so
         assert!(ask(Process::new("/bin/sh").args(["-c", "kill -SYS $$"]), 10_000).starts_with("the helper was stopped by its sandbox"));
+        // stopped in the middle: `read` had enough
+        let hello = format!("printf '\\007\\{:03o}\\000\\000\\000{VERSION}x'; exec sleep 60", VERSION.len());
+        let read = |r: &mut ChildStdout| {
+            let mut v = vec![];
+            r.read_to_end(&mut v).map_err(|e| e.to_string())?;
+            Ok(v)
+        };
+        let short = Limits { time: Duration::from_millis(600), rss_kib: u64::MAX };
+        assert_eq!(run_once(Process::new("/bin/sh").args(["-c", &hello]), Arc::new(vec![0]), &short, read, &|| false), Ok(b"x".to_vec()));
         // nobody waits for it any more
         let (t, limits) = (Instant::now(), Limits { time: Duration::from_secs(20), rss_kib: u64::MAX });
-        assert_eq!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &limits, 640, "pages", &|| t.elapsed() > Duration::from_millis(300)).err().unwrap(), "cancelled");
+        assert_eq!(run_once(Process::new("/bin/sleep").arg("60"), Arc::new(vec![0]), &limits, |r| read_replies(r, 640, "pages"), &|| t.elapsed() > Duration::from_millis(300)).err().unwrap(), "cancelled");
         assert!(t.elapsed() < Duration::from_secs(5));
     }
 

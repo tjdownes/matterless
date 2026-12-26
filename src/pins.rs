@@ -8,9 +8,9 @@ use super::*;
 use crate::{posts::thread_root, view_of};
 use crate::savedlist::{self, Age, Filters, KEEP_MAX, PAGE, QUERY_CHARS, Sort};
 
-/// The first line of a message for a list: at most 400 characters read, whitespace collapsed, cleaned, 160 characters shown. Never markdown.
+/// The first line of a message for a list: at most 160 characters. Never markdown.
 pub fn one_line(message: &str) -> String {
-    clean_to(&message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160)
+    crate::text::one_line(message, 160)
 }
 
 /// Set the pinned flag of one post. Returns whether the post is in the list.

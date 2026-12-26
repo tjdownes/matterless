@@ -28,8 +28,8 @@ pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
 const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 89] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "format", "emojis", "latex", "settings", "setsidebar", "setnotify", "setadvanced", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "cardadd", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "addpeople", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "bookmarkedit", "pdf", "audio", "admincustom", "adminworkspace",
+pub const SCENES: [&str; 90] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "format", "emojis", "latex", "settings", "setsidebar", "setnotify", "setadvanced", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "cardadd", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "addpeople", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "bookmarkedit", "pdf", "audio", "admincustom", "adminworkspace", "pdfzoom",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -399,9 +399,9 @@ impl crate::App {
                 let row = |id: &str, name: &str, size: i64, user: &str| crate::files::Row { id: id.into(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - 40 * MIN, thumb: false };
                 self.demo_files(vec![row("f1", "throughput.png", 184_320, "ivy"), row("f2", "release-notes.pdf", 2_411_008, "bob"), row("f3", "benchmarks.csv", 9_216, "ann")]);
             }
-            ("pdf", false) => {
+            ("pdf" | "pdfzoom", false) => {
                 self.viewer = Some(crate::api::FileInfo { id: "f-report".into(), name: "q4-report.pdf".into(), size: 1_204_511, ..Default::default() });
-                self.demo_pdf();
+                self.demo_pdf(scene == "pdfzoom");
             }
             ("audio", false) => self.player = Some(crate::player::Player::demo(&crate::api::FileInfo { id: "f-song".into(), name: "standup-recording.m4a".into(), size: 2_310_144, ..Default::default() }, 154_000)),
             ("threads", false) => self.open_threads(),
@@ -616,7 +616,7 @@ fn latex_posts() -> Vec<Post> {
     let c = MAIN;
     let v = [
         post("l-1", c, "ann", -40, "The roots of $ax^2 + bx + c = 0$ for $a \\neq 0$:\n\n```latex\nx = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\n```\nand the area is $\\frac{1}{2}ab$, not $\\sqrt[3]{x_i}$ or $\\sum_{i=1}^n i$, for every side.", json!({})),
-        post("l-2", c, "bob", -30, "> quoted\n> ```tex\n> \\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix} \\xrightarrow{\\;f\\;} \\left\\{\\begin{aligned} u &= \\color{red}{1} \\\\ v &= \\overbrace{x+y}^{n} \\end{aligned}\\right.\n> ```", json!({})),
+        post("l-2", c, "bob", -30, "> quoted\n> ```tex\n> \\left(\\begin{array}{c:c} a & b \\\\ \\hdashline c & d \\end{array}\\right) \\xrightarrow{\\;f\\;} \\left\\{\\begin{aligned} u &= \\color{red}{1} \\\\ v &= \\overbrace{x+y}^{n} \\end{aligned}\\right.\n> ```", json!({})),
         post("l-3", c, "cy", -20, "```latex\nf(x) = \\int_{-\\infty}^{\\infty} \\hat f(\\xi)\\,e^{2 \\pi i \\xi x} \\,d\\xi + \\sum_{n=0}^{\\infty} \\frac{f^{(n)}(a)}{n!}(x-a)^n + \\prod_{k=1}^{N} \\left(1 + \\frac{x_k}{y_k}\\right) + \\oint_C \\mathbf{F} \\cdot d\\mathbf{r} + \\iint_D \\left( \\frac{\\partial Q}{\\partial x} - \\frac{\\partial P}{\\partial y} \\right) dA\n```", json!({})),
         post("l-4", c, "dee", -10, "A mistake stays as typed:\n```latex\n\\frac{1}{\n```\nIt costs $5 today and $10 tomorrow. Here $x$ is **bold $y^2$**.", json!({})),
     ];

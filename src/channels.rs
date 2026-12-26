@@ -148,7 +148,7 @@ pub struct ChanRow {
 
 fn chan_row(c: Channel) -> ChanRow {
     let title = clean_to(if c.display_name.trim().is_empty() { &c.name } else { &c.display_name }, 64);
-    ChanRow { key: title.to_lowercase(), title, name: clean_to(&c.name, 64), purpose: clean_to(&c.purpose.split_whitespace().collect::<Vec<_>>().join(" "), 120), private: c.kind == "P", archived: c.delete_at > 0, id: c.id }
+    ChanRow { key: title.to_lowercase(), title, name: clean_to(&c.name, 64), purpose: crate::text::one_line(&c.purpose, 120), private: c.kind == "P", archived: c.delete_at > 0, id: c.id }
 }
 
 /// The "Channel type" filter of the browser.

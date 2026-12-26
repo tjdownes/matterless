@@ -178,7 +178,7 @@ pub fn join_rows(pages: &[Value]) -> Vec<JoinRow> {
         .filter_map(|t| {
             let id = t["id"].as_str().filter(|id| safe_id(id).is_ok())?;
             let name = t["display_name"].as_str().filter(|n| !n.trim().is_empty()).or_else(|| t["name"].as_str())?;
-            seen.insert(id.to_string()).then(|| JoinRow { id: id.to_string(), title: clean_to(name, 64), about: clean_to(&t["description"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" "), 120) })
+            seen.insert(id.to_string()).then(|| JoinRow { id: id.to_string(), title: clean_to(name, 64), about: crate::text::one_line(t["description"].as_str().unwrap_or(""), 120) })
         })
         .collect();
     rows.sort_by_key(|r| (r.title.to_lowercase(), r.id.clone()));

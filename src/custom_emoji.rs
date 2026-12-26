@@ -48,7 +48,7 @@ pub fn parse_one(e: &serde_json::Value) -> Option<Emoji> {
     Some(Emoji { id, name, creator_id: e["creator_id"].as_str().filter(|i| safe_id(i).is_ok()).unwrap_or("").to_string() })
 }
 
-const SCHEME: &str = "ml-emoji://";
+pub const SCHEME: &str = "ml-emoji://";
 /// The size of a picture in message text (points): the height of a line, as the standard emoji. Taller, the text after it sits lower than
 /// the text before it (egui places what comes first before it knows the line grows).
 const INLINE: f32 = 16.0;

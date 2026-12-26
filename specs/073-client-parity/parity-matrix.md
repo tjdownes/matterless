@@ -25,7 +25,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | User group mentions `@group` | out | | | | enterprise (user groups) |
 | Confirm before @all/@channel/@here in a big channel | have | `GET /channels/{c}/stats` | member | | help.md "Before notifying a whole channel"; `mtl-8x9x` |
 | Slash commands: list, autocomplete, run, ephemeral answer | have | `GET /teams/{t}/commands`, `POST /commands/execute` | | | spec 033; `src/commands.rs` |
-| Slash commands that open a dialog (integrations) | have (no date, file, grid or dynamic fields) | `POST /actions/dialogs/submit`, `WS open_dialog` | | P3 | `mtl-511m`; `src/interact.rs` |
+| Slash commands that open a dialog (integrations) | have (every field kind but text previews) | `POST /actions/dialogs/submit`, `lookup`, `execute`, `WS open_dialog` | | P3 | `mtl-511m`, `mtl-hqwa`; `src/interact.rs`, `src/forms.rs` |
 | Scheduled posts (schedule, list, edit, delete, send now) | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
 | Drafts kept locally (channel and thread), restored after restart | have | | | | spec 049; help.md "Drafts"; `src/drafts.rs` |
 | Drafts synced with the server (other devices) | partial | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts[/{root}]`, `WS draft_*` | `AllowSyncedDrafts` | P3 | spec 074; text, priority and files (not files alone: the server keeps no draft without text), at most 4 MiB of draft text held; `src/draftsync.rs` |
@@ -86,7 +86,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Pictures linked in message text (Markdown images) | have | `GET /image?url=` | | | link plus a click-to-load picture, never fetched by itself (`markdown::image_urls`) |
 | Animated GIF | have | | | | help.md "Animated pictures" |
 | Video poster and playback | have | | | | spec 014; macOS only (other systems `mtl-ff4v.1`) |
-| File attachments: Save, Open | have | `GET /files/{f}` | | | spec 054 |
+| File attachments: Save, Open | have | `GET /files/{f}` | | | spec 054; progress and Cancel `mtl-82r` |
 | Link previews (OpenGraph cards) | have | `metadata.embeds`, `GET /image` | | | spec 036; `src/embeds.rs` |
 | YouTube card and in-place player | have | | | | spec 039, 042 (macOS) |
 | Permalink quote preview | have | `metadata.embeds` (permalink) | | | spec 036 |
@@ -134,7 +134,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Saved messages window, filters, unsave, undo | have | `GET /users/{u}/posts/flagged` | | | spec 066, 025 |
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
 | Recent searches | have | | | | spec 047 |
-| Search and its operators | have | | | | `specs/047-search-parity` |
+| Search and its operators | have | | | | `specs/047-search-parity`; results of other teams and keyboard use `mtl-wdf` |
 
 ## 5. Presence and custom status
 
@@ -261,7 +261,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 |---|---|---|---|---|---|
 | Picture viewer (larger view, Save) | have | | | | spec 010, 054; close button `mtl-i6wm.2` |
 | Next and previous picture in a post | have | `GET /files/{f}/preview` | | | help.md "Attachments and pictures"; `src/preview.rs` |
-| PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code (`src/preview.rs`); PDF pages (`src/pdf.rs`, `pdf-helper/`; no text selection, search or zoom), macOS and Linux (Windows: no sandbox yet); audio in the player, macOS only (other systems `mtl-ff4v.1`); `mtl-d0td` |
+| PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code (`src/preview.rs`); PDF pages (`src/pdf.rs`, `pdf-helper/`) with zoom, search and copying text (`mtl-8tmb`), macOS and Linux (Windows: no sandbox yet); audio in the player, macOS only (other systems `mtl-ff4v.1`); `mtl-d0td` |
 | Copy public link | have | `GET /files/{f}/link` | | | help.md "Saving and opening files"; server setting `EnablePublicLink` |
 | Native save-as dialog | have | | | P3 | `mtl-5tq` |
 | Files of a channel, search | have | `POST /teams/{t}/files/search` | | | spec 054 |

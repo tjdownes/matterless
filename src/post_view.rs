@@ -334,13 +334,7 @@ pub(crate) fn clean_name(name: &str) -> String {
     clean_to(name, 120)
 }
 
-/// `clean_name` with a chosen length cap (message text in search results).
-pub(crate) fn clean_to(name: &str, max: usize) -> String {
-    // Hidden and reordering characters are dropped (see `text::clean`, which keeps emoji joiners), then every control character and line
-    // break, and the text is cut to `max` characters so a huge one cannot slow the layout.
-    let clean: String = text::clean_name(name).chars().filter(|c| !c.is_control()).collect();
-    if clean.chars().count() > max { format!("{}…", clean.chars().take(max).collect::<String>()) } else { clean }
-}
+pub(crate) use text::flat as clean_to;
 
 /// Attachments under a message: pictures the server made a preview for are drawn (and open larger when clicked); everything else is a
 /// plain "name (size)" line, never a link.

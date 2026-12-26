@@ -233,13 +233,16 @@ pub(crate) enum Cmd {
     PostAction(Box<crate::interact::Click>),
     /// Send (or cancel) an integration's form; `seq` comes back with the answer.
     DialogSubmit { seq: u64, body: serde_json::Value },
+    /// The choices of a menu (`interact.rs`), and a press of a button in a form; both answer with their own event.
+    DialogLookup { seq: u64, what: crate::interact::Lookup },
+    DialogExecute { seq: u64, body: serde_json::Value },
     /// Read the server's custom emoji list (once per session; again when the picker finds it failed).
     CustomEmoji,
     /// Upload a custom emoji (`emoji_admin.rs`).
     EmojiAdd { me: String, name: String, path: std::path::PathBuf },
     EmojiDelete(String),
     /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
-    SaveFile { id: String, name: String, dir: Option<std::path::PathBuf>, open: bool, ask: bool, life: u64 },
+    SaveFile { saving: Arc<crate::files::Saving>, name: String, dir: Option<std::path::PathBuf>, ask: bool, life: u64 },
     /// One page of the files of a channel.
     ChannelFiles { team: String, channel: String, name: String, page: u32, seq: u64 },
     /// The text of a file for the preview, and its public link (`life`, `seq`: see `files::State`).
@@ -421,10 +424,10 @@ pub(crate) enum Evt {
     Located { link: crate::permalink::Link, result: Result<crate::permalink::Place, String> },
     PinnedList { channel: String, result: Result<Vec<Post>, String> },
     /// A save or open of a file ended: the path it got, or the reason.
-    Saved { id: String, life: u64, name: String, open: bool, result: Result<(std::path::PathBuf, bool), String> },
+    Saved { saving: Arc<crate::files::Saving>, life: u64, result: Result<(std::path::PathBuf, bool), String> },
     ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
     FileText { id: String, life: u64, result: Result<Vec<String>, String> },
-    PdfPage { id: String, life: u64, page: usize, result: Result<crate::pdf::Drawn, String> },
+    Pdf { id: String, life: u64, ask: crate::pdf::Ask, result: Result<crate::pdf::Answer, String> },
     PublicLink { life: u64, seq: u64, result: Result<String, String> },
     SavedList { team: String, page: u32, result: Result<Vec<Post>, String> },
     Flags(Result<Vec<String>, String>),
@@ -503,6 +506,9 @@ pub(crate) enum Evt {
     Dialog(Box<crate::interact::Request>),
     ActionDone(Box<crate::interact::Click>, Result<serde_json::Value, String>),
     DialogAnswer(u64, Result<serde_json::Value, String>),
+    DialogLookup(u64, Result<Vec<crate::forms::Choice>, String>),
+    /// The trigger id of the form that the button opens.
+    DialogExecuted(u64, Result<String, String>),
     Posts(String, Vec<Post>),
     Posted(Post, u64),
     /// A post from the live connection, with its channel type.

@@ -75,6 +75,7 @@ mod player;
 mod priority;
 mod recall;
 mod recent;
+mod search;
 mod searchq;
 mod permalink;
 mod picker;
@@ -83,11 +84,16 @@ mod preview;
 mod posts;
 mod proto;
 mod format;
+mod forms;
+mod forms_ui;
 mod icons;
 mod jumbo;
 mod kit;
 mod composer;
 mod pdf;
+mod pdf_proto;
+mod pdf_text;
+mod pdf_view;
 mod pins;
 mod savedlist;
 mod scheduled;
@@ -147,6 +153,7 @@ use files::State as FileState;
 use notifprefs::NotifState;
 use pins::PinState;
 use proto::{Cmd, Evt, Key};
+use search::{PostSearch, SearchRow};
 use post_view::{PostAction, PostView, clean_name, clean_to, draw_notice, draw_post, row_id, skip_row};
 use posts::{ReactionTracker, apply_delete, apply_edit, apply_reaction, apply_reply, channel_posts, edit_failure_message, gap_survivors, merge_posts, oldest_id, reconcile, set_message};
 use threads::ThreadsState;
@@ -211,6 +218,7 @@ fn theme(ctx: &egui::Context) {
     ctx.add_texture_loader(std::sync::Arc::new(custom_emoji::Loader)); // server emoji in message text
     let _ = egui_commonmark_backend::misc::HIGHLIGHT.set(highlight::job); // (only the first call counts)
     let _ = egui_commonmark_backend::misc::BLOCK.set(latex::block);
+    let _ = egui_commonmark_backend::misc::HANG.set(latex::hang_of);
     let _ = egui_commonmark_backend::misc::LINK_STYLE.set(markdown::mention_style);
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
     set_visuals(ctx, &Settings::default());
@@ -338,28 +346,6 @@ fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: O
     let mut candidates: Vec<&(String, u64)> = ready.iter().filter(|(id, last)| Some(id.as_str()) != viewing && last + 3 < frame).collect();
     candidates.sort_by_key(|(_, last)| *last);
     candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
-}
-
-/// Search result text with the matching ranges (byte ranges on character boundaries, from `searchq::highlight`) drawn highlighted.
-fn marked_text(text: &str, marks: &[std::ops::Range<usize>], width: f32) -> egui::text::LayoutJob {
-    use egui::text::TextFormat;
-    let font = egui::FontId::proportional(13.5);
-    let plain = TextFormat { font_id: font.clone(), color: pal().text, ..Default::default() };
-    let hit = TextFormat { font_id: font, color: pal().on_accent, background: pal().accent, ..Default::default() };
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = width;
-    let mut at = 0;
-    for m in marks {
-        // ranges are checked again so a bad one can never slice inside a character
-        if m.start < at || m.end > text.len() || !text.is_char_boundary(m.start) || !text.is_char_boundary(m.end) {
-            continue;
-        }
-        job.append(&text[at..m.start], 0.0, plain.clone());
-        job.append(&text[m.clone()], 0.0, hit.clone());
-        at = m.end;
-    }
-    job.append(&text[at..], 0.0, plain);
-    job
 }
 
 /// Animated pictures kept decoded at once (each can hold up to 32 MB of textures).
@@ -848,46 +834,6 @@ fn comp_keys(ui: &mut egui::Ui, c: &mut Comp) -> (bool, bool) {
         c.sel = (c.sel + n - 1) % n;
     }
     (tab || ent, esc)
-}
-
-#[derive(Default)]
-struct PostSearch {
-    /// Started by the app (Recent mentions): not added to the recent searches.
-    quiet: bool,
-    query: String,
-    /// The team, terms and scope of the request in flight or answered: an answer for anything else is dropped.
-    asked: (String, String, bool),
-    /// The page asked last (from 0); only its answer is taken.
-    page: u32,
-    /// The last page was full, so another may exist.
-    more: bool,
-    /// Search all teams and archived channels.
-    all: bool,
-    /// A "Load more" is in flight.
-    loading_more: bool,
-    /// A failed "Load more" (the results so far stay).
-    note: Option<String>,
-    /// The highlight terms of the search that was asked.
-    marks: Vec<(String, bool)>,
-    /// What `from:`/`in:` suggestions were last asked from the server (prefix), and the people it answered.
-    people_asked: String,
-    /// A people request is in flight (at most one).
-    people_busy: bool,
-    people: Vec<Me>,
-    /// None while loading or before the first search.
-    results: Option<Result<Vec<SearchRow>, String>>,
-}
-
-/// One result, prepared once when the answer arrives (cleaned text, channel name) so drawing it is cheap.
-struct SearchRow {
-    post_id: String,
-    bot: botpost::BotProps,
-    channel: Option<String>,
-    user_id: String,
-    when: String,
-    text: String,
-    /// Byte ranges of `text` that match the search (on character boundaries).
-    marks: Vec<std::ops::Range<usize>>,
 }
 
 #[derive(Default)]
@@ -2108,199 +2054,6 @@ impl App {
         self.cmd(Cmd::Posts(id));
     }
 
-    /// Start (page 0) or continue (a later page) a search with the window's text and scope.
-    fn run_search(&mut self, s: &mut PostSearch, page: u32) {
-        let Some(team) = self.team_id().map(str::to_string) else { return };
-        // a later page continues the search that produced the results, not whatever is in the box now
-        let (team, terms, all) = if page > 0 {
-            s.asked.clone()
-        } else {
-            let terms = searchq::normalize(&s.query);
-            if terms.is_empty() {
-                return;
-            }
-            (team, terms, s.all)
-        };
-        s.asked = (team.clone(), terms.clone(), all);
-        s.page = page;
-        s.note = None;
-        if page == 0 {
-            s.results = None;
-            s.more = false;
-            s.loading_more = false;
-            s.marks = searchq::terms(&terms);
-            if !s.quiet && searchq::push_recent(&mut self.recent_searches, &terms) {
-                let _ = self.config(&self.server).save(); // best effort: a recent-searches list is not worth an error
-            }
-        } else {
-            s.loading_more = true;
-        }
-        self.cmd(Cmd::SearchPosts { team, terms, all, page });
-    }
-
-    /// `from:` and `in:` suggestions for the word being typed: (value to insert, label). People come from the server's answer
-    /// (asked in `search_ui`), channels from the ones I am in. Values are checked so a hostile name cannot add words to the query.
-    fn search_suggestions(&self, s: &PostSearch) -> Vec<(String, String)> {
-        let safe = |v: &str| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-        let Some((op, prefix)) = searchq::completing(&s.query) else { return Vec::new() };
-        let p = prefix.to_lowercase();
-        match op {
-            searchq::Op::From => s.people.iter().filter(|u| safe(&u.username) && u.username.to_lowercase().starts_with(&p)).take(6).map(|u| (u.username.clone(), format!("{}  @{}", clean_name(format!("{} {}", u.first_name, u.last_name).trim()), u.username))).collect(),
-            _ => self
-                .channels
-                .iter()
-                .filter(|c| matches!(c.kind.as_str(), "O" | "P") && safe(&c.name) && (c.name.to_lowercase().starts_with(&p) || c.display_name.to_lowercase().contains(&p)))
-                .take(6)
-                .map(|c| (c.name.clone(), format!("{}  ~{}", clean_name(&c.display_name), c.name)))
-                .collect(),
-        }
-    }
-
-    /// Ctrl/Cmd+Shift+F: search messages on the server (it understands `from:`, `in:`, `on:`, `before:`, `after:`, "quotes", `-word`,
-    /// `word*` and `#tag`; see `searchq` for what is read locally).
-    fn search_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(mut s) = self.search.take() else { return };
-        let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let terms = searchq::normalize(&s.query);
-        let team = self.team_id().map(str::to_string);
-        // Enter searches again unless this very search is still in flight (so an error can be retried)
-        let busy = s.results.is_none() && team.as_ref().is_some_and(|t| s.asked == (t.clone(), terms.clone(), s.all));
-        if enter && !terms.is_empty() && !busy {
-            s.quiet = false; // the user's own search now: remembered like any other
-            self.run_search(&mut s, 0);
-        }
-        // people for `from:`: ask the server once per typed prefix
-        if let Some((searchq::Op::From, prefix)) = searchq::completing(&s.query)
-            && !prefix.is_empty()
-            && prefix.len() <= 32
-            && prefix != s.people_asked
-            && !s.people_busy
-        {
-            s.people_asked = prefix.to_string();
-            s.people_busy = true;
-            self.cmd(Cmd::SuggestPeople(prefix.to_string()));
-        }
-        let sugg = self.search_suggestions(&s);
-        // what the suggestions were built for: picking one edits that text, not whatever was typed since
-        let ctx = searchq::completing(&s.query).map(|(op, _)| (op, s.query.clone()));
-        let tab = !sugg.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
-        let edit_id = ui.make_persistent_id("post-search-text");
-        let mut open: Option<String> = None;
-        let mut accept: Option<String> = tab.then(|| sugg[0].0.clone());
-        let mut rerun = false;
-        let mut chip_pick: Option<String> = None;
-        let mut clear_recent = false;
-        let mut more = false;
-        let resp = crate::dialog::Dialog::new("post-search", "Search messages").size(crate::dialog::Size::Large).show(ui, |ui, dlg| {
-            let first = dlg.first_frame;
-            dlg.body(ui, |ui, _| {
-                let r = crate::kit::search_field(ui, edit_id, &mut s.query, "Search messages", 512);
-                crate::kit::focus_open(ui, &r, first);
-                ui.label(crate::kit::caption("from:user  in:channel  on: before: after: (YYYY-MM-DD)  -exclude  \"phrase\"  word*  #tag"));
-                if let Some(p) = searchq::problem(&s.query) {
-                    crate::kit::banner(ui, crate::kit::Tone::Warn, &p);
-                }
-                if !sugg.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        for (value, label) in &sugg {
-                            if ui.small_button(label).clicked() {
-                                accept = Some(value.clone());
-                            }
-                        }
-                        ui.label(crate::kit::caption("Tab picks the first"));
-                    });
-                }
-                if crate::kit::switch_row(ui, "Include other teams and archived channels", "", &mut s.all).changed() && !s.asked.1.is_empty() {
-                    rerun = true;
-                }
-                if s.query.trim().is_empty() {
-                    if self.recent_searches.is_empty() {
-                        crate::kit::empty_state(ui, icons::Icon::Search, "Type your words and press Enter");
-                    } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(crate::kit::caption("Recent"));
-                            for q in &self.recent_searches {
-                                if ui.small_button(clean_name(&searchq::chip(q))).on_hover_text(clean_name(q)).clicked() {
-                                    chip_pick = Some(q.clone());
-                                }
-                            }
-                            if ui.small_button("Clear").clicked() {
-                                clear_recent = true;
-                            }
-                        });
-                    }
-                } else {
-                    match &s.results {
-                        None if s.asked.1.is_empty() => crate::kit::empty_state(ui, icons::Icon::Search, "Press Enter to search"),
-                        None => drop(ui.label(crate::kit::muted("Searching…"))),
-                        Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("The search failed: {e}")),
-                        Some(Ok(posts)) if posts.is_empty() => crate::kit::empty_state(ui, icons::Icon::Search, "No messages found"),
-                        Some(Ok(posts)) => {
-                            crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(ui.available_height().max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
-                                for p in posts {
-                                    let who = p.bot.name(&self.caps).map(str::to_string).unwrap_or_else(|| self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)));
-                                    let who = if p.bot.bot { format!("[BOT] {who}") } else { who };
-                                    let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
-                                    let r = ui.scope(|ui| {
-                                        ui.label(RichText::new(&head).size(11.5).color(pal().faint));
-                                        ui.label(marked_text(&p.text, &p.marks, ui.available_width()));
-                                    });
-                                    let r = ui.interact(r.response.rect, ui.make_persistent_id(("search-hit", &p.post_id)), Sense::click());
-                                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {}", clean_to(&head, 120), clean_to(&p.text, 160))));
-                                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
-                                        open = Some(p.post_id.clone());
-                                    }
-                                    ui.separator();
-                                }
-                                if s.loading_more {
-                                    ui.label(RichText::new("Loading…").color(pal().faint));
-                                } else if s.more && posts.len() < searchq::MAX_RESULTS {
-                                    if ui.button("Load more").clicked() {
-                                        more = true;
-                                    }
-                                } else if s.more {
-                                    ui.label(RichText::new(format!("Showing the first {} results: narrow the search to see others.", searchq::MAX_RESULTS)).size(12.0).color(pal().faint));
-                                }
-                                if let Some(n) = &s.note {
-                                    ui.label(RichText::new(format!("Could not load more: {n}")).size(12.0).color(pal().error_soft));
-                                }
-                            });
-                        }
-                    }
-                }
-            });
-        });
-        if let Some(v) = accept && let Some((op, base)) = ctx {
-            s.query = searchq::apply(&base, op, &v);
-            s.people.clear();
-            s.people_asked.clear();
-            // the cursor goes to the end of the completed text
-            let n = s.query.chars().count();
-            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
-                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(n))));
-                st.store(ui.ctx(), edit_id);
-            }
-        }
-        if let Some(q) = chip_pick {
-            s.query = q;
-            self.run_search(&mut s, 0);
-        } else if rerun {
-            self.run_search(&mut s, 0);
-        } else if more && !s.loading_more {
-            let page = s.page + 1;
-            self.run_search(&mut s, page);
-        }
-        if clear_recent {
-            self.recent_searches.clear();
-            let _ = self.config(&self.server).save();
-        }
-        match open {
-            Some(id) => self.jump_to(id), // the window is closed: it was taken out above
-            None if !resp.close => self.search = Some(s),
-            None => {}
-        }
-    }
-
     /// Bring `sw.found` up to date with the text, the channels, the names and the people found.
     fn switcher_find(&self, sw: &mut Switcher) {
         let me = self.my_id();
@@ -2963,12 +2716,19 @@ impl App {
                 }
                 continue;
             }
+            if let Dest::Form { form, field, .. } = &d.dest {
+                if d.epoch == self.attach_gen {
+                    let room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
+                    self.interact.add_files(*form, field, &paths, room);
+                }
+                continue;
+            }
             // Where it belongs now: the composer it was started for, whichever is open at this moment. An answer of an older sign-in is dropped.
             let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
-                Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::TeamIcon(_) | Dest::Bookmark(_) => (None, String::new()), // handled above
+                Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::TeamIcon(_) | Dest::Bookmark(_) | Dest::Form { .. } => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
@@ -3002,11 +2762,11 @@ impl App {
 
     /// Every attached file, wherever its box is (open, or kept with another channel's or thread's draft).
     fn all_atts(&self) -> impl Iterator<Item = &Att> {
-        self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter()))
+        self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter())).chain(self.interact.files())
     }
 
     fn all_atts_mut(&mut self) -> impl Iterator<Item = &mut Att> {
-        self.attachments.iter_mut().chain(self.attach_stash.values_mut().flatten()).chain(self.thread_attach.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut()))
+        self.attachments.iter_mut().chain(self.attach_stash.values_mut().flatten()).chain(self.thread_attach.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut())).chain(self.interact.files_mut())
     }
 
     fn find_att(&mut self, uid: u64) -> Option<&mut Att> {

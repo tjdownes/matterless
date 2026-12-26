@@ -44,7 +44,7 @@ pub struct Confirm {
 
 /// Text that came from the server or the admin, made safe to show: no invisible or control characters.
 fn tidy(s: &str, max: usize) -> String {
-    crate::text::clean_name(s).chars().filter(|c| !c.is_control()).take(max).collect()
+    crate::text::flat(s, max).chars().take(max).collect()
 }
 
 impl Confirm {

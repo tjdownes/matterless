@@ -506,10 +506,8 @@ pub fn section(ui: &mut egui::Ui, st: &mut Actions, access: &Access, me: &str, s
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             let label = ui.label("Temporary password").id;
-            let out = egui::TextEdit::singleline(&mut st.password.0).id(field).password(true).char_limit(PASSWORD_MAX).desired_width(200.0).show(ui);
-            // egui's undo history would keep what was typed after Back, close or sign-out: it is emptied in every frame instead
-            out.state.clone().clear_undoer();
-            out.response.response.labelled_by(label);
+            ui.add(egui::TextEdit::singleline(&mut st.password.0).id(field).password(true).char_limit(PASSWORD_MAX).desired_width(200.0)).labelled_by(label);
+            crate::kit::forget_undo(ui.ctx(), field);
             let fits = !st.password.0.is_empty() && st.password.0.len() <= PASSWORD_MAX;
             if crate::kit::secondary(ui, "Set password…", on && fits) {
                 act = Some(Act::SetPassword(std::mem::take(&mut st.password)));

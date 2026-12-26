@@ -355,6 +355,8 @@ impl App {
             Some("Save or discard what you typed in the Admin console first.")
         } else if self.pickers > 0 || self.all_atts().any(|a| !self.kept_on_server(a)) {
             Some("Send or remove the attached files first.")
+        } else if self.fl.saving() {
+            Some("A file is still being saved: wait for it, or cancel it, first.")
         } else if self.sched.pending() {
             Some("A scheduled message is still being saved or was refused: finish it (open its team) first.")
         } else if let Some(key) = self.waiting_burn_text() {

@@ -24,6 +24,8 @@ pub const MAX_FILE: u64 = 1 << 30;
 /// Largest reply payload the app will read (a 2048x2048 RGBA frame is 16 MiB).
 pub const MAX_PAYLOAD: usize = 17 << 20;
 pub const MAX_SIDE: u32 = 2048;
+/// Largest `R_TEXT` message.
+pub const MAX_TEXT: usize = 20_000 * 139;
 
 /// A helper that would need more memory than it may have ends with this exit code.
 pub const EXIT_TOO_LARGE: i32 = 3;
@@ -35,6 +37,7 @@ pub const R_ERROR: u8 = 4; // utf8 text
 pub const R_EOF: u8 = 5; // the end of the media was reached (a seek starts it again)
 pub const R_DONE: u8 = 6; // empty: a single-use helper is finished, or a playing one still works on the next picture or sound; `b'S'` + u32 seq: the seek with that number is done, everything before is stale
 pub const R_HELLO: u8 = 7; // `VERSION`, once, first (`read_hello`)
+pub const R_TEXT: u8 = 8; // the words of one PDF page (`pdf_proto::parse` checks them)
 
 /// Most stereo frames (one sample per channel) in one audio message.
 pub const MAX_AUDIO_FRAMES: usize = 16384;
@@ -178,6 +181,7 @@ pub fn validate_reply(ty: u8, p: &[u8], max_w: u32, max_h: u32) -> Result<(), St
             Ok(())
         }
         R_META | R_ERROR => if p.len() <= 16 * 1024 { Ok(()) } else { Err("text is too long".into()) },
+        R_TEXT => if p.len() <= MAX_TEXT { Ok(()) } else { Err("text is too long".into()) },
         R_EOF => if p.is_empty() { Ok(()) } else { Err("bad end marker".into()) },
         R_DONE => if p.is_empty() || parse_marker(p).is_some() { Ok(()) } else { Err("bad end marker".into()) },
         _ => Err(format!("unknown reply type {ty}")),
@@ -261,6 +265,8 @@ mod tests {
     fn other_replies() {
         assert!(validate_reply(R_EOF, &[], 1, 1).is_ok() && validate_reply(R_EOF, &[0], 1, 1).is_err());
         assert!(validate_reply(R_META, &vec![b'a'; 16 * 1024], 1, 1).is_ok() && validate_reply(R_ERROR, &vec![b'a'; 16 * 1024 + 1], 1, 1).is_err());
+        let most = MAX_TEXT;
+        assert!(validate_reply(R_TEXT, &vec![0; most], 1, 1).is_ok() && validate_reply(R_TEXT, &vec![0; most + 1], 1, 1).is_err());
         assert!(validate_reply(0, &[], 1, 1).is_err() && validate_reply(99, &[], 1, 1).is_err() && validate_reply(7, &[], 1, 1).is_err());
     }
 

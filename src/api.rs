@@ -2,9 +2,10 @@
 // Copyright (C) 2026 TJ Downes
 
 use crate::draftsync::{Remote, ServerDraft};
+use crate::{clean_to, forms::{self, Choice}, interact::Lookup};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::net::TcpStream;
 use std::{collections::HashMap, error::Error, io, time::{Duration, Instant}};
 use tungstenite::{Message, stream::MaybeTlsStream};
@@ -555,6 +556,27 @@ impl Drop for CancelOnDrop {
     }
 }
 
+/// How far a download is, in bytes. `total` is what the server says, so it may be wrong; 0: it did not say.
+#[derive(Default)]
+pub struct Progress {
+    pub done: AtomicU64,
+    pub total: AtomicU64,
+}
+
+/// Counts what is written.
+struct Counted<'a, W>(&'a mut W, &'a AtomicU64);
+
+impl<W: std::io::Write> std::io::Write for Counted<'_, W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let n = self.0.write(b)?;
+        self.1.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
 /// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
 /// Only https is accepted (http only for localhost), so the password and token never cross the network in the clear.
 pub fn normalize(input: &str) -> R<String> {
@@ -1000,6 +1022,20 @@ impl Client {
     /// Send an integration's form (or that it was cancelled). The server answers an object; anything else did not get there.
     pub fn submit_dialog(&self, body: Value) -> R<Value> {
         listing(self.call("POST", "/actions/dialogs/submit", Some(body))?)
+    }
+
+    /// The choices a menu searches for: the integration's own, people of a team, or its channels.
+    pub fn dialog_lookup(&self, what: Lookup) -> R<Vec<Choice>> {
+        Ok(match what {
+            Lookup::Form(body) => forms::options(&listing(self.call("POST", "/actions/dialogs/lookup", Some(body))?)?["items"]),
+            Lookup::People { team, term } => self.search_people(&team, &term)?.into_iter().map(|u| (clean_to(format!("{}  {} {}", u.username, u.first_name, u.last_name).trim(), 60), u.id)).collect(),
+            Lookup::Channels { team, term } => self.autocomplete_channels(&team, &term)?.into_iter().map(|c| (clean_to(&c.display_name, 60), c.id)).collect(),
+        })
+    }
+
+    /// Press a button in a form; the answer is the trigger id of the form it opens.
+    pub fn execute_dialog(&self, body: Value) -> R<String> {
+        Ok(listing(self.call("POST", "/actions/dialogs/execute", Some(body))?)?["trigger_id"].as_str().unwrap_or("").to_string())
     }
 
     /// Tell the server I am typing in a channel, or (`root` not empty) in a thread of it (best effort; the caller ignores failure).
@@ -1772,8 +1808,18 @@ impl Client {
 
     /// Stream a whole file into `w`, at most `max` bytes (a longer one is an error, never a truncated success); returns the bytes written.
     pub fn download_to(&self, file: &str, max: u64, w: &mut impl std::io::Write) -> R<u64> {
+        self.download_seen(file, max, w, &Progress::default())
+    }
+
+    /// `download_to` that can be watched.
+    pub fn download_seen(&self, file: &str, max: u64, w: &mut impl std::io::Write, seen: &Progress) -> R<u64> {
         let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), download_secs(max))?;
-        Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), w)?)
+        let total = r.body().content_length().unwrap_or(0);
+        if total > max {
+            return Err(format!("the file is larger than {} MB", max >> 20).into());
+        }
+        seen.total.store(total, Ordering::Relaxed);
+        Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), &mut Counted(w, &seen.done))?)
     }
 
     /// `get_value` for an answer that may be larger than ureq's 10 MB default; one over `max` bytes is an error that says so.
@@ -3524,6 +3570,10 @@ pub(crate) mod tests {
         let mut huge = b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n".to_vec();
         huge.extend(std::iter::repeat_n(b'x', 5000));
         assert!(run(huge, 100).is_err());
+        // refused by what it says, before any of it is read (the server sends nothing more)
+        let (url, _there) = stuck(b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n");
+        let e = super::Client::from_token(&url, "t").unwrap().download_to("abc", 100, &mut vec![]).unwrap_err();
+        assert!(e.to_string().contains("larger than"), "{e}");
         // a refusal
         assert!(run(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(), 100).is_err());
         assert_eq!(saved_names(&dir), Vec::<String>::new(), "nothing, not even a temp file, stays");
