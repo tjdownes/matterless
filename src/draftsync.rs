@@ -2468,6 +2468,26 @@ mod tests {
     }
 
     #[test]
+    fn sync_switched_on_on_another_device_reads_first_and_leaves_what_is_held() {
+        let (mut app, rx) = synced_secret();
+        app.draft.push_str(" and more");
+        app.on_draft_live(true, at("my secret plan", 9_000));
+        step(&mut app, 3.0);
+        let switch = |app: &mut App, on: &str| app.on_prefs_live(vec![serde_json::json!({"category": "advanced_settings", "name": "sync_drafts", "value": on})], false);
+        switch(&mut app, "false");
+        app.drafts.others.insert("c-design".into(), "typed meanwhile".into());
+        step(&mut app, 3.0);
+        assert!(app.settings.local_drafts_only && rx.try_iter().count() == 0);
+        switch(&mut app, "true");
+        step(&mut app, 3.0);
+        assert!(matches!(rx.try_iter().collect::<Vec<_>>()[..], [Cmd::DraftsFetch(_)]), "the server's drafts are read before any is written");
+        fetched(&mut app, vec![]);
+        step(&mut app, 0.0);
+        step(&mut app, 3.0);
+        assert_eq!(writes(&rx), [(chan("c-design"), Some("typed meanwhile".to_string()))]);
+    }
+
+    #[test]
     fn my_scheduled_burn_on_read_message_leaves_the_next_draft_plain() {
         let key = BoxKey::Channel(C.into());
         for scheduled in [false, true] {

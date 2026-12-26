@@ -75,8 +75,8 @@ pub enum WsEvent {
     /// The connection is up and answering.
     Connected,
     /// I read channels, here or on another device (`multiple_channels_viewed`).
-    /// With them: each channel, and the time of the last post that is read there (`channel_times`).
-    Viewed(Vec<(String, i64)>),
+    /// With them: whom it was sent to ("": not said), and each channel with the time of the last post that is read there (`channel_times`).
+    Viewed(String, Vec<(String, i64)>),
     /// A connection was made: its socket, so that it can be closed from outside.
     Socket(Arc<TcpStream>),
     /// The connection's thread is awake: at least every `WS_TICK`.
@@ -249,7 +249,8 @@ pub(super) fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if v["event"] == "multiple_channels_viewed" {
         let times = v["data"]["channel_times"].as_object().into_iter().flatten().take(FLAGS_MAX);
-        return Some(WsEvent::Viewed(times.filter(|(id, _)| safe_id(id).is_ok()).filter_map(|(id, at)| Some((id.clone(), at.as_i64()?))).collect()));
+        let user = v["broadcast"]["user_id"].as_str().unwrap_or("").to_string();
+        return Some(WsEvent::Viewed(user, times.filter(|(id, _)| safe_id(id).is_ok()).filter_map(|(id, at)| Some((id.clone(), at.as_i64()?))).collect()));
     }
     if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
         let r: Reaction = serde_json::from_str(v["data"]["reaction"].as_str()?).ok()?;

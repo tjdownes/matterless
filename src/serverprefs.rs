@@ -182,16 +182,18 @@ pub fn conversation_pref(p: &Value) -> Option<(&str, bool)> {
     (matches!(p["category"].as_str()?, "direct_channel_show" | "group_channel_show") && safe_id(name).is_ok()).then(|| (name, p["value"] == "false"))
 }
 
-/// The categories with a write in flight or waiting (a live copy of those must not undo it).
+/// The settings (names) with a write in flight or waiting: a live copy of those must not undo it.
+/// shortcut: another device's change of the same setting in that moment is not shown until the next sign-in or reconnect; read again after the
+/// save if that is ever noticed.
 pub fn inflight(sp: &PrefsState) -> HashSet<&'static str> {
-    sp.inflight.iter().copied().chain(sp.queued.keys().copied()).collect()
+    sp.inflight.values().flatten().copied().chain(sp.queued.values().flatten().map(|i| i.name)).collect()
 }
 
-/// The settings with the server's values applied (for the categories in `skip`, nothing: a save of ours is still on its way).
+/// The settings with the server's values applied (but the ones named in `skip`: a save of ours is still on its way).
 pub fn merged(s: &Settings, list: &[Value], skip: &HashSet<&str>) -> Settings {
     let mut out = s.clone();
     for (cat, name, v) in parse(list) {
-        if !skip.contains(cat) {
+        if !skip.contains(name) {
             apply(&mut out, cat, name, &v);
         }
     }
@@ -283,10 +285,10 @@ pub fn notify_get<'a>(me: Option<&crate::api::Me>, key: &str, allowed: impl Into
 
 // ---- the App side
 
-/// Writes in flight and waiting, per category (one at a time per category, so the server sees them in order).
+/// Writes in flight (the names) and waiting, per category (one at a time per category, so the server sees them in order).
 #[derive(Default)]
 pub struct PrefsState {
-    inflight: HashSet<&'static str>,
+    inflight: HashMap<&'static str, Vec<&'static str>>,
     queued: HashMap<&'static str, Vec<Item>>,
     /// A change to my account's notification settings or time zone is being saved.
     pub notify_busy: bool,
@@ -297,7 +299,7 @@ pub struct PrefsState {
     pair: [Option<Look>; 2],
     /// My preferences are being read.
     asked: bool,
-    /// The categories written since then: that answer may be older than the write.
+    /// The settings written since then: that answer may be older than the write.
     wrote: HashSet<&'static str>,
 }
 
@@ -430,7 +432,7 @@ impl App {
             return;
         }
         for it in items {
-            if self.sp.inflight.contains(it.cat) {
+            if self.sp.inflight.contains_key(it.cat) {
                 let q = self.sp.queued.entry(it.cat).or_default();
                 match q.iter_mut().find(|x| x.name == it.name) {
                     Some(x) => x.value = it.value, // the newest value, the oldest "before"
@@ -443,13 +445,13 @@ impl App {
     }
 
     fn send_prefs(&mut self, cat: &'static str, items: Vec<Item>) {
-        self.sp.inflight.insert(cat);
-        self.sp.wrote.insert(cat);
+        self.sp.inflight.insert(cat, items.iter().map(|i| i.name).collect());
+        self.sp.wrote.extend(items.iter().map(|i| i.name));
         self.cmd(Cmd::PrefsPut { me: self.my_id().to_string(), cat, items });
     }
 
     pub fn on_prefs_put(&mut self, cat: &'static str, items: Vec<Item>, error: Option<String>) {
-        if !self.sp.inflight.remove(cat) {
+        if self.sp.inflight.remove(cat).is_none() {
             return; // not ours (a session that ended)
         }
         let queued = self.sp.queued.remove(cat).unwrap_or_default();
@@ -536,10 +538,29 @@ mod tests {
     }
 
     #[test]
-    fn server_values_are_taken_and_a_pending_category_is_skipped() {
+    fn server_values_are_taken_and_a_pending_setting_is_skipped() {
         let list = vec![pref("display_settings", "military_time", Value::from("true")), pref("display_settings", "message_display", Value::from("compact")), pref("advanced_settings", "send_on_ctrl_enter", Value::from("true"))];
-        let s = merged(&Settings::default(), &list, &HashSet::from(["advanced_settings"]));
+        let s = merged(&Settings::default(), &list, &HashSet::from(["send_on_ctrl_enter"]));
         assert!(s.clock == Clock::H24 && s.density == Density::Compact && s.send_mode == SendMode::Enter);
+    }
+
+    #[test]
+    fn another_setting_changed_elsewhere_is_taken_while_one_of_mine_is_being_saved() {
+        let mut app = demo::app(&egui::Context::default(), "main");
+        demo::frame(&mut app, vec![]);
+        app.settings = Settings::default();
+        let mine = Settings { density: Density::Compact, ..Settings::default() };
+        let items = diff(&app.settings, &mine);
+        app.settings = mine;
+        app.load_prefs();
+        app.write_prefs(items);
+        // (both are in `display_settings`; the old value of mine must not undo it)
+        let list = || vec![pref("display_settings", "military_time", "true".into()), pref("display_settings", "message_display", "clean".into())];
+        app.on_prefs_live(list(), false);
+        assert_eq!((app.settings.clock, app.settings.density), (Clock::H24, Density::Compact));
+        app.settings.clock = Clock::System;
+        app.on_prefs(Ok(list())); // the same for the answer that was on its way
+        assert_eq!((app.settings.clock, app.settings.density), (Clock::H24, Density::Compact));
     }
 
     #[test]
@@ -672,7 +693,7 @@ mod tests {
         app.on_prefs_live(vec![theme("one-more", r#"{"type":"Onyx"}"#)], false);
         assert_eq!(crate::custom_theme::PARSED.get(), before, "no room: not even parsed");
         app.load_prefs();
-        app.sp.wrote.insert("emoji");
+        app.sp.wrote.insert("emoji_skintone");
         app.sign_out();
         assert!(app.settings.account_theme && app.sp.themes.is_none() && !app.sp.asked && app.sp.wrote.is_empty(), "they go with the session");
         assert_eq!(app.look(), (Theme::Dark, None));

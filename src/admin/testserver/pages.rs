@@ -186,30 +186,37 @@ fn figure(d: &mut [Device; 1], name: &str) -> i64 {
 #[ignore = "needs the local test server"]
 fn the_figures_and_the_log_are_the_servers() {
     let Some(s) = Server::get() else { return };
-    let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
-    let (team, _channel) = room(&alice, &bob);
-    let stats = |team: &str| admin.get_value(&format!("/analytics/old?name=standard{team}")).unwrap();
-    let count = |v: &Value, name: &str| v.as_array().unwrap().iter().find(|r| r["name"] == name).unwrap()["value"].as_f64().unwrap() as i64;
-    // other tests write meanwhile: between the count before and after
+    let admin = s.login("admin");
+    let seen = || {
+        let v = admin.get_value("/analytics/old?name=standard").unwrap();
+        ["channel_open_count", "team_count"].map(|name| v.as_array().unwrap().iter().find(|r| r["name"] == name).unwrap()["value"].as_f64().unwrap() as i64)
+    };
+    // other tests make and archive some meanwhile: between the counts before and after, but for what was made and archived in between
+    let low = seen();
     let mut d = console(&s, "site_stats");
-    let low = stats("");
-    d[0].app.admin.open = Some("site_stats");
     shows(&mut d, "Public channels");
     let shown = [figure(&mut d, "Public channels"), figure(&mut d, "Teams")];
-    let high = stats("");
-    let seen = |v: &Value| [count(v, "channel_open_count"), count(v, "team_count")];
+    let high = seen();
     for i in 0..2 {
-        // (the server counts at most every few minutes)
-        assert!((shown[i] - seen(&low)[i]).abs() <= 60 && (shown[i] - seen(&high)[i]).abs() <= 60 && shown[i] > 0, "{shown:?} {low} {high}");
+        assert!((low[i].min(high[i]) - 3..=low[i].max(high[i]) + 3).contains(&shown[i]), "{low:?} {shown:?} {high:?}");
     }
     click(&mut d, "Load advanced statistics");
     shows(&mut d, "Incoming webhooks");
     click(&mut d, "Load charts");
     shows(&mut d, "Posts per day");
 
+    // a team nobody else writes in: two channels of its own and mine. The page opens on the first one by name: later runs sort before earlier ones
+    let (name, title) = (unique(), format!("{:020}", u64::MAX - now_ms() as u64));
+    let team = admin.raw("POST", "/teams", Some(json!({"name": name, "display_name": title, "type": "I"}))).unwrap()["id"].as_str().unwrap().to_string();
+    let _undo = Undo("a test team's archiving", || admin.raw("DELETE", &format!("/teams/{team}"), None).map(drop).map_err(|e| e.to_string()));
+    for (n, private) in [("a", false), ("b", true), ("c", true), ("d", true)] {
+        admin.create_channel(&team, &format!("{n}-{name}"), n, "", private).unwrap();
+    }
     d[0].app.admin.open = Some("team_stats");
     shows(&mut d, "Newest users");
-    assert!(count(&stats(&format!("&team_id={team}")), "channel_open_count") > 0);
+    shows(&mut d, &title);
+    assert_eq!([figure(&mut d, "Public channels"), figure(&mut d, "Private channels")], [3, 3]);
+    shows(&mut d, "1 (1 active)");
 
     d[0].app.admin.open = Some("edition");
     let version = admin.get_value("/config/client?format=old").unwrap()["Version"].as_str().unwrap().to_string();

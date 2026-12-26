@@ -884,7 +884,7 @@ mod tests {
         part("recent", fields!(recent::State of &app.recent => list, top, loaded, dirty, saved_at));
         part("mass", fields!(massmention::State of &app.mass => open, focus, counts));
         part("last", fields!(store::Last of &app.last => team, channels, restore, dirty, saved_at, warned));
-        part("team_state", fields!(teams::State of &app.team_state => browse, confirm, dlg, seq, admin, unread, unread_asked, unread_soon, unread_moved, muted, order, order_pending, open_after));
+        part("team_state", fields!(teams::State of &app.team_state => browse, confirm, dlg, seq, admin, unread, unread_asked, unread_soon, unread_moved, read_there, muted, order, order_pending, open_after));
         part("attach", fields!(attach::State of &app.attach => open, stash, threads, pickers));
         part("edit", fields!(history::Edit of &app.edit => open, backup, stash, seen, confirm));
         part("media", fields!(viewers::State of &app.media => viewer, player, prefs, yt, web, inline, placed));

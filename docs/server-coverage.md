@@ -394,19 +394,19 @@ A new row in a matrix gets its line here in the same commit; a renamed test is r
 | File Storage | server-tested | `settings_of_every_page_are_saved_and_read_back`, `connection_tests_and_database` (S3 needs a service) |
 | Image Proxy | server-tested | `image_links_with_the_image_proxy_on` |
 | SMTP | server-tested | `settings_of_every_page_are_saved_and_read_back`, `a_saved_secret_is_emptied_and_the_others_stay`, `connection_tests_and_database` |
-| Push Notification Server | server-tested | `settings_of_every_page_are_saved_and_read_back` (saved; a push needs a phone) |
+| Push Notification Server | server-tested | `settings_of_every_page_are_saved_and_read_back` (one setting of the page; a push needs a phone) |
 | Rate Limiting | server-tested | `settings_of_every_page_are_saved_and_read_back`, `settings_with_the_restart_hint_do_nothing_before_it` |
-| Logging | server-tested | `settings_of_every_page_are_saved_and_read_back` |
-| Session Lengths | server-tested | `settings_of_every_page_are_saved_and_read_back` |
-| Performance Monitoring | server-tested | `settings_of_every_page_are_saved_and_read_back` |
+| Logging | server-tested | `settings_of_every_page_are_saved_and_read_back` (one setting of the page) |
+| Session Lengths | server-tested | `settings_of_every_page_are_saved_and_read_back` (one setting of the page) |
+| Performance Monitoring | server-tested | `settings_of_every_page_are_saved_and_read_back` (one setting of the page) |
 | Developer | server-tested | `settings_of_every_page_are_saved_and_read_back`, `every_kind_of_field_reaches_the_integration` |
 | Environment overrides | server-tested | `environment_actions` |
 | Customization | server-tested | `settings_of_every_page_are_saved_and_read_back`, `the_brand_image_is_uploaded_shown_and_removed`, `theme_settings` |
-| Localization | server-tested | `settings_of_every_page_are_saved_and_read_back` |
-| Users and Teams | server-tested | `settings_of_every_page_are_saved_and_read_back` |
-| Notifications (under Environment in the sidebar) | server-tested | `settings_of_every_page_are_saved_and_read_back` |
-| System-wide Notifications (announcement banner) | server-tested | `settings_of_every_page_are_saved_and_read_back` |
-| Emoji | server-tested | `settings_of_every_page_are_saved_and_read_back` |
+| Localization | server-tested | `settings_of_every_page_are_saved_and_read_back` (one setting of the page) |
+| Users and Teams | server-tested | `settings_of_every_page_are_saved_and_read_back` (one setting of the page) |
+| Notifications (under Environment in the sidebar) | server-tested | `settings_of_every_page_are_saved_and_read_back` (one setting of the page) |
+| System-wide Notifications (announcement banner) | server-tested | `settings_of_every_page_are_saved_and_read_back` (one setting of the page) |
+| Emoji | server-tested | `settings_of_every_page_are_saved_and_read_back` (one setting of the page) |
 | Posts | server-tested | `settings_of_every_page_are_saved_and_read_back`, `latex_settings_reach_the_app` |
 | File Sharing and Downloads | server-tested | `settings_of_every_page_are_saved_and_read_back`, `a_file_the_server_refuses_says_why_and_can_be_tried_again` |
 | Public Links | server-tested | `a_public_link_works_without_an_account_only_while_it_is_allowed`, `environment_actions` |
@@ -418,9 +418,9 @@ A new row in a matrix gets its line here in the same commit; a renamed test is r
 | Plugin Management | server-tested | `plugins_are_listed_started_stopped_and_removed`, `plugin_switches` |
 | Bot Accounts | server-tested | `bots_and_their_tokens` |
 | Integration Management | server-tested | `settings_of_every_page_are_saved_and_read_back`, `access_tokens_and_their_longest_life`, `oauth_app_round_trip` |
-| GIF | server-tested | `settings_of_every_page_are_saved_and_read_back` |
+| GIF | server-tested | `settings_of_every_page_are_saved_and_read_back` (one setting of the page) |
 | CORS | server-tested | `settings_of_every_page_are_saved_and_read_back`, `settings_with_the_restart_hint_do_nothing_before_it` |
 | Embedding | unit-tested only | `src/admin/config.rs`: on the CORS page; saving it goes the way of the others there |
 | Audit Logging (Beta: File Enabled, File Name, Advanced Logging; needs restart) | unit-tested only | `src/admin/config.rs`: read only here |
-| Features | server-tested | `settings_of_every_page_are_saved_and_read_back` |
+| Features | server-tested | `settings_of_every_page_are_saved_and_read_back` (one setting of the page) |
 | Feature Flags | server-tested | `the_figures_and_the_log_are_the_servers` |

@@ -181,9 +181,13 @@ fn agent(base: &str, refused: Arc<AtomicBool>, connect: Option<Duration>) -> ure
     ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(USUAL)).timeout_connect(connect).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).middleware(note).build())
 }
 
-/// A 401 from Mattermost, not from a gateway in front of it: it puts its version on every answer, also on a refusal (seen on 12.2.1).
+/// An answer from Mattermost, not from a gateway in front of it: it puts its version on every one, also on a refusal (seen on 12.2.1).
+fn own(r: &ureq::http::Response<ureq::Body>) -> bool {
+    r.headers().contains_key("x-version-id")
+}
+
 fn own_401(r: &ureq::http::Response<ureq::Body>) -> bool {
-    r.status() == 401 && r.headers().contains_key("x-version-id")
+    r.status() == 401 && own(r)
 }
 
 /// No proxy for plain http (localhost only, see `normalize`): ureq would hand it the password and token unencrypted.
@@ -299,11 +303,13 @@ fn retry_after(h: &ureq::http::HeaderMap) -> Duration {
     Duration::from_secs(secs.unwrap_or(5).clamp(1, RETRY_AFTER_MAX))
 }
 
-/// For requests made with `http_status_as_error(false)`: 429 becomes `RateLimited`, any other non-2xx the usual `ureq` status error.
+/// For requests made with `http_status_as_error(false)`: 429 becomes `RateLimited`, any other non-2xx the usual `ureq` status error. A 404 often
+/// means "there is none", so one that is not Mattermost's own is another error: what is there would be taken for nothing and written over.
 fn checked(r: ureq::http::Response<ureq::Body>) -> R<ureq::http::Response<ureq::Body>> {
     match r.status() {
         s if s.is_success() => Ok(r),
         s if s.as_u16() == 429 => Err(RateLimited(retry_after(r.headers())).into()),
+        s if s.as_u16() == 404 && !own(&r) => Err(ureq::Error::Other("a 404 that is not from Mattermost, perhaps from a proxy in front of it".into()).into()),
         s => Err(ureq::Error::StatusCode(s.as_u16()).into()),
     }
 }

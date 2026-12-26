@@ -134,7 +134,7 @@ impl App {
                 Evt::ThreadFailed(root, error) => self.on_thread_failed(root, error),
                 Evt::Members(team, ms, read) if self.team_id() == Some(team.as_str()) => self.on_members(ms, read),
                 Evt::Viewed(channel, prev) => self.on_viewed(&channel, prev),
-                Evt::ReadThere(times) => self.on_read_there(times),
+                Evt::ReadThere(user, times) => self.on_read_there(&user, times),
                 Evt::UnreadAt(channel, at) => self.on_unread_at(&channel, at, false),
                 Evt::UnreadResult { id, channel, result } => self.on_unread_result(id, channel, result),
                 Evt::Uploaded { uid, attempt, result } => self.on_uploaded(uid, attempt, result),
