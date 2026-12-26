@@ -6,7 +6,7 @@
 //! (`of_account`) goes the same way.
 use crate::a11y::contrast;
 use crate::kit;
-use crate::settings::{Look, Palette, Scheme, Settings, Theme, DARK, LIGHT, pal};
+use crate::settings::{Extra, Look, Palette, Scheme, Settings, Theme, DARK, LIGHT, pal};
 use eframe::egui::{self, Color32, RichText};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,7 +36,13 @@ pub struct Custom {
     on_button: Color32,
     error: Color32,
     mention: Color32,
+    /// Of `EXTRA`: a theme without them is complete.
+    extra: [Option<Color32>; 3],
 }
+
+/// Not mapped: `codeTheme` (the app has its own colours for code), `sidebarHeader*` (its sidebar has no header of another colour) and
+/// `sidebarTextActiveBorder` (a bar at a channel means unread here).
+const EXTRA: [&str; 3] = ["newMessageSeparator", "mentionHighlightLink", "sidebarUnreadText"];
 
 /// What a missing or unusable colour falls back to, as in the web app: the Denim preset.
 const DENIM: Custom = Custom {
@@ -56,6 +62,7 @@ const DENIM: Custom = Custom {
     on_button: Color32::WHITE,
     error: Color32::from_rgb(0xd2, 0x4b, 0x4e),
     mention: Color32::from_rgb(0xff, 0xd4, 0x70),
+    extra: [None; 3],
 };
 
 impl Custom {
@@ -101,6 +108,7 @@ impl Custom {
                 None => bad.push(key),
             }
         }
+        c.extra = EXTRA.map(|key| get(key).map(|(c, alpha)| if key.starts_with("sidebar") { side } else { bg }.lerp_to_gamma(c, alpha)));
         if found { Ok((c, bad)) } else { Err("There are no theme colours in this text.") }
     }
 
@@ -126,7 +134,8 @@ impl Custom {
     pub fn scheme(&self) -> Scheme {
         let base = if self.is_dark() { DARK } else { LIGHT };
         let tint = |t| self.bg.lerp_to_gamma(base.strong, t);
-        let all = self.grounds();
+        let grounds = self.grounds();
+        let all = grounds;
         let [ground, panel, rail, raised] = all;
         let quiet = |t| readable(ground.lerp_to_gamma(self.text, t), &all, AA);
         let accent = readable(self.button, &all, AA);
@@ -200,7 +209,13 @@ impl Custom {
             busy: dot(self.busy),
             ..base
         };
-        Scheme { main, side, side_light: !side_dark, link: Some(self.link) }
+        let [new_line, mention, unread] = self.extra;
+        let extra = Extra {
+            new_line: new_line.map(|c| readable(c, &grounds, AA)),
+            mention: mention.map(|c| readable(c, &[warn_bg], AA)),
+            unread: unread.map(|c| readable(c, &all, AA)),
+        };
+        Scheme { main, side, side_light: !side_dark, link: Some(self.link), extra }
     }
 
     /// The pairs drawn as pasted that are hard to read, with their contrast.
@@ -264,7 +279,9 @@ impl TryFrom<Value> for Custom {
 
 impl From<Custom> for serde_json::Map<String, Value> {
     fn from(mut c: Custom) -> Self {
-        c.fields().into_iter().map(|(k, c)| (k.into(), format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()).into())).collect()
+        let extra = EXTRA.into_iter().zip(c.extra).filter_map(|(k, c)| Some((k, c?)));
+        let own = c.fields().map(|(k, c)| (k, *c));
+        own.into_iter().chain(extra).map(|(k, c)| (k.into(), format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()).into())).collect()
     }
 }
 
@@ -404,6 +421,21 @@ mod tests {
     }
 
     #[test]
+    fn colours_that_only_some_themes_have_are_used_when_they_are_there() {
+        let own = PRESETS[0].replace("Denim", "custom");
+        let more = own.replace(r##""codeTheme""##, r##""newMessageSeparator":"#cc8f00","mentionHighlightLink":"#1b1d22","sidebarUnreadText":"#fff000","codeTheme""##);
+        let (theme, c) = of_account(&more).unwrap();
+        let s = c.unwrap().scheme();
+        assert_eq!((theme, s.extra.mention, s.extra.unread), (Theme::Custom, Some(hex("#1b1d22")), Some(hex("#fff000"))));
+        assert!(s.extra.new_line.is_some_and(|l| l != s.main.accent && worst(l, &c.unwrap().grounds()) >= AA), "moved until it can be read");
+        assert!(of_account(&own).unwrap().1.unwrap().scheme().extra == Extra::default());
+        // the settings file keeps them; one from before them has none
+        let text = serde_json::to_string(&c.unwrap()).unwrap();
+        assert_eq!(serde_json::from_str::<Custom>(&text).unwrap(), c.unwrap());
+        assert_eq!(of_account(&more.replace("#fff000", "rgb(1,2,3)")).unwrap().1.unwrap().extra[2], None, "only #rgb and #rrggbb");
+    }
+
+    #[test]
     fn text_that_is_not_a_theme_changes_nothing() {
         let deep = "[".repeat(5_000);
         let long = format!("{{\"linkColor\":\"#fff\",\"x\":\"{}\"}}", "a".repeat(MAX_LEN));
@@ -461,6 +493,9 @@ mod tests {
             ("selected label", v.selection.stroke.color, selected),
             ("button label", v.widgets.inactive.fg_stroke.color, v.widgets.inactive.weak_bg_fill),
         ];
+        pairs.extend(s.extra.mention.map(|fg| ("a mention of me", fg, m.warn_bg)));
+        pairs.extend(c.grounds().into_iter().filter_map(|on| Some(("new messages", s.extra.new_line?, on))));
+        pairs.extend([d.panel, d.rail, d.raised].into_iter().filter_map(|on| Some(("unread channel", s.extra.unread?, on))));
         for on in c.grounds() {
             pairs.extend([("warning", m.warn_text, on), ("accent", m.accent, on), ("error", m.error, on), ("muted", m.muted, on), ("busy", m.busy, on), ("label", v.widgets.inactive.fg_stroke.color, on)]);
         }
@@ -485,13 +520,15 @@ mod tests {
         for one in ["#000000", "#ffffff", "#777777", "#ff0000", "#1c58d9"] {
             let mut c = DENIM;
             c.fields().into_iter().for_each(|(_, slot)| *slot = hex(one));
+            c.extra = [Some(hex(one)); 3];
             check_visible(&c);
         }
         // random themes, from a fixed seed: half of the colours are extremes and mid greys, where it is hardest
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         for _ in 0..5_000 {
             let mut c = DENIM;
-            for (_, slot) in c.fields() {
+            let mut slots = [Color32::BLACK; 3];
+            for slot in c.fields().into_iter().map(|(_, slot)| slot).chain(&mut slots) {
                 seed ^= seed << 13;
                 seed ^= seed >> 7;
                 seed ^= seed << 17;
@@ -503,6 +540,7 @@ mod tests {
                     _ => Color32::from_rgb(r, g, b),
                 };
             }
+            c.extra = slots.map(Some);
             check_visible(&c);
         }
     }

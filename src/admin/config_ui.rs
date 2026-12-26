@@ -6,7 +6,7 @@
 //! shortcut: egui and the per-frame copies of a typed secret are not overwritten (as for a temporary password, `actions.rs`).
 use super::actions::Secret;
 use super::brand;
-use super::config::{Ans, Change, Field, Input, Loaded, PAGES, Req, changes, diff_line, needs_restart, password_rule};
+use super::config::{Ans, CLEAR, Change, Field, Input, Loaded, PAGES, Req, changes, diff_line, needs_restart, password_rule};
 use super::confirm::{Answer, Confirm};
 use super::env_actions::{self, Action};
 use super::list::{FORM_W, friendly, sticky};
@@ -246,6 +246,16 @@ fn row(ui: &mut egui::Ui, field: &'static Field, loaded: &Loaded, edits: &mut Ha
         help = format!("{}. {}", if was.is_empty() { "Not set" } else { "Set" }, if help.is_empty() { "Leave empty to keep it." } else { &help });
     }
     match field.input {
+        Input::Secret if now.0 == CLEAR => {
+            ui.label(kit::caption(field.label));
+            muted(ui, "Will be emptied when you save.");
+            kit::in_row(ui, field.label, |ui| {
+                if kit::secondary(ui, "Keep it", true) {
+                    now.0.clear();
+                }
+            });
+            help = error.to_string();
+        }
         Input::Flag => {
             let mut on = now.0 == "true";
             if ui.add_enabled(enabled, egui::Checkbox::new(&mut on, field.label)).changed() {
@@ -285,6 +295,13 @@ fn row(ui: &mut egui::Ui, field: &'static Field, loaded: &Loaded, edits: &mut Ha
             }
             f.show(ui);
             help.clear();
+            if secret && enabled && !was.is_empty() && now.0.is_empty() {
+                kit::in_row(ui, field.label, |ui| {
+                    if kit::secondary(ui, "Empty it", true) {
+                        now.0.push_str(CLEAR);
+                    }
+                });
+            }
         }
     }
     if !error.is_empty() && matches!(field.input, Input::Flag | Input::Choice(_) | Input::Fixed) {
@@ -611,6 +628,24 @@ mod tests {
         let l = Loaded::new(serde_json::json!({"ServiceSettings": {"EnableCustomEmoji": false}}), serde_json::Value::Null);
         let c = changes(&l, safe, &[("ServiceSettings.EnableCustomEmoji", Secret("true".into()))].into_iter().collect()).unwrap();
         assert!(question("chat", "Emoji", &c).ready());
+    }
+
+    #[test]
+    fn a_secret_to_be_emptied_says_so_and_counts_as_unsaved() {
+        let ctx = egui::Context::default();
+        let mut st = State::default();
+        let (seq, _) = st.request(Req::Load);
+        st.apply(seq, Ok(Ans::Loaded(Box::new(Loaded::new(serde_json::json!({"EmailSettings": {"SMTPPassword": "x"}}), serde_json::Value::Null)))));
+        let texts = |st: &mut State| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drop(view(ui, st, "smtp", "T", "chat", true)));
+            out.textures_delta.clear();
+            out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect::<Vec<_>>()
+        };
+        assert!(texts(&mut st).iter().any(|t| t == "Empty it") && !st.unsaved());
+        st.type_draft("EmailSettings.SMTPPassword", CLEAR);
+        let seen = texts(&mut st);
+        assert!(seen.iter().any(|t| t == "Keep it") && seen.iter().any(|t| t.contains("Will be emptied")) && st.unsaved(), "{seen:?}");
+        assert_eq!(st.edits["EmailSettings.SMTPPassword"].0, CLEAR);
     }
 
     #[test]

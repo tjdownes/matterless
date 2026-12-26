@@ -543,6 +543,8 @@ fn load(c: Client, fresh: bool, pat: bool, attempt: u64) -> Result<SignedIn, Box
     r
 }
 
+const NEEDS_MFA: &str = "This server requires multi-factor authentication and your account has none yet. Sign in to the server in your browser once to set it up, then sign in here with a code.";
+
 fn load_inner(c: &Client, fresh: bool, pat: bool, attempt: u64) -> Result<SignedIn, Box<dyn Error>> {
     // between the steps: the user gave up or started another sign-in
     let go_on = || if stale(attempt) { Err(CANCELLED) } else { Ok(()) };
@@ -554,7 +556,13 @@ fn load_inner(c: &Client, fresh: bool, pat: bool, attempt: u64) -> Result<Signed
         }
     })?;
     go_on()?;
-    let teams = c.teams()?;
+    let teams = match c.teams() {
+        Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(403))) => {
+            go_on()?;
+            return Err(if c.wants_mfa() { NEEDS_MFA.into() } else { e });
+        }
+        r => r?,
+    };
     go_on()?;
     let order = c.teams_order().ok();
     let caps = c.caps();
@@ -755,7 +763,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             | Cmd::CatWrite { .. } | Cmd::Favs | Cmd::Away(..) => run::sidebar(cmd, c, out),
         Cmd::TeamUnread | Cmd::TeamMuted(..) | Cmd::TeamsOrder { .. } | Cmd::TeamsRefresh | Cmd::BrowseTeams | Cmd::JoinTeam { .. }
             | Cmd::JoinInvite { .. } | Cmd::LeaveTeam { .. } | Cmd::TeamReq { .. } => run::teams(cmd, c, out),
-        Cmd::MemberStatuses(..) | Cmd::Statuses(..) | Cmd::Search(..) | Cmd::SuggestPeople(..) | Cmd::Profile(..) | Cmd::ProfileSeen(..)
+        Cmd::MemberStatuses(..) | Cmd::CustomStatuses(..) | Cmd::Statuses(..) | Cmd::Search(..) | Cmd::SuggestPeople(..) | Cmd::Profile(..) | Cmd::ProfileSeen(..)
             | Cmd::MayAddTo(..) | Cmd::Users(..) => run::people(cmd, c, out),
         Cmd::SetStatus(..) | Cmd::SetDnd(..) | Cmd::SetCustom(..) | Cmd::ClearCustom | Cmd::Prefs | Cmd::PrefsPut { .. } | Cmd::NotifyPatch { .. }
             | Cmd::MyProps | Cmd::Security(..) | Cmd::PatchMe(..) | Cmd::SetPicture(..) => run::account(cmd, c, out),
@@ -797,6 +805,22 @@ mod tests {
             _ => "{}",
         };
         Some(reply("200 OK", 0, body))
+    }
+
+    #[test]
+    fn a_sign_in_without_the_multi_factor_a_server_requires_says_so() {
+        for (status, id, said, times) in [("403 Forbidden", "api.context.mfa_required.app_error", true, 2), ("403 Forbidden", "api.context.permissions.app_error", false, 2), ("500 Internal Server Error", "x", false, 1)] {
+            let (tx, asked) = channel();
+            let base = scripted(move |what, _| {
+                let _ = tx.send(what.to_string());
+                if what == "GET /api/v4/users/me/teams" { Some(reply(status, 0, &format!(r#"{{"id":"{id}"}}"#))) } else { account(what) }
+            });
+            let Err(e) = sign_in(login(&base, ATTEMPT)) else { panic!("signed in") };
+            assert!(matches!(*e, Evt::Err(e) if (e == NEEDS_MFA) == said), "{id}");
+            let asked: Vec<_> = asked.try_iter().collect();
+            assert!(asked.iter().any(|a| a == LOGOUT), "no session is left behind");
+            assert_eq!(asked.iter().filter(|a| *a == "GET /api/v4/users/me/teams").count(), times, "{status}");
+        }
     }
 
     /// A server that answers like `account`, `/users/me` only once the sender is used or gone, and tells of every request.

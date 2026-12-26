@@ -146,7 +146,8 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Custom status: emoji, text, clear after | have | `PUT /users/{u}/status/custom`, `DELETE` | | | spec 051; `src/custom_status.rs` |
 | Custom status of others on their card | have | `GET /users/{u}` props | | | spec 051, 034 |
 | Custom status in sidebar rows and message headers | have | `POST /users/ids` props, `user_updated` | | | standard emoji only; `mtl-w2e` |
-| Custom status with a custom emoji or a date and time | partial | | | P3 | `mtl-w2e` |
+| Custom status until a date and time, recent statuses of the account | have | `PUT /users/{u}/status/custom` (`date_and_time`), preference `custom_status` | | | `src/custom_status.rs`; not run against a server |
+| Custom status with a custom emoji | partial (its name, not its picture) | | | P3 | `mtl-q084` |
 | Automatic Away after inactivity | partial (system idle on macOS, Windows, GNOME and KDE on X11; other Linux desktops see input in the app window only) | `WS user_update_active_status` | | P3 | help.md "Presence dots"; `src/away.rs`; `mtl-2ehs` |
 | Do-not-disturb schedule | out | | | | not in the web app (durations only); not tested |
 | Out of office auto-replies | out | | | | enterprise; settings part in `specs/059-settings-parity` |
@@ -178,7 +179,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Change password | have | `PUT /users/{u}/password` | | | help.md "Your account's security"; `src/security.rs` |
 | Multi-factor setup and removal | have | `POST /users/{u}/mfa/generate`, `/mfa` | | | help.md "Your account's security"; `src/security.rs` |
 | Active sessions, revoke | have | `GET /users/{u}/sessions`, `POST .../sessions/revoke` | | | help.md "Your account's security"; `src/security.rs` |
-| Personal access tokens: create, revoke | have | `POST /users/{u}/tokens`, `/tokens/revoke` | create_user_access_token | | help.md "Your account's security"; `src/security.rs` |
+| Personal access tokens: create, revoke, new secret | have | `POST /users/{u}/tokens`, `/tokens/revoke`, `/tokens/rotate` | create_user_access_token | | help.md "Your account's security"; `src/security.rs`; the new secret not run against a server |
 | Sign in with password and MFA code | have | `POST /users/login` | | | spec 005; help.md "Signing in" |
 | Sign in with a personal access token | have | | | | spec 005 |
 | Sign in through SSO in a browser (OAuth, SAML button) | have | `GET /oauth/{service}/login`, `/login/sso/saml`, `POST /users/login/desktop_token` | | P3 | `mtl-sgy`; `src/sso.rs`, `signin-helper/` (Linux window); not tried against a real server |
@@ -233,7 +234,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 |---|---|---|---|---|---|
 | Dark, Light, follow system | have | | | | spec 045, 059; `src/settings.rs` (`Theme`) |
 | Mattermost preset themes (Denim, Sapphire, Quartz, Indigo, Onyx) and custom colours (paste a theme) | have | | | | `src/settings.rs`, `src/custom_theme.rs`; `mtl-v3dq` |
-| Use the theme set in the account | have | `GET /users/me/preferences` (theme) | | P3 | `src/serverprefs.rs` (`look`); `mtl-qwzp`; light and dark pair of newer servers `mtl-27yj` |
+| Use the theme set in the account | have | `GET /users/me/preferences` (theme, light_theme, dark_theme) | | P3 | `src/serverprefs.rs` (`looks`); `mtl-qwzp`; light and dark pair of newer servers `mtl-27yj` |
 | Compact and standard message display | have | preference | | | `specs/059-settings-parity` |
 
 ## 12. Teams and servers
@@ -300,6 +301,6 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
 | 15. Performance and offline behaviour | 6 | 1 | 0 | 0 | 7 | 93% |
 
-**Total: 167 have, 12 partial, 0 missing, 12 out. Score 96.6% of the 179 rows in scope.**
+**Total: 168 have, 12 partial, 0 missing, 12 out. Score 96.7% of the 180 rows in scope.**
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

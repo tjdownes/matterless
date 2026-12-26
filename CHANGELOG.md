@@ -4,6 +4,13 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: a covered window could stop taking in messages** (bead mtl-hxf4) where the system neither draws it nor says that it is covered (Wayland). Messages, notifications and the unread count waited until the window was seen again. Checked with a test, not on Wayland.
+- **Custom status: until a date and time, your account's recent statuses, and statuses changed while you were offline** (bead mtl-q084). A folded category opens when a channel is dropped on it. Not run against a real server.
+- **Admin console: a saved password or key can be emptied** (bead mtl-b37.29): **Empty it** under the SMTP password and the S3 keys, saved with the other changes. Not run against a real server.
+- **Use my Mattermost theme follows the system where your account's theme does** (bead mtl-27yj): on newer servers with a light and a dark theme, within the themes the server allows. Not tried against such a server yet. Custom themes also colour the "New messages" line, mentions of you and unread channels, when they have colours for them.
+- **Security window: long lists, new secrets for access tokens** (bead mtl-w0ka): sessions and tokens past the first 100 are listed (up to 500), and a token can get a new secret without losing its description and expiry (Mattermost 12.0 and later; not while the app itself is signed in with a token; not run against a server). Signing in to a server that requires multi-factor authentication with an account that has none now says what to do, instead of "403".
+- **Other servers, small fixes** (bead mtl-gi5j): a server whose database fails for a moment no longer makes the app take its default for collapsed reply threads until the next reconnect, and after a reconnect notifications no longer wait up to a minute because a question before it had failed.
+- **The tests with hostile PDFs go by processor time (developers)** (bead mtl-kks1), so they no longer fail on a busy machine; what ends the helper is still checked.
 - **Fixed: the details of a group message showed an error to guests** ("Could not list the teams for a channel"), where turning it into a channel is simply not offered to them (bead mtl-c2o5).
 - **The worker's 786-line list of commands is split into one function per family (developers)** (bead mtl-8uld), in `src/worker/run.rs`. Which commands run in order, and which in the background, is unchanged.
 - **Four counters that no longer counted anything are gone (developers)** (bead mtl-wged): they told answers of an earlier sign-in apart, which cannot arrive any more since a sign-out builds a fresh app with its own channels.

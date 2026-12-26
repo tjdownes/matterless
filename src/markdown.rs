@@ -37,7 +37,14 @@ pub const MENTION_ME_SCHEME: &str = "ml-me:";
 /// write an `ml-me:` link by hand, so only one that reads as the mention it is gets the highlight.
 pub fn mention_style(destination: &str, shown: &str, piece: eframe::egui::RichText) -> eframe::egui::RichText {
     let mention = destination.strip_prefix(MENTION_ME_SCHEME).is_some_and(|name| shown.strip_prefix('@').is_some_and(|s| s.eq_ignore_ascii_case(name)));
-    if mention { piece.background_color(crate::settings::pal().warn_bg) } else { piece }
+    if !mention {
+        return piece;
+    }
+    let piece = piece.background_color(crate::settings::pal().warn_bg);
+    match crate::settings::extra().mention {
+        Some(c) => piece.color(c),
+        None => piece,
+    }
 }
 
 /// Link target of a `#hashtag`: a click searches for it (see `take_tags`).

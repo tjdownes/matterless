@@ -130,7 +130,7 @@ pub(crate) fn sidebar_row_hot(ui: &mut egui::Ui, label: &str, glyph: Glyph, acti
         // a bar, so unread does not rest on colour alone (on some themes the two text colours are nearly the same)
         p.rect_filled(egui::Rect::from_center_size(rect.left_center() + vec2(1.5, 0.0), vec2(3.0, 16.0)), CornerRadius::same(2), pal().text);
     }
-    let col = if active || loud { pal().text } else if muted { pal().faint } else { pal().muted };
+    let col = if loud && !active { crate::settings::extra().unread.unwrap_or(pal().text) } else if active { pal().text } else if muted { pal().faint } else { pal().muted };
     let at = rect.left_center() + vec2(34.0, 0.0);
     if status.is_empty() {
         p.text(at, Align2::LEFT_CENTER, label, FontId::proportional(14.0), col);

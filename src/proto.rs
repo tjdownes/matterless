@@ -209,6 +209,8 @@ pub(crate) enum Cmd {
     Details { id: String, seq: u64, pages: usize, known: Vec<Me> },
     /// Presence of channel members just listed: apart from `Statuses`, so it never takes the place of the presence poll.
     MemberStatuses(Vec<String>),
+    /// The custom statuses of these people, again.
+    CustomStatuses(Vec<String>),
     /// Change a channel's header and/or purpose (the patch body).
     Patch { id: String, win: u64, body: serde_json::Value },
     Privacy { id: String, win: u64, private: bool },
@@ -519,7 +521,7 @@ pub(crate) enum Evt {
     /// Of the people just asked for by id: whose account is deactivated.
     Deactivated(Vec<String>),
     /// The custom statuses that came with a name lookup (only people who have one).
-    CustomStatuses(Vec<(String, crate::custom_status::CustomStatus)>),
+    CustomStatuses(Vec<(String, Option<crate::custom_status::CustomStatus>)>),
     Err(String),
 }
 
