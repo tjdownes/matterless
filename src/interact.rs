@@ -631,6 +631,9 @@ impl App {
 }
 
 #[cfg(test)]
+mod testserver;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

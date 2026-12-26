@@ -18,6 +18,7 @@ use super::users::{self, Team};
 use super::{Space, channel_target, channels, crud, oauth_apps, plugins, team_target, teams};
 use crate::api::Client;
 use crate::security::{self, Act as MyAct, Done, Reply};
+use crate::testhttp;
 use crate::testserver::{MAIL_HOST, Server, Undo, global, mail, mailbox, my, now_ms, outsider, patch, person, refused, room, token_in, unique};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -102,9 +103,18 @@ fn users_teams_and_sessions() {
     ok(Act::SetPassword(Secret(second.clone())));
     assert!(refused(login(&first), "401") && login(&second).is_ok(), "the password was not changed");
     assert_eq!(ok(Act::SetRole("system_admin")).row.role, "System admin");
+    // several at once (the custom group manager is the only other one this server gives without a licence), and one of them taken away
+    let held = |d: users::Detail| d.roles.into_iter().filter(|r| r != "system_user").collect::<Vec<_>>();
+    assert_eq!(held(ok(Act::SetRole("system_custom_group_admin"))), ["system_admin", "system_custom_group_admin"]);
+    assert_eq!(held(ok(Act::TakeRole("system_admin"))), ["system_custom_group_admin"]);
+    // the System Roles page finds them there (few hold it, so the first page has them all)
+    let Ok(users::Ans::Holders { rows, facts: Some(_), .. }) = users::fetch(&admin, users::Req::Holders(users::Query { role: "system_custom_group_admin", ..Default::default() })) else { panic!("no list") };
+    assert!(rows.iter().any(|r| r.id == id));
     assert_eq!(ok(Act::SetRole("")).row.role, "Member");
     // the other administrator roles need a licence that this server does not have
-    assert!(change(&admin, &id, Act::SetRole("system_read_only_admin")).0.unwrap_err().contains("not supported by current license"));
+    for r in ["system_manager", "system_user_manager", "system_read_only_admin", "system_shared_channel_manager"] {
+        assert!(change(&admin, &id, Act::SetRole(r)).0.unwrap_err().contains("not supported by current license"), "{r}");
+    }
     assert!(ok(Act::SetActive(false)).row.off);
     assert!(refused(login(&second), "401"), "a deactivated user signed in");
     assert!(!ok(Act::SetActive(true)).row.off);
@@ -156,6 +166,48 @@ fn bots_and_their_tokens() {
     assert!(listed.flatten().is_some_and(|b| b.off), "the disabled bot is not listed");
     let on = bot(&admin, SetBot { id: id(), stamp: off.stamp, on: true }).unwrap().0.unwrap();
     assert!(!on.off && robot.me().is_ok(), "the token does not work after enabling the bot again");
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn a_bots_tokens_and_owner() {
+    use accounts::TokenAct::{Disable, Enable, Revoke};
+    use accounts::Write::{Assign, CreateBot, NewToken, SetToken};
+    let Some(s) = Server::get() else { return };
+    let (admin, me) = (s.login("admin"), person(&s));
+    let _one = global();
+    let _undo = set(&admin, "ServiceSettings.EnableBotAccountCreation", "true");
+    let made = bot(&admin, CreateBot(vec![("username", unique())])).unwrap().0.unwrap();
+    let id = || made.id.clone();
+    let _undo = Undo("a test bot's deactivation", || off(&admin, &made.id));
+    let robot = |what: &str| Client::from_token(&s.url, &bot(&admin, NewToken { id: id(), description: what.into() }).unwrap().1.expect("token").0).unwrap();
+    let (one, two) = (robot("one"), robot("two"));
+    let open = || match accounts::fetch(&admin, accounts::Req::Detail(id())) {
+        Ok(accounts::Ans::Detail(b)) => b,
+        _ => panic!("the bot could not be opened"),
+    };
+    let shown = open();
+    let tokens = shown.tokens.unwrap();
+    assert!(tokens.len() == 2 && tokens.iter().all(|t| t.on && t.expires == 0));
+    let first = || tokens.iter().find(|t| t.description == "one").unwrap().clone();
+    let does = |token, act| bot(&admin, SetToken { id: id(), token, act }).map(|r| r.0.unwrap().tokens.unwrap());
+
+    let now = does(first(), Disable).unwrap();
+    let paused = now.iter().find(|t| t.description == "one").unwrap().clone();
+    assert!(!paused.on && refused(one.me(), "401") && two.me().is_ok(), "only the one token stops");
+    assert!(refused(does(first(), Disable), "changed or is gone"), "an old copy was accepted");
+    assert!(does(paused, Enable).unwrap().iter().all(|t| t.on) && one.me().is_ok());
+    let left = does(first(), Revoke).unwrap();
+    assert!(left.len() == 1 && left[0].description == "two" && refused(one.me(), "401") && two.me().is_ok());
+    assert!(refused(does(first(), Enable), "changed or is gone"), "a revoked token came back");
+
+    // the owner: a person, by name; not a bot, and not over a change made since
+    assert_eq!(shown.owner, format!("@{}", admin.me().unwrap().username));
+    let give = |to: &str, stamp| bot(&admin, Assign { id: id(), stamp, to: to.into() }).map(|r| r.0.unwrap().owner);
+    assert!(refused(give(&made.username, open().stamp), "a bot cannot own a bot"));
+    assert!(refused(give(&me.name, open().stamp - 1), "changed on the server after"));
+    assert_eq!(give(&format!("@{}", me.name), open().stamp).unwrap(), format!("@{}", me.name));
+    assert!(open().owner == format!("@{}", me.name) && two.me().is_ok());
 }
 
 // ---- teams and channels
@@ -505,6 +557,70 @@ fn slash_command() {
     assert!(run().unwrap_err().starts_with("404"), "a deleted command still runs");
 }
 
+/// The other program is the test: what it gets from an outgoing webhook and a command, with the token the page shows.
+#[test]
+#[ignore = "needs the local test server"]
+fn the_other_program_gets_the_token_the_page_shows() {
+    let Some(s) = Server::get() else { return };
+    let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
+    let _one = global();
+    let _undo = set(&admin, "ServiceSettings.AllowedUntrustedInternalConnections", MAIL_HOST);
+    let (team, channel) = room(&alice, &bob);
+    let (tx, calls) = std::sync::mpsc::channel();
+    let here = testhttp::serve(usize::MAX, move |r| {
+        let json = serde_json::from_slice::<Value>(&r.body);
+        let form = url::form_urlencoded::parse(&r.body).map(|(k, v)| (k.into_owned(), Value::from(v))).collect::<serde_json::Map<_, _>>();
+        let _ = tx.send((json.is_ok(), json.unwrap_or(form.into())));
+        testhttp::answer(200, r#"{"text": "on its way", "response_type": "in_channel"}"#)
+    });
+    let url = format!("http://{MAIL_HOST}:{}/hook", here.rsplit(':').next().unwrap());
+    let call = || calls.recv_timeout(std::time::Duration::from_secs(30)).expect("the server called nobody");
+    let write = |c: &Client, w| write_hook(c, w);
+    let regenerate = |d: &Hook| write(&admin, hooks::Write::Regenerate { kind: d.kind, id: d.row.id.clone(), stamp: d.stamp }).unwrap().unwrap();
+    let refused_to_bob = |d: &Hook| {
+        let (kind, id, stamp) = (d.kind, d.row.id.clone(), d.stamp);
+        let list = hooks::fetch(&bob, hooks::Req::List(hooks::Query { kind, team: team.clone(), ..Default::default() }));
+        assert!(!matches!(list, Ok(hooks::Ans::List { rows, .. }) if rows.iter().any(|r| r.id == id)), "a member sees it");
+        assert!(write(&bob, hooks::Write::Regenerate { kind, id: id.clone(), stamp }).is_err());
+        assert!(write(&bob, hooks::Write::Update { kind, id: id.clone(), stamp, values: vec![("display_name", "Mine".into())] }).is_err());
+        assert!(write(&bob, hooks::Write::Delete { kind, id: id.clone(), stamp }).is_err());
+        assert!(listed(&admin, kind, &team, &id));
+    };
+
+    let word = unique();
+    let values = |channel: &str| vec![("content_type", "application/json".into()), ("channel", channel.into()), ("trigger_words", format!("{word}\nother")), ("trigger_when", "1".into()), ("callback_urls", url.clone())];
+    let create = |channel: &str| write(&admin, hooks::Write::Create { kind: Kind::Outgoing, team: team.clone(), values: values(channel) });
+    assert!(create("no-such-channel").is_err(), "a channel that does not exist was accepted");
+    let made = create(&channel.name).unwrap().unwrap();
+    refused_to_bob(&made);
+    let say = |text: &str| bob.send(&channel.id, "", text, &[], &Default::default(), "").unwrap();
+    let post = say(&format!("{word}ing now")); // "the first word starts with a trigger word"
+    let (json, body) = call();
+    assert!(json && body["token"] == made.secret("") && body["post_id"] == post.id && body["text"] == post.message && body["channel_name"] == channel.name, "{}", body["text"]);
+    let start = std::time::Instant::now();
+    while !alice.posts(&channel.id).unwrap().iter().any(|p| p.message == "on its way") {
+        assert!(start.elapsed().as_secs() < 30, "the answer was not posted");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let fresh = regenerate(&made);
+    say(&format!("{word} again"));
+    assert!(call().1["token"] == fresh.secret("") && fresh.secret("") != made.secret(""));
+    delete_hook(&admin, &fresh);
+
+    let values = vec![("trigger", word.clone()), ("url", url.clone()), ("method", "P".into())];
+    let made = write(&admin, hooks::Write::Create { kind: Kind::Command, team: team.clone(), values }).unwrap().unwrap();
+    refused_to_bob(&made);
+    let run = |c: &Client| c.execute_command(&team, &channel.id, "", &format!("/{word} blue")).map_err(|e| e.to_string());
+    run(&bob).unwrap();
+    let (json, body) = call();
+    assert!(!json && body["token"] == made.secret("") && body["command"] == format!("/{word}") && body["text"] == "blue" && body["user_name"] == "bob");
+    let fresh = regenerate(&made);
+    run(&bob).unwrap();
+    assert!(call().1["token"] == fresh.secret("") && fresh.secret("") != made.secret(""));
+    delete_hook(&admin, &fresh);
+    assert!(calls.try_recv().is_err(), "called once too often");
+}
+
 // ---- OAuth apps, plugins, access tokens
 
 fn oauth(c: &Client, req: oauth_apps::Req) -> Result<oauth_apps::Ans, String> {
@@ -599,7 +715,7 @@ fn plugin_switches() {
     assert!(before.locked("PluginSettings.Enable") && typed(&before, "PluginSettings.Enable", "true").is_empty(), "set by the environment");
     let raw = || admin.get_value("/config").unwrap()["PluginSettings"].clone();
     let was = raw();
-    for key in ["RequirePluginSignature", "AutomaticPrepackagedPlugins", "EnableMarketplace", "EnableRemoteMarketplace"] {
+    for key in ["RestrictUnauthenticatedWebappPlugins", "RequirePluginSignature", "AutomaticPrepackagedPlugins", "EnableMarketplace", "EnableRemoteMarketplace"] {
         let path = PAGES.iter().flat_map(|p| p.1).map(|f| f.path).find(|p| p.strip_prefix("PluginSettings.") == Some(key)).unwrap();
         let on = was[key].as_bool().unwrap();
         {
@@ -644,8 +760,12 @@ fn access_tokens_and_their_longest_life() {
     assert!(endless.me().is_ok());
     my(&admin, MyAct::TokenDisable(id.clone())).map(drop).unwrap();
     assert!(refused(endless.me(), "401") && listed().iter().any(|t| t.id == id && !t.active));
-    my(&admin, MyAct::TokenEnable(id)).map(drop).unwrap();
+    my(&admin, MyAct::TokenEnable(id.clone())).map(drop).unwrap();
     assert!(endless.me().is_ok());
+    let (gone, _) = create(0).unwrap();
+    let other = listed().into_iter().find(|t| t.id != id && !old.contains(&t.id)).expect("the second token").id;
+    my(&admin, MyAct::TokenRevoke(other.clone())).map(drop).unwrap();
+    assert!(refused(gone.me(), "401") && endless.me().is_ok() && listed().iter().all(|t| t.id != other), "a deleted token still works");
 
     save(&admin, "ServiceSettings.MaximumPersonalAccessTokenLifetimeDays", "2").unwrap();
     assert!(refused(create(0).map(drop), "400"), "a token that never expires was made in spite of the maximum");
@@ -825,6 +945,10 @@ fn permission_defaults_and_reset() {
     changes.extend(later);
     changes.extend(flip(0, &|p| ["edit_file_attachment", "create_private_channel"].contains(&p)));
     changes.extend(flip(2, &|p| ["manage_private_channel_banner", "manage_public_channel_banner"].contains(&p)));
+    // (who may create a playbook is a right in the team, so the page does not offer it to a playbook's admins)
+    let playbooks = flip(4, &|p| ["playbook_", "run_"].iter().any(|k| p.starts_with(k)) && !["playbook_public_create", "playbook_private_create"].contains(&p));
+    assert_eq!(playbooks.len(), 14);
+    changes.extend(playbooks);
     {
         let back: Changes = changes.iter().map(|(k, on)| (*k, !on)).collect();
         let _undo = Undo("the team admins' and members' roles", || save(&back));
