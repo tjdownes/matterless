@@ -514,18 +514,18 @@ pub(crate) const NOTICE_CHARS: usize = 300;
 /// A system notice as one line of plain text: the server's words are trusted no more than anyone's (cleaned, capped, no links or markdown).
 /// A header or purpose change is put together from its parts, each cut on its own, so a long old value cannot push the new one out.
 pub(crate) fn notice_text(p: &Post) -> String {
-    let flat = |s: &str, max| clean_to(&s.chars().take(max * 2).map(|c| if c.is_whitespace() { ' ' } else { c }).collect::<String>(), max);
+    use crate::text::one_line;
     let what = match p.kind.as_str() {
         "system_header_change" => "header",
         "system_purpose_change" => "purpose",
-        _ => return flat(&p.message, NOTICE_CHARS),
+        _ => return one_line(&p.message, NOTICE_CHARS),
     };
-    let (old, new) = (flat(&p.props.old, 80), flat(&p.props.new, 150));
-    match (p.props.about.first(), old.trim().is_empty(), new.trim().is_empty()) {
+    let (old, new) = (one_line(&p.props.old, 80), one_line(&p.props.new, 150));
+    match (p.props.about.first(), old.is_empty(), new.is_empty()) {
         (Some(who), false, false) => format!("@{who} updated the channel {what} from: {old} to: {new}"),
         (Some(who), true, false) => format!("@{who} updated the channel {what} to: {new}"),
         (Some(who), false, true) => format!("@{who} removed the channel {what} (was: {old})"),
-        _ => flat(&p.message, NOTICE_CHARS),
+        _ => one_line(&p.message, NOTICE_CHARS),
     }
 }
 

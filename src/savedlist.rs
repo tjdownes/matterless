@@ -16,43 +16,55 @@ const WORD_CHARS: usize = 64;
 const HAY_CHARS: usize = 4000;
 pub const QUERY_CHARS: usize = 200;
 
+/// The letter or letters a lower-case letter with an accent is taken for: Latin (including Vietnamese), Greek tonos and Cyrillic й/ё.
+/// shortcut: other letters are left as they are; add a table row if someone needs more.
+pub fn unaccented(c: char) -> Option<&'static str> {
+    Some(match c {
+        'à'..='å' | 'ā' | 'ă' | 'ą' | 'ạ'..='ặ' => "a",
+        'æ' => "ae",
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
+        'ď' | 'đ' | 'ð' => "d",
+        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ẹ'..='ệ' => "e",
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
+        'ĥ' | 'ħ' => "h",
+        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ỉ' | 'ị' => "i",
+        'ĵ' => "j",
+        'ķ' => "k",
+        'ĺ' | 'ļ' | 'ľ' | 'ł' => "l",
+        'ñ' | 'ń' | 'ņ' | 'ň' => "n",
+        'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ơ' | 'ọ'..='ợ' => "o",
+        'œ' => "oe",
+        'ŕ' | 'ŗ' | 'ř' => "r",
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => "s",
+        'ß' => "ss",
+        'ţ' | 'ť' | 'ț' | 'ŧ' => "t",
+        'þ' => "th",
+        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ư' | 'ụ'..='ự' => "u",
+        'ŵ' => "w",
+        'ý' | 'ÿ' | 'ŷ' | 'ỳ'..='ỹ' => "y",
+        'ź' | 'ż' | 'ž' => "z",
+        'ά' => "α",
+        'έ' => "ε",
+        'ή' => "η",
+        'ί' | 'ϊ' | 'ΐ' => "ι",
+        'ό' => "ο",
+        'ύ' | 'ϋ' | 'ΰ' => "υ",
+        'ώ' => "ω",
+        'ς' => "σ",
+        'й' => "и",
+        'ё' => "е",
+        _ => return None,
+    })
+}
+
 /// Lower case with accents removed (`É` and `e\u{301}` both become `e`), so "cafe" finds "Café". Lower-casing comes first (`İ` becomes
-/// `i` and a combining dot, which is then dropped). Covers Latin (including Vietnamese), Greek tonos and Cyrillic й/ё.
-/// shortcut: other scripts are only lower-cased; add a table row if someone needs more.
+/// `i` and a combining dot, which is then dropped).
 pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars().flat_map(char::to_lowercase).filter(|c| !('\u{300}'..='\u{36f}').contains(c)) {
-        match c {
-            'ß' => out.push_str("ss"),
-            'æ' => out.push_str("ae"),
-            'œ' => out.push_str("oe"),
-            'þ' => out.push_str("th"),
-            'à'..='å' | 'ā' | 'ă' | 'ą' | 'ạ'..='ặ' => out.push('a'),
-            'ç' | 'ć' | 'č' => out.push('c'),
-            'ď' | 'đ' | 'ð' => out.push('d'),
-            'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' | 'ẹ'..='ệ' => out.push('e'),
-            'ğ' => out.push('g'),
-            'ì'..='ï' | 'ī' | 'į' | 'ı' | 'ỉ' | 'ị' => out.push('i'),
-            'ł' => out.push('l'),
-            'ñ' | 'ń' | 'ň' => out.push('n'),
-            'ò'..='ö' | 'ø' | 'ō' | 'ő' | 'ơ' | 'ọ'..='ợ' => out.push('o'),
-            'ř' => out.push('r'),
-            'ś' | 'š' | 'ş' => out.push('s'),
-            'ť' => out.push('t'),
-            'ù'..='ü' | 'ū' | 'ů' | 'ű' | 'ų' | 'ư' | 'ụ'..='ự' => out.push('u'),
-            'ý' | 'ÿ' | 'ỳ'..='ỹ' => out.push('y'),
-            'ź' | 'ż' | 'ž' => out.push('z'),
-            'ά' => out.push('α'),
-            'έ' => out.push('ε'),
-            'ή' => out.push('η'),
-            'ί' | 'ϊ' | 'ΐ' => out.push('ι'),
-            'ό' => out.push('ο'),
-            'ύ' | 'ϋ' | 'ΰ' => out.push('υ'),
-            'ώ' => out.push('ω'),
-            'ς' => out.push('σ'),
-            'й' => out.push('и'),
-            'ё' => out.push('е'),
-            c => out.push(c),
+        match unaccented(c) {
+            Some(plain) => out.push_str(plain),
+            None => out.push(c),
         }
     }
     out
@@ -206,7 +218,7 @@ mod tests {
         assert_eq!(fold("日本語 ΑΒΓ"), "日本語 αβγ");
         assert_eq!(fold(""), "");
         assert_eq!(fold("İstanbul Straße Æther Þor"), "istanbul strasse aether thor");
-        assert_eq!(fold("Tiếng Việt Phở Ngữ"), "tieng viet pho ngu");
+        assert_eq!(fold("Tiếng Việt Phở Ngữ Ĉu ĝi ŭ"), "tieng viet pho ngu cu gi u");
         assert_eq!(fold("Ελλάδα Ώρα ΟΔΟΣ"), "ελλαδα ωρα οδοσ");
         assert_eq!(fold("Йод Ёлка"), "иод елка");
     }

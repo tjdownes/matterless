@@ -143,7 +143,7 @@ pub fn apply(q: &str, op: Op, value: &str) -> String {
 
 /// Characters that belong to a word: letters, digits, `_`, and combining marks (so `e` does not match half of `é`).
 fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || matches!(c, '\u{300}'..='\u{36F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}' | '\u{200D}')
+    c.is_alphanumeric() || c == '_' || c == '\u{200D}' || crate::notify::is_mark(c)
 }
 
 fn fold(s: &str) -> Vec<char> {
@@ -348,6 +348,7 @@ mod tests {
 
     #[test]
     fn highlights_whole_words_case_insensitively() {
+        assert!(highlight("กิน कि", &terms("ก क")).is_empty(), "a vowel sign belongs to its letter");
         assert_eq!(hl("Hello world, hello!", "hello"), vec!["Hello", "hello"]);
         assert!(hl("shelling", "hell").is_empty());
         assert_eq!(hl("the red car is red", "\"red car\""), vec!["red car"]);
