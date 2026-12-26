@@ -130,6 +130,7 @@ impl App {
                 fa.sec_act = acts.sec;
                 fa.open_dm |= acts.open_dm;
                 fa.plus_act = acts.plus.or(fa.plus_act);
+                crate::a11y::reveal(ui);
             });
             if let Some(bit) = fold_toggled {
                 self.settings.fold_mask ^= bit;

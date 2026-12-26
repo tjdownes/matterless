@@ -189,7 +189,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut ChannelsState, twelve: bool, below: impl
     let filters = |ui: &mut egui::Ui, q: &mut Query| {
         let kinds = [(Kind::Any, "Any type"), (Kind::Public, "Public"), (Kind::Private, "Private")];
         let states = [(Archived::Any, "Any status"), (Archived::Active, "Active"), (Archived::Only, "Archived")];
-        combo(ui, "admin_channels_kind", &mut q.kind, &kinds) | combo(ui, "admin_channels_archived", &mut q.archived, &states)
+        combo(ui, "admin_channels_kind", "Type", &mut q.kind, &kinds) | combo(ui, "admin_channels_archived", "Status", &mut q.archived, &states)
     };
     let line = |st: &mut ChannelsState| st.rows.is_empty().then(|| "No channels match.".into());
     list::list(ui, st, &texts, filters, line, channels_table).map(request)

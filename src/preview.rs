@@ -189,6 +189,7 @@ impl App {
         let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("picture_viewer"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
+                crate::a11y::window(ui, &f.name);
                 if picture {
                     let shown = match self.files.get(&f.id) {
                         Some(PicState::Animated(a)) => {

@@ -1,7 +1,7 @@
 # Feature Specification: Accessibility pass
 
 **Feature Branch**: `feat/a11y`
-**Status**: Implemented; the screen-reader and keyboard behaviour is unverified (no screen reader or UI was available when it was written). Contrast is covered by a unit test.
+**Status**: Implemented. Names, roles, window titles, the Tab walk, focus visibility and contrast are covered by tests over every demo scene (`src/a11y.rs`); nobody has used it with a screen reader yet (`mtl-0w0`, `docs/a11y-checklist.md`).
 
 ## User Scenarios & Testing
 1. **When** I use a screen reader, **Then** painted controls (sidebar rows, avatars, quick-bar buttons, picker cells, list rows, status dot) have a role and a name with their state, built from cleaned names (`clean_to`).
@@ -17,4 +17,4 @@
 - **FR-005**: With a screen reader connected, every message of a channel or thread of up to 2,000 is in the tree by name; only those near the view are laid out. A message out of view scrolls into view when the reader or the focus moves to it, and stays the same node (tested headless; mtl-uzss).
 
 ## Out of scope / known gaps
-Shift+Tab order follows drawing order, so it visits a message's own buttons before the message stop (known limit). Focus is not returned to the composer when a window closes (egui does not restore it). Focus order is drawing order. No high-contrast theme; reduced-motion does not follow the OS setting. The native video helper window is not accessible.
+Shift+Tab order follows drawing order, so it visits a message's own buttons before the message stop (known limit). Focus order is drawing order. No high-contrast theme. The native video helper window is not accessible.

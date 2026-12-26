@@ -277,6 +277,7 @@ impl App {
             if let Some(n) = &s.note {
                 ui.label(RichText::new(format!("Could not load more: {n}")).size(12.0).color(pal().error_soft));
             }
+            crate::a11y::reveal(ui);
         });
     }
 

@@ -305,6 +305,7 @@ impl App {
             let area = egui::ScrollArea::vertical().id_salt(("admin_page", page.id)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width((ui.available_width() - 8.0).max(0.0));
                 self.admin_page(ui, page, &access);
+                crate::a11y::reveal(ui);
             });
             #[cfg(test)] // how far the page runs past its right edge
             ui.data_mut(|d| d.insert_temp(egui::Id::unique("admin_overflow"), area.content_size.x - area.inner_rect.width()));
@@ -515,7 +516,10 @@ fn folded_settings(ui: &mut egui::Ui, config: &mut config_ui::State, page: &'sta
 /// Down move between the entries; a page is opened by moving to it, a header is folded or unfolded with Enter or Space. A page in `edited`
 /// holds unsaved settings.
 pub(super) fn menu(ui: &mut egui::Ui, visible: &[&'static pages::Page], at: &mut &'static str, fold: &mut u16, edited: &[&str], focus: bool) {
-    egui::ScrollArea::vertical().id_salt("admin_menu").auto_shrink([false, false]).show(ui, |ui| menu_items(ui, visible, at, fold, edited, focus));
+    egui::ScrollArea::vertical().id_salt("admin_menu").auto_shrink([false, false]).show(ui, |ui| {
+        menu_items(ui, visible, at, fold, edited, focus);
+        crate::a11y::reveal(ui);
+    });
 }
 
 fn menu_items(ui: &mut egui::Ui, visible: &[&'static pages::Page], at: &mut &'static str, fold: &mut u16, edited: &[&str], focus: bool) {

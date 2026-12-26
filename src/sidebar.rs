@@ -160,6 +160,7 @@ pub(crate) fn sidebar_row_hot(ui: &mut egui::Ui, label: &str, glyph: Glyph, acti
     if draft {
         p.text(egui::pos2(right, rect.center().y), Align2::RIGHT_CENTER, "Draft", FontId::proportional(11.0), pal().faint); // an unsent message waits here
     }
+    crate::kit::focus_ring_in(ui, &resp);
     if let Glyph::Person(p) = glyph {
         let what = match p {
             Presence::Online => "Online",

@@ -4,6 +4,17 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **The admin console by keyboard and screen reader** (bead mtl-6xom): its lists of choices and search boxes have names, repeated buttons say whose they are ("Revoke token…, CI server", "Remove…, @ann"), a table row says its place in the table and a cell its column, and a question that asks for a typed word opens with the focus in its box (Enter there still does not confirm). The tests over all demo scenes cover the console's pages as well.
+- **Keyboard and screen reader pass over the client** (bead mtl-3ax). A test now goes with Tab through all 90 demo scenes: the focus must come round, stay in view and be visible, reach every control of a window, and Esc must close the window. What it found and what changed:
+  - Tab into something out of view scrolls to it, in the sidebar, the messages, Settings, the lists of windows and the admin console; before, the focus went on out of sight. A row of **Browse channels** and of the member lists keeps the focus while its list scrolls.
+  - The focus is now visible on sidebar rows and section titles, team and server icons, avatars, code blocks and their copy button, the channel's purpose, PDF pages, failed attachments, the priority choices and the clear button of search boxes.
+  - When a question over a window (or over the admin console) closes, the focus returns to where it was.
+  - The team menu opens with Shift+F10 or the Menu key, as the other menus do. In the emoji picker Tab goes from the last row in view to the skin tones.
+  - Windows are announced by their title once, and a question that focuses nothing is read out. **Archive channel** opens with the focus in its box.
+  - Buttons that repeat say what they belong to: Save, Open and Preview of a file, the links under a saved message, choices in Settings, the x of a draft.
+  - Contrast: text on a chosen or hovered list row was between 4.07:1 and 4.50:1 in some themes; the tint is lighter now, and a chosen row has an outline.
+- **More controls have a name for screen readers** (bead mtl-c9yx): the drop-down lists of the saved and pinned messages, of a custom status and of a new channel's category, the text of a custom status, people out of view in the direct message window, the emoji categories, reactions with a picture (and whether you reacted), videos in messages, the player's volume and position, the **+** of the bookmarks bar, and the player, picture, YouTube and server windows themselves. The test for this had only ever looked at the main window; it now opens all 90 scenes of the demo.
+- **Fixed: Left and Right could not change the player's volume** with the keyboard on its slider; they always moved the position.
 - **Fixed: a covered window could stop taking in messages** (bead mtl-hxf4) where the system neither draws it nor says that it is covered (Wayland). Messages, notifications and the unread count waited until the window was seen again. Checked with a test, not on Wayland.
 - **Custom status: until a date and time, your account's recent statuses, and statuses changed while you were offline** (bead mtl-q084). A folded category opens when a channel is dropped on it. Not run against a real server.
 - **Admin console: a saved password or key can be emptied** (bead mtl-b37.29): **Empty it** under the SMTP password and the S3 keys, saved with the other changes. Not run against a real server.

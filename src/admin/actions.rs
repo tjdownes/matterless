@@ -406,7 +406,7 @@ fn roles_section(ui: &mut egui::Ui, st: &mut Actions, d: &Detail, on: bool) -> O
     free.insert(0, ("", "Choose a role")); // none is preselected
     ui.horizontal_wrapped(|ui| {
         let mut pick = st.role.filter(|r| free.iter().any(|f| f.0 == *r)).unwrap_or("");
-        if list::combo(ui, "admin_user_role", &mut pick, &free) {
+        if list::combo(ui, "admin_user_role", "Role to give", &mut pick, &free) {
             st.role = Some(pick);
         }
         if crate::kit::secondary(ui, "Give role…", on && !pick.is_empty()) {

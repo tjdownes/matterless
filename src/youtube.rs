@@ -207,6 +207,7 @@ impl Open {
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ctx, |ui| {
                 ui.set_width(width);
+                crate::a11y::window(ui, &format!("YouTube, {}", self.title));
                 // the header sits above the picture, never over it: the web view is a native layer above everything egui draws
                 ui.horizontal(|ui| {
                     // the close button first, from the right, so a long title is cut instead of pushing it out
@@ -401,7 +402,8 @@ pub fn draw(ui: &mut egui::Ui, post: &str, videos: &[Video], embeds: &[Embed], v
                 let c = rect.center();
                 ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, -11.0), c + vec2(-7.0, 11.0), c + vec2(11.0, 0.0)], Color32::WHITE, Stroke::NONE));
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if crate::webplayer::SUPPORTED { "Play here" } else { "Open in browser" });
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Play video"));
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Play video, {title}")));
+                crate::kit::focus_ring(ui, &resp);
                 if resp.clicked() && !v.modal_open {
                     if !crate::webplayer::SUPPORTED {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(watch_url(video)));

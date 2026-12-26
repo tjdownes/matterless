@@ -311,7 +311,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool, tools: impl Fn
     }
     tools(ui);
     let filters = |ui: &mut egui::Ui, q: &mut Query| {
-        combo(ui, "admin_users_role", &mut q.role, &ROLES) | combo(ui, "admin_users_status", &mut q.status, &STATUSES)
+        combo(ui, "admin_users_role", "Role", &mut q.role, &ROLES) | combo(ui, "admin_users_status", "Status", &mut q.status, &STATUSES)
     };
     let line = |st: &mut UsersState| {
         if st.rows.is_empty() {

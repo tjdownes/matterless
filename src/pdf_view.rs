@@ -419,6 +419,7 @@ impl View {
             let text = here().next().map(|s| &s.text);
             // a screen reader gets the words as well
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("Page {}. {}", self.page + 1, text.map_or(String::new(), |t| t.all().chars().take(4000).collect()))));
+            crate::kit::focus_ring(ui, &r);
             // results, then the selection
             let mark = |t: &Text, (a, b): Span, strength: f32| {
                 for w in a.min(b)..=a.max(b).min(t.len() - 1) {

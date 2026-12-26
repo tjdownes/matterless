@@ -201,6 +201,8 @@ pub struct Player {
     we_entered: bool,
     /// The close button was clicked this frame.
     close_clicked: bool,
+    /// The volume slider: Left and Right are its own while it has the focus.
+    volume: Option<egui::Id>,
     closed: CancelOnDrop,
 }
 
@@ -247,6 +249,7 @@ impl Player {
             ctx: None,
             we_entered: false,
             close_clicked: false,
+            volume: None,
             closed: CancelOnDrop::default(),
         }
     }
@@ -510,15 +513,16 @@ impl Player {
         // keys: the message box behind must not see them
         let (mut toggle, mut jump) = (false, 0i64);
         let mut leave_fullscreen = false;
+        let on_volume = self.volume.is_some() && self.volume == ctx.memory(|m| m.focused());
         ctx.input_mut(|i| {
             if self.fullscreen {
                 leave_fullscreen = i.consume_key(egui::Modifiers::NONE, egui::Key::Escape); // the first Esc only leaves full screen
             }
             toggle = i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
-            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+            if !on_volume && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
                 jump = -SKIP_MS;
             }
-            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+            if !on_volume && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
                 jump = SKIP_MS;
             }
             i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t == " "));
@@ -543,7 +547,10 @@ impl Player {
         let screen = ctx.content_rect().size();
         let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("video_player"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
-            .show(&ctx, |ui| self.body(ui, prefs, screen, now));
+            .show(&ctx, |ui| {
+                crate::a11y::window(ui, &format!("Player, {}", self.title));
+                self.body(ui, prefs, screen, now);
+            });
         std::mem::take(&mut self.close_clicked) || resp.should_close()
     }
 
@@ -562,7 +569,8 @@ impl Player {
         let size = if self.sound { max } else { fit_box(self.frame_aspect.unwrap_or(self.hint_aspect), max) };
         let width = size.x.max(380.0);
         ui.set_width(width);
-        let (rect, video) = ui.allocate_exact_size(vec2(width, size.y), Sense::click());
+        // a click on the picture plays or pauses; no Tab stop, the buttons under it are
+        let (rect, video) = ui.allocate_exact_size(vec2(width, size.y), Sense::CLICK);
         ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::BLACK);
         if self.meta && matches!(self.state, State::Open) {
             // like every player: a click on the picture plays or pauses, a double click goes full screen
@@ -652,7 +660,10 @@ impl Player {
                 }
                 if self.can_hear() {
                     ui.spacing_mut().slider_width = 90.0;
-                    if ui.add(egui::Slider::new(&mut prefs.volume, 0.0..=1.0).show_value(false)).on_hover_text("Volume").changed() && prefs.muted && prefs.volume > 0.0 {
+                    let volume = ui.add(egui::Slider::new(&mut prefs.volume, 0.0..=1.0).show_value(false)).on_hover_text("Volume");
+                    crate::a11y::name(&volume, "Volume");
+                    self.volume = Some(volume.id);
+                    if volume.changed() && prefs.muted && prefs.volume > 0.0 {
                         prefs.muted = false; // moving the slider up is asking to hear it
                     }
                     let silent = prefs.muted || prefs.volume <= 0.0;
@@ -668,13 +679,15 @@ impl Player {
     }
 
     fn seek_bar(&mut self, ui: &mut egui::Ui, width: f32, now: Instant) {
-        let (rect, resp) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click_and_drag());
+        // (no Tab stop: Left and Right seek wherever the focus is)
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, 20.0), Sense::CLICK | Sense::DRAG);
         let frac = if self.duration_ms > 0 {
             let pos = self.scrub.as_ref().map_or_else(|| self.clock_ms(now), |s| s.target_ms);
             (pos as f32 / self.duration_ms as f32).clamp(0.0, 1.0)
         } else {
             0.0
         };
+        resp.widget_info(|| egui::WidgetInfo::slider(true, f64::from(frac * 100.0).round(), "Position in percent"));
         let track = egui::Rect::from_center_size(rect.center(), vec2(width, 6.0));
         let done = egui::Rect::from_min_max(track.min, egui::pos2(track.min.x + track.width() * frac, track.max.y));
         ui.painter().rect_filled(track, CornerRadius::same(3), pal().raised);
@@ -726,6 +739,7 @@ fn icon_button(ui: &mut egui::Ui, hint: &str, draw: fn(&egui::Painter, egui::Pos
     }
     draw(ui.painter(), rect.center(), if r.hovered() { pal().strong } else { pal().text });
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+    crate::kit::focus_ring(ui, &r);
     r.on_hover_text(hint)
 }
 

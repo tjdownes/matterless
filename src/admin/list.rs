@@ -210,6 +210,7 @@ pub(super) fn list<Q: Paged, R: Item, D>(
         if !t.hint.is_empty() {
             // an empty hint: the server has no search for this list
             let r = ui.add(egui::TextEdit::singleline(&mut st.term_edit).hint_text(t.hint).char_limit(TERM_MAX).desired_width(220.0_f32.min(ui.available_width())));
+            crate::a11y::name(&r, t.hint);
             if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button("Search").clicked() {
                 let (term, page) = st.q.parts();
                 (*term, *page, ask) = (st.term_edit.trim().to_string(), 0, true);
@@ -263,14 +264,15 @@ pub(super) fn list<Q: Paged, R: Item, D>(
     out
 }
 
-/// A filter dropdown; true when a choice was clicked.
-pub(super) fn combo<T: Copy + PartialEq>(ui: &mut egui::Ui, salt: &str, cur: &mut T, items: &[(T, &str)]) -> bool {
+/// A filter dropdown (`name`: for a screen reader, which reads the choice after it); true when a choice was clicked.
+pub(super) fn combo<T: Copy + PartialEq>(ui: &mut egui::Ui, salt: &str, name: &str, cur: &mut T, items: &[(T, &str)]) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt(salt).selected_text(items.iter().find(|(k, _)| k == cur).map_or("", |(_, l)| l)).show_ui(ui, |ui| {
+    let r = egui::ComboBox::from_id_salt(salt).selected_text(items.iter().find(|(k, _)| k == cur).map_or("", |(_, l)| l)).show_ui(ui, |ui| {
         for &(k, l) in items {
             changed |= ui.selectable_value(cur, k, l).clicked();
         }
     });
+    crate::a11y::name(&r.response, name);
     changed
 }
 
@@ -446,7 +448,7 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
     let widths = widths(cols, w);
     let cell = |ui: &mut egui::Ui, x: f32, i: usize, rect: egui::Rect, text: egui::WidgetText| {
         let r = egui::Rect::from_min_size(egui::pos2(rect.min.x + x, rect.min.y), egui::vec2((widths[i] - 8.0).max(0.0), rect.height()));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| ui.add(egui::Label::new(text).truncate()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| ui.add(egui::Label::new(text).truncate())).inner
     };
     let xs: Vec<f32> = widths.iter().scan(0.0, |a, w| { let x = *a; *a += w; Some(x) }).collect();
     let mut mem: TableMem = ui.data(|d| d.get_temp(id)).unwrap_or_default();
@@ -493,6 +495,10 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
                 let missing: String = cols.iter().enumerate().filter(|(i, _)| widths[*i] == 0.0).filter_map(|(i, c)| l.cells.get(i).map(|v| format!("\n{}: {v}", c.head))).collect();
                 let label = format!("{}{}", l.label, missing.replace('\n', ", "));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+                ui.ctx().accesskit_node_builder(r.id, |b| {
+                    b.set_position_in_set(n + 1);
+                    b.set_size_of_set(rows.len());
+                });
                 if mem.want == Some(n) {
                     r.request_focus();
                     mem.want = None;
@@ -515,7 +521,11 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
                 }
                 for (i, c) in l.cells.into_iter().enumerate() {
                     if widths[i] > 0.0 {
-                        cell(ui, xs[i], i, rect, if l.dim { RichText::new(c).color(pal().muted).into() } else { c.into() });
+                        let said = crate::a11y::tree_on(ui.ctx()).then(|| format!("{}: {}", cols[i].head, crate::text::flat(&c, 200))); // (a cell on its own says its column)
+                        let r = cell(ui, xs[i], i, rect, if l.dim { RichText::new(c).color(pal().muted).into() } else { c.into() });
+                        if let Some(said) = said {
+                            ui.ctx().accesskit_node_builder(r.id, |n| n.set_value(said));
+                        }
                     }
                 }
                 if r.on_hover_text(format!("{}{missing}", l.hover)).clicked() {

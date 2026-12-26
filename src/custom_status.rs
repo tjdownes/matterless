@@ -448,16 +448,19 @@ impl App {
                 ui.horizontal(|ui| {
                     let g = glyph(&d.emoji);
                     let label = if g.is_empty() { if d.emoji.is_empty() { "🙂".to_string() } else { format!(":{}:", d.emoji) } } else { g.to_string() };
-                    if ui.add_enabled(!d.saving, egui::Button::new(RichText::new(label).size(18.0)).min_size(vec2(32.0, 32.0))).on_hover_text("Choose an emoji").clicked() {
+                    let r = ui.add_enabled(!d.saving, egui::Button::new(RichText::new(label).size(18.0)).min_size(vec2(32.0, 32.0))).on_hover_text("Choose an emoji");
+                    crate::a11y::name(&r, if d.emoji.is_empty() { "Choose an emoji".to_string() } else { format!("Choose an emoji, now {}", d.emoji) }.as_str());
+                    if r.clicked() {
                         pick = true;
                     }
                     let r = crate::kit::Field::new("", &mut d.text).hint("What's your status?").max(TEXT_MAX).enabled(!d.saving).show(ui);
+                    crate::a11y::name(&r, "Status");
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !d.saving {
                         save = true;
                     }
                 });
                 ui.label(crate::kit::caption("Clear after"));
-                egui::ComboBox::from_id_salt("custom-status-clear").selected_text(d.clear.label()).show_ui(ui, |ui| {
+                let clear = egui::ComboBox::from_id_salt("custom-status-clear").selected_text(d.clear.label()).show_ui(ui, |ui| {
                     for c in Clear::ALL {
                         ui.selectable_value(&mut d.clear, c, c.label());
                     }
@@ -466,6 +469,7 @@ impl App {
                         (d.clear, d.when) = (Clear::At(0), crate::forward::tomorrow_morning());
                     }
                 });
+                crate::a11y::name(&clear.response, "Clear after");
                 if let Clear::At(at) = &mut d.clear {
                     let t = crate::forward::reminder_time(&d.when, &crate::dates::now());
                     *at = t.unwrap_or(0);

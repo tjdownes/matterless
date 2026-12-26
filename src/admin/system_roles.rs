@@ -114,7 +114,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut State, access: &Access, open: bool) -> O
     if st.list.q.role.is_empty() {
         st.list.q.role = ADMIN_ROLES[0].0;
     }
-    let changed = combo(ui, "admin_system_role", &mut st.list.q.role, &ADMIN_ROLES);
+    let changed = combo(ui, "admin_system_role", "Administrator role", &mut st.list.q.role, &ADMIN_ROLES);
     if changed {
         st.facts = None;
     }

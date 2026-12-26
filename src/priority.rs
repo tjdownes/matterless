@@ -568,6 +568,7 @@ fn tag_tip(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32, close: boo
     let w = 8.0 + 12.0 + 4.0 + galley.size().x + 8.0 + if close { 16.0 } else { 0.0 };
     let (rect, r) = ui.allocate_exact_size(vec2(w, 20.0), if close { Sense::click() } else { Sense::hover() });
     r.widget_info(|| egui::WidgetInfo::labeled(if close { egui::Role::Button } else { egui::Role::Label }, true, if close { format!("{text}, press to remove") } else { text.to_string() }));
+    crate::kit::focus_ring(ui, &r);
     let p = ui.painter();
     p.rect_filled(rect, 10, color.gamma_multiply(0.16));
     icons::paint(p, egui::Rect::from_center_size(egui::pos2(rect.left() + 14.0, rect.center().y), vec2(12.0, 12.0)), icon, color);
@@ -625,7 +626,9 @@ fn popover(ui: &mut egui::Ui, caps: &Caps, p: &mut Prio) {
     ui.add_space(4.0);
     for l in [Level::Standard, Level::Important, Level::Urgent] {
         let text = egui::RichText::new(l.label()).color(if l == Level::Standard { pal().text } else { l.color() });
-        if ui.add(egui::Button::selectable(p.level == l, text).min_size(vec2(ui.available_width(), 26.0))).clicked() {
+        let r = ui.add(egui::Button::selectable(p.level == l, text).min_size(vec2(ui.available_width(), 26.0)));
+        crate::kit::focus_ring(ui, &r);
+        if r.clicked() {
             p.level = l;
             p.persistent &= l == Level::Urgent;
         }

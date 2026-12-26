@@ -104,6 +104,7 @@ impl Confirm {
         let mut answer = Answer::Pending;
         let (title, verb) = (self.title(), self.button.map_or_else(|| self.verb.clone(), str::to_string));
         let out = crate::dialog::Dialog::new("admin_confirm", &title).actions().show(host, |ui, dlg| {
+            let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
                 for l in self.lines() {
                     ui.label(RichText::new(l).color(pal().body));
@@ -116,7 +117,8 @@ impl Confirm {
                     ui.label(RichText::new(r).color(pal().warn_text).strong());
                 }
                 if let Some(prompt) = self.prompt() {
-                    crate::kit::Field::new(&prompt, &mut self.typed).show(ui);
+                    let r = crate::kit::Field::new(&prompt, &mut self.typed).show(ui);
+                    crate::kit::focus_open(ui, &r, first); // safe: the word itself is the confirmation, and Enter does not press the button
                 }
             });
             dlg.footer(ui, |ui| {
@@ -210,5 +212,21 @@ mod tests {
             step(&mut c2, vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)]);
         }
         assert_eq!(step(&mut c2, vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)]), Answer::Confirmed);
+    }
+
+    #[test]
+    fn a_typed_confirmation_opens_in_its_box_and_enter_there_does_not_confirm() {
+        let ctx = egui::Context::default();
+        let mut c = Confirm::new("s", "Delete", "team Ops", "gone").typed("Ops");
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let mut answers = vec![];
+        for events in [vec![], vec![], vec![egui::Event::Text("Ops".into())], vec![], vec![key(egui::Key::Enter)], vec![], vec![key(egui::Key::Escape)]] {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| answers.push(c.show(ui)));
+            out.textures_delta.clear();
+        }
+        assert!(c.ready(), "typed at once, without a click: {:?}", c.typed);
+        assert_eq!(answers.pop(), Some(Answer::Cancelled));
+        assert!(answers.iter().all(|a| *a == Answer::Pending), "{answers:?}");
     }
 }

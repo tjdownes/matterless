@@ -222,13 +222,15 @@ pub fn code_block<'t>(
 
     // Background color + frame (This is lost when TextEdit it not editable)
     let frame_rect = output.response.rect;
+    // matterless: the frame shows the keyboard focus (there is no cursor in a text that cannot be edited)
+    let edge = if output.response.has_focus() { egui::Stroke::new(2.0, ui.visuals().hyperlink_color) } else { ui.visuals().widgets.noninteractive.bg_stroke };
     ui.painter().set(
         where_to_put_background,
         epaint::RectShape::new(
             frame_rect,
             ui.style().noninteractive().corner_radius,
             ui.visuals().extreme_bg_color,
-            ui.visuals().widgets.noninteractive.bg_stroke,
+            edge,
             egui::StrokeKind::Outside,
         ),
     );
@@ -271,6 +273,9 @@ pub fn copy_button(ui: &mut Ui, frame_rect: egui::Rect, id: egui::Id) -> bool {
         let c = if r.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
         let st = egui::Stroke::new(1.4, c);
         let m = rect.center();
+        if r.has_focus() {
+            ui.painter().rect_stroke(rect.shrink(1.0), 6.0, egui::Stroke::new(2.0, ui.visuals().hyperlink_color), egui::StrokeKind::Inside);
+        }
         if copied_icon {
             ui.painter().line(vec![m + egui::vec2(-4.5, 0.5), m + egui::vec2(-1.5, 3.5), m + egui::vec2(4.5, -3.5)], st);
         } else {

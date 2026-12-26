@@ -571,7 +571,9 @@ impl App {
                     crate::kit::outlined(ui, |ui| ui.radio_value(&mut d.draft.desktop, l, text));
                 }
                 crate::kit::section_header(ui, "Mark the channel unread for");
-                crate::kit::segmented(ui, &mut d.draft.mark_mentions_only, &[(false, "All new messages"), (true, "Only mentions (muted)")]);
+                crate::kit::in_row(ui, "Mark the channel unread for", |ui| {
+                    crate::kit::segmented(ui, &mut d.draft.mark_mentions_only, &[(false, "All new messages"), (true, "Only mentions (muted)")]);
+                });
                 let mut ignore = ignore_now(&d.draft);
                 if crate::kit::switch_row(ui, "Ignore @channel, @here and @all", "", &mut ignore).changed() {
                     d.draft.ignore = if ignore { Ignore::On } else { Ignore::Off };

@@ -236,6 +236,7 @@ impl App {
                             if let Some(text) = &preview {
                                 ui.label(kit::muted(text));
                             }
+                            crate::a11y::reveal(ui);
                         });
                     });
                     dlg.footer(ui, |ui| {

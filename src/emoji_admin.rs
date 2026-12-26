@@ -256,6 +256,7 @@ impl App {
                             });
                         });
                     }
+                    crate::a11y::reveal(ui);
                 });
             });
         });

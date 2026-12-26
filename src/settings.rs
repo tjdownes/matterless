@@ -875,7 +875,8 @@ pub struct Outcome {
 
 fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, title: &str, value: &mut T, options: &[(T, &str)]) -> bool {
     ui.label(RichText::new(title).color(pal().text));
-    let changed = kit::segmented(ui, value, options);
+    let mut changed = false;
+    kit::in_row(ui, title, |ui| changed = kit::segmented(ui, value, options));
     ui.add_space(kit::sp::S3);
     changed
 }
@@ -1152,6 +1153,7 @@ pub fn page_pane(ui: &mut egui::Ui, area: egui::Vec2, side_width: f32, salt: imp
         egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).max_height(page.y).show(ui, |ui| {
             ui.set_width(page.x - 14.0);
             add(ui);
+            crate::a11y::reveal(ui);
         });
     });
 }

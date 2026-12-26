@@ -244,7 +244,7 @@ pub fn time_zone(ui: &mut egui::Ui, a: &Account, o: &mut Outcome) {
             let chosen: Vec<String> = name.into_iter().collect();
             let known: Vec<_> = chosen.iter().map(|n| (n.clone(), n.clone())).collect(); // one that is not in the list, such as Etc/UTC
             let menu = Menu { salt: egui::Id::unique("time_zone"), hint: "Choose a time zone", chosen: &chosen, multi: false, source: &ZONES, known: &known };
-            if let Some((_, zone)) = menu.show(ui, (&Default::default(), &[])) {
+            if let Some((_, zone)) = menu.show(ui, (&Default::default(), &[]), "Time zone") {
                 o.notify = Some(("timezone", zone));
             }
             if chosen.is_empty() {

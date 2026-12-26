@@ -316,16 +316,28 @@ impl App {
                         let rid = match row { Recent::Person(u) => u.id.as_str(), Recent::Group { id, .. } => id.as_str() };
                         ui.push_id(rid, |ui| {
                         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                        let on = n == d.sel;
+                        let (label, sub, hint) = match row {
+                            Recent::Person(u) => {
+                                let hint = if u.delete_at > 0 { "Deactivated" } else if has_dm.contains(u.id.as_str()) { "Conversation open" } else { "" };
+                                (format!("{}{}", title(u), if u.id == me { " (you)" } else { "" }), format!("@{}", clean_name(&u.username)), hint)
+                            }
+                            Recent::Group { label, .. } => (label.clone(), "Group message".to_string(), ""),
+                        };
+                        // (also for a row out of view: Tab and a screen reader come to it)
+                        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("{label}, {sub}{}", if hint.is_empty() { String::new() } else { format!(", {}", hint.to_lowercase()) })));
+                        if r.gained_focus() {
+                            r.scroll_to_me(None);
+                        }
                         if !ui.is_rect_visible(rect) {
                             return;
                         }
-                        let on = n == d.sel;
                         if on || r.hovered() {
                             ui.painter().rect_filled(rect, 6.0, if on { pal().raised } else { pal().raised.gamma_multiply(0.5) });
                         }
                         let av = egui::Rect::from_min_size(rect.left_top() + vec2(6.0, 6.0), vec2(28.0, 28.0));
                         let x = av.right() + 10.0;
-                        let (label, sub, hint) = match row {
+                        match row {
                             Recent::Person(u) => {
                                 avatar_at(ui, av, &u.id, &u.username, avatar_texture(&self.avatars, &u.id));
                                 self.avatar_drawn.borrow_mut().insert(u.id.clone(), self.frame);
@@ -341,15 +353,12 @@ impl App {
                                     };
                                     ui.painter().circle(av.right_bottom() - vec2(2.0, 2.0), 5.0, col, Stroke::new(1.5, pal().panel));
                                 }
-                                let hint = if u.delete_at > 0 { "Deactivated" } else if has_dm.contains(u.id.as_str()) { "Conversation open" } else { "" };
-                                (format!("{}{}", title(u), if u.id == me { " (you)" } else { "" }), format!("@{}", clean_name(&u.username)), hint)
                             }
-                            Recent::Group { label, .. } => {
+                            Recent::Group { .. } => {
                                 ui.painter().circle_filled(av.center(), 14.0, pal().ground);
                                 ui.painter().text(av.center(), Align2::CENTER_CENTER, "G", FontId::proportional(12.0), pal().muted);
-                                (label.clone(), "Group message".to_string(), "")
                             }
-                        };
+                        }
                         let name = ui.painter().layout_no_wrap(label.clone(), FontId::proportional(14.0), pal().text);
                         let nw = name.size().x.min(rect.right() - x - 140.0);
                         ui.painter().with_clip_rect(egui::Rect::from_min_max(rect.left_top(), egui::pos2(x + nw.max(40.0), rect.bottom()))).galley(egui::pos2(x, rect.center().y - 9.0), name, pal().text);
@@ -357,8 +366,7 @@ impl App {
                         if !hint.is_empty() {
                             ui.painter().text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, hint, FontId::proportional(11.5), pal().faint);
                         }
-                        let a11y = format!("{label}, {sub}{}", if hint.is_empty() { String::new() } else { format!(", {}", hint.to_lowercase()) });
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, a11y.clone()));
+                        crate::kit::focus_ring(ui, &r);
                         if on && moved {
                             r.scroll_to_me(None);
                         }

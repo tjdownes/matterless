@@ -247,10 +247,12 @@ pub fn more_button(ui: &mut egui::Ui, owner: &egui::Response, center: egui::Pos2
 }
 
 /// Shift+F10 or the Menu key on the focused row or title opens its menu.
-pub fn key_opens(ui: &egui::Ui, owner: &egui::Response) {
-    if owner.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10) || i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)) {
+pub fn key_opens(ui: &egui::Ui, owner: &egui::Response) -> bool {
+    let open = owner.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10) || i.consume_key(egui::Modifiers::NONE, egui::Key::Menu));
+    if open {
         egui::Popup::open_id(ui.ctx(), crate::sidebar::menu_id(owner.id));
     }
+    open
 }
 
 impl App {

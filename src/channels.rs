@@ -828,7 +828,8 @@ impl App {
             if c.archive {
                 ui.label(kit::muted("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here."));
                 let prompt = format!("Type {} to confirm", confirm_word(&c.name));
-                kit::Field::new(&prompt, &mut c.typed).max(130).show(ui);
+                let r = kit::Field::new(&prompt, &mut c.typed).max(130).show(ui);
+                kit::focus_open(ui, &r, false); // (the dialog has just taken the focus away)
             } else {
                 let how = if c.private { "It is private: you can only come back if someone adds you again." } else { "You can join it again from Browse channels." };
                 ui.label(kit::muted(&format!("You stop getting its messages. {how}")));
@@ -942,8 +943,9 @@ fn browse_part(ui: &mut egui::Ui, d: &mut ChanDlg, v: &Browse, first: bool, focu
     crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]), first).show_rows(ui, 44.0, rows.len(), |ui, range| {
         a.want_more |= ready && near_end(range.end, rows.len());
         for r in &rows[range] {
-            browse_row(ui, d, r, v, a);
+            ui.push_id(&r.id, |ui| browse_row(ui, d, r, v, a)); // (a row's id must not change as the list moves: it would lose the focus)
         }
+        crate::a11y::reveal(ui);
     });
     list_end(ui, d, total, paging, arch_note, arch_err.map(String::as_str), a);
     // (last: the rows above borrow what this resets)
@@ -1075,13 +1077,14 @@ fn create_part(ui: &mut egui::Ui, d: &mut ChanDlg, n: &NewChan, focus: bool, a: 
             let shown = n.cats.iter().find(|(id, _)| Some(*id) == pick.as_deref()).map_or("Channels", |(_, n)| *n);
             ui.add_space(crate::kit::sp::S1);
             ui.label(crate::kit::caption("Add to category"));
-            egui::ComboBox::from_id_salt("chan-cat").selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
+            let r = egui::ComboBox::from_id_salt("chan-cat").selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
                 for (id, name) in n.cats {
                     if ui.selectable_label(Some(*id) == pick.as_deref(), *name).clicked() {
                         d.cat = Some(id.to_string());
                     }
                 }
             });
+            crate::a11y::name(&r.response, "Add to category");
         }
         if (d.name.clone(), d.url.clone(), d.private) != before {
             d.error.clear(); // what was refused may be fine now
@@ -1090,6 +1093,7 @@ fn create_part(ui: &mut egui::Ui, d: &mut ChanDlg, n: &NewChan, focus: bool, a: 
         if enter && a.ready {
             a.act = Some(ChanAct::Create);
         }
+        crate::a11y::reveal(ui);
     });
 }
 

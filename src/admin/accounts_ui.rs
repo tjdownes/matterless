@@ -341,12 +341,14 @@ fn tokens_view(ui: &mut egui::Ui, b: &Bot, can_write: bool, idle: bool) -> Optio
                     return;
                 }
                 let (label, act) = if t.on { ("Disable token…", TokenAct::Disable) } else { ("Enable token…", TokenAct::Enable) };
-                if crate::kit::secondary(ui, label, idle) {
-                    out = Some((t.clone(), act));
-                }
-                if crate::kit::danger(ui, "Revoke token…", idle) {
-                    out = Some((t.clone(), TokenAct::Revoke));
-                }
+                crate::kit::in_row(ui, dash(&t.description), |ui| {
+                    if crate::kit::secondary(ui, label, idle) {
+                        out = Some((t.clone(), act));
+                    }
+                    if crate::kit::danger(ui, "Revoke token…", idle) {
+                        out = Some((t.clone(), TokenAct::Revoke));
+                    }
+                });
             });
         });
     }

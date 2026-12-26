@@ -235,7 +235,8 @@ fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<Strin
             let (fill, edge) = if mine { (pal().accent.gamma_multiply(0.22), pal().accent) } else { (pal().panel, pal().border) };
             let picture = std.is_none().then(|| v.custom.texture_at(&name, v.now, ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(40.0, 26.0))))).flatten();
             let text = if picture.is_some() { count.to_string() } else { format!("{glyph} {count}") };
-            let resp = chip(ui, &text, picture, fill, edge).on_hover_ui(|ui| {
+            let said = format!("{} {count}", if std.is_some() { &glyph } else { &name }); // (a picture says nothing)
+            let resp = chip(ui, &text, &said, mine, picture, fill, edge).on_hover_ui(|ui| {
                 let users: Vec<&str> = p.metadata.reactions.iter().filter(|r| r.emoji_name == name).map(|r| r.user_id.as_str()).collect();
                 let (text, missing) = reactors_text(&name, &users, me, v.names);
                 ask.extend(missing); // unknown names are looked up (once) when someone hovers
@@ -257,7 +258,7 @@ fn draw_acks(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, a
     ui.horizontal(|ui| {
         if p.user_id != v.me {
             let text = if mine { "Acknowledged" } else { "Acknowledge" };
-            let b = egui::Button::new(RichText::new(text).size(12.5).color(if mine { pal().accent } else { pal().on_accent })).fill(if mine { pal().accent.gamma_multiply(0.18) } else { pal().accent });
+            let b = egui::Button::new(RichText::new(text).size(12.5).color(if mine { pal().accent } else { pal().on_accent })).fill(if mine { pal().accent.gamma_multiply(0.12) } else { pal().accent });
             if ui.add_enabled(!v.modal_open, b).on_hover_text(if mine { "Take back my acknowledgement" } else { "Let the sender know you saw this" }).clicked() {
                 action.ack = Some((p.id.clone(), !mine));
             }
@@ -281,7 +282,7 @@ fn draw_acks(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, a
 
 /// A reaction chip drawn by hand at a size that depends only on what is in it, never on the pointer: egui's own buttons change their
 /// stroke and padding a little when hovered, which made the text creep by a pixel.
-fn chip(ui: &mut egui::Ui, text: &str, picture: Option<&egui::TextureHandle>, fill: Color32, edge: Color32) -> egui::Response {
+fn chip(ui: &mut egui::Ui, text: &str, name: &str, mine: bool, picture: Option<&egui::TextureHandle>, fill: Color32, edge: Color32) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(13.0), pal().text);
     let image = picture.map(|t| media::fit_size(t.resolution()[0] as i64, t.resolution()[1] as i64, 18.0, 18.0));
     let inner_w = galley.size().x + image.map_or(0.0, |(w, _)| w + 4.0);
@@ -300,7 +301,8 @@ fn chip(ui: &mut egui::Ui, text: &str, picture: Option<&egui::TextureHandle>, fi
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    crate::kit::focus_ring(ui, &r);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, mine, name));
     r
 }
 
@@ -396,6 +398,7 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                     let (w, h) = if f.width > 0 && f.height > 0 { (w, h) } else { media::fit_size(natural.x as i64, natural.y as i64, ui.available_width().clamp(48.0, 360.0), 280.0) };
                     let r = ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(vec2(w, h)).corner_radius(8).sense(Sense::click()));
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open image {name}")));
+                    crate::kit::focus_ring(ui, &r);
                     let r = r.on_hover_text(format!("{name} ({})", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.clicked() {
                         action.image = Some(f.clone());
@@ -444,6 +447,8 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                         ui.painter().rect_filled(egui::Rect::from_min_size(pos, g.size()).expand2(vec2(4.0, 2.0)), CornerRadius::same(4), Color32::from_black_alpha(170));
                         ui.painter().galley(pos, g, Color32::WHITE);
                     }
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Play video {name}")));
+                    crate::kit::focus_ring(ui, &r);
                     let r = r.on_hover_text(format!("{name} ({}). Click to play.", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.clicked() {
                         action.video = Some(f.clone());
@@ -472,10 +477,10 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
             let r = ui.label(RichText::new(&text).size(12.5).color(pal().muted));
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{kind}: {text}")));
             // viewing is allowed for a burn-on-read file too; `image` opens the viewer, which shows text for a text file
-            if crate::preview::can_view(f) && ui.small_button("Preview").on_hover_text("Read it here").clicked() {
+            if crate::preview::can_view(f) && file_button(ui, "Preview", f, "Read it here") {
                 action.image = Some(f.clone());
             }
-            if v.video_ok && crate::preview::can_play(f, burn) && ui.small_button("Play").on_hover_text("Play it here").clicked() {
+            if v.video_ok && crate::preview::can_play(f, burn) && file_button(ui, "Play", f, "Play it here") {
                 action.video = Some(f.clone());
             }
             if let Some(why) = embeds::why(&f.id) {
@@ -484,7 +489,7 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
             if burn {
                 ui.label(RichText::new("view only").size(11.0).color(pal().faint));
             } else {
-                if v.caps.public_link && ui.small_button("Copy public link").on_hover_text(crate::preview::LINK_HINT).clicked() {
+                if v.caps.public_link && file_button(ui, "Copy public link", f, crate::preview::LINK_HINT) {
                     action.link = Some(f.id.clone());
                 }
                 file_buttons(ui, f, action);
@@ -502,19 +507,26 @@ fn mark(ui: &mut egui::Ui, icon: Icon, color: Color32) {
 
 /// Save (and, for safe types, Open) buttons for an attachment; a program or script gets a warning and only Save.
 fn file_buttons(ui: &mut egui::Ui, f: &FileInfo, action: &mut PostAction) {
-    if ui.small_button("Save").on_hover_text("Save to your Downloads folder").clicked() {
+    if file_button(ui, "Save", f, "Save to your Downloads folder") {
         action.file = Some((f.id.clone(), f.name.clone(), false));
     }
-    if ui.small_button("Save as…").on_hover_text("Choose where to save it").clicked() {
+    if file_button(ui, "Save as…", f, "Choose where to save it") {
         action.save_as = Some((f.id.clone(), f.name.clone()));
     }
     if files::can_open(&f.name) {
-        if ui.small_button("Open").on_hover_text("Open with the program your system uses for it").clicked() {
+        if file_button(ui, "Open", f, "Open with the program your system uses for it") {
             action.file = Some((f.id.clone(), f.name.clone(), true));
         }
     } else if files::is_risky(&f.name) {
         ui.label(RichText::new("Program or script: only Save, never open it unless you trust the sender").size(11.0).color(pal().away));
     }
+}
+
+/// One of them: its name says which file, since every file has the same buttons.
+fn file_button(ui: &mut egui::Ui, label: &str, f: &FileInfo, tip: &str) -> bool {
+    let r = ui.small_button(label).on_hover_text(tip);
+    crate::a11y::name_with(&r, || format!("{label}, {}", clean_name(&f.name)));
+    r.clicked()
 }
 
 /// The right-click menu of a picture or video.
@@ -663,10 +675,10 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                 }
                 priority::Burn::Gone => return tomb(ui, "This message has burned."),
                 priority::Burn::Mine if p.message.is_empty() && p.metadata.files.is_empty() => return tomb(ui, "This message has burned."),
-                priority::Burn::Mine if ui.add_enabled(!v.modal_open, egui::Label::new(RichText::new("Delete for everyone").size(11.5).color(pal().accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
+                priority::Burn::Mine if ui.add_enabled(!v.modal_open, egui::Link::new(RichText::new("Delete for everyone").size(11.5).color(pal().accent))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
                     action.delete = Some(p.id.clone());
                 }
-                priority::Burn::Open(_) if ui.add(egui::Label::new(RichText::new("Burn now").size(11.5).color(pal().accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
+                priority::Burn::Open(_) if ui.add(egui::Link::new(RichText::new("Burn now").size(11.5).color(pal().accent))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
                     action.burn = Some(p.id.clone());
                 }
                 _ => {}
@@ -792,6 +804,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                 None => format!("Profile of {}{}", clean_to(account, 40), if p.props.bot.bot { " (bot)" } else { "" }),
             };
             pic_click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, profile_label()));
+            crate::kit::focus_ring(ui, &pic_click);
             let pic_click = pic_click.on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
@@ -971,6 +984,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             }
         };
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint.clone()));
+        crate::kit::focus_ring(ui, &r);
         focused |= r.has_focus();
         let r = r.on_hover_text(hint);
         if *tool == Tool::More {

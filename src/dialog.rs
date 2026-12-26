@@ -147,7 +147,12 @@ impl<'a> Dialog<'a> {
         }
         let frame = egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border)).corner_radius(12).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(90) });
         let modal = crate::motion::modal(ctx, host.make_persistent_id(self.id));
+        let mut title = None;
+        if !self.floating {
+            crate::a11y::keep_focus(ctx, modal.area.layer());
+        }
         let draw = |ui: &mut egui::Ui| {
+            crate::a11y::window(ui, self.title);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0); // the chrome sits flush; the body and footer set their own gaps
             ui.set_width(size.x);
             let head_w = size.x - sp::S4 - sp::S3;
@@ -160,7 +165,8 @@ impl<'a> Dialog<'a> {
                         if self.subtitle.is_empty() {
                             ui.add_space(3.0); // a title alone is level with the close button
                         }
-                        ui.add(egui::Label::new(RichText::new(self.title).size(crate::kit::TITLE).strong().color(p.text)).wrap());
+                        let r = ui.add(egui::Label::new(RichText::new(self.title).size(crate::kit::TITLE).strong().color(p.text)).wrap());
+                        title = Some(r.id);
                         if !self.subtitle.is_empty() {
                             ui.add(egui::Label::new(crate::kit::caption(self.subtitle)).wrap());
                         }
@@ -182,12 +188,21 @@ impl<'a> Dialog<'a> {
                 ui.new_child(egui::UiBuilder::new().sense(egui::Sense::hover()));
                 ui.scope_builder(egui::UiBuilder::new().sense(sense), |ui| drop(frame.show(ui, draw)));
             });
-            let r = area.response;
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, self.title));
+            // (no modal, so `a11y::window` did not name it)
+            area.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, self.title));
             return Outcome { close, rect: got };
         }
         let resp = modal.frame(frame).show(ctx, draw);
-        resp.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, self.title));
+        // a screen reader says the title when the focus moves in; a question that focuses nothing says it by itself. Decided as it opens:
+        // Tab leaves nothing focused for a moment on each round, and a title that turns live again is said again
+        let key = egui::Id::NULL.with(("dialog-title-live", self.id));
+        if first_frame {
+            let none = ctx.memory(|m| m.focused().is_none());
+            ctx.data_mut(|d| d.insert_temp(key, none));
+        }
+        if let Some(id) = title.filter(|_| ctx.data(|d| d.get_temp(key)).unwrap_or(false)) {
+            ctx.accesskit_node_builder(id, |n| n.set_live(egui::accesskit::Live::Polite));
+        }
         let esc = resp.is_top_modal && !resp.any_popup_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         close |= esc || (resp.backdrop_response.clicked() && !self.keep_on_backdrop);
         Outcome { close, rect: got }
@@ -278,6 +293,7 @@ impl Parts {
                     ui.set_width(area.x);
                     add(ui, area);
                 });
+                crate::a11y::reveal(ui);
             });
             ui.add_space(sp::S4);
         }
@@ -491,6 +507,12 @@ mod tests {
             }
         }
         assert!(found, "a node with the Dialog role and the title as its name");
+        let named = |_| {
+            let mut out = ctx.run_ui(input.clone(), |ui| { Dialog::new("f", "Form").floating(true).show(ui, |ui, d| d.body(ui, |ui, _| drop(ui.label("x")))); });
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.is_some_and(|u| u.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Dialog && n.label() == Some("Form")))
+        };
+        assert!((0..3).any(named), "a form held open for typing has its name too");
     }
 
     fn run(ctx: &egui::Context, events: Vec<egui::Event>, f: impl FnMut(&mut egui::Ui)) {
@@ -625,6 +647,34 @@ mod tests {
         let inside: std::collections::BTreeSet<String> = ["Cancel", "Close", "Go"].map(str::to_string).into();
         for (danger, no_default, first, presses) in [(false, false, "Go", [1, 0]), (true, false, "", [0, 0]), (false, true, "", [0, 0])] {
             assert_eq!(open_over_a_focused_button(danger, no_default), (first.to_string(), inside.clone(), presses), "danger {danger}, no_default {no_default}");
+        }
+    }
+
+    /// A live title is said again whenever it turns live: it is so from the opening on, or never, however often Tab goes round.
+    #[test]
+    fn a_title_is_live_for_the_whole_opening_only_when_the_dialog_focuses_nothing() {
+        for (danger, boxed, expect) in [(true, false, true), (false, false, false), (true, true, false)] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut text = String::new();
+            for n in 0..14 { // (egui only measures the window in frame 0: it is not in the tree yet)
+                let events = if n > 2 && n % 2 == 1 { key(egui::Key::Tab) } else { vec![] };
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    Dialog::new("t", "Sure?").actions().show(ui, |ui, dlg| {
+                        dlg.body(ui, |ui, _| {
+                            if boxed {
+                                let r = crate::kit::Field::new("Name", &mut text).show(ui);
+                                crate::kit::focus_open(ui, &r, dlg.first_frame);
+                            }
+                        });
+                        dlg.footer(ui, |ui| _ = if danger { crate::kit::danger(ui, "Go", true) } else { crate::kit::primary(ui, "Go", true) });
+                    });
+                });
+                out.textures_delta.clear();
+                let nodes = out.platform_output.accesskit_update.expect("accesskit is on").nodes;
+                let live = nodes.iter().any(|(_, n)| n.live() == Some(egui::accesskit::Live::Polite));
+                assert_eq!(live, expect && n > 0, "danger {danger}, a box {boxed}, frame {n}");
+            }
         }
     }
 
@@ -820,5 +870,33 @@ mod tests {
         frame(vec![]);
         frame(key(egui::Key::Enter));
         assert_eq!(sent, [1, 0]);
+    }
+
+    /// A question over a dialog gives the focus back to the button that opened it, and a new opening does not start on the old one.
+    #[test]
+    fn the_focus_returns_to_the_dialog_under_the_one_that_closed() {
+        let ctx = egui::Context::default();
+        let mut ids = [egui::Id::NULL; 2];
+        let mut frame = |events, under: bool, over: bool| {
+            run(&ctx, events, |ui| {
+                if under {
+                    Dialog::new("a", "A").actions().show(ui, |ui, dlg| {
+                        dlg.body(ui, |ui, _| ids = [ui.button("one").id, ui.button("two").id]);
+                    });
+                }
+                if over {
+                    Dialog::new("b", "B").actions().show(ui, |ui, dlg| dlg.footer(ui, |ui| { crate::kit::primary(ui, "Go", true); }));
+                }
+            });
+            (ids, ctx.memory(|m| m.focused()))
+        };
+        (0..3).for_each(|_| { frame(vec![], true, false); });
+        let two = (0..5).find_map(|_| Some(frame(key(egui::Key::Tab), true, false)).filter(|(ids, f)| *f == Some(ids[1]))).expect("Tab reaches it").1;
+        (0..3).for_each(|_| { frame(vec![], true, true); });
+        assert_ne!(frame(key(egui::Key::Tab), true, true).1, two, "the question has the keyboard");
+        (0..4).for_each(|_| { frame(vec![], true, false); });
+        assert_eq!(frame(vec![], true, false).1, two);
+        (0..3).for_each(|_| { frame(vec![], false, false); });
+        assert_eq!((0..4).map(|_| frame(vec![], true, false).1).last(), Some(None), "a new opening");
     }
 }

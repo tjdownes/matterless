@@ -1412,7 +1412,7 @@ fn perf_form_menu() {
                 let mut i = input(t, 1280.0);
                 i.events = events;
                 let t0 = Instant::now();
-                let mut out = ctx.run_ui(i, |ui| _ = forms_ui::Menu { salt: egui::Id::NULL.with("m"), hint: "Choose", chosen: &[], multi: false, source: &source, known: &[] }.show(ui, (&app.names, &app.channels)));
+                let mut out = ctx.run_ui(i, |ui| _ = forms_ui::Menu { salt: egui::Id::NULL.with("m"), hint: "Choose", chosen: &[], multi: false, source: &source, known: &[] }.show(ui, (&app.names, &app.channels), "x"));
                 out.textures_delta.clear();
                 (t0.elapsed().as_secs_f64() * 1e3, out.shapes.len())
             };

@@ -575,6 +575,7 @@ impl App {
             _ => "Servers".into(),
         };
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, &tip));
+        kit::focus_ring(ui, &resp);
         let resp = resp.on_hover_text(&tip);
         egui::Popup::menu(&resp).id(egui::Id::NULL.with("rail_servers")).show(|ui| self.server_menu(ui));
         if self.servers.act.is_some() {
@@ -621,6 +622,7 @@ impl App {
         let (mut done, mut ok) = (false, false);
         let r = motion::modal(ctx, egui::Id::NULL.with("server_dlg")).show(ctx, |ui| {
             ui.set_width(340.0);
+            crate::a11y::window(ui, if matches!(dlg, Dlg::Rename(_)) { "Rename this server" } else { "Remove a server" });
             let action = match &mut dlg {
                 Dlg::Rename(name) => {
                     ui.label(RichText::new("Name of this server").strong());

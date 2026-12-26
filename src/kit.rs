@@ -79,11 +79,16 @@ fn row_id() -> egui::Id {
     egui::Id::NULL.with("row-name")
 }
 
-/// Buttons drawn by `add` are named "label, row" for screen readers: ten "Remove" buttons in a list are otherwise all alike.
+/// "label, row" inside `in_row`, else the label.
+fn named(ui: &egui::Ui, label: &str) -> String {
+    ui.ctx().data(|d| d.get_temp::<String>(row_id())).map_or_else(|| label.to_string(), |row| format!("{label}, {row}"))
+}
+
+/// Buttons (and segmented choices) drawn by `add` are named "label, row" for screen readers: ten "Remove" buttons in a list are otherwise all alike.
 pub fn in_row(ui: &mut egui::Ui, row: &str, add: impl FnOnce(&mut egui::Ui)) {
     let on = crate::a11y::tree_on(ui.ctx());
     if on {
-        ui.ctx().data_mut(|d| d.insert_temp(row_id(), row.to_string()));
+        ui.ctx().data_mut(|d| d.insert_temp(row_id(), crate::text::flat(row, 80)));
     }
     add(ui);
     if on {
@@ -92,9 +97,16 @@ pub fn in_row(ui: &mut egui::Ui, row: &str, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// A button's own stroke (none, or the border) also replaces egui's focus outline, so the focus is drawn: a ring just outside.
-fn focus_ring(ui: &egui::Ui, r: &Response) {
+pub fn focus_ring(ui: &egui::Ui, r: &Response) {
     if r.has_focus() {
         ui.painter().rect_stroke(r.rect.expand(2.0), RADIUS + 2, Stroke::new(2.0, pal().accent), egui::StrokeKind::Outside);
+    }
+}
+
+/// The same inside the edge, for a row that fills its panel (a ring around it would be cut off).
+pub fn focus_ring_in(ui: &egui::Ui, r: &Response) {
+    if r.has_focus() {
+        ui.painter().rect_stroke(r.rect, RADIUS, Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
     }
 }
 
@@ -112,9 +124,8 @@ fn action(ui: &mut egui::Ui, label: &str, enabled: bool, fill: Color32, text: Co
             }
         });
     }
-    if let Some(row) = ui.ctx().data(|d| d.get_temp::<String>(row_id())) {
-        ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(format!("{label}, {row}")));
-    }
+    let name = named(ui, label);
+    ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
     #[cfg(test)]
     crate::icons::SEEN.with(|s| {
         s.borrow_mut().push((format!("button {label}"), r.rect));
@@ -278,6 +289,7 @@ pub fn search_field(ui: &mut egui::Ui, id: egui::Id, text: &mut String, hint: &s
         let at = egui::Rect::from_center_size(egui::pos2(r.rect.right() - 16.0, mid), vec2(24.0, 24.0));
         let c = ui.interact(at, r.id.with("clear"), Sense::click());
         c.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear search"));
+        focus_ring(ui, &c);
         icons::paint(ui.painter(), at.shrink(4.0), Icon::Close, if c.hovered() { p.text } else { p.muted });
         if c.clicked() {
             text.clear();
@@ -308,7 +320,7 @@ pub fn switch_row(ui: &mut egui::Ui, label: &str, desc: &str, on: &mut bool) -> 
     if ui.is_rect_visible(rect) {
         let g = ui.painter();
         if r.hovered() {
-            g.rect_filled(rect.expand2(vec2(sp::S2, 0.0)), RADIUS, p.strong.gamma_multiply(0.07));
+            g.rect_filled(rect.expand2(vec2(sp::S2, 0.0)), RADIUS, p.strong.gamma_multiply(0.06));
         }
         let top = rect.top() + (h - title.size().y - sub.as_ref().map_or(0.0, |s| s.size().y + 2.0)) / 2.0;
         let sub_y = top + title.size().y + 2.0;
@@ -357,7 +369,7 @@ pub fn radio_row(ui: &mut egui::Ui, on: bool, label: &str, desc: &str) -> Respon
     if ui.is_rect_visible(rect) {
         let g = ui.painter();
         if r.hovered() {
-            g.rect_filled(rect.expand2(vec2(sp::S2, 0.0)), RADIUS, p.strong.gamma_multiply(0.07));
+            g.rect_filled(rect.expand2(vec2(sp::S2, 0.0)), RADIUS, p.strong.gamma_multiply(0.06));
         }
         let c = egui::pos2(rect.left() + 10.0, rect.top() + sp::S2 + title.size().y / 2.0);
         g.circle_stroke(c, 8.0, Stroke::new(1.5, if on { p.accent } else { p.border_strong }));
@@ -387,7 +399,8 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options:
                 let b = egui::Button::new(RichText::new(*label).color(if on { p.text } else { p.muted })).fill(if on { p.accent.gamma_multiply(0.22) } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(RADIUS).min_size(vec2(0.0, 28.0));
                 let r = ui.add(b);
                 focus_ring(ui, &r);
-                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), on, *label));
+                let name = named(ui, label); // (outside the closure, which runs while egui's data is locked)
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), on, &name));
                 if r.clicked() && !on {
                     *value = *v;
                     changed = true;
@@ -510,10 +523,12 @@ pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, add
     // made for every row, in view or not: what is drawn inside must not move the ids of the rows after it (Tab would lose its place)
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     if ui.is_rect_visible(rect) {
-        let fill = if selected { p.accent.gamma_multiply(0.18) } else if ui.rect_contains_pointer(rect) { p.strong.gamma_multiply(0.07) } else { Color32::TRANSPARENT };
+        let fill = if selected { p.accent.gamma_multiply(0.08) } else if ui.rect_contains_pointer(rect) { p.strong.gamma_multiply(0.06) } else { Color32::TRANSPARENT };
         ui.painter().rect_filled(rect, RADIUS, fill);
         if r.has_focus() {
             ui.painter().rect_stroke(rect.shrink(1.0), RADIUS, Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);
+        } else if selected {
+            ui.painter().rect_stroke(rect.shrink(1.0), RADIUS, Stroke::new(1.0, p.accent), egui::StrokeKind::Inside); // (the tint alone is too faint to find)
         }
         add(&mut child, &RowParts { name: label, rect: rect.shrink2(vec2(sp::S3, 0.0)), reserved: std::cell::Cell::new(0.0) });
     }

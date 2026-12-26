@@ -98,10 +98,12 @@ impl Menu<'_> {
     }
 
     /// Draws it; returns what was clicked in it.
-    pub fn show(&self, ui: &mut egui::Ui, lists: Lists) -> Option<Choice> {
+    pub fn show(&self, ui: &mut egui::Ui, lists: Lists, name: &str) -> Option<Choice> {
         let text = self.chosen.iter().take(3).filter_map(|v| self.label_of(v, lists)).collect::<Vec<_>>().join(", ");
         let text = if text.is_empty() { self.hint.to_string() } else { clean_to(&text, 60) };
-        egui::ComboBox::from_id_salt(self.salt).selected_text(text).width(220.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).height(280.0).show_ui(ui, |ui| self.list(ui, lists)).inner.flatten()
+        let r = egui::ComboBox::from_id_salt(self.salt).selected_text(text).width(220.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).height(280.0).show_ui(ui, |ui| self.list(ui, lists));
+        crate::a11y::name(&r.response, name);
+        r.inner.flatten()
     }
 
     fn list(&self, ui: &mut egui::Ui, lists: Lists) -> Option<Choice> {
@@ -251,7 +253,7 @@ impl Pen<'_> {
                 let hint = if x.hint.is_empty() { "Choose" } else { &x.hint };
                 let salt = menu_salt(self.form, &x.name);
                 self.boxes.insert(filter_id(salt));
-                let picked = Menu { salt, hint, chosen: c, multi: *multi, source, known: &x.known }.show(ui, self.lists);
+                let picked = Menu { salt, hint, chosen: c, multi: *multi, source, known: &x.known }.show(ui, self.lists, &x.label);
                 if let Some((text, v)) = picked {
                     if *multi {
                         toggle(c, v.clone());

@@ -365,11 +365,12 @@ pub fn team(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
     };
     let mut pick = if st.pick.is_empty() { first.0.clone() } else { st.pick.clone() };
     let shown = teams.iter().find(|t| t.0 == pick).map_or("", |t| &t.1);
-    egui::ComboBox::from_id_salt("admin_stats_team").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+    let r = egui::ComboBox::from_id_salt("admin_stats_team").selected_text(shown).width(260.0).show_ui(ui, |ui| {
         for (id, name) in teams {
             ui.selectable_value(&mut pick, id.clone(), name);
         }
     });
+    crate::a11y::name(&r.response, "Team");
     if *more {
         ui.label(RichText::new(format!("Only the first {TEAMS_MAX} teams are listed.")).color(pal().muted));
     }

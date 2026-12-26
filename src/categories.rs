@@ -1180,6 +1180,7 @@ pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions
     };
     let drag_note = if drag { ", draggable: drag to reorder, or use the menu" } else { "" };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}{drag_note}")));
+    crate::kit::focus_ring_in(ui, &resp);
     // both buttons show while the pointer is anywhere on the row (a button over the title takes the hover from `resp`, so `resp.hovered()`
     // alone would hide the "+" the moment the pointer reaches the "…"), or one has the focus, or the menu is open
     let hot = crate::sidebar::row_hot(ui, &resp) || ui.memory(|m| m.has_focus(resp.id.with("plus"))); // (the "+" keeps the "…" alive so Tab reaches it)
@@ -1203,6 +1204,7 @@ pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions
             ui.painter().rect_filled(b, 5.0, pal().raised.gamma_multiply(0.3 + 0.7 * h));
             ui.painter().text(b.center(), Align2::CENTER_CENTER, "+", FontId::proportional(16.0), if pr.hovered() { pal().text } else { pal().muted });
         }
+        crate::kit::focus_ring_in(ui, &pr);
         plus_clicked = pr.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked();
     }
     // the "…" sits left of the "+"; it is a later widget too, so the title folds everywhere else
