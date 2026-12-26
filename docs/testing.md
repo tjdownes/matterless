@@ -97,7 +97,7 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   elsewhere is known as such; two devices typing in one box at once lose nothing (words can come twice, bead mtl-zxa7).
 - **Drafts between two whole apps** (`src/testserver/drafts.rs`; window code, worker and live connection of each, without a screen): changes in two
   places are merged; a send from one empties the other; a file goes along and is sent from the other; words taken out elsewhere a minute later
-  can be restored, in the message box and the reply box; a quit with a write still out, and text typed without a connection; drafts in a settings file of 0.5.0 stay off the server until they are changed. Burn-on-read: such a text is never a draft
+  can be restored, in the message box and the reply box; a quit with a write still out, and text typed without a connection; drafts in a settings file of 0.5.0 stay off the server until something is added to them. Burn-on-read: such a text is never a draft
   on the server, a draft made or sent burn-on-read elsewhere (both orders of the events, a crossing write, a reply) is plain neither there nor in
   the settings file, except text typed on in a draft that was deleted first: that is held back (the line above the box says so); switched on by the
   administrator, it is known after a reconnect.

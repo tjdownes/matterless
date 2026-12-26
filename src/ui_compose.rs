@@ -152,7 +152,9 @@ impl App {
                         let cursor: Option<usize> = out.cursor_range.map(|c| c.primary.index.into());
                         let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
                         let recalled = self.current.as_ref().is_some_and(|ch| self.recall.holds(&typing_scope(ch, ""), &self.draft));
-                        let token = if !any_modal && !locked && !selecting && !recalled && r.has_focus() { cursor.and_then(|c| complete::token_at(&self.draft, c).map(|t| (t, c))) } else { None };
+                        // (a held text is not shown to the server word by word either)
+                        let held = self.current.as_ref().is_some_and(|ch| self.dsync.holds(&draftsync::BoxKey::Channel(ch.clone()), &self.draft));
+                        let token = if !any_modal && !locked && !selecting && !recalled && !held && r.has_focus() { cursor.and_then(|c| complete::token_at(&self.draft, c).map(|t| (t, c))) } else { None };
                         if r.has_focus() || self.comp.open.as_ref().is_some_and(|c| !c.thread) {
                             self.comp_refresh(ui.ctx(), token, false);
                         }

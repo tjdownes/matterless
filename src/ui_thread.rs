@@ -117,7 +117,7 @@ impl App {
                                 fa.thread_typing = Some((th.channel.clone(), th.root.clone()));
                             }
                             let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
-                            if !any_modal && !selecting && !locked && fa.th_focus && !self.recall.holds(&typing_scope(&th.channel, &th.root), &th.draft) {
+                            if !any_modal && !selecting && !locked && fa.th_focus && !self.recall.holds(&typing_scope(&th.channel, &th.root), &th.draft) && !self.dsync.holds(&draftsync::BoxKey::Thread(th.root.clone()), &th.draft) {
                                 fa.th_word = out.cursor_range.map(|c| usize::from(c.primary.index)).and_then(|c| complete::token_at(&th.draft, c).map(|t| (t, c)));
                             }
                         }

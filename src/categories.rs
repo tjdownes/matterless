@@ -1036,6 +1036,9 @@ impl App {
                         ui.close();
                     }
                 }
+                if cat.kind == Kind::Direct {
+                    self.limit_menu(ui, acts);
+                }
                 crate::kit::menu_separator(ui);
                 if ui.add_enabled(i > 0, egui::Button::new("Move category up")).clicked() {
                     acts.cat = Some(CatAct::MoveCat(cat.id.clone(), -1));
@@ -1812,6 +1815,39 @@ mod tests {
         let input = egui::RawInput { time, events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
         ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
         crate::icons::SEEN.with(|s| s.borrow().clone())
+    }
+
+    #[test]
+    fn the_menu_of_direct_messages_sets_how_many_are_listed() {
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "main");
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+            app.demo_tick(&ctx);
+        }
+        *app.cats.list = vec![cat("dms", Kind::Direct, Sort::Alpha, &[]), cat("chs", Kind::Channels, Sort::Alpha, &[])];
+        let title = |seen: Vec<(String, egui::Rect)>, n: &str| seen.iter().find(|(l, _)| l == n).unwrap_or_else(|| panic!("{n} not drawn")).1.center();
+        let seen = frame(&mut app, &ctx, vec![]);
+        let (dms, chs) = (title(seen.clone(), "header dms"), title(seen, "header chs"));
+        // where this text stands after these events, a few frames later (menus fade in)
+        let find = |app: &mut App, events: Vec<egui::Event>, text: &str| {
+            let mut events = Some(events);
+            (0..8).fold(None, |_, _| {
+                let input = egui::RawInput { events: events.take().unwrap_or_default(), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+                out.textures_delta.clear();
+                out.shapes.iter().find_map(|s| if let egui::Shape::Text(t) = &s.shape { t.galley.text().starts_with(text).then(|| t.visual_bounding_rect().center()) } else { None })
+            })
+        };
+        let press = |pos, button| [true, false].map(|pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+        let click = |pos, button| std::iter::once(egui::Event::PointerMoved(pos)).chain(press(pos, button)).collect::<Vec<_>>();
+        let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
+        assert!(find(&mut app, click(chs, right), "Move category up").is_some() && find(&mut app, vec![], "Show…").is_none(), "not in the others");
+        find(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], "");
+        let show = find(&mut app, click(dms, right), "Show…").expect("Show…");
+        let forty = find(&mut app, click(show, left), "40 conversations").expect("the numbers");
+        find(&mut app, click(forty, left), "");
+        assert_eq!(app.settings.dm_limit, 40);
     }
 
     #[test]

@@ -331,7 +331,10 @@ fn a_draft_of_0_5_0_is_not_put_on_the_server_until_it_is_changed() {
     assert!(!seen.try_iter().any(|e| matches!(e, WsEvent::Draft(..))), "an old text was on the server");
     let mut d = [Device::with(&s.url, &me.c, cfg)];
     d[0].open(&channel.id);
+    d[0].app.draft.pop();
+    rest(&mut d, 4.0);
+    assert!(me.c.drafts(&team).unwrap().is_empty(), "a part of an old text is on the server");
     d[0].app.draft += ", changed";
-    until(&mut d, "changed draft on the server", |_| stored(&me.c, &team, &channel.id, "").is_some_and(|d| d.copy.text == "an old secret, changed"));
+    until(&mut d, "changed draft on the server", |_| stored(&me.c, &team, &channel.id, "").is_some_and(|d| d.copy.text == "an old secre, changed"));
     assert!(stored(&me.c, &team, &channel.id, &root).is_none());
 }

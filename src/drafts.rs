@@ -248,8 +248,8 @@ impl App {
             self.dsync.typed = Some(self.now);
         }
         self.dsync.dirty = true;
-        // a key typed in an open box touches that draft only, however many there are
-        if before.is_some_and(|(rest, _)| rest == fp) && failed().next().is_none() {
+        // a key typed in an open box touches that draft only, however many there are (a held one keeps its mark: below)
+        if before.is_some_and(|(rest, _)| rest == fp) && failed().next().is_none() && !self.open_boxes().iter().any(|k| self.dsync.held.contains_key(k)) {
             let channel = self.current.as_ref().map(|c| (BoxKey::Channel(c.clone()), &self.draft));
             for (key, text) in channel.into_iter().chain(self.thread.as_ref().map(|t| (BoxKey::Thread(t.root.clone()), &t.draft))) {
                 if self.keeps_drafts() && !text.trim().is_empty() && !self.burns(&key) {
@@ -326,7 +326,7 @@ impl App {
             }
         }
         let (kept_changed, went) = self.drafts.store.set_kept(self.dsync.kept.values().filter(|k| !k.burns).map(|k| &k.draft).collect());
-        let held = self.dsync.held.iter().filter(|(_, h)| !h.old).map(|(k, h)| (k.to_string(), h.text)).collect();
+        let held = self.holds_to_save();
         self.last.dirty |= kept_changed || self.drafts.store.held != held;
         self.drafts.store.held = held;
         let copies = self.server_copies(false);

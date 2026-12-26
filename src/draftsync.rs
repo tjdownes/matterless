@@ -196,13 +196,27 @@ pub struct Kept {
     pub burns: bool,
 }
 
-/// A box whose text is not written to the server until it is changed here.
-pub struct Hold {
-    /// `hash` of that text.
-    pub text: u64,
-    /// A version that did not record burn-on-read left it (`store::Draft::plain`). Else: it was typed on in a draft that was deleted
-    /// elsewhere, maybe to make it burn-on-read.
-    pub old: bool,
+/// Why the text of a box is not written to the server.
+pub enum Hold {
+    /// A version that did not record burn-on-read left this text (`store::Draft::plain`). Until something is added to it, or the user says so:
+    /// a pause while deleting a secret must not send the rest of it.
+    Old(String),
+    /// It was typed on in a draft that was deleted elsewhere, maybe to make it burn-on-read. Until its text (`hash`) is changed.
+    Deleted(u64),
+}
+
+/// What was clicked in the lines above a box.
+pub enum NoteAct {
+    Restore,
+    Dismiss,
+    /// The held text is an ordinary draft.
+    Share,
+}
+
+/// Is `text` what is left of `was` after deleting something (or nothing)?
+fn only_removed(was: &str, text: &str) -> bool {
+    let mut rest = was.chars();
+    text.chars().all(|c| rest.any(|w| w == c))
 }
 
 /// What is known about the server's drafts. Reset with the session.
@@ -275,35 +289,52 @@ impl SyncState {
         self.foreign.get(key) == Some(&None)
     }
 
+    /// Is `text`, now in this box, held back here?
+    pub(crate) fn holds(&self, key: &BoxKey, text: &str) -> bool {
+        self.held.get(key).filter(|_| !text.trim().is_empty()).is_some_and(|h| match h {
+            Hold::Old(was) => only_removed(was, text),
+            Hold::Deleted(was) => *was == hash(text),
+        })
+    }
+
     /// The recoverable and held texts of the last run.
     pub(crate) fn restore(&mut self, saved: &store::Drafts) {
         let oldest = store::unix_now() - store::MAX_DRAFT_AGE_DAYS * 86_400;
         for (key, d) in saved.kept.iter().filter(|d| d.at >= oldest).filter_map(|d| Some((BoxKey::parse(&d.key)?, d))).take(store::MAX_DRAFTS) {
             self.kept.entry(key).or_insert_with(|| Kept { draft: d.clone(), burns: false });
         }
-        self.held.extend(saved.held.iter().filter_map(|(k, h)| Some((BoxKey::parse(k)?, Hold { text: *h, old: false }))).take(store::MAX_DRAFTS));
+        self.held.extend(saved.held.iter().filter_map(|(k, h)| Some((BoxKey::parse(k)?, Hold::Deleted(*h)))).take(store::MAX_DRAFTS));
     }
 }
 
 /// The lines above a box about its draft on other devices; `act` gets what was clicked.
 /// `syncs`: drafts go to the server at all (else there is nothing to hold back).
-pub(crate) fn note_ui(ui: &mut egui::Ui, state: &SyncState, key: &BoxKey, syncs: bool, act: &mut Option<(BoxKey, bool)>) {
+pub(crate) fn note_ui(ui: &mut egui::Ui, state: &SyncState, key: &BoxKey, syncs: bool, act: &mut Option<(BoxKey, NoteAct)>) {
     let unshared = state.unshared.contains(key);
     if unshared || state.burns_elsewhere(key) {
         let what = if unshared { "This reply was made burn-on-read on another device. It is not saved or shared with your other devices, and is lost when you quit." } else if key.root().is_some() { "This reply was made burn-on-read on another device. What you type here is not shared with your other devices." } else { "A burn-on-read draft for this channel waits on another of your devices. What you type here is not shared with that device." };
         ui.label(kit::muted(what).size(12.0));
     }
     if let Some(h) = state.held.get(key).filter(|_| syncs) {
-        ui.label(kit::muted(if h.old { "Left from an earlier version of this app: kept on this computer until you change it. If it was meant to burn, clear it." } else { "This draft was deleted on another device, maybe to make it burn-on-read. Your text is not shared with your other devices until you change it, a draft from another device has all of it, or the server stops offering burn-on-read. If it was meant to burn, clear it." }).size(12.0));
+        if let Hold::Old(_) = h {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(kit::muted("Left from an earlier version of this app: kept on this computer. Add to it or choose Keep as a draft to sync it; if it was meant to burn, delete it.").size(12.0));
+                if ui.link(RichText::new("Keep as a draft").size(12.0).color(pal().accent)).clicked() {
+                    *act = Some((key.clone(), NoteAct::Share));
+                }
+            });
+        } else {
+            ui.label(kit::muted("This draft was deleted on another device, maybe to make it burn-on-read. Your text is not shared with your other devices until you change it, a draft from another device has all of it, or the server stops offering burn-on-read. If it was meant to burn, clear it.").size(12.0));
+        }
     }
     if state.kept.contains_key(key) {
         ui.horizontal_wrapped(|ui| {
             ui.label(kit::muted("This draft was changed on another device."));
             if kit::secondary_tip(ui, "Restore", true, "Adds your earlier text to the box. Nothing in the box goes.") {
-                *act = Some((key.clone(), true));
+                *act = Some((key.clone(), NoteAct::Restore));
             }
             if kit::secondary_tip(ui, "Dismiss", true, "Forgets your earlier text") {
-                *act = Some((key.clone(), false));
+                *act = Some((key.clone(), NoteAct::Dismiss));
             }
         });
     }
@@ -411,19 +442,33 @@ impl App {
         text.map_or("", |t| if t.trim().is_empty() { "" } else { t.as_str() })
     }
 
-    /// Is this box's text one that an old version left, not changed since?
+    /// Is this box's text one that an old version left, or a rest of it?
     pub(crate) fn left_by_old_version(&self, key: &BoxKey) -> bool {
-        self.dsync.held.get(key).is_some_and(|h| h.old && h.text == hash(self.box_text(key)))
+        matches!(self.dsync.held.get(key), Some(Hold::Old(_))) && self.dsync.holds(key, self.box_text(key))
     }
 
     pub(crate) fn hold_old(&mut self, key: BoxKey) {
-        let text = hash(self.box_text(&key));
-        self.dsync.held.insert(key, Hold { text, old: true });
+        let text = self.box_text(&key).to_string();
+        self.dsync.held.insert(key, Hold::Old(text));
+    }
+
+    /// The other held drafts, for the settings file: by the text saved there, which has a message that could not be sent ahead of the box's.
+    pub(crate) fn holds_to_save(&self) -> HashMap<String, u64> {
+        let hold = |(key, h): (&BoxKey, &Hold)| {
+            let (Hold::Deleted(was), name) = (h, key.to_string()) else { return None };
+            let saved = self.drafts.store.items.iter().find(|d| d.key == name).filter(|_| self.dsync.holds(key, self.box_text(key)));
+            Some((name, saved.map_or(*was, |d| hash(&d.text))))
+        };
+        self.dsync.held.iter().filter_map(hold).collect()
     }
 
     fn set_box(&mut self, key: &BoxKey, text: String) {
         if let Some(h) = self.dsync.held.get_mut(key) {
-            h.text = hash(&text); // only the user ends that
+            // only the user ends that
+            match h {
+                Hold::Old(was) => was.clone_from(&text),
+                Hold::Deleted(was) => *was = hash(&text),
+            }
         }
         let (open, n, map, id) = match key {
             BoxKey::Channel(id) => ((self.current.as_ref() == Some(id)).then_some(&mut self.draft), 0, &mut self.drafts.others, id),
@@ -580,9 +625,24 @@ impl App {
 
     pub(crate) fn dismiss_mine(&mut self, key: &BoxKey) {
         self.dsync.kept.remove(key);
+        self.look_again(key);
+    }
+
+    fn look_again(&mut self, key: &BoxKey) {
         self.drafts.fp = None;
         self.dsync.dirty = true;
         self.dsync.check.insert(key.clone());
+    }
+
+    pub(crate) fn note_act(&mut self, key: &BoxKey, act: NoteAct) {
+        match act {
+            NoteAct::Restore => self.restore_mine(key),
+            NoteAct::Dismiss => self.dismiss_mine(key),
+            NoteAct::Share => {
+                self.dsync.held.remove(key);
+                self.look_again(key);
+            }
+        }
     }
 
     /// I sent this message, from this device or another one: a draft that is all in it is over.
@@ -679,9 +739,8 @@ impl App {
             k.burns |= burned;
         }
         let Some(base) = base else { return };
-        if burned && !self.box_text(key).is_empty() {
-            let old = self.dsync.held.get(key).is_some_and(|h| h.old);
-            self.dsync.held.insert(key.clone(), Hold { text: hash(self.box_text(key)), old }); // (it ends below, if the box is emptied)
+        if burned && !self.box_text(key).is_empty() && !self.left_by_old_version(key) {
+            self.dsync.held.insert(key.clone(), Hold::Deleted(hash(self.box_text(key)))); // (it ends below, if the box is emptied)
         }
         let mine = self.box_text(key).to_string();
         // deleted the moment I wrote: whoever did it had not seen that text (longer would bring back what was sent from the other device),
@@ -789,9 +848,6 @@ impl App {
         if !theirs.root.is_empty() {
             self.dsync.threads.insert(theirs.root.clone(), theirs.channel.clone());
         }
-        if !late && merge3::holds_all(&c.text, &mine) {
-            self.dsync.held.remove(&key); // all of it is in a plain draft on the server: there is nothing to hold back
-        }
         let start = known[common_start(&known, place, &theirs)];
         let text = if start.full.is_some() {
             start.full.as_deref()
@@ -807,6 +863,9 @@ impl App {
             merge3::Merged::Both(text) => text,
         };
         debug_assert!(mine.is_empty() || !both.trim().is_empty(), "only the user empties a box: that deletes the draft on the server");
+        // what the box gets is a plain draft on the server with all of my words: there is nothing to hold back
+        // (the same words in another order are not enough: then my text stays in the box as well)
+        let all_there = !late && both == c.text && merge3::holds_all(&c.text, &mine);
         let keep = if too_long { None } else { self.to_keep(&key, &own, &mine, &both) };
         if both != mine {
             if both.len() > MAX_BYTES || keep.as_ref().is_some_and(|k| k.len() > MAX_BYTES) {
@@ -829,6 +888,9 @@ impl App {
                 self.keep(&key, text, false);
             }
             self.set_box(&key, both);
+        }
+        if all_there {
+            self.dsync.held.remove(&key);
         }
         if !self.box_text(&key).is_empty() {
             self.merge_files(&key, &start.files, &theirs);
@@ -1036,7 +1098,7 @@ impl App {
             }
             let burn = self.burns(&key);
             // (`team_read`: only then is it known whether burn-on-read is offered)
-            if self.dsync.held.get(&key).is_some_and(|h| (team_read && !self.caps.burn && !h.old) || self.box_text(&key).is_empty() || h.text != hash(self.box_text(&key))) {
+            if self.dsync.held.get(&key).is_some_and(|h| (team_read && !self.caps.burn && matches!(h, Hold::Deleted(_))) || !self.dsync.holds(&key, self.box_text(&key))) {
                 self.dsync.held.remove(&key); // changed here, empty, or no draft can be burn-on-read (an old one could, when it was typed)
                 self.drafts.fp = None;
             }
@@ -1725,6 +1787,144 @@ mod tests {
             step(&mut app, 0.0);
             assert!(app.dsync.held.is_empty());
         }
+    }
+
+    /// The app started with the file of 0.5.0, its team's (empty) list read.
+    fn left_by_0_5_0(text: &str) -> (App, std::sync::mpsc::Receiver<Cmd>) {
+        let (mut app, rx) = app();
+        let mut file = file_of_0_5_0(&app);
+        file["drafts"]["items"][0]["text"] = text.into();
+        start_with(&mut app, &file.to_string());
+        fetched(&mut app, vec![]);
+        (app, rx)
+    }
+
+    fn rest(app: &mut App) {
+        for _ in 0..3 {
+            step(app, 3.0);
+        }
+    }
+
+    #[test]
+    fn the_same_words_in_another_order_on_the_server_do_not_release_a_held_text() {
+        for (mine, there, all_there) in [("pay bob not alice", "alice not pay bob", false), ("ok", "is that ok?", true)] {
+            for old in [true, false] {
+                let (mut app, rx) = left_by_0_5_0(mine);
+                app.caps.burn = true;
+                if !old {
+                    app.dsync.held.insert(chan(C), Hold::Deleted(hash(mine))); // typed on in a draft deleted elsewhere
+                }
+                app.on_draft_live(false, theirs(there));
+                rest(&mut app);
+                assert!(writes(&rx).is_empty(), "{mine}, old {old}");
+                assert!(app.draft.contains(there) && app.dsync.held.contains_key(&chan(C)) != all_there, "{mine}, old {old}");
+            }
+        }
+    }
+
+    #[test]
+    fn deleting_a_part_of_an_old_text_uploads_nothing_and_adding_to_it_or_the_link_does() {
+        let sends = |app: &mut App, rx: &std::sync::mpsc::Receiver<Cmd>| {
+            rest(app);
+            writes(rx)
+        };
+        for (after, link) in [("a secre!", false), ("a secre", true)] {
+            let (mut app, rx) = left_by_0_5_0("a secret");
+            step(&mut app, 0.0); // (from here on a key touches the open box's draft only)
+            step(&mut app, 0.0);
+            app.draft.pop();
+            assert!(sends(&mut app, &rx).is_empty(), "Backspace and a pause");
+            restart(&mut app);
+            fetched(&mut app, vec![]);
+            assert!(app.draft == "a secre" && sends(&mut app, &rx).is_empty(), "after a restart");
+            app.draft = "a sec".into();
+            assert!(sends(&mut app, &rx).is_empty());
+            app.draft = "a secre".into();
+            assert!(sends(&mut app, &rx).is_empty(), "undone");
+            if link {
+                app.note_act(&chan(C), NoteAct::Share);
+            } else {
+                app.draft.push('!');
+            }
+            assert_eq!(sends(&mut app, &rx), [(chan(C), Some(after.to_string()))]);
+        }
+        let (mut app, rx) = left_by_0_5_0("a secret");
+        app.draft.clear();
+        assert!(sends(&mut app, &rx).is_empty() && !app.dsync.held.contains_key(&chan(C)));
+        app.draft = "a".into();
+        assert_eq!(sends(&mut app, &rx), [(chan(C), Some("a".to_string()))], "a new text");
+    }
+
+    #[test]
+    fn the_link_above_an_old_text_is_pressed() {
+        let (mut app, rx) = left_by_0_5_0("a secret");
+        (0..3).for_each(|_| demo::frame(&mut app, vec![])); // (the demo's own sign-in)
+        (app.caps.sync_drafts, app.dsync.prefs_known) = (true, true);
+        let mut at = None;
+        let mut frame = |app: &mut App, events| {
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = app.ctx.clone().run_ui(input, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            at = out.shapes.iter().find_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == "Keep as a draft").then(|| t.visual_bounding_rect().center()) } else { None });
+            at
+        };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        let pos = frame(&mut app, vec![]).expect("the link");
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![]] {
+            frame(&mut app, events);
+        }
+        assert!(!app.dsync.held.contains_key(&chan(C)));
+        app.dsync.prefs_known = true;
+        fetched(&mut app, vec![]);
+        rest(&mut app);
+        assert_eq!(writes(&rx), [(chan(C), Some("a secret".to_string()))]);
+    }
+
+    #[test]
+    fn a_word_of_a_held_text_is_not_looked_up_until_something_is_typed() {
+        for thread in [false, true] {
+            let (mut app, rx) = left_by_0_5_0("tell @bobsecret");
+            (0..3).for_each(|_| demo::frame(&mut app, vec![])); // (the demo's own sign-in)
+            if thread {
+                app.thread = Some(Thread { root: "root1".into(), channel: C.into(), draft: "tell @bobsecret".into(), posts: vec![], attachments: vec![], error: String::new(), cap: 200, cut: false, newest_missing: false, filling: None });
+                app.dsync.held.insert(reply(), Hold::Old("tell @bobsecret".into()));
+            }
+            let asked = |app: &mut App, event: egui::Event| {
+                demo::frame(app, vec![]);
+                let id = app.boxes.ids[usize::from(thread)].unwrap();
+                app.ctx.memory_mut(|m| m.request_focus(id));
+                demo::frame(app, vec![]);
+                demo::frame(app, vec![event]);
+                (0..40).for_each(|_| demo::frame(app, vec![]));
+                rx.try_iter().find_map(|c| if let Cmd::Complete { prefix, .. } = c { Some(prefix) } else { None })
+            };
+            let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            assert_eq!(asked(&mut app, key(egui::Key::End)), None, "thread {thread}");
+            assert_eq!(asked(&mut app, key(egui::Key::Backspace)), None, "thread {thread}");
+            assert_eq!(asked(&mut app, egui::Event::Text("x".into())).as_deref(), Some("bobsecrex"), "thread {thread}");
+        }
+    }
+
+    #[test]
+    fn a_text_held_after_a_deletion_stays_held_when_a_failed_message_is_saved_ahead_of_it() {
+        let (mut app, rx) = synced_secret();
+        app.draft.push_str(" and more");
+        app.on_draft_live(true, at("my secret plan", 9_000));
+        app.post_message(C.into(), String::new(), "failed".into(), vec![], Default::default());
+        app.give_up_pending();
+        app.sync_drafts();
+        writes(&rx);
+        restart(&mut app);
+        app.caps.burn = true;
+        fetched(&mut app, vec![]);
+        rest(&mut app);
+        assert!(app.draft == "failed\nmy secret plan and more" && writes(&rx).is_empty());
+        app.draft.push('!');
+        rest(&mut app);
+        assert_eq!(writes(&rx).len(), 1);
     }
 
     #[test]
