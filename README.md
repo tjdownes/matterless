@@ -289,7 +289,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `assets/` | Bundled Inter font and the emoji name list, with their licenses; `assets/logo/` holds the logo and app icon files |
 | `src/dm.rs` | The Direct Messages window: people search, 1 to 7 picks, recent conversations |
 | `src/jumbo.rs`, `src/motion.rs` | Large emoji-only messages; the one place for motion (and Reduce motion) |
-| `src/osprefs.rs` | The system's reduced-motion and text-size settings |
+| `src/osprefs.rs` | The system's reduced-motion, text-size and 12/24-hour settings |
 | `src/rowcache.rs` | Measured row heights and the cull for the long message lists |
 | `src/userdirs.rs`, `clippy.toml` | The user's folders, a scratch copy in a test run; the calls that are refused elsewhere ([docs/testing.md](docs/testing.md)) |
 | `src/testhttp.rs` | Tests: the one small HTTP server |

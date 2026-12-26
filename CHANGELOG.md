@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **"Follow system" for the clock asks the system** (bead mtl-7h3): the 24-hour switch on macOS, the short time format on Windows, the clock format in GNOME. Before, it was guessed from the language, which an app started from the Dock does not even know. The Windows and Linux parts are only built in CI.
 - **Settings: time zone** (bead mtl-vsd, under Display). Automatic (this computer's), or a zone you choose: every time in the app, the days a search means and the times you type then follow it. It is your account's setting, as in the web app, so a zone already chosen there now applies here.
 - **The PDF helper's 768 MB limit also counts what the system adds to each small block** (bead mtl-6s69), so a hostile PDF of millions of tiny parts cannot take more.
 - **Faster first look at messages that name channels you are not in** (bead mtl-hmae): the names the app knows are shared, not copied for each such message.

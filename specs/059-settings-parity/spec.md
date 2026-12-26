@@ -14,7 +14,7 @@ Status: wired = already honoured, now = implemented here, grey = shown greyed wi
 | Setting | Status |
 |---|---|
 | Theme | wired (the app's own, Mattermost's presets, and a pasted custom theme; the account's theme is not read) |
-| Clock 12/24 (military_time) | now, account (System is local only) |
+| Clock 12/24 (military_time) | now, account (System is local only, and asks the system: bead mtl-7h3) |
 | Time zone (`timezone` of my user, `PUT /users/me/patch`; bead mtl-vsd) | now, account: automatic, or a chosen zone that every time in the app follows |
 | Message display (message_display) | now, account, maps to density |
 | Link previews (link_previews) | now, account |

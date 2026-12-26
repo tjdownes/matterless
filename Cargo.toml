@@ -58,7 +58,7 @@ sha2 = "0.11.3" # the downloaded update's checksum (src/update_download.rs); alr
 tungstenite = { version = "0.30.0", features = ["__rustls-tls"] }
 ureq = { version = "3.6.0", default-features = false, features = ["_aws-lc-rs", "gzip", "json", "platform-verifier", "rustls-no-provider"] }
 url = "2.5.9"
-taskbar-badge = { path = "taskbar-badge" } # the badge picture, also drawn on the tray icon; its Windows calls (overlay badge, idle time, accessibility settings) are unsafe code kept out of the app
+taskbar-badge = { path = "taskbar-badge" } # the badge picture, also drawn on the tray icon; its Windows calls (overlay badge, idle time, accessibility settings, clock) are unsafe code kept out of the app
 # The tray icon (src/tray.rs, spec 076; MIT or Apache-2.0). No default features: they bring GTK on Linux.
 tray-icon = { version = "0.29", default-features = false }
 unicode-segmentation = "1.14" # characters of several code points, for the merge of drafts (src/merge3.rs); already in the tree through egui (MIT or Apache-2.0)
@@ -86,7 +86,7 @@ raw-window-handle = "0.6" # the main window's HWND for it; already in the tree t
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tray-icon = { version = "0.29", default-features = false, features = ["ksni"] } # StatusNotifierItem over D-Bus (ksni, Unlicense): no GTK
-zbus = "5" # launcher count (src/launcher.rs), idle time (src/away.rs), accessibility settings (src/osprefs.rs); already in the tree through eframe (accesskit_unix, MIT), safe Rust
+zbus = "5" # launcher count (src/launcher.rs), idle time (src/away.rs), accessibility settings and clock (src/osprefs.rs); already in the tree through eframe (accesskit_unix, MIT), safe Rust
 # The spell checker (src/spell.rs): reads the system's Hunspell dictionaries, none is shipped. Linux has no spell-check API (MPL-2.0).
 spellbook = "0.4"
 
@@ -94,11 +94,11 @@ spellbook = "0.4"
 url-handler = { path = "url-handler" } # links opened from outside the app (spec 056); a crate with unsafe code
 # Files copied in Finder (src/attach.rs). Already in the tree through egui-winit (MIT or Apache-2.0).
 arboard = { version = "3.7", default-features = false }
-# Dock badge (src/desktop.rs), spell checker (src/spell.rs) and accessibility settings (src/osprefs.rs). All three are already in the tree through winit/eframe; the calls used here are safe Rust (MIT or Apache-2.0).
+# Dock badge (src/desktop.rs), spell checker (src/spell.rs), accessibility settings and clock (src/osprefs.rs). All three are already in the tree through winit/eframe; the calls used here are safe Rust (MIT or Apache-2.0).
 objc2 = "0.6"
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSDockTile", "NSResponder", "NSSpellChecker", "NSWorkspace"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSRange", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDateFormatter", "NSFormatter", "NSLocale", "NSRange", "NSString"] }
 wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
 
 # egui_commonmark_backend 0.27.0, changed (look for "matterless" in it): the app can draw a code block itself (formulas), its code-block copy button draws a drawn icon (the stock one uses a glyph no bundled font

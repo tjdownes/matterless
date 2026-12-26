@@ -16,10 +16,11 @@ handler. Under `cfg!(test)` each of these is a scratch folder of the test proces
 | File dialogs | as if closed | `attach::pick`, `files::download_as` |
 | Notifications, Dock badge, tray icon, Linux session bus | nothing | `notify::show`, `desktop::set_badge`, `tray::build`, `launcher::bus` |
 | Other programs (open, reveal), sign-in window | not started | `files::run_detached`, `signin_window::helper` |
+| The system's 12 or 24-hour clock | not read: the locale's name decides | `osprefs::read_clock` |
 | Updates | no request, download, sweep or install | `update::fetch`, `update_download::download`, `update_install::startup` and `finish` |
 | `mattermost://` | only `main` takes the event, for its own process; the system-wide handler is what the installed app's `Info.plist` says | `url_handler::install` |
 
-- `clippy.toml` refuses the usual calls that reach these (`dirs::…`, the keychain, a notification, a dialog, a tray icon, the clipboard) outside their one
+- `clippy.toml` refuses the usual calls that reach these (`dirs::…`, the keychain, a notification, a dialog, a tray icon, the clipboard, the clock setting) outside their one
   guarded place, so `tools/check.sh` and CI fail on a new one.
   It cannot refuse everything: `std::env::temp_dir`, `env::var("HOME")` and `Command::new` have too many good uses, so a review has to look at those. The tests in `src/userdirs.rs` check the guards, and that a whole session (sign in,
   save, copy, paste, download, start at login, sign out) changes nothing in the real folders

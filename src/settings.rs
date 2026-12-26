@@ -34,7 +34,7 @@ pub enum Theme {
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Clock {
-    /// Follow the system locale.
+    /// Follow the system (`osprefs::twelve_hour`).
     #[default]
     System,
     H12,
@@ -346,12 +346,12 @@ impl Settings {
         match self.clock {
             Clock::H12 => true,
             Clock::H24 => false,
-            Clock::System => locale_prefers_12h(lang),
+            Clock::System => crate::osprefs::twelve_hour().unwrap_or_else(|| locale_prefers_12h(lang)),
         }
     }
 }
 
-/// shortcut: a short list of locales that use a 12-hour clock, read from the environment; upgrade to the OS setting if it matters.
+/// For a system that does not say which clock it uses. shortcut: a short list of locales with a 12-hour clock, see `osprefs`.
 /// An unknown or empty locale (a GUI app often has none) gives 12 hours, which is what the app showed before this setting existed.
 pub fn locale_prefers_12h(lang: &str) -> bool {
     let l = lang.split(['.', '@']).next().unwrap_or("").replace('-', "_");
