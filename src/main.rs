@@ -179,7 +179,6 @@ use sidebar::{Glyph, Presence, RowArt, RowFlags, SIDEBAR_FOOT, SIDEBAR_HEAD, sec
 use widgets::{avatar, avatar_at, avatar_color, avatar_texture, day_divider, field, initials, new_messages_line};
 use store::Config;
 use switcher::Switcher;
-use teams::{TeamConfirm, TeamsDlg};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
 use std::{
     collections::{HashMap, HashSet},
@@ -528,26 +527,8 @@ struct App {
     /// Give the reply box the keyboard the next time it is drawn (Shift+Up, Cmd+.).
     focus_reply: bool,
     confirm_chan: Option<ChanConfirm>,
-    /// Teams (spec 053): the "Join a team" window, the leave confirmation, other teams' (unread, mentions), when they were asked, whether a post in
-    /// an unknown channel wants them sooner, and the team to open once the list that holds it arrives (after a join).
-    teams_dlg: Option<TeamsDlg>,
-    confirm_team: Option<TeamConfirm>,
-    /// The open team window (Create, Invite, Settings, Manage members), its counter, and which teams I manage (by id).
-    team_dlg: Option<teamdlg::TeamDlg>,
-    team_seq: u64,
-    team_admin: HashMap<String, bool>,
-    team_unread: HashMap<String, (i64, i64)>,
-    team_unread_asked: f64,
-    /// Read the counts again within 5 seconds (else 60): something happened that this app cannot count itself.
-    team_unread_soon: bool,
-    /// A message was counted here while (or since) the counts were asked for: that answer may lack it.
-    team_unread_moved: bool,
-    /// The muted channels of the other teams, once read; `None`: asked for.
-    team_muted: HashMap<String, Option<HashSet<String>>>,
-    /// The team order the server is known to have (None: not read, so a move must not overwrite it), and how many saves are in flight.
-    team_order: Option<String>,
-    order_pending: u32,
-    open_team_after: Option<(String, f64)>,
+    /// The windows of teams, and what is known of the teams that are not open.
+    team_state: teams::State,
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
     attachments: Vec<Att>,
     /// Attachments of other channels (like drafts), and how many file sends are still uploading.
@@ -822,19 +803,7 @@ impl App {
             visits: Default::default(),
             focus_reply: false,
             confirm_chan: None,
-            teams_dlg: None,
-            confirm_team: None,
-            team_dlg: None,
-            team_seq: 0,
-            team_admin: HashMap::new(),
-            team_unread: HashMap::new(),
-            team_unread_asked: -1000.0,
-            team_unread_soon: false,
-            team_unread_moved: false,
-            team_muted: HashMap::new(),
-            team_order: None,
-            order_pending: 0,
-            open_team_after: None,
+            team_state: teams::State { unread_asked: -1000.0, ..Default::default() },
             attachments: Vec::new(),
             attach_stash: HashMap::new(),
             thread_attach: HashMap::new(),
@@ -1188,8 +1157,8 @@ impl App {
     fn select_team(&mut self, i: usize) {
         self.drop_team_view();
         self.team = i;
-        self.team_unread.remove(&self.teams[i].id); // the open team shows no count
-        self.team_unread_soon = true; // the team I left shows its count now
+        self.team_state.unread.remove(&self.teams[i].id); // the open team shows no count
+        self.team_state.unread_soon = true; // the team I left shows its count now
         self.remember(Some(self.teams[i].id.clone()), None);
         self.last.restore = true; // this team's list will reopen the channel I last had here
         self.cmd(Cmd::Channels(self.teams[i].id.clone()));

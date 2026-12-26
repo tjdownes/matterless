@@ -432,6 +432,31 @@ pub struct TeamConfirm {
     error: String,
 }
 
+/// The windows of teams, and what is known of the teams that are not open.
+#[derive(Default)]
+pub struct State {
+    /// Teams (spec 053): the "Join a team" window, the leave confirmation, other teams' (unread, mentions), when they were asked, whether a post in
+    /// an unknown channel wants them sooner, and the team to open once the list that holds it arrives (after a join).
+    pub browse: Option<TeamsDlg>,
+    pub confirm: Option<TeamConfirm>,
+    /// The open team window (Create, Invite, Settings, Manage members), its counter, and which teams I manage (by id).
+    pub dlg: Option<teamdlg::TeamDlg>,
+    pub seq: u64,
+    pub admin: HashMap<String, bool>,
+    pub unread: HashMap<String, (i64, i64)>,
+    pub unread_asked: f64,
+    /// Read the counts again within 5 seconds (else 60): something happened that this app cannot count itself.
+    pub unread_soon: bool,
+    /// A message was counted here while (or since) the counts were asked for: that answer may lack it.
+    pub unread_moved: bool,
+    /// The muted channels of the other teams, once read; `None`: asked for.
+    pub muted: HashMap<String, Option<HashSet<String>>>,
+    /// The team order the server is known to have (None: not read, so a move must not overwrite it), and how many saves are in flight.
+    pub order: Option<String>,
+    pub order_pending: u32,
+    pub open_after: Option<(String, f64)>,
+}
+
 impl App {
     /// Ctrl/Cmd+1..9: the index of the Nth team, when that key was pressed.
     pub fn team_shortcut(&self, ui: &egui::Ui) -> Option<usize> {
@@ -449,35 +474,35 @@ impl App {
             return;
         }
         if (p.reply && self.caps.crt) || !self.teams.iter().any(|t| t.id == p.team) {
-            self.team_unread_soon = true;
+            self.team_state.unread_soon = true;
             return;
         }
-        let Some(Some(muted)) = self.team_muted.get(&p.team) else {
-            self.team_unread_soon = true;
-            if !self.team_muted.contains_key(&p.team) {
-                self.team_muted.insert(p.team.clone(), None);
+        let Some(Some(muted)) = self.team_state.muted.get(&p.team) else {
+            self.team_state.unread_soon = true;
+            if !self.team_state.muted.contains_key(&p.team) {
+                self.team_state.muted.insert(p.team.clone(), None);
                 self.cmd(Cmd::TeamMuted(p.team));
             }
             return;
         };
         let add = (i64::from(!muted.contains(&p.channel)), i64::from(crate::servers_live::lists_me(&p.data, "mentions", self.my_id())));
         if add != (0, 0) {
-            let e = self.team_unread.entry(p.team).or_default();
+            let e = self.team_state.unread.entry(p.team).or_default();
             *e = (e.0.saturating_add(add.0), e.1.saturating_add(add.1));
-            self.team_unread_moved = true;
+            self.team_state.unread_moved = true;
         }
     }
 
     pub fn on_team_muted(&mut self, team: String, muted: HashSet<String>) {
-        if let Some(e) = self.team_muted.get_mut(&team) {
+        if let Some(e) = self.team_state.muted.get_mut(&team) {
             *e = Some(muted);
         }
     }
 
     /// The server's counts replace mine. A message counted here after the question may be missing in them, so they are read once more.
     pub fn on_team_unread(&mut self, counts: HashMap<String, (i64, i64)>) {
-        self.team_unread = counts;
-        self.team_unread_soon |= self.team_unread_moved;
+        self.team_state.unread = counts;
+        self.team_state.unread_soon |= self.team_state.unread_moved;
     }
 
     /// Ask for the other teams' unread counts at sign-in, every 60 seconds (what I read on another device shows then), and soon after a
@@ -486,12 +511,12 @@ impl App {
         if !self.logged_in || self.teams.len() < 2 {
             return;
         }
-        if self.open_team_after.as_ref().is_some_and(|(_, d)| self.now > *d) {
-            self.open_team_after = None; // the list never came: a later refresh must not move me
+        if self.team_state.open_after.as_ref().is_some_and(|(_, d)| self.now > *d) {
+            self.team_state.open_after = None; // the list never came: a later refresh must not move me
         }
-        let wait = if self.team_unread_soon { 5.0 } else { 60.0 };
-        if self.now - self.team_unread_asked > wait {
-            (self.team_unread_asked, self.team_unread_soon, self.team_unread_moved) = (self.now, false, false);
+        let wait = if self.team_state.unread_soon { 5.0 } else { 60.0 };
+        if self.now - self.team_state.unread_asked > wait {
+            (self.team_state.unread_asked, self.team_state.unread_soon, self.team_state.unread_moved) = (self.now, false, false);
             self.cmd(Cmd::TeamUnread);
         }
     }
@@ -500,7 +525,7 @@ impl App {
     pub fn set_teams(&mut self, list: Vec<Team>) {
         let open = self.team_id().map(String::from);
         let was = self.teams.get(self.team).map(|t| t.display_name.clone());
-        self.team_unread.retain(|id, _| list.iter().any(|t| t.id == *id));
+        self.team_state.unread.retain(|id, _| list.iter().any(|t| t.id == *id));
         match locate(open.as_deref(), &list) {
             Located::Same(i) => {
                 self.teams = list;
@@ -534,13 +559,13 @@ impl App {
         if let Some(note) = note {
             self.status = clean_to(&note, 240); // a failed order read is told, not hidden
         }
-        if let Some(id) = pending(self.open_team_after.take(), self.now)
+        if let Some(id) = pending(self.team_state.open_after.take(), self.now)
             && let Some(i) = self.teams.iter().position(|t| t.id == id)
             && i != self.team
         {
             self.select_team(i);
         }
-        self.team_unread_soon = true;
+        self.team_state.unread_soon = true;
     }
 
     /// Move a team on the rail, show it at once and save the order for my other devices. The open team stays open.
@@ -550,7 +575,7 @@ impl App {
         if me.is_empty() {
             return;
         }
-        if self.team_order.is_none() {
+        if self.team_state.order.is_none() {
             self.status = "Your saved team order could not be read, so it is not changed. Reading it again; then try once more.".into();
             self.cmd(Cmd::TeamsRefresh);
             return;
@@ -560,35 +585,35 @@ impl App {
         }
         self.team = self.teams.iter().position(|t| Some(&t.id) == open.as_ref()).unwrap_or(0);
         let order = self.teams.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(",");
-        self.order_pending += 1;
+        self.team_state.order_pending += 1;
         self.cmd(Cmd::TeamsOrder { me, order });
     }
 
     /// A save of the order ended. Once none is left in flight the rail shows what the server has (after a failure: the old order).
     pub fn on_team_order_saved(&mut self, order: String, error: Option<String>) {
-        self.order_pending = self.order_pending.saturating_sub(1);
+        self.team_state.order_pending = self.team_state.order_pending.saturating_sub(1);
         match error {
             Some(e) => self.status = clean_to(&format!("Could not save the team order: {e}"), 240),
-            None => self.team_order = Some(order),
+            None => self.team_state.order = Some(order),
         }
         self.show_team_order();
     }
 
     /// The `teams_order` preference changed (another device, or the echo of my own save).
     pub fn team_order_changed(&mut self, order: String) {
-        self.team_order = Some(order);
+        self.team_state.order = Some(order);
         self.show_team_order();
     }
 
     fn show_team_order(&mut self) {
-        let Some(saved) = self.team_order.as_deref().filter(|_| self.order_pending == 0) else { return };
+        let Some(saved) = self.team_state.order.as_deref().filter(|_| self.team_state.order_pending == 0) else { return };
         let list = order(self.teams.clone(), saved);
         self.set_teams(list);
     }
 
     /// Reading my teams again failed (after a join or leave, a resync or an event).
     pub fn on_teams_failed(&mut self, e: String) {
-        self.open_team_after = None;
+        self.team_state.open_after = None;
         self.status = clean_to(&format!("Could not read your teams again: {e}. Reconnect or switch team to retry."), 240);
     }
 
@@ -602,7 +627,7 @@ impl App {
     }
 
     pub fn on_team_browse(&mut self, result: Result<Vec<JoinRow>, String>) {
-        if let Some(d) = self.teams_dlg.as_mut() {
+        if let Some(d) = self.team_state.browse.as_mut() {
             d.list = Some(result.map_err(|e| clean_to(&e, 200)));
         }
     }
@@ -611,26 +636,26 @@ impl App {
     pub fn on_team_done(&mut self, act: TeamAct, team: String, result: Result<(), String>) {
         match (act, result) {
             (TeamAct::Join | TeamAct::JoinInvite, Ok(())) => {
-                self.teams_dlg = None;
-                self.open_team_after = Some((team, self.now + OPEN_AFTER_SECS));
+                self.team_state.browse = None;
+                self.team_state.open_after = Some((team, self.now + OPEN_AFTER_SECS));
                 self.cmd(Cmd::TeamsRefresh);
             }
             (TeamAct::Join, Err(e)) => {
-                if let Some(d) = self.teams_dlg.as_mut() {
+                if let Some(d) = self.team_state.browse.as_mut() {
                     (d.busy, d.error) = (false, join_error(&e));
                 }
             }
             (TeamAct::JoinInvite, Err(e)) => {
-                if let Some(d) = self.teams_dlg.as_mut() {
+                if let Some(d) = self.team_state.browse.as_mut() {
                     (d.busy, d.error) = (false, invite_join_error(&e));
                 }
             }
             (TeamAct::Leave, Ok(())) => {
-                self.confirm_team = None;
+                self.team_state.confirm = None;
                 self.cmd(Cmd::TeamsRefresh);
             }
             (TeamAct::Leave, Err(e)) => {
-                if let Some(c) = self.confirm_team.as_mut().filter(|c| c.id == team) {
+                if let Some(c) = self.team_state.confirm.as_mut().filter(|c| c.id == team) {
                     (c.busy, c.error) = (false, clean_to(&format!("Could not leave the team: {e}"), 240));
                 }
             }
@@ -660,7 +685,7 @@ impl App {
         if resp.clicked() {
             self.team_role_ask(self.team);
         }
-        let admin = self.teams.get(self.team).is_some_and(|t| self.team_admin.get(&t.id) == Some(&true));
+        let admin = self.teams.get(self.team).is_some_and(|t| self.team_state.admin.get(&t.id) == Some(&true));
         let mut act = None;
         if !self.menus_blocked() {
             egui::Popup::menu(&resp).id(egui::Id::NULL.with("team_menu")).show(|ui| act = team_menu(ui, admin, true));
@@ -674,19 +699,19 @@ impl App {
     }
 
     pub fn open_join_team(&mut self) {
-        self.teams_dlg = Some(TeamsDlg::default());
+        self.team_state.browse = Some(TeamsDlg::default());
         self.cmd(Cmd::BrowseTeams);
     }
 
     pub fn ask_leave_team(&mut self, i: usize) {
         if let Some(t) = self.teams.get(i) {
-            self.confirm_team = Some(TeamConfirm { id: t.id.clone(), name: clean_to(&t.display_name, 64), busy: false, error: String::new() });
+            self.team_state.confirm = Some(TeamConfirm { id: t.id.clone(), name: clean_to(&t.display_name, 64), busy: false, error: String::new() });
         }
     }
 
     /// "Join a team": the open teams I am not in.
     pub fn teams_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(mut d) = self.teams_dlg.take() else { return };
+        let Some(mut d) = self.team_state.browse.take() else { return };
         let me = self.my_id().to_string();
         let mut join: Option<String> = None;
         let mut invite = None;
@@ -743,13 +768,13 @@ impl App {
             self.cmd(Cmd::JoinTeam { team, user: me });
         }
         if !resp.close {
-            self.teams_dlg = Some(d);
+            self.team_state.browse = Some(d);
         }
     }
 
     /// Confirm leaving a team.
     pub fn team_confirm_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(mut c) = self.confirm_team.take() else { return };
+        let Some(mut c) = self.team_state.confirm.take() else { return };
         let answer = kit::confirm(ui, dialog::Dialog::new("confirm_team", &format!("Leave the team {}?", c.name)), "Leave team", true, |ui| {
             ui.label(kit::muted("You lose access to all of its channels and their messages, and leave every channel in it. Your messages stay. You can come back only if the team is open or someone invites you."));
             if !c.error.is_empty() {
@@ -763,7 +788,7 @@ impl App {
             self.cmd(Cmd::LeaveTeam { team: c.id.clone(), user });
         }
         if answer != Some(false) {
-            self.confirm_team = Some(c);
+            self.team_state.confirm = Some(c);
         }
     }
 }
@@ -792,54 +817,54 @@ mod tests {
         }
 
         a.on_team_post(event("c", "u", "", "t2", false));
-        assert!(a.team_unread_soon && a.team_unread.is_empty() && a.team_muted.get("t2") == Some(&None), "the muted channels are asked for first");
+        assert!(a.team_state.unread_soon && a.team_state.unread.is_empty() && a.team_state.muted.get("t2") == Some(&None), "the muted channels are asked for first");
         a.on_team_muted("t2".into(), HashSet::from(["quiet".to_string()]));
-        a.team_unread_soon = false;
+        a.team_state.unread_soon = false;
         a.on_team_post(event("c", "u", "", "t2", false));
         a.on_team_post(event("c", "u", "", "t2", true));
         a.on_team_post(event("quiet", "u", "", "t2", false));
         a.on_team_post(event("quiet", "u", "", "t2", true));
         a.on_team_post(event("c", "me", "", "t2", false));
         a.on_team_post(event("c", "u", "", "t1", true)); // the open team shows no count
-        assert_eq!((a.team_unread.clone(), a.team_unread_soon), (HashMap::from([("t2".into(), (2, 2))]), false), "no request needed");
+        assert_eq!((a.team_state.unread.clone(), a.team_state.unread_soon), (HashMap::from([("t2".into(), (2, 2))]), false), "no request needed");
 
         // replies with collapsed threads, and an event that names no team of mine, are read from the server
         a.on_team_post(event("c", "u", "root", "t2", false));
-        assert_eq!((a.team_unread["t2"], a.team_unread_soon), ((3, 2), false), "without collapsed threads a reply is a message");
+        assert_eq!((a.team_state.unread["t2"], a.team_state.unread_soon), ((3, 2), false), "without collapsed threads a reply is a message");
         a.caps.crt = true;
         a.on_team_post(event("c", "u", "root", "t2", false));
-        assert!(std::mem::take(&mut a.team_unread_soon) && a.team_unread["t2"] == (3, 2));
+        assert!(std::mem::take(&mut a.team_state.unread_soon) && a.team_state.unread["t2"] == (3, 2));
         for unknown in ["", "../x", "t9"] {
             a.on_team_post(event("c", "u", "", unknown, false));
-            assert!(std::mem::take(&mut a.team_unread_soon), "{unknown:?}");
+            assert!(std::mem::take(&mut a.team_state.unread_soon), "{unknown:?}");
         }
-        assert_eq!(a.team_unread.len(), 1);
+        assert_eq!(a.team_state.unread.len(), 1);
 
         // a channel was muted or unmuted: the list is read again before anything is counted
         a.on_member_props("c", "me", Default::default());
-        assert!(a.team_muted.is_empty());
+        assert!(a.team_state.muted.is_empty());
         a.on_team_muted("t2".into(), HashSet::new());
-        assert!(a.team_muted.is_empty(), "an answer from before the change is not used");
+        assert!(a.team_state.muted.is_empty(), "an answer from before the change is not used");
         a.on_team_post(event("c", "u", "", "t2", false));
-        assert!(a.team_unread_soon && a.team_unread["t2"] == (3, 2));
+        assert!(a.team_state.unread_soon && a.team_state.unread["t2"] == (3, 2));
     }
 
     #[test]
     fn a_count_that_may_lack_a_new_message_is_read_once_more() {
         let mut a = App::new(egui::Context::default(), Default::default(), None);
         (a.logged_in, a.teams, a.now) = (true, vec![team("t1", "One"), team("t2", "Two")], 100.0);
-        a.team_muted.insert("t2".into(), Some(HashSet::new()));
+        a.team_state.muted.insert("t2".into(), Some(HashSet::new()));
         a.teams_tick();
-        assert!(!a.team_unread_moved);
+        assert!(!a.team_state.unread_moved);
         a.on_team_unread(HashMap::from([("t2".into(), (4, 1))]));
-        assert!(!a.team_unread_soon, "nothing came in between");
+        assert!(!a.team_state.unread_soon, "nothing came in between");
         a.on_team_post(TeamPost { team: "t2".into(), channel: "c".into(), user: "u".into(), reply: false, data: Value::Null });
-        assert_eq!(a.team_unread["t2"], (5, 1));
+        assert_eq!(a.team_state.unread["t2"], (5, 1));
         a.on_team_unread(HashMap::from([("t2".into(), (4, 1))]));
-        assert!(a.team_unread_soon);
+        assert!(a.team_state.unread_soon);
         a.now += 6.0;
         a.teams_tick();
-        assert!(!a.team_unread_soon && !a.team_unread_moved);
+        assert!(!a.team_state.unread_soon && !a.team_state.unread_moved);
     }
 
     fn ids(t: &[Team]) -> Vec<&str> {

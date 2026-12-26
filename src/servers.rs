@@ -870,13 +870,12 @@ mod tests {
         pics, viewer, player, video_prefs, yt, web, inline, placed, editing, confirm_post, post_dlg, sched, history, unburned, burn_files, picker,
         search, about, logo, chans, dm, details, details_seq, chan_owed, crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl,
         threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump, thread_jump, last_thread, visits,
-        focus_reply, confirm_chan, teams_dlg, confirm_team, team_dlg, team_seq, team_admin, team_unread, team_unread_asked, team_unread_soon,
-        team_unread_moved, team_muted, team_order, order_pending, open_team_after, attachments, attach_stash, thread_attach, attach_tx, attach_rx,
-        pickers, my_status_set, cstat, recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent,
-        mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight, caps, send, burn,
-        edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops, drops_healed, frame, row_heights, thread_heights, anchor,
-        list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, unknown_channels, drafts, now,
-        lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
+        focus_reply, confirm_chan, team_state, attachments, attach_stash, thread_attach, attach_tx, attach_rx, pickers, my_status_set, cstat,
+        recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, comp, custom, emoji_mgr,
+        emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, edit_backup, edit_stash,
+        edit_seen, deleted, deletes_known, drops, drops_healed, frame, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails,
+        announce, announce_flip, last_tick, last_tick_at, events, update, unknown_channels, drafts, now, lookups_blocked_until, refresh_channels,
+        refreshed_at, pending, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -891,6 +890,7 @@ mod tests {
         part("recent", fields!(recent::State of &app.recent => list, top, loaded, dirty, saved_at));
         part("mass", fields!(massmention::State of &app.mass => open, focus, counts));
         part("last", fields!(store::Last of &app.last => team, channels, restore, dirty, saved_at, warned));
+        part("team_state", fields!(teams::State of &app.team_state => browse, confirm, dlg, seq, admin, unread, unread_asked, unread_soon, unread_moved, muted, order, order_pending, open_after));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }
@@ -957,9 +957,9 @@ mod tests {
             app.pics.team_icons.insert(t(), (1, PicState::Ready(texture)));
             app.counted_replies.insert(t());
             app.last_notified.insert(t(), 1.0);
-            app.team_unread.insert(t(), (1, 1));
+            app.team_state.unread.insert(t(), (1, 1));
             app.typing.insert(t(), vec![(t(), 1.0)]);
-            (app.team_order, app.last_thread, app.links.ok) = (Some(t()), Some((t(), t())), Some(t()));
+            (app.team_state.order, app.last_thread, app.links.ok) = (Some(t()), Some((t(), t())), Some(t()));
             (app.announce, app.ok_status, app.status) = ((t(), t()), t(), t());
             app.custom.set_list(Ok(vec![]));
             app.servers.saved = true;

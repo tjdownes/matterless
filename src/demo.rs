@@ -442,7 +442,7 @@ impl crate::App {
             ("link", false) => self.links.ask = Some(("example.com/docs".into(), "https://login.example.net/docs?ref=chat".into())),
             ("confirmread", false) => self.rows.confirm_read = Some(("Channels".into(), (0..25).map(|i| format!("c{i}")).collect(), 25)),
             ("catnew", false) => self.demo_cat(false),
-            ("teammenu", false) => drop(self.team_admin.insert(team, true)),
+            ("teammenu", false) => drop(self.team_state.admin.insert(team, true)),
             ("createteam" | "inviteteam" | "addpeople" | "teamsettings" | "teamaccess" | "teammembers", a) => self.demo_team(scene, a),
             _ => {}
         }

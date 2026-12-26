@@ -268,7 +268,7 @@ impl App {
 
     /// My settings for a channel changed (live). A change of mine still in flight wins: its answer settles it.
     pub(crate) fn on_member_props(&mut self, id: &str, user: &str, p: ChannelProps) {
-        self.team_muted.clear(); // the event does not name the team: read again when it matters
+        self.team_state.muted.clear(); // the event does not name the team: read again when it matters
         if user != self.my_id() {
             return;
         }

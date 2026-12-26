@@ -51,7 +51,7 @@ impl App {
             Evt::TeamPost(p) => self.on_team_post(p),
             Evt::TeamMuted(team, muted) => self.on_team_muted(team, muted),
             Evt::TeamsNow(t, note) => self.on_teams_now(t, note),
-            Evt::TeamsOrderRead(order) => self.team_order = order,
+            Evt::TeamsOrderRead(order) => self.team_state.order = order,
             Evt::TeamsOrderSaved { order, error } => self.on_team_order_saved(order, error),
             Evt::TeamsFailed(e) => self.on_teams_failed(e),
             Evt::TeamBrowse(r) => self.on_team_browse(r),

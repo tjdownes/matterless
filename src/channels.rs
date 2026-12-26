@@ -405,7 +405,7 @@ pub struct ChanConfirm {
 impl App {
     pub fn chan_modal(&self) -> bool {
         // (the About window and the category name dialog count too: they are modal windows and every modal guard asks this)
-        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || matches!(self.jump, Some(permalink::Jump::Confirm(_) | permalink::Jump::Elsewhere(_))) || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.open.as_ref().is_some_and(massmention::Mass::open) || self.interact.open.as_ref().is_some_and(|d| d.typing.is_none())
+        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || matches!(self.jump, Some(permalink::Jump::Confirm(_) | permalink::Jump::Elsewhere(_))) || self.about || self.details.is_some() || self.cats_modal() || self.team_state.browse.is_some() || self.team_state.confirm.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.open.as_ref().is_some_and(massmention::Mass::open) || self.interact.open.as_ref().is_some_and(|d| d.typing.is_none())
     }
 
     pub fn open_chans(&mut self) {

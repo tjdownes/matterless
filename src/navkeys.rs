@@ -237,7 +237,7 @@ mod tests {
         app.open_create_team();
         assert!(app.team_modal());
         blocked(&mut app);
-        app.team_dlg = None;
+        app.team_state.dlg = None;
 
         // teams wrap both ways, and Cmd+Alt+arrows are not channel steps or recall
         let n = app.teams.len();

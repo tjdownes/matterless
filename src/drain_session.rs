@@ -116,8 +116,8 @@ impl App {
         self.sched.stale = true;
         self.bookmarks_resync();
         self.cmd(Cmd::TeamsRefresh);
-        self.team_unread_asked = -1000.0;
-        self.team_muted.clear();
+        self.team_state.unread_asked = -1000.0;
+        self.team_state.muted.clear();
         self.cats_request();
         self.retry_commands();
         self.custom.reconnected();
@@ -227,7 +227,7 @@ impl App {
         self.ws_fails = 0; // a new session starts connected; a stale count from before must not stick
         self.login.busy = false;
         self.logged_in = true;
-        self.order_pending = 0;
+        self.team_state.order_pending = 0;
         self.status.clear();
         self.teams = t;
         self.boot.teams(!self.teams.is_empty());

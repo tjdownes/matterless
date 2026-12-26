@@ -431,12 +431,12 @@ mod tests {
         assert!(before.len() > 1);
         let open = app.team_id().map(String::from);
 
-        app.team_order = None; // the read failed
+        app.team_state.order = None; // the read failed
         app.move_team(&last, 0);
         assert_eq!(ids(&app), before);
         assert!(!sent.try_iter().any(|c| matches!(c, Cmd::TeamsOrder { .. })));
 
-        app.team_order = Some(before.join(","));
+        app.team_state.order = Some(before.join(","));
         app.login.busy = true; // something else is in flight
         app.move_team(&last, 0);
         assert_eq!(ids(&app)[0], last);
