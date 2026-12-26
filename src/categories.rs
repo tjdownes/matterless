@@ -847,6 +847,9 @@ impl App {
                 }
                 let shown: Vec<Vec<String>> = self.cat_rows().iter().map(|r| r.iter().map(|(_, c)| c.id.clone()).collect()).collect();
                 let changed = drop_channel(&mut self.cats.list, &shown, &channel, t, at);
+                if !changed.is_empty() {
+                    self.cats.list[t].collapsed = false; // so that what was dropped is seen; saved with the move
+                }
                 self.cats_save(changed);
             }
             CatAct::DropCat { id, before } => {
@@ -1783,7 +1786,9 @@ mod tests {
         app.unread_only = true;
         app.unread.insert("c1".into(), (1, 0));
         app.unread.insert("c3".into(), (1, 0)); // c2 is filtered out of the drawn rows
+        app.cats.list[1].collapsed = true;
         app.cats_apply(CatAct::DropChan { channel: "c3".into(), to: "mine".into(), at: 0 });
+        assert!(!app.cats.list[1].collapsed, "a folded category opens for what is dropped on it");
         assert_eq!(app.cats.list[1].ids, ["c3", "c1", "c2"]);
         assert_eq!(app.cats.list[1].sort, Sort::Manual);
         assert!(app.cats.queue.contains(&Pending::Update("mine".into())) || app.cats.inflight, "saved through the same write the menu uses");

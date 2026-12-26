@@ -488,6 +488,7 @@ impl App {
                 self.team_order_changed(if deleted { String::new() } else { teams::order_value(&serde_json::json!([p])) });
                 continue;
             }
+            self.cstat.note_recent(p, deleted);
             if serverprefs::is_theme(p) {
                 self.sp.note_theme(p, deleted);
                 continue;

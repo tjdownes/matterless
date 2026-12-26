@@ -357,6 +357,7 @@ impl App {
             self.note_lost(lost);
             (self.sp.themes, self.sp.follow_system, self.sp.pair) = (Some(HashMap::new()), false, [None; 2]);
             list.iter().take(SCAN_MAX).filter(|p| is_theme(p)).for_each(|p| self.sp.note_theme(p, false));
+            list.iter().take(SCAN_MAX).for_each(|p| self.cstat.note_recent(p, false));
             let mut skip = inflight(&self.sp);
             skip.extend(&self.sp.wrote);
             let new = merged(&self.settings, &list, &skip);

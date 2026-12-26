@@ -933,6 +933,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
         Cmd::MemberStatuses(ids) => {
             bg_rest(c, out, Fail::Silent, move |c, out| out.send(Evt::Statuses(c.statuses(&ids))));
         }
+        Cmd::CustomStatuses(ids) => {
+            bg_rest(c, out, Fail::Silent, move |c, out| {
+                if let Ok(found) = c.users_by_ids(&ids) {
+                    out.send(Evt::CustomStatuses(found.into_iter().map(|u| (u.id, u.custom_status)).collect()));
+                }
+            });
+        }
         Cmd::Statuses(ids) => {
             // best effort, in the pool: a failure must neither show an error nor cancel a real action, nor wait behind an upload
             let many = ids.len() > 1;
@@ -1514,8 +1521,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
                     });
                     out.send(Evt::Names(names.collect()));
                     out.send(Evt::Deactivated(found.iter().filter(|u| u.delete_at > 0).map(|u| u.id.clone()).collect()));
-                    // shortcut: read once, with the name; live `user_updated` events keep it right, one missed while offline stays until restart
-                    out.send(Evt::CustomStatuses(found.into_iter().filter_map(|u| Some((u.id, u.custom_status?))).collect()));
+                    // read with the name; live `user_updated` events keep it right, and a reconnect asks again (`Cmd::CustomStatuses`)
+                    out.send(Evt::CustomStatuses(found.into_iter().filter(|u| u.custom_status.is_some()).map(|u| (u.id, u.custom_status)).collect()));
                 }
                 // A 4xx (e.g. one malformed id) fails the same way forever: give up on these ids. Anything else may be a blip: retry later.
                 Err(e) if is_client_error(e.as_ref()) => out.send(Evt::Names(ids.into_iter().map(|id| (id, "(unknown)".to_string())).collect())),

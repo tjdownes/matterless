@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Custom status: until a date and time, your account's recent statuses, and statuses changed while you were offline** (bead mtl-q084). A folded category opens when a channel is dropped on it. Not run against a real server.
 - **Admin console: a saved password or key can be emptied** (bead mtl-b37.29): **Empty it** under the SMTP password and the S3 keys, saved with the other changes. Not run against a real server.
 - **Use my Mattermost theme follows the system where your account's theme does** (bead mtl-27yj): on newer servers with a light and a dark theme, within the themes the server allows. Not tried against such a server yet. Custom themes also colour the "New messages" line, mentions of you and unread channels, when they have colours for them.
 - **Security window: long lists, new secrets for access tokens** (bead mtl-w0ka): sessions and tokens past the first 100 are listed (up to 500), and a token can get a new secret without losing its description and expiry (Mattermost 12.2 and later). Signing in to a server that requires multi-factor authentication with an account that has none now says what to do, instead of "403".
