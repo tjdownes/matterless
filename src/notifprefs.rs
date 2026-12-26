@@ -277,6 +277,7 @@ impl App {
         if user != self.my_id() {
             return;
         }
+        self.details_role(id);
         if let Some(a) = self.notif.away.get_mut(id) {
             a.props = p; // also while busy: this may be the echo of my own change, and no other word of it reaches this list
         }

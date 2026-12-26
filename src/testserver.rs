@@ -6,6 +6,7 @@
 
 pub(crate) mod device;
 mod drafts;
+mod live;
 mod reading;
 mod security_window;
 

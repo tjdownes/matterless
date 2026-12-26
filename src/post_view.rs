@@ -847,10 +847,12 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
                     let status = if p.user_id == v.me { v.my_status } else { v.status.of(&p.user_id) }.filter(|_| as_name.is_none());
                     if let Some(s) = status {
                         let glyph = crate::custom_status::glyph(&s.emoji);
-                        if !glyph.is_empty() {
-                            ui.label(RichText::new(glyph).size(13.0)).on_hover_ui(|ui| {
-                                ui.label(crate::custom_status::line(s));
-                            });
+                        let r = match crate::custom_status::picture(ui, &s.emoji, 15.0, v.custom) {
+                            Some(t) => Some(ui.add(egui::Image::new(t).alt_text(&s.emoji))),
+                            None => (!glyph.is_empty()).then(|| ui.label(RichText::new(glyph).size(13.0))),
+                        };
+                        if let Some(r) = r {
+                            r.on_hover_ui(|ui| crate::custom_status::show_line(ui, &s.emoji, &s.text, 14.0, v.custom));
                         }
                     }
                     time_label(ui, t, v.twelve, 12.0, None);

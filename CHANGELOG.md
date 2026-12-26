@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Custom statuses show your server's own emoji as pictures, and the open Channel details window follows people who join, leave or are removed** (bead mtl-q084), as well as your own role there. Not run against a real server yet.
 - **Fixed: "While you were offline" could leave messages out on a connection that keeps dropping** (bead mtl-rgbc): replies in threads you follow, and messages of a second outage when the lists of the first one were still on their way. Each is told once.
 - **`App` has 111 fields instead of 223: 132 of them are now in small structs by topic, 21 of them new (developers)** (beads mtl-zmt.10, mtl-9fw, mtl-kink), each in its topic's file, with `src/autocomplete.rs` and `src/pics.rs` new. The sign-out test looks into every new group. The long functions of the direct messages window, the messages, the saved and pinned lists and incoming posts are split, leaving a channel is one function, and the channel list has one change counter instead of two. Nothing changes for users.
 - **The admin console by keyboard and screen reader** (bead mtl-6xom): its lists of choices and search boxes have names, repeated buttons say whose they are ("Revoke token…, CI server", "Remove…, @ann"), a table row says its place in the table and a cell its column, and a question that asks for a typed word opens with the focus in its box (Enter there still does not confirm). The tests over all demo scenes cover the console's pages as well.

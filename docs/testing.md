@@ -126,6 +126,8 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   straight there; a channel's notification level, mute and "Ignore @channel" from the dialog, read back from the server and seen by a second device; after a lost
   connection one summary with the new mentions, without the muted channel, an older mention and messages that name nobody. Written, not run yet: missed
   replies in a followed thread over two outages, each told once (`replies_missed_on_a_bad_connection_are_told_once`).
+- **What others change while I look** (`src/testserver/live.rs`, the whole app; written, not run yet): people added to and removed from a channel, and my own role in it,
+  in the open Channel details window; a custom status with the server's own emoji, drawn as its picture on two accounts.
 - **Security window** (`src/testserver/security_window.rs`, the whole app): a browser and this app in the list, the browser signed out from it (its session
   is refused at once), then this app itself; both apps find that out on their own, within about a minute since they ask twice, and are back
   at the sign-in with nothing of the account left. A deleted access token stops working while another goes on.

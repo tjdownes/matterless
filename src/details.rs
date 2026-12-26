@@ -10,6 +10,8 @@ use std::time::Duration;
 
 /// How long the people box must be still before the server is asked.
 const DEBOUNCE: f64 = 0.35;
+/// While people come and go the list is asked for again at most this often (seconds).
+const RELOAD_EVERY: f64 = 3.0;
 /// Members asked for at once (the server's largest page). "Load more" asks for another page.
 pub const MEMBERS_PAGE: usize = 200;
 /// shortcut: 5000 listed at most and every reload asks for all loaded pages again; page incrementally if anyone needs more.
@@ -252,6 +254,10 @@ pub struct Details {
     /// Pages of members wanted, and whether one is being loaded after "Load more".
     pages: usize,
     loading_more: bool,
+    /// Someone came, went or changed: the list is asked for again (`details_ui`). When it was last asked for, and whether that is still out.
+    stale: bool,
+    asked_at: f64,
+    loading: bool,
     /// Header and purpose as the server last said (cleaned), and the edit boxes (filled once, then the user's).
     orig_header: String,
     orig_purpose: String,
@@ -298,6 +304,9 @@ impl App {
             roster: None,
             pages: 1,
             loading_more: false,
+            stale: false,
+            asked_at: self.now,
+            loading: false,
             orig_header: h.clone(),
             orig_purpose: p.clone(),
             header: h,
@@ -342,7 +351,7 @@ impl App {
         self.details_seq += 1;
         let seq = self.details_seq;
         if let Some(d) = self.details.as_mut() {
-            d.seq = seq;
+            (d.seq, d.stale, d.loading, d.asked_at) = (seq, false, true, self.now);
             let (id, pages) = (d.id.clone(), d.pages);
             let known = match &d.roster {
                 Some(Ok(r)) => r.rows.iter().map(|p| Me { id: p.id.clone(), username: p.name.clone(), delete_at: i64::from(p.deleted), ..Default::default() }).collect(),
@@ -352,8 +361,38 @@ impl App {
         }
     }
 
+    /// The members of a channel changed (None: they may have, while the connection was gone).
+    pub(crate) fn details_stale(&mut self, channel: Option<&str>) {
+        if let Some(d) = self.details.as_mut().filter(|d| channel.is_none_or(|c| c == d.id)) {
+            d.stale = true;
+        }
+    }
+
+    /// My membership of a channel changed: my role there, and so what the window offers, may have. (The server tells nobody else of a role.)
+    pub(crate) fn details_role(&mut self, id: &str) {
+        if self.details.as_ref().is_some_and(|d| d.id == id) {
+            self.details_stale(Some(id));
+            if let Some(r) = self.history.rights.get_mut(id) {
+                r.0 = f64::NEG_INFINITY; // asked again although it was asked a moment ago
+            }
+            self.load_rights_for(id);
+        }
+    }
+
+    /// Ask for the members again once someone came or went: not while an answer is due, nor more than every `RELOAD_EVERY`.
+    fn details_tick(&mut self) {
+        let Some(d) = self.details.as_ref().filter(|d| d.stale && !d.loading) else { return };
+        let wait = d.asked_at + RELOAD_EVERY - self.now;
+        if wait <= 0.0 {
+            self.load_details();
+        } else {
+            self.ctx.request_repaint_after(Duration::from_secs_f64(wait));
+        }
+    }
+
     pub fn on_details(&mut self, id: String, seq: u64, result: Result<Loaded, String>) {
         let Some(d) = self.details.as_mut().filter(|d| d.id == id && d.seq == seq) else { return };
+        d.loading = false;
         let loading_more = std::mem::take(&mut d.loading_more);
         match result {
             Err(e) => {
@@ -560,6 +599,7 @@ impl App {
 
     /// The "Details" window of the open channel.
     pub fn details_ui(&mut self, ui: &mut egui::Ui) {
+        self.details_tick();
         let Some(mut d) = self.details.take() else { return };
         let Some(ch) = self.channels.iter().find(|c| c.id == d.id).cloned() else { return }; // the channel is gone (archived, left): close
         let (me, now) = (self.my_id().to_string(), self.now);
@@ -1080,6 +1120,56 @@ mod tests {
         assert!(may_have_more(true, 201, 200));
         assert!(!may_have_more(true, 200, 200));
         assert!(may_have_more(true, 200, 190), "deactivated members fill the page but are not counted");
+    }
+
+    #[test]
+    fn people_who_come_and_go_are_read_again_now_and_then() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        (app.me, *app.channels, app.logged_in, app.now) = (Some(crate::demo::me()), crate::demo::channels(), true, 100.0);
+        let ch = app.channels.iter().find(|c| c.kind == "O").cloned().unwrap();
+        app.current = Some(ch.id.clone());
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.open_details();
+        let asked = || sent.try_iter().filter(|c| matches!(c, Cmd::Details { .. })).count();
+        let answer = |app: &mut App, names: &[&str]| {
+            let users: Vec<Me> = names.iter().map(|n| me(n, n)).collect();
+            let roster = Roster::new(&ids(names), users, names.len() as i64, MEMBERS_PAGE);
+            let seq = app.details.as_ref().unwrap().seq;
+            app.on_details(ch.id.clone(), seq, Ok(Loaded { channel: ch.clone(), roster, teams: None }));
+        };
+        assert_eq!(asked(), 1);
+        app.details_stale(Some(&ch.id));
+        app.now += 10.0;
+        app.details_tick();
+        assert_eq!(asked(), 0, "an answer is due");
+        answer(&mut app, &["ann"]);
+        app.details.as_mut().unwrap().header = "half typed".into();
+        app.details_stale(Some("another channel"));
+        app.details_tick();
+        assert_eq!(asked(), 1, "it may be older than the event");
+        answer(&mut app, &["ann", "bob"]);
+        for _ in 0..50 {
+            app.details_stale(Some(&ch.id));
+            app.details_tick();
+        }
+        assert_eq!(asked(), 0, "many at once");
+        app.now += RELOAD_EVERY;
+        app.details_tick();
+        app.details_tick();
+        assert_eq!(asked(), 1);
+        answer(&mut app, &["bob"]);
+        let d = app.details.as_ref().unwrap();
+        assert_eq!((d.header.as_str(), d.roster.as_ref().unwrap().as_ref().unwrap().rows.len()), ("half typed", 1));
+        app.now += RELOAD_EVERY;
+        app.details_stale(Some("another channel"));
+        app.details_tick();
+        assert_eq!(asked(), 0);
+        // my own role changed: the list, and what I may do here
+        app.details_role(&ch.id);
+        assert!(sent.try_iter().any(|c| matches!(c, Cmd::Rights { .. })));
+        app.details_tick();
+        assert_eq!(asked(), 1);
     }
 
     #[test]
