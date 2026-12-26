@@ -60,7 +60,16 @@ fn removing_the_brand_image_asks_for_a_word() {
     let Some(s) = Server::get() else { return };
     let admin = s.login("admin");
     let _one = global();
+    let before = admin.brand_image().unwrap();
+    let _undo = Undo("the brand image", || {
+        let r = match &before {
+            Some(old) => admin.set_brand_image(old),
+            None if matches!(admin.brand_image(), Ok(None)) => Ok(()),
+            None => admin.raw("DELETE", "/brand/image", None).map(drop),
+        };
+        r.map_err(|e| e.to_string())
+    });
     admin.set_brand_image(&png()).unwrap();
     let mut d = console(&s, "Customization");
-    confirm(&mut d, "Remove brand image...", "Remove", "REMOVE", || refused(admin.raw("GET", "/brand/image", None), "404"));
+    confirm(&mut d, "Remove brand image...", "Remove", "REMOVE", || admin.brand_image().unwrap().is_none());
 }

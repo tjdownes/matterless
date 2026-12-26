@@ -75,7 +75,9 @@ impl App {
             Evt::Restored { team, id, win, result } => self.on_restored(team, id, win, result),
             Evt::ChannelsStale(u, t, c) => {
                 self.chan.owed |= crate::channels::stale_for(u.as_deref(), t.as_deref(), self.my_id(), self.team_id());
-                self.details_stale(c.as_deref());
+                if let Some(c) = c {
+                    self.details_stale(&c);
+                }
             }
             Evt::MemberDone { channel, win, user, act, error } => self.on_member_done(channel, win, user, act, error),
             Evt::GroupConverted { id, win, team, result } => self.on_group_converted(id, win, team, result),

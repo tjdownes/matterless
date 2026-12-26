@@ -5,7 +5,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ## Unreleased
 
 - **The sidebar shows your server's categories by default** (bead mtl-yab0.16): no longer experimental. An installation whose settings file has them off keeps them off; turn them on in **Settings > Sidebar**.
-- **Admin console: giving an administrator role, team admin or channel admin asks you to type the person's username, and removing the brand image asks for `REMOVE`** (bead mtl-stdh). Before, only system admin did. Not run against a real server yet.
+- **Admin console: giving an administrator role, team admin or channel admin asks you to type the person's username, and removing the brand image asks for `REMOVE`** (bead mtl-stdh). (`GRANT` for a name with hidden characters). Before, only system admin did. Not run against a real server yet.
 - **Tab reaches a message's action bar again, and comes to a message before the links and buttons in it** (bead mtl-q79g): the bar's buttons could be used only with the mouse. On the statistics pages of the Admin console each Refresh button now says what it refreshes.
 - **Custom statuses show your server's own emoji as pictures, and the open Channel details window follows people who join, leave or are removed** (bead mtl-q084), as well as your own role there. Not run against a real server yet.
 - **Fixed: "While you were offline" could leave messages out on a connection that keeps dropping** (bead mtl-rgbc): replies in threads you follow, and messages of a second outage when the lists of the first one were still on their way. Each is told once.

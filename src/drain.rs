@@ -98,7 +98,7 @@ impl App {
                 Evt::NamesFailed(ids) => self.on_names_failed(ids),
                 Evt::Me(m) => self.on_me(m),
                 Evt::AdminAccess(result) => self.on_admin_access(result),
-                Evt::Rights { user, channel, result } => self.on_rights(user, channel, result),
+                Evt::Rights { seq, user, channel, result } => self.on_rights(seq, user, channel, result),
                 Evt::History { seq, result } => self.on_history(seq, result),
                 Evt::AdminUsers { seq, result } => self.on_admin_users(seq, result),
                 Evt::AdminStats { seq, result } => self.on_admin_stats(seq, result),

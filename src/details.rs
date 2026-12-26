@@ -12,6 +12,8 @@ use std::time::Duration;
 const DEBOUNCE: f64 = 0.35;
 /// While people come and go the list is asked for again at most this often (seconds).
 const RELOAD_EVERY: f64 = 3.0;
+/// After a failed question what I may do in the channel (seconds).
+const RIGHTS_RETRY: f64 = 15.0;
 /// Members asked for at once (the server's largest page). "Load more" asks for another page.
 pub const MEMBERS_PAGE: usize = 200;
 /// shortcut: 5000 listed at most and every reload asks for all loaded pages again; page incrementally if anyone needs more.
@@ -258,6 +260,9 @@ pub struct Details {
     stale: bool,
     asked_at: f64,
     loading: bool,
+    /// My role may have changed: what I may do is asked for again, not before `rights_due`.
+    rights_stale: bool,
+    rights_due: f64,
     /// Header and purpose as the server last said (cleaned), and the edit boxes (filled once, then the user's).
     orig_header: String,
     orig_purpose: String,
@@ -307,6 +312,8 @@ impl App {
             stale: false,
             asked_at: self.now,
             loading: false,
+            rights_stale: false,
+            rights_due: self.now + RELOAD_EVERY,
             orig_header: h.clone(),
             orig_purpose: p.clone(),
             header: h,
@@ -361,31 +368,55 @@ impl App {
         }
     }
 
-    /// The members of a channel changed (None: they may have, while the connection was gone).
-    pub(crate) fn details_stale(&mut self, channel: Option<&str>) {
-        if let Some(d) = self.details.as_mut().filter(|d| channel.is_none_or(|c| c == d.id)) {
+    /// The members of a channel, or the channel itself, changed.
+    pub(crate) fn details_stale(&mut self, channel: &str) {
+        if let Some(d) = self.details.as_mut().filter(|d| d.id == channel) {
             d.stale = true;
         }
     }
 
-    /// My membership of a channel changed: my role there, and so what the window offers, may have. (The server tells nobody else of a role.)
+    /// My membership of a channel changed, or may have: what I may do there is old, with the window closed too; an open one asks again
+    /// (`details_tick`). (The server tells nobody else of a role.)
     pub(crate) fn details_role(&mut self, id: &str) {
-        if self.details.as_ref().is_some_and(|d| d.id == id) {
-            self.details_stale(Some(id));
-            if let Some(r) = self.history.rights.get_mut(id) {
-                r.0 = f64::NEG_INFINITY; // asked again although it was asked a moment ago
-            }
-            self.load_rights_for(id);
+        if let Some(r) = self.history.rights.get_mut(id) {
+            r.0 = f64::NEG_INFINITY;
+        }
+        if let Some(d) = self.details.as_mut().filter(|d| d.id == id) {
+            (d.stale, d.rights_stale) = (true, true);
         }
     }
 
-    /// Ask for the members again once someone came or went: not while an answer is due, nor more than every `RELOAD_EVERY`.
+    /// The connection was gone: people, and my role, may have changed unheard.
+    pub(crate) fn details_resync(&mut self) {
+        if let Some(id) = self.details.as_ref().map(|d| d.id.clone()) {
+            self.details_role(&id);
+        }
+    }
+
+    /// The question what I may do there got no answer: what is shown may be more than I still may, so it is asked again.
+    pub(crate) fn details_rights_failed(&mut self, id: &str) {
+        if let Some(d) = self.details.as_mut().filter(|d| d.id == id) {
+            (d.rights_stale, d.rights_due) = (true, self.now + RIGHTS_RETRY);
+        }
+    }
+
+    /// Ask again for the members once someone came or went, and for my rights once my role changed: each not while an answer is due, nor more
+    /// than every `RELOAD_EVERY`.
     fn details_tick(&mut self) {
-        let Some(d) = self.details.as_ref().filter(|d| d.stale && !d.loading) else { return };
-        let wait = d.asked_at + RELOAD_EVERY - self.now;
-        if wait <= 0.0 {
+        let Some(d) = self.details.as_ref() else { return };
+        let (id, now) = (d.id.clone(), self.now);
+        let rights = (d.rights_stale && !self.rights_on_the_way(&id)).then_some(d.rights_due - now);
+        let list = (d.stale && !d.loading).then_some(d.asked_at + RELOAD_EVERY - now);
+        if list.is_some_and(|wait| wait <= 0.0) {
             self.load_details();
-        } else {
+        }
+        if rights.is_some_and(|wait| wait <= 0.0) {
+            if let Some(d) = self.details.as_mut() {
+                (d.rights_stale, d.rights_due) = (false, now + RELOAD_EVERY);
+            }
+            self.load_rights_for(&id);
+        }
+        if let Some(wait) = [rights, list].into_iter().flatten().filter(|w| *w > 0.0).reduce(f64::min) {
             self.ctx.request_repaint_after(Duration::from_secs_f64(wait));
         }
     }
@@ -1139,18 +1170,18 @@ mod tests {
             app.on_details(ch.id.clone(), seq, Ok(Loaded { channel: ch.clone(), roster, teams: None }));
         };
         assert_eq!(asked(), 1);
-        app.details_stale(Some(&ch.id));
+        app.details_stale(&ch.id);
         app.now += 10.0;
         app.details_tick();
         assert_eq!(asked(), 0, "an answer is due");
         answer(&mut app, &["ann"]);
         app.details.as_mut().unwrap().header = "half typed".into();
-        app.details_stale(Some("another channel"));
+        app.details_stale("another channel");
         app.details_tick();
         assert_eq!(asked(), 1, "it may be older than the event");
         answer(&mut app, &["ann", "bob"]);
         for _ in 0..50 {
-            app.details_stale(Some(&ch.id));
+            app.details_stale(&ch.id);
             app.details_tick();
         }
         assert_eq!(asked(), 0, "many at once");
@@ -1162,14 +1193,75 @@ mod tests {
         let d = app.details.as_ref().unwrap();
         assert_eq!((d.header.as_str(), d.roster.as_ref().unwrap().as_ref().unwrap().rows.len()), ("half typed", 1));
         app.now += RELOAD_EVERY;
-        app.details_stale(Some("another channel"));
+        app.details_stale("another channel");
         app.details_tick();
         assert_eq!(asked(), 0);
-        // my own role changed: the list, and what I may do here
-        app.details_role(&ch.id);
-        assert!(sent.try_iter().any(|c| matches!(c, Cmd::Rights { .. })));
+        // the server's events: only the ones about this channel
+        for (channel, want) in [(Some("another"), 0), (None, 0), (Some(ch.id.as_str()), 1)] {
+            app.on_window_event(Evt::ChannelsStale(None, None, channel.map(String::from)));
+            app.details_tick();
+            assert_eq!(asked(), want, "{channel:?}");
+        }
+    }
+
+    #[test]
+    fn my_role_in_the_open_window_is_asked_for_now_and_then_until_it_is_known() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        (app.me, *app.channels, app.logged_in, app.now) = (Some(crate::demo::me()), crate::demo::channels(), true, 100.0);
+        let id = app.channels.iter().find(|c| c.kind == "O").unwrap().id.clone();
+        app.current = Some(id.clone());
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let asked = || sent.try_iter().filter_map(|c| if let Cmd::Rights { seq, .. } = c { Some(seq) } else { None }).collect::<Vec<_>>();
+        let admin = crate::history::Rights { known: true, member_roles: true, ..Default::default() };
+        let answer = |app: &mut App, seq, r| app.on_rights(seq, app.my_id().to_string(), id.clone(), r);
+        app.open_details();
+        let first = asked();
+        assert_eq!(first.len(), 1);
+        for _ in 0..200 {
+            app.now += 0.1;
+            app.details_role(&id);
+            app.details_tick();
+        }
+        assert!(asked().is_empty(), "an answer is due");
+        answer(&mut app, first[0], Ok(admin));
         app.details_tick();
-        assert_eq!(asked(), 1);
+        let again = asked();
+        assert_eq!(again.len(), 1, "that one may be older than the last event");
+        answer(&mut app, again[0], Ok(admin));
+        // 200 events in 20 seconds, each question answered at once
+        let mut n = 0;
+        for _ in 0..200 {
+            app.now += 0.1;
+            app.details_role(&id);
+            app.details_tick();
+            for seq in asked() {
+                n += 1;
+                answer(&mut app, seq, Ok(admin));
+            }
+        }
+        assert!((5..=7).contains(&n), "{n}");
+        // no longer an admin, and the question fails: asked until it is answered
+        app.now += RELOAD_EVERY;
+        app.details_tick();
+        let failed = asked();
+        answer(&mut app, failed[0], Err("500".into()));
+        app.details_tick();
+        assert!(asked().is_empty(), "not at once");
+        app.now += RIGHTS_RETRY;
+        app.details_tick();
+        let retried = asked();
+        answer(&mut app, retried[0], Ok(Default::default()));
+        app.now += 60.0;
+        app.details_tick();
+        assert!(asked().is_empty() && !app.history.rights[&id].1.member_roles);
+        // with the window closed nothing is asked, but the next opening does
+        app.details = None;
+        app.details_role(&id);
+        app.details_tick();
+        assert!(asked().is_empty());
+        app.open_details();
+        assert_eq!(asked().len(), 1);
     }
 
     #[test]

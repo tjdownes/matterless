@@ -514,10 +514,10 @@ pub(super) fn details(cmd: Cmd, c: &Session, out: &Out) {
                 out.send(Evt::Bookmarks { channel, ans });
             });
         }
-        Cmd::Rights { user, team, channel } => {
-            bg(c, out, fail!(user, channel; |e| Evt::Rights { user: user.clone(), channel: channel.clone(), result: Err(e) }), move |c, out| {
+        Cmd::Rights { seq, user, team, channel } => {
+            bg(c, out, fail!(user, channel; |e| Evt::Rights { seq, user: user.clone(), channel: channel.clone(), result: Err(e) }), move |c, out| {
                 let result = history::load_rights(c, &team, &channel);
-                out.send(Evt::Rights { user, channel, result })
+                out.send(Evt::Rights { seq, user, channel, result })
             });
         }
         // channel details: user-triggered, in the pool with their own failure events

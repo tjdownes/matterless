@@ -114,7 +114,7 @@ impl App {
         self.threads.back();
         self.threads_stale();
         self.sched.stale = true;
-        self.details_stale(None);
+        self.details_resync();
         self.bookmarks_resync();
         self.cmd(Cmd::TeamsRefresh);
         self.team_state.unread_asked = -1000.0;

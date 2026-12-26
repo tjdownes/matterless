@@ -109,7 +109,10 @@ impl Target<'_> {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Member {
     pub id: String,
+    /// Cleaned for display.
     pub username: String,
+    /// As the server sent it, for `Confirm::typed_or`.
+    raw_username: String,
     pub name: String,
     pub admin: bool,
     pub guest: bool,
@@ -296,7 +299,8 @@ fn members_of(members: &Value, users: &Value) -> Vec<Member> {
         let text = |k: &str| u.map_or_else(String::new, |u| cl(&u[k], 64));
         let name = [text("first_name"), text("last_name")].join(" ").trim().to_string();
         let username = Some(text("username")).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
-        Some(Member { username, name, admin: m["scheme_admin"].as_bool() == Some(true), guest: m["scheme_guest"].as_bool() == Some(true), bot: u.is_some_and(|u| u["is_bot"].as_bool() == Some(true)), id })
+        let raw_username = u.and_then(|u| u["username"].as_str()).filter(|n| !n.is_empty()).unwrap_or(&id).to_string();
+        Some(Member { username, raw_username, name, admin: m["scheme_admin"].as_bool() == Some(true), guest: m["scheme_guest"].as_bool() == Some(true), bot: u.is_some_and(|u| u["is_bot"].as_bool() == Some(true)), id })
     };
     members.as_array().into_iter().flatten().take(PER_PAGE).filter_map(one).collect()
 }
@@ -391,7 +395,7 @@ impl State {
     /// Fixture members for the screenshot harness.
     pub fn demo(&mut self, t: &Target) {
         let rows = [("tj", "TJ Downes", true), ("ivy", "Ivy Chen", false), ("bob", "Bob Marsh", false)];
-        let rows = rows.iter().enumerate().map(|(i, (u, n, a))| Member { id: format!("u{i}"), username: u.to_string(), name: n.to_string(), admin: *a, guest: false, bot: false }).collect();
+        let rows = rows.iter().enumerate().map(|(i, (u, n, a))| Member { id: format!("u{i}"), username: u.to_string(), raw_username: u.to_string(), name: n.to_string(), admin: *a, guest: false, bot: false }).collect();
         (self.for_id, self.domains, self.members) = (t.id.to_string(), t.stamp[DOMAINS].clone(), Some(Ok(Ans { rows, more: false })));
     }
 }
@@ -415,7 +419,7 @@ pub fn ask(server: &str, t: &Target, act: Act) -> (Confirm, Write) {
         }
         Act::Add(u) => new("Add", &format!("@{u} to {object}"), &format!("They become a member of this {what}.")),
         Act::Remove(m) => new("Remove", &of(m), &format!("They lose access to this {what}. Their messages stay.")),
-        Act::Role(m, true) => new("Make admin:", &format!("@{} of {object}", m.username), &format!("They can manage this {what} and its members.")).button("Make admin").typed(&m.username),
+        Act::Role(m, true) => new("Make admin:", &format!("@{} of {object}", m.username), &format!("They can manage this {what} and its members.")).button("Make admin").typed_or(&m.raw_username, super::confirm::GRANT_WORD),
         Act::Role(m, false) => new("Remove admin:", &format!("@{} of {object}", m.username), &format!("They stay a member but can no longer manage this {what}.")).button("Remove admin"),
     };
     (c, Write { space: t.space, id: t.id.to_string(), stamp: t.stamp.to_vec(), act })
@@ -585,7 +589,7 @@ mod tests {
     }
 
     fn member(id: &str, admin: bool) -> Member {
-        Member { id: id.into(), username: "bob".into(), name: String::new(), admin, guest: false, bot: false }
+        Member { id: id.into(), username: "bob".into(), raw_username: "bob".into(), name: String::new(), admin, guest: false, bot: false }
     }
 
     #[test]
@@ -682,6 +686,11 @@ mod tests {
         assert_eq!(c.title(), "Remove @bob from team Ops (~ops)?");
         let role = |admin: bool| ask("s", &t, Act::Role(member("u1", !admin), admin)).0.prompt();
         assert!(role(true).as_deref() == Some("Type bob to confirm") && role(false).is_none(), "giving power asks for the name");
+        for name in ["al\u{202E}ice", "al\u{200B}ice"] {
+            let m = members_of(&json!([{"user_id": "u1"}]), &json!([{"id": "u1", "username": name}])).remove(0);
+            assert_eq!(m.username, "alice");
+            assert_eq!(ask("s", &t, Act::Role(m, true)).0.prompt().as_deref(), Some("Type GRANT to confirm"), "a name that looks like another");
+        }
         let st = State::default();
         assert!(still_allowed(&st, true, "me", Some(&t), &w));
         assert!(!still_allowed(&st, false, "me", Some(&t), &w) && !still_allowed(&st, true, "me", None, &w));

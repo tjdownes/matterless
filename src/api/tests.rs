@@ -197,7 +197,16 @@ fn thread_urls_check_their_ids() {
 fn channel_events_ask_for_a_refetch() {
     for e in ["channel_updated", "channel_converted", "channel_restored", "channel_deleted"] {
         let v = serde_json::from_str::<super::Value>(&format!(r#"{{"event":"{e}","data":{{}}}}"#)).unwrap();
-        assert!(matches!(super::post_change_event(&v), Some(super::WsEvent::ChannelChanged)), "{e}");
+        assert!(matches!(super::post_change_event(&v), Some(super::WsEvent::ChannelChanged(_))), "{e}");
+    }
+}
+
+#[test]
+fn a_change_of_a_channel_names_it() {
+    // (as the server sends them: to the channel, or to the team with the channel in the data)
+    for (event, to, data) in [("channel_updated", "c1", ""), ("channel_converted", "", "c1"), ("channel_restored", "", "c1"), ("channel_deleted", "c1", "c1"), ("channel_deleted", "", "c1")] {
+        let e = super::json!({"event": event, "data": {"channel_id": data}, "broadcast": {"channel_id": to}});
+        assert!(matches!(super::post_change_event(&e), Some(super::WsEvent::ChannelChanged(Some(c))) if c == "c1"), "{event}");
     }
 }
 

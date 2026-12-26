@@ -145,9 +145,9 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Do not disturb with duration, end time shown | have | `PUT /users/{u}/status` (dnd_end_time) | | | spec 021; help.md "Presence dots" |
 | Custom status: emoji, text, clear after | have | `PUT /users/{u}/status/custom`, `DELETE` | | | spec 051; `src/custom_status.rs` |
 | Custom status of others on their card | have | `GET /users/{u}` props | | | spec 051, 034 |
-| Custom status in sidebar rows and message headers | have | `POST /users/ids` props, `user_updated` | | | the server's own emoji as pictures (`mtl-q084`) |
+| Custom status in sidebar rows and message headers | have | `POST /users/ids` props, `user_updated` | | | the server's own emoji as pictures (`mtl-q084`), not run against a server |
 | Custom status until a date and time, recent statuses of the account | have | `PUT /users/{u}/status/custom` (`date_and_time`), preference `custom_status` | | | `src/custom_status.rs`; not run against a server |
-| Custom status with a custom emoji | have | `GET /emoji/{e}/image` | | | `picture` in `src/custom_status.rs` (in the account menu its name) |
+| Custom status with a custom emoji | have | `GET /emoji/{e}/image` | | | `picture` in `src/custom_status.rs` (in the account menu its name); not run against a server |
 | Automatic Away after inactivity | partial (system idle on macOS, Windows, GNOME and KDE on X11; other Linux desktops see input in the app window only) | `WS user_update_active_status` | | P3 | help.md "Presence dots"; `src/away.rs`; `mtl-2ehs` |
 | Do-not-disturb schedule | out | | | | not in the web app (durations only); not tested |
 | Out of office auto-replies | out | | | | enterprise; settings part in `specs/059-settings-parity` |

@@ -496,7 +496,7 @@ fn channel_management_and_a_group_message_made_a_channel() {
     let body = crate::channels::rename_body(&channel.display_name, &channel.name, "Renamed", &name).unwrap().unwrap();
     let now = alice.patch_channel(&channel.id, body).unwrap();
     assert_eq!((now.display_name.as_str(), now.name.as_str()), ("Renamed", name.as_str()));
-    wait(&rx, "rename", |e| matches!(e, WsEvent::ChannelChanged));
+    wait(&rx, "rename", |e| matches!(e, WsEvent::ChannelChanged(Some(_))));
     assert_eq!(bob.channel(&channel.id).unwrap().display_name, "Renamed");
     let (_, other) = room(&alice, &bob);
     assert!(refused(alice.patch_channel(&channel.id, json!({"name": other.name})), "400"), "a web name was taken twice");
@@ -512,7 +512,7 @@ fn channel_management_and_a_group_message_made_a_channel() {
     let admin = s.login("admin");
     assert!(refused(alice.convert_channel(&channel.id, true), "403"));
     assert_eq!(admin.convert_channel(&channel.id, true).unwrap().kind, "P");
-    wait(&rx, "conversion", |e| matches!(e, WsEvent::ChannelChanged));
+    wait(&rx, "conversion", |e| matches!(e, WsEvent::ChannelChanged(Some(_))));
     assert!(refused(carol.c.join_channel(&channel.id), "403"), "anyone can join a private channel");
     assert_eq!(admin.convert_channel(&channel.id, false).unwrap().kind, "O");
 

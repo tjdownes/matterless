@@ -116,7 +116,7 @@ pub(crate) enum Cmd {
     /// Read my roles and what they allow in the Admin console.
     AdminAccess,
     /// My rights over other people's messages in a channel (`team` is "" for a direct or group message).
-    Rights { user: String, team: String, channel: String },
+    Rights { seq: u64, user: String, team: String, channel: String },
     /// Earlier versions of a post of mine.
     History { seq: u64, post: String },
     /// A read of the Admin console's Users page (request number, what to read).
@@ -378,7 +378,7 @@ pub(crate) enum Evt {
     NamesFailed(Vec<String>),
     Me(Me),
     AdminAccess(Result<admin::Access, String>),
-    Rights { user: String, channel: String, result: Result<history::Rights, String> },
+    Rights { seq: u64, user: String, channel: String, result: Result<history::Rights, String> },
     History { seq: u64, result: Result<Vec<history::Version>, String> },
     AdminUsers { seq: u64, result: Result<admin::UsersAns, String> },
     AdminStats { seq: u64, result: Result<admin::StatsAns, String> },
