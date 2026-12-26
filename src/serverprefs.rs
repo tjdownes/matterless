@@ -7,13 +7,15 @@
 //! This module is a child of the crate root, so it can reach `App`'s private fields.
 
 use super::*;
-use crate::settings::{Clock, Density, SendMode, Settings};
+use crate::settings::{Clock, Density, Look, SendMode, Settings};
 use serde_json::Value;
 
 /// Longest list of mention words (characters) we send or show.
 pub const KEYS_CHARS: usize = 200;
 /// Most preferences read from one answer (the list also holds every saved post and favorite).
 const SCAN_MAX: usize = 50_000;
+/// Most themes kept (one for all teams, and one per team that has its own).
+const THEMES_MAX: usize = 500;
 /// The preferences the app reads and writes: (category, name).
 const SYNCED: [(&str, &str); 10] = [
     ("display_settings", "military_time"),
@@ -254,6 +256,8 @@ pub struct PrefsState {
     queued: HashMap<&'static str, Vec<Item>>,
     /// A change to my account's notification settings or time zone is being saved.
     pub notify_busy: bool,
+    /// The themes set in my account, by team ("": every other team); None until my preferences are here.
+    themes: Option<HashMap<String, Look>>,
     /// Counts sessions: an answer carrying an older number belongs to a sign-in that has ended.
     pub epoch: u64,
 }
@@ -262,6 +266,16 @@ impl PrefsState {
     /// Empty state for the next sign-in, numbered so that answers meant for this one are recognised.
     pub fn next_session(&self) -> PrefsState {
         PrefsState { epoch: self.epoch + 1, ..Default::default() }
+    }
+
+    /// A `theme` preference, from the list at sign-in or live. One that is not a theme counts as not set, as in the web app.
+    pub fn note_theme(&mut self, p: &Value, deleted: bool) {
+        let (Some(themes), Some(team)) = (self.themes.as_mut(), p["name"].as_str().filter(|n| n.is_empty() || safe_id(n).is_ok())) else { return };
+        match p["value"].as_str().filter(|_| !deleted).and_then(crate::custom_theme::of_account) {
+            Some(look) if themes.len() < THEMES_MAX || themes.contains_key(team) => drop(themes.insert(team.to_string(), look)),
+            Some(_) => {}
+            None => drop(themes.remove(team)),
+        }
     }
 }
 
@@ -281,6 +295,8 @@ impl App {
             (self.dsync.prefs_known, self.dsync.dirty) = (true, true);
             let lost = self.rows.adopt(closed_conversations(&list));
             self.note_lost(lost);
+            self.sp.themes = Some(HashMap::new());
+            list.iter().take(SCAN_MAX).filter(|p| p["category"] == "theme").for_each(|p| self.sp.note_theme(p, false));
             let skip = inflight(&self.sp);
             let new = merged(&self.settings, &list, &skip);
             if new != self.settings {
@@ -288,6 +304,17 @@ impl App {
                 self.save_settings();
             }
         }
+    }
+
+    /// What to draw with: the theme in Settings, or with "Use my Mattermost theme" the one my account has for the open team, else for all teams,
+    /// else the server's default (`getTheme` in the web app). The one in Settings also serves until I am signed in and my preferences are here.
+    /// shortcut: newer servers can keep a light and a dark theme that follow the system (`sync_theme_with_os`); bead mtl-27yj.
+    pub fn look(&self) -> Look {
+        let Some(themes) = self.sp.themes.as_ref().filter(|_| self.settings.account_theme) else {
+            return (self.settings.theme, self.settings.custom_theme);
+        };
+        let own = self.team_id().and_then(|t| themes.get(t));
+        own.or_else(|| themes.get("")).copied().unwrap_or((self.caps.default_theme.unwrap_or(crate::settings::Theme::Denim), None))
     }
 
     pub fn save_settings(&mut self) {
@@ -509,6 +536,37 @@ mod tests {
         app.me = None;
         demo::frame(&mut app, vec![]);
         assert_eq!(crate::dates::here(), jiff::tz::TimeZone::system());
+    }
+
+    #[test]
+    fn the_accounts_theme_is_the_open_teams_else_the_common_one_else_the_servers() {
+        use crate::settings::{ONYX, Theme, pal};
+        let mut app = demo::app(&egui::Context::default(), "main");
+        demo::frame(&mut app, vec![]);
+        let team = app.team_id().unwrap().to_string();
+        let theme = |name: &str, value: &str| pref("theme", name, value.into());
+        app.settings.account_theme = true;
+        assert_eq!(app.look(), (Theme::Dark, None), "the preferences are not here yet");
+        app.on_prefs(Ok(vec![]));
+        assert_eq!(app.look(), (Theme::Denim, None));
+        app.caps.default_theme = Some(Theme::Quartz);
+        assert_eq!(app.look(), (Theme::Quartz, None));
+        app.on_prefs(Ok(vec![theme("", r##"{"type":"custom","centerChannelBg":"#010203"}"##), theme(&team, r#"{"type":"Onyx"}"#), theme("../x", r#"{"type":"Indigo"}"#)]));
+        demo::frame(&mut app, vec![]);
+        assert_eq!((app.look(), pal()), ((Theme::Onyx, None), ONYX));
+        app.on_prefs_live(vec![theme(&team, "")], true); // deleted on another device
+        demo::frame(&mut app, vec![]);
+        assert_eq!((app.look().0, pal().ground), (Theme::Custom, egui::Color32::from_rgb(1, 2, 3)));
+        app.on_prefs_live(vec![theme("", r#"{"type":"Denim"}"#)], false);
+        assert_eq!(app.look(), (Theme::Denim, None));
+        app.settings.account_theme = false;
+        demo::frame(&mut app, vec![]);
+        assert_eq!((app.look(), pal()), ((Theme::Dark, None), crate::settings::DARK), "the theme in Settings was not touched");
+        app.settings.account_theme = true;
+        app.sp = app.sp.next_session();
+        assert_eq!(app.look(), (Theme::Dark, None), "it goes with the session");
+        app.on_prefs(Ok((0..THEMES_MAX + 9).map(|n| theme(&format!("t{n}"), r#"{"type":"Onyx"}"#)).collect()));
+        assert_eq!(app.sp.themes.as_ref().unwrap().len(), THEMES_MAX);
     }
 
     #[test]

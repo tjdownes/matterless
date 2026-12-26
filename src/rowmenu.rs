@@ -475,7 +475,7 @@ impl App {
     }
 
     /// A preference changed elsewhere (`preferences_changed`, `preference_changed`; `deleted` for `preferences_deleted`): conversations I
-    /// closed or opened on another device, favorites, saved posts, the sidebar settings and the emoji skin tone. My own unconfirmed changes win.
+    /// closed or opened on another device, favorites, saved posts, the sidebar settings, my theme and the emoji skin tone. My own unconfirmed changes win.
     pub fn on_prefs_live(&mut self, list: Vec<serde_json::Value>, deleted: bool) {
         let (mut lost, mut saved) = (0, false);
         for p in &list {
@@ -486,6 +486,10 @@ impl App {
             if p["category"] == "teams_order" {
                 // deleted: back to alphabetical
                 self.team_order_changed(if deleted { String::new() } else { teams::order_value(&serde_json::json!([p])) });
+                continue;
+            }
+            if p["category"] == "theme" {
+                self.sp.note_theme(p, deleted);
                 continue;
             }
             if p["category"] == "favorite_channel" {

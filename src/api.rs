@@ -2233,7 +2233,7 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
 const PREFS_LIVE_MAX: usize = 100;
 
 /// `preferences_changed` and `preferences_deleted` carry a JSON list in `data.preferences`, `preference_changed` one object in `data.preference`
-/// (both as strings). Only the sidebar's (favorites too), saved posts, the emoji skin tone and my choice of collapsed reply threads are kept;
+/// (both as strings). Only the sidebar's (favorites too), saved posts, the emoji skin tone, my theme and my choice of collapsed reply threads are kept;
 /// anything else (or an unreadable value) is ignored.
 fn prefs_event(v: &Value) -> Option<WsEvent> {
     let one = v["event"] == "preference_changed";
@@ -2241,7 +2241,7 @@ fn prefs_event(v: &Value) -> Option<WsEvent> {
     let parsed: Value = serde_json::from_str(text).ok()?;
     let items = if one { vec![parsed] } else { parsed.as_array()?.iter().take(PREFS_LIVE_MAX).cloned().collect() };
     let wanted = |p: &Value| match p["category"].as_str() {
-        Some("direct_channel_show" | "group_channel_show" | "favorite_channel" | "flagged_post" | "sidebar_settings" | "emoji" | "teams_order") => true,
+        Some("direct_channel_show" | "group_channel_show" | "favorite_channel" | "flagged_post" | "sidebar_settings" | "emoji" | "teams_order" | "theme") => true,
         Some("display_settings") => p["name"] == "collapsed_reply_threads",
         _ => false,
     };
@@ -2917,7 +2917,7 @@ pub(crate) mod tests {
     #[test]
     fn live_preference_events_keep_only_the_sidebar_ones_and_are_bounded() {
         let ev = |name: &str, key: &str, text: String| serde_json::json!({"event": name, "data": {key: text}});
-        let list = r#"[{"category":"direct_channel_show","name":"u1","value":"false"},{"category":"theme","name":"","value":"x"}]"#;
+        let list = r#"[{"category":"direct_channel_show","name":"u1","value":"false"},{"category":"tutorial_step","name":"u1","value":"x"}]"#;
         match super::post_change_event(&ev("preferences_changed", "preferences", list.into())) {
             Some(super::WsEvent::Prefs(l, false)) => assert_eq!(l.len(), 1),
             _ => panic!("changed"),
@@ -2927,7 +2927,8 @@ pub(crate) mod tests {
         assert!(matches!(super::post_change_event(&ev("preference_changed", "preference", tone.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1));
         let one = r#"{"category":"sidebar_settings","name":"limit_visible_dms_gms","value":"40"}"#;
         assert!(matches!(super::post_change_event(&ev("preference_changed", "preference", one.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1));
-        assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"theme"}]"#.into())).is_none());
+        assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"tutorial_step"}]"#.into())).is_none());
+        assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"theme","name":"","value":"{}"}]"#.into())).is_some());
         assert!(super::post_change_event(&ev("preferences_changed", "preferences", "not json".into())).is_none());
         assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"favorite_channel","name":"c1","value":"true"}]"#.into())).is_some());
         let list = r#"[{"category":"flagged_post","name":"p1","value":"true"},{"category":"display_settings","name":"collapsed_reply_threads","value":"on"},{"category":"display_settings","name":"name_format","value":"username"}]"#;

@@ -109,6 +109,9 @@ pub struct Settings {
     pub theme: Theme,
     #[serde(deserialize_with = "lenient")]
     pub custom_theme: Option<crate::custom_theme::Custom>,
+    /// Off by default: draw with the theme set in my account (`App::look`) instead of the two above.
+    #[serde(deserialize_with = "lenient")]
+    pub account_theme: bool,
     #[serde(deserialize_with = "lenient")]
     pub clock: Clock,
     #[serde(deserialize_with = "lenient")]
@@ -284,6 +287,18 @@ pub fn send_pressed(i: &mut egui::InputState, mode: SendMode, draft: &str) -> bo
 }
 
 impl Theme {
+    /// One of Mattermost's own themes by the name the web app keeps, the names of older versions included (its `themeTypeMap`).
+    pub fn preset(name: &str) -> Option<Theme> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "denim" | "mattermost" => Theme::Denim,
+            "sapphire" | "organization" => Theme::Sapphire,
+            "quartz" => Theme::Quartz,
+            "indigo" | "mattermost dark" => Theme::Indigo,
+            "onyx" | "windows dark" => Theme::Onyx,
+            _ => return None,
+        })
+    }
+
     /// What egui is told. For "follow system" egui itself watches the OS, so a change is seen while the app runs.
     pub fn preference(self) -> egui::ThemePreference {
         match self {
@@ -308,7 +323,7 @@ impl Theme {
     }
 }
 
-/// What decides the palettes: `Settings::theme` and `custom_theme`.
+/// What decides the palettes: `Settings::theme` and `custom_theme`, or the theme of my account in the same form.
 pub type Look = (Theme, Option<crate::custom_theme::Custom>);
 
 impl Settings {
@@ -928,9 +943,12 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome
     if s.custom_theme.is_some() {
         themes.push((Theme::Custom, "Custom"));
     }
-    *c |= choice(ui, "Theme", &mut s.theme, &themes);
-    *c |= crate::custom_theme::ui(ui, s);
-    note(ui, "Denim to Onyx are Mattermost's presets. For custom colours, press Copy Theme Colors in the web app (Settings, Display, Theme, Custom theme) and paste them here. The theme is kept on this computer: the one set in your account is not used.");
+    *c |= kit::switch_row(ui, "Use my Mattermost theme", "The one set in your account in the web app, for the open team. It is only read, never changed. Off: the theme below.", &mut s.account_theme).changed();
+    ui.add_enabled_ui(!s.account_theme, |ui| {
+        *c |= choice(ui, "Theme", &mut s.theme, &themes);
+        *c |= crate::custom_theme::ui(ui, s);
+    });
+    note(ui, "Denim to Onyx are Mattermost's presets. For custom colours, press Copy Theme Colors in the web app (Settings, Display, Theme, Custom theme) and paste them here. The theme chosen here is kept on this computer.");
     ui.add_space(8.0);
     if choice(ui, "Clock (account)", &mut s.clock, &[(Clock::System, "Follow system"), (Clock::H12, "12-hour"), (Clock::H24, "24-hour")]) {
         s.clock_set = true;
@@ -1252,6 +1270,7 @@ mod tests {
             }
         }
         let want = [
+            ("Use my Mattermost theme", "account_theme"),
             ("Set the time zone automatically (account)", "account timezone"),
             ("Follow the system text size", "ignore_system_text"),
             ("Website link previews (account)", "hide_link_previews"),

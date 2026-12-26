@@ -102,7 +102,7 @@ Features newer than the last release are listed under Unreleased in the changelo
 **You**
 - Times in your account's time zone (automatic or chosen), presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row, the DM header and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (not yet tried on Windows and Linux).
 - A menu bar or tray icon with the unread badge, closing to it, and start at login (all off by default; the Windows and Linux parts are only built in CI).
-- Dark, light and Mattermost's Denim, Sapphire, Quartz, Indigo and Onyx themes, custom colours pasted from a Mattermost theme, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
+- Dark, light and Mattermost's Denim, Sapphire, Quartz, Indigo and Onyx themes, custom colours pasted from a Mattermost theme, the theme set in your account (off by default), text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
 **Experimental or not finished**
 - Sidebar categories and the Admin console preview (a full screen beside the team icons; Edition, Statistics, System Roles and Server Logs pages read-only; permissions, team override schemes and channel moderation can be changed; Users can also add and change accounts, team memberships and sessions; teams and channels can be changed; bot accounts, webhooks, slash commands, OAuth apps and installed plugins can be managed, server settings can be viewed and changed, and connection tests and maintenance actions (caches, config reload, database connections, email invites, public link salt, non-compliant tokens) run, each confirmed; the rest placeholders) are off by default.
@@ -253,8 +253,8 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/permalink.rs` | Message links: building, recognising links to this server and the others of the list, jumping to a message |
 | `src/around.rs` | The messages around a linked one, when it is too far back to page to |
 | `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader names and live regions, a test that every control in the demo scenes has a name |
-| `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings) and my notification settings and time zone |
-| `src/custom_theme.rs` | Custom colours: reads a pasted Mattermost theme, derives the palettes, contrast warnings |
+| `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings) the theme set there, and my notification settings and time zone |
+| `src/custom_theme.rs` | Custom colours: reads a pasted Mattermost theme or the account's, derives the palettes, contrast warnings |
 | `src/settings.rs` | Preferences (theme, clock, density, notifications), the theme palettes and the fixed-size Settings window |
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |

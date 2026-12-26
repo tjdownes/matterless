@@ -131,6 +131,8 @@ pub struct Caps {
     pub no_email: bool,
     /// The server shows nobody when people were last active.
     pub last_active: bool,
+    /// The theme of an account that has set none (None: Mattermost's own default).
+    pub default_theme: Option<crate::settings::Theme>,
 }
 
 impl Caps {
@@ -154,6 +156,7 @@ impl Caps {
             public_link: on("EnablePublicLink"),
             scheduled: on("ScheduledPosts"),
             last_active: on("EnableLastActiveTime"),
+            default_theme: v["DefaultTheme"].as_str().and_then(crate::settings::Theme::preset),
             crt: false,
             crt_default: None,
             sync_drafts: on("AllowSyncedDrafts"),
@@ -752,6 +755,7 @@ mod tests {
         assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() });
         assert_eq!(Caps::parse(&json!({})), Caps { interval_min: 1, ..Default::default() }); // nothing offered
         assert!(Caps::parse(&json!({"EnableCustomEmoji": "false"})).no_custom_emoji && !Caps::parse(&json!({"EnableCustomEmoji": "true"})).no_custom_emoji && !Caps::parse(&json!({})).no_custom_emoji);
+        assert_eq!(Caps::parse(&json!({"DefaultTheme": "onyx"})).default_theme, Some(crate::settings::Theme::Onyx));
         let mail = Caps::parse(&json!({"SendPushNotifications": "true", "SendEmailNotifications": "false"}));
         assert!(!mail.no_push && mail.no_email);
         let seen = |v: &str| Caps::parse(&json!({"EnableLastActiveTime": v})).last_active;

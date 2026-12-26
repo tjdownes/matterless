@@ -2,10 +2,11 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Custom colours: a theme pasted in the format Mattermost's web app copies out (a JSON object of colours), checked and turned into the
-//! app's palettes. The text is hostile input (people share themes in messages): only colours are taken from it.
+//! app's palettes. The text is hostile input (people share themes in messages): only colours are taken from it. The theme set in my account
+//! (`of_account`) goes the same way.
 use crate::a11y::contrast;
 use crate::kit;
-use crate::settings::{Palette, Scheme, Settings, Theme, DARK, LIGHT, pal};
+use crate::settings::{Look, Palette, Scheme, Settings, Theme, DARK, LIGHT, pal};
 use eframe::egui::{self, Color32, RichText};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -214,6 +215,17 @@ impl Custom {
     }
 }
 
+/// A `theme` preference of my account, as this app draws it: one of Mattermost's presets by its name (as the web app does, whatever colours
+/// came with it), else its colours. The server keeps only `#rgb` and `#rrggbb`, so here anything else counts as missing. None: not a theme.
+pub fn of_account(text: &str) -> Option<Look> {
+    let mut map: serde_json::Map<String, Value> = serde_json::from_str(text).ok().filter(|_| text.len() <= MAX_LEN)?;
+    if let Some(preset) = map.get("type").and_then(Value::as_str).and_then(Theme::preset) {
+        return Some((preset, None));
+    }
+    map.retain(|_, v| v.as_str().is_some_and(|c| c.starts_with('#')));
+    Custom::read(&Value::Object(map)).ok().map(|(c, _)| (Theme::Custom, Some(c)))
+}
+
 impl TryFrom<Value> for Custom {
     type Error = &'static str;
     fn try_from(v: Value) -> Result<Self, Self::Error> {
@@ -368,6 +380,19 @@ mod tests {
         let long = format!("{{\"linkColor\":\"#fff\",\"x\":\"{}\"}}", "a".repeat(MAX_LEN));
         for bad in ["", "hello", "[]", "\"#fff\"", "3", "null", "{", "{}", r##"{"type":"Onyx"}"##, r##"{"linkColor":"red"}"##, r##"{"LINKCOLOR":"#fff"}"##, &deep, &long] {
             assert!(Custom::parse(bad).is_err(), "{:.40}", bad);
+        }
+    }
+
+    #[test]
+    fn a_theme_of_the_account_is_a_preset_by_name_or_its_hex_colours() {
+        assert_eq!(of_account(PRESETS[4]), Some((Theme::Onyx, None)));
+        assert_eq!(of_account(r##"{"type":"Windows Dark","linkColor":"#123456"}"##), Some((Theme::Onyx, None)), "an old name");
+        let custom = |t: &str| of_account(t).and_then(|(theme, c)| c.filter(|_| theme == Theme::Custom));
+        let c = custom(r##"{"type":"custom","centerChannelBg":"#000","linkColor":"rgb(1,2,3)","buttonBg":" #010203","sidebarText":"url(http://x)","sidebarBg":"#12345678","image":"http://x/y.png","codeTheme":"github"}"##).unwrap();
+        assert_eq!((c.bg, c.link, c.button, c.side_text, c.side), (Color32::BLACK, DENIM.link, DENIM.button, DENIM.side_text, DENIM.side));
+        let long = format!("{{\"linkColor\":\"#fff\",\"x\":\"{}\"}}", "a".repeat(MAX_LEN));
+        for bad in ["", "null", "[]", "{}", r#"{"type":"custom"}"#, r#"{"type":{"a":1}}"#, r#"{"linkColor":"rgb(1,2,3)"}"#, &"[".repeat(5_000), &long] {
+            assert_eq!(of_account(bad), None, "{:.40}", bad);
         }
     }
 
