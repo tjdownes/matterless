@@ -767,7 +767,7 @@ mod tests {
         frame(&mut app);
         app.posts.last_mut().unwrap().metadata.embeds = parse(&json!({"embeds":[{"type":"permalink","data":{"post":{"user_id":"stranger","message":"hi"}}}]}));
         frame(&mut app);
-        assert!(app.asked.contains("stranger"));
+        assert!(app.lookups.asked.contains("stranger"));
     }
 
     #[test]

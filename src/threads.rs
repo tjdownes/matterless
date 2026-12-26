@@ -295,7 +295,7 @@ impl App {
     /// Read the open team again with the other kind of counts and posts, once no window or message editor with typed text would be
     /// closed by it.
     fn crt_apply(&mut self) {
-        if self.crt_owed.is_none() || self.any_modal() || self.editing.borrow().is_some() {
+        if self.crt_owed.is_none() || self.any_modal() || self.edit.open.borrow().is_some() {
             return; // asked again every frame
         }
         let Some(on) = self.crt_owed.take() else { return };
@@ -550,7 +550,7 @@ impl App {
             self.open_channel(channel);
         }
         self.open_thread(root);
-        self.thread_jump = true; // to the newest reply, wherever the panel was scrolled before
+        self.panel.jump = true; // to the newest reply, wherever the panel was scrolled before
     }
 
     fn show_threads_tab(&mut self, unread_only: bool) {
@@ -616,7 +616,7 @@ impl App {
                             let time = when(r.last_reply_at).map(|d| crate::settings::format_date_time(&d, self.settings.is_12h(&self.lang), false)).unwrap_or_default();
                             let replies = if r.replies == 1 { "1 reply".to_string() } else { format!("{} replies", r.replies) };
                             let mark = if r.unread > 0 { "● " } else { "" };
-                            let draft = self.thread_drafts.get(&r.id).is_some_and(|t| !t.trim().is_empty()); // an unsent reply waits in it
+                            let draft = self.panel.drafts.get(&r.id).is_some_and(|t| !t.trim().is_empty()); // an unsent reply waits in it
                             let on = sel.as_ref() == Some(&r.id);
                             let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, on, |ui, row| {
                                 row.actions(ui, |ui| {
@@ -946,7 +946,7 @@ mod tests {
         // a click does not switch channels while a file picker (or another window with input) is up
         let here = app.current.clone().unwrap();
         let other = app.channels.iter().find(|c| c.id != here).unwrap().id.clone();
-        app.pickers = 1;
+        app.attach.pickers = 1;
         app.on_open_channel(app.my_id().to_string(), other, String::new());
         assert_eq!(app.current, Some(here));
     }
@@ -995,10 +995,10 @@ mod tests {
         assert!(app.caps.crt && matches!(sent.first(), Some(Cmd::SetCrt(true))) && sent.iter().any(|c| matches!(c, Cmd::Channels(_))));
         app.on_prefs_live(pref("on"), false);
         assert_eq!(rx.try_iter().count(), 0, "unchanged");
-        app.search = Some(PostSearch::default());
+        app.find.open = Some(PostSearch::default());
         app.on_prefs_live(pref("on"), true);
         assert!(app.caps.crt && rx.try_iter().count() == 0, "a window with typed text stays");
-        app.search = None;
+        app.find.open = None;
         app.threads_tick();
         assert!(!app.caps.crt, "removed: the server's default");
     }

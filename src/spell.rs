@@ -592,7 +592,7 @@ mod tests {
         frame(&mut app, vec![]);
         assert!(!egui::Popup::is_id_open(&ctx, box_id.with("spell")), "Esc closed the menu");
         frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]); // still held: egui marks it a repeat
-        assert!(app.editing.borrow().is_some(), "and the edit goes on");
+        assert!(app.edit.open.borrow().is_some(), "and the edit goes on");
         set_enabled(false);
         STATE.with_borrow_mut(|s| *s = State::default());
     }
@@ -691,7 +691,7 @@ mod tests {
             }).textures_delta.clear();
             STATE.with_borrow(|s| assert!(!s.boxes.is_empty() && s.words.contains_key("secret")));
             if switch {
-                (app.logged_in, app.stay, app.server) = (true, true, "https://a.test".into());
+                (app.logged_in, app.login.stay, app.server) = (true, true, "https://a.test".into());
                 app.switch_server(crate::servers::Act::Add);
                 assert!(!app.logged_in, "{}", app.status);
             } else {
@@ -861,7 +861,7 @@ mod tests {
             frame(&mut app, vec![]);
         }
         set_enabled(true);
-        let id = app.box_ids[0].expect("the message box");
+        let id = app.boxes.ids[0].expect("the message box");
         let checkers: [(Rc<dyn Checker>, &str); 2] = [(Rc::new(Late::default()), "say wrold now"), (Rc::new(Fake(Cell::new(0))), "say world now")];
         for (checker, left) in checkers {
             STATE.with_borrow_mut(|s| *s = State { checker: Some(Some(checker)), ..Default::default() });

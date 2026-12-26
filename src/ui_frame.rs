@@ -101,14 +101,14 @@ impl App {
         self.threads_tick();
         self.picture_retry_tick();
         self.teams_tick();
-        if self.refresh_channels && self.now - self.refreshed_at > 5.0 {
-            self.refresh_channels = false;
-            self.refreshed_at = self.now;
+        if self.chan.refresh && self.now - self.chan.refreshed_at > 5.0 {
+            self.chan.refresh = false;
+            self.chan.refreshed_at = self.now;
             if let Some(t) = self.team_id().map(String::from) {
                 self.cmd(Cmd::Channels(t));
             }
         }
-        if self.refresh_channels {
+        if self.chan.refresh {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // wake up to retry the throttled refresh
         }
         // Before the login early-return, so signing out resets the title and badge instead of leaking the count.
@@ -144,10 +144,10 @@ impl App {
         if (ui.ctx().zoom_factor() - zoom).abs() > 1e-3 {
             ui.ctx().set_zoom_factor(zoom);
         }
-        if let Some(sso::Step::Waiting(a)) = &self.sso {
+        if let Some(sso::Step::Waiting(a)) = &self.login.sso {
             let now = std::time::Instant::now();
             if a.expired(now, std::time::SystemTime::now()) {
-                self.sso = None;
+                self.login.sso = None;
                 self.status = "The browser sign-in timed out. Start it again.".into();
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
@@ -156,7 +156,7 @@ impl App {
         if let Some(why) = self.boot.tick(self.now) {
             self.give_up_restore(match why {
                 boot::GaveUp::Keychain => "Waiting for the keychain timed out. Log in below, or unlock the keychain and restart matterless.".to_string(),
-                boot::GaveUp::Host => format!("Could not reach {}: no answer.", boot_host(&self.url)),
+                boot::GaveUp::Host => format!("Could not reach {}: no answer.", boot_host(&self.login.url)),
             });
         }
     }
@@ -167,34 +167,34 @@ impl App {
         if self.chat_hidden() && !self.over_admin() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::K, pressed: true, modifiers: m, .. } if m.command && !m.alt && !m.shift))) {
             self.leave_admin(true);
         }
-        let other_modal = self.windows_over_lists() || self.pins_modal() || self.yt.is_some();
-        if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+        let other_modal = self.windows_over_lists() || self.pins_modal() || self.media.yt.is_some();
+        if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.find.open.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
         }
-        if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Slash)) {
+        if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.find.open.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Slash)) {
             self.settings_open = Some(settings::Tab::Shortcuts);
         }
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
-            self.search = Some(PostSearch::default());
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
+            self.find.open = Some(PostSearch::default());
         }
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L)) {
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L)) {
             self.open_chans();
         }
         // (Ctrl+Shift+K is the message box's link button off the Mac: there it works only while no text box has the focus)
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && (cfg!(target_os = "macos") || !ui.ctx().egui_wants_keyboard_input()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::K)) {
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && (cfg!(target_os = "macos") || !ui.ctx().egui_wants_keyboard_input()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::K)) {
             self.open_dm();
         }
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S)) {
             self.open_saved();
         }
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::T)) {
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && !self.teams.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::T)) {
             self.open_threads();
         }
         // Cmd+Shift+A, Cmd+Shift+M, Cmd+Shift+E, Cmd+U, Cmd+. (the web client's keys)
-        let free = !other_modal && self.switcher.is_none() && self.search.is_none();
+        let free = !other_modal && self.switcher.is_none() && self.find.open.is_none();
         let cmd = egui::Modifiers::COMMAND;
         let shifted = cmd | egui::Modifiers::SHIFT;
-        let in_reply = self.thread.is_some() && self.box_ids[1].is_some() && ui.memory(|m| m.focused()) == self.box_ids[1];
+        let in_reply = self.thread.is_some() && self.boxes.ids[1].is_some() && ui.memory(|m| m.focused()) == self.boxes.ids[1];
         if free {
             self.nav_keys(ui, in_reply);
         }
@@ -210,13 +210,13 @@ impl App {
         }
         // (exactly Cmd: consume_key alone would also take Cmd+Shift+U, which is left to the system while typing off the Mac)
         // (not while a message is being edited: files would join the next message, not that one)
-        if free && self.editing.borrow().is_none() && ui.input_mut(|i| !i.modifiers.shift && !i.modifiers.alt && i.consume_key(cmd, egui::Key::U)) {
+        if free && self.edit.open.borrow().is_none() && ui.input_mut(|i| !i.modifiers.shift && !i.modifiers.alt && i.consume_key(cmd, egui::Key::U)) {
             let dest = match &self.thread {
                 Some(th) if in_reply => Some(Dest::Thread(th.root.clone(), th.channel.clone())),
                 _ => self.current.clone().map(Dest::Channel),
             };
             if let Some(dest) = dest {
-                self.pickers += 1;
+                self.attach.pickers += 1;
                 attach::pick(ui.ctx(), &self.attach_tx, dest);
             }
         }
@@ -224,10 +224,10 @@ impl App {
             self.toggle_thread();
         }
         // (Ctrl+Shift+U is the IBus/GTK unicode chord: off the Mac it works only while no text box has the focus)
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && !self.teams.is_empty() && (cfg!(target_os = "macos") || !ui.ctx().egui_wants_keyboard_input()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::U)) {
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && !self.teams.is_empty() && (cfg!(target_os = "macos") || !ui.ctx().egui_wants_keyboard_input()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::U)) {
             self.unread_only = !self.unread_only;
         }
-        let other_modal = other_modal || self.search.is_some();
+        let other_modal = other_modal || self.find.open.is_some();
         if !other_modal && self.switcher.is_none() {
             let (up, down, shift) = ui.input_mut(|i| {
                 let shift = i.modifiers.shift;
@@ -238,7 +238,7 @@ impl App {
                 self.step_channel(down, shift);
             }
         }
-        if !other_modal && self.switcher.is_none() && self.search.is_none() && let Some(i) = self.team_shortcut(ui) {
+        if !other_modal && self.switcher.is_none() && self.find.open.is_none() && let Some(i) = self.team_shortcut(ui) {
             self.select_team(i);
         }
         if !other_modal && ui.input_mut(|i| !i.modifiers.alt && !i.modifiers.shift && i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) { // (Cmd+Alt+K / Ctrl+Shift+K is the link button)
@@ -250,19 +250,19 @@ impl App {
     fn toggle_thread(&mut self) {
         if let Some(th) = &self.thread {
             // an edit of one of its messages would be left without a box: put the text away first
-            if self.editing.borrow().as_ref().is_some_and(|(id, ..)| th.posts.iter().any(|p| p.id == *id)) {
+            if self.edit.open.borrow().as_ref().is_some_and(|(id, ..)| th.posts.iter().any(|p| p.id == *id)) {
                 self.drop_editor();
             }
             self.close_thread();
-        } else if let Some((channel, root)) = self.last_thread.clone() && self.current.as_ref() == Some(&channel) {
+        } else if let Some((channel, root)) = self.panel.last.clone() && self.current.as_ref() == Some(&channel) {
             self.open_thread(root);
-            self.focus_reply = true;
+            self.panel.focus = true;
         }
     }
 
     /// Does something else own Esc this frame? Asked before the panels draw: a menu or list that Esc closes is gone afterwards.
     pub(crate) fn esc_taken(&self, ctx: &egui::Context) -> bool {
-        self.any_modal() || self.comp.is_some() || self.editing.borrow().is_some() || egui::Popup::is_any_open(ctx) || egui::DragAndDrop::has_any_payload(ctx)
+        self.any_modal() || self.comp.open.is_some() || self.edit.open.borrow().is_some() || egui::Popup::is_any_open(ctx) || egui::DragAndDrop::has_any_payload(ctx)
     }
 
     /// Esc marks the open channel read, Shift+Esc everything in the team. Run after the panels, so whoever used the key has taken it.
@@ -413,7 +413,7 @@ mod tests {
         assert!(app.settings_open.is_some());
         press(&mut app, &ctx, Key::Escape, M::NONE);
         assert!(app.settings_open.is_none());
-        assert_eq!(ctx.memory(|m| m.focused()), app.box_ids[0]);
+        assert_eq!(ctx.memory(|m| m.focused()), app.boxes.ids[0]);
     }
 
     #[test]
@@ -431,13 +431,13 @@ mod tests {
         assert!(before.len() > 1);
         let open = app.team_id().map(String::from);
 
-        app.team_order = None; // the read failed
+        app.team_state.order = None; // the read failed
         app.move_team(&last, 0);
         assert_eq!(ids(&app), before);
         assert!(!sent.try_iter().any(|c| matches!(c, Cmd::TeamsOrder { .. })));
 
-        app.team_order = Some(before.join(","));
-        app.busy = true; // something else is in flight
+        app.team_state.order = Some(before.join(","));
+        app.login.busy = true; // something else is in flight
         app.move_team(&last, 0);
         assert_eq!(ids(&app)[0], last);
         let order = sent.try_iter().find_map(|c| match c {
@@ -447,7 +447,7 @@ mod tests {
         app.on_team_order_saved(order.unwrap(), Some("offline".into()));
         assert_eq!(ids(&app), before);
         assert_eq!(app.team_id().map(String::from), open);
-        assert!(app.status.contains("offline") && app.busy);
+        assert!(app.status.contains("offline") && app.login.busy);
 
         // another device moved it
         app.on_prefs_live(vec![serde_json::json!({"category": "teams_order", "name": "", "value": last})], false);
@@ -512,13 +512,13 @@ mod tests {
         assert!(app.unread.is_empty());
 
         // Shift+Up in the empty box opens a thread with the reply box focused; Cmd+. closes it and reopens it
-        let composer = app.box_ids[0].unwrap();
+        let composer = app.boxes.ids[0].unwrap();
         ctx.memory_mut(|m| m.request_focus(composer));
         frame(&mut app, &ctx, vec![]);
         press(&mut app, &ctx, Key::ArrowUp, M::SHIFT);
         let root = app.thread.as_ref().expect("a thread opened").root.clone();
-        assert_eq!(ctx.memory(|m| m.focused()), app.box_ids[1]);
-        assert!(app.editing.borrow().is_none(), "Shift+Up is not Up");
+        assert_eq!(ctx.memory(|m| m.focused()), app.boxes.ids[1]);
+        assert!(app.edit.open.borrow().is_none(), "Shift+Up is not Up");
         press(&mut app, &ctx, Key::Period, M::COMMAND);
         assert!(app.thread.is_none());
         press(&mut app, &ctx, Key::Period, M::COMMAND);
@@ -529,6 +529,6 @@ mod tests {
         assert!(app.settings_open.is_some());
         press(&mut app, &ctx, Key::Escape, M::NONE);
         press(&mut app, &ctx, Key::M, M::COMMAND | M::SHIFT);
-        assert!(app.search.is_some());
+        assert!(app.find.open.is_some());
     }
 }

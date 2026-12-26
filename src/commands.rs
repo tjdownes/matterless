@@ -331,8 +331,8 @@ impl App {
             return;
         }
         if STATUS_TRIGGERS.contains(&trigger.as_str()) {
-            self.my_status_set = None;
-            self.presence_asked = -1000.0; // the dot shows what the server says now
+            self.who.my_status_set = None;
+            self.who.presence_asked = -1000.0; // the dot shows what the server says now
         }
         if CHANNEL_TRIGGERS.contains(&trigger.as_str()) {
             self.cmd(Cmd::Channels(team));
@@ -427,7 +427,7 @@ mod tests {
         let mut app = demo::app(&ctx, "main");
         app.me = Some(demo::me());
         *app.channels = demo::channels();
-        (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
+        (app.logged_in, app.login.stay, app.server) = (true, true, "https://x.test".into());
         app.current = Some("c-engineering".into());
         let post = |id: &str, title: &str| -> api::Post {
             serde_json::from_value(json!({"id": id, "user_id": "u", "channel_id": "c-engineering", "message": "", "create_at": 1, "props": {"attachments": [{"title": title, "title_link": "https://a.com", "text": "body", "color": "good", "fields": [{"title": "f", "value": 1}], "image_url": "https://a.com/i.png", "actions": [{"id": "a1", "name": "Approve"}, {}]}]}})).unwrap()
@@ -436,7 +436,7 @@ mod tests {
         for i in 0..4 {
             if i == 1 {
                 app.posts = vec![post("p1", "Build failed")]; // after the demo scene has filled its own
-                app.more_history = true; // (the channel's introduction would push the card out of view)
+                app.list.more = true; // (the channel's introduction would push the card out of view)
                 app.on_ephemeral(post("e1", "Connect your account"));
             }
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), egui::vec2(1280.0, 900.0))), ..Default::default() };

@@ -131,6 +131,21 @@ pub struct HistoryState {
     seq: u64,
 }
 
+/// Editing messages: the open editor, and what is kept of others.
+#[derive(Default)]
+pub struct Edit {
+    /// The message being edited: post id, text so far, and whether the box still has to take the focus.
+    pub open: std::cell::RefCell<Option<(String, String, bool)>>,
+    /// The text of messages with an edit in flight, to put back if the server refuses.
+    pub backup: HashMap<String, String>,
+    /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
+    pub stash: HashMap<String, String>,
+    /// The `edit_at` of a message when its edit began, to tell on return that somebody changed it meanwhile.
+    pub seen: HashMap<String, i64>,
+    /// The message a confirmation is open about: with a text, "save this over someone's message?"; without, "delete it?".
+    pub confirm: Option<(String, Option<String>)>,
+}
+
 impl App {
     /// Ask what I may do in the open channel, unless it was asked a moment ago.
     /// Two requests each time (channel membership and role permissions); my user and team roles are kept for the sign-in (`roles_kept`).
@@ -251,20 +266,20 @@ mod tests {
         let post = |id: &str, user: &str| serde_json::from_value::<Post>(json!({"id": id, "user_id": user, "channel_id": "c", "message": "old"})).unwrap();
         app.posts = vec![post("mine", &me), post("theirs", "u-ann")];
         let save = |app: &mut App, id: &str| {
-            *app.editing.borrow_mut() = Some((id.into(), "new".into(), false));
+            *app.edit.open.borrow_mut() = Some((id.into(), "new".into(), false));
             let mut fa = FrameActs::default();
             fa.actions.push(post_view::PostAction { edit_save: Some((id.into(), "new".into())), ..Default::default() });
             app.apply_post_actions(&mut fa);
         };
         save(&mut app, "theirs");
-        assert_eq!(app.confirm_post, Some(("theirs".into(), Some("new".into()))));
-        assert!(app.editing.borrow().is_some(), "the editor waits for the answer");
+        assert_eq!(app.edit.confirm, Some(("theirs".into(), Some("new".into()))));
+        assert!(app.edit.open.borrow().is_some(), "the editor waits for the answer");
         assert_eq!(app.posts[1].message, "old");
         app.history.open = Some(History { post: "theirs".into(), seq: 1, load: None });
         app.drop_post("theirs".into(), String::new());
-        assert!(app.confirm_post.is_none() && app.history.open.is_none());
+        assert!(app.edit.confirm.is_none() && app.history.open.is_none());
         save(&mut app, "mine");
-        assert!(app.confirm_post.is_none() && app.editing.borrow().is_none());
+        assert!(app.edit.confirm.is_none() && app.edit.open.borrow().is_none());
         assert_eq!(app.posts[0].message, "new");
     }
 
@@ -286,11 +301,11 @@ mod tests {
             app.posts = vec![post(0, "old")];
             app.status.clear();
             app.begin_edit("p1".into(), "old".into());
-            app.editing.borrow_mut().as_mut().unwrap().1 = "half done".into();
+            app.edit.open.borrow_mut().as_mut().unwrap().1 = "half done".into();
             app.drop_editor(); // another channel, and back
             app.posts = vec![then];
             app.begin_edit("p1".into(), "newer".into());
-            assert_eq!(app.editing.borrow().as_ref().unwrap().1, "half done");
+            assert_eq!(app.edit.open.borrow().as_ref().unwrap().1, "half done");
             assert_eq!(app.status.contains("after you began this edit"), warns, "{}", app.status);
             if warns {
                 // away and back once more: it is still based on the old text
@@ -299,7 +314,7 @@ mod tests {
                 app.begin_edit("p1".into(), "newer".into());
                 assert!(app.status.contains("after you began this edit"));
             }
-            *app.editing.borrow_mut() = None;
+            *app.edit.open.borrow_mut() = None;
         }
         app.status.clear();
         app.begin_edit("p1".into(), "newer".into());
@@ -313,7 +328,7 @@ mod tests {
             ctx.enable_accesskit();
             let mut app = crate::demo::app(&ctx, "main");
             app.posts = vec![serde_json::from_value(json!({"id": "p1", "root_id": root, "user_id": "u-ann", "channel_id": "c", "message": "hi", "reply_count": replies})).unwrap()];
-            app.confirm_post = Some(("p1".into(), None));
+            app.edit.confirm = Some(("p1".into(), None));
             let mut shown = String::new();
             for _ in 0..4 {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };

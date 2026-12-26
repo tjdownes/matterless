@@ -383,7 +383,7 @@ impl App {
                 && self.current == Some(channel)
             {
                 self.open_thread(root);
-                self.thread_jump = true;
+                self.panel.jump = true;
             }
         }
     }
@@ -493,7 +493,7 @@ impl App {
         } else if browser {
             self.jump = None;
             ui.ctx().open_url(egui::OpenUrl::new_tab(e.url.clone())); // `guard_links` lets this one through
-            self.link_ok = Some(e.url);
+            self.links.ok = Some(e.url);
         } else if cancel || out.close {
             self.jump = None;
         }
@@ -503,7 +503,7 @@ impl App {
     /// sign-in and the channel list. Only the link goes along; that server is asked with its own token. A refused switch says why.
     pub fn leave_for_link(&mut self) {
         let Some(Jump::Leaving(_, started)) = &self.jump else { return };
-        if self.busy || self.servers.settling() {
+        if self.login.busy || self.servers.settling() {
             // refused now: the link waits a while (`elsewhere_ui` said so)
             if self.now - started > LEAVE_SECS {
                 self.jump = None;
@@ -513,8 +513,8 @@ impl App {
         }
         let Some(Jump::Leaving(e, _)) = self.jump.take() else { return };
         self.switch_server(servers::Act::Switch(e.server.clone()));
-        if self.server.is_empty() && self.url == e.server {
-            self.ext_pending.push(&app_link(&e.server, &e.link), std::time::Instant::now());
+        if self.server.is_empty() && self.login.url == e.server {
+            self.ext.pending.push(&app_link(&e.server, &e.link), std::time::Instant::now());
         }
     }
 
@@ -536,7 +536,6 @@ impl App {
             Ok(Some(c)) if c.id == id => {
                 if !self.channels.iter().any(|x| x.id == c.id) {
                     self.channels.push(c.clone());
-                    self.chan_rev = self.chan_rev.wrapping_add(1);
                 }
                 // gone elsewhere meanwhile: the channel is joined, but I am not pulled away
                 if from == self.current {
@@ -591,7 +590,7 @@ impl App {
         if self.status == LOADING {
             self.status.clear();
         }
-        self.row_heights.remove(&post);
+        self.list.heights.remove(&post);
         self.jump = Some(Jump::Reveal { scroll: post.clone(), post, started: self.now });
     }
 
@@ -600,7 +599,7 @@ impl App {
         match self.thread.as_mut().filter(|t| t.root == root) {
             None => {
                 self.open_thread(root.clone());
-                self.thread_jump = true;
+                self.panel.jump = true;
             }
             Some(t) if !t.posts.iter().any(|p| p.id == post) => {
                 t.error.clear();
@@ -618,7 +617,7 @@ impl App {
         if self.thread.as_ref().is_some_and(|t| t.root == *root && t.posts.iter().any(|p| p.id == *post)) {
             let (scroll, post) = (root.clone(), post.clone());
             self.clear_progress();
-            self.thread_heights.remove(&post);
+            self.panel.heights.remove(&post);
             self.jump = Some(Jump::Reveal { scroll, post, started: self.now });
         }
     }
@@ -776,7 +775,7 @@ impl App {
             }
             Jump::Seeking { post, .. } if self.posts.iter().any(|p| p.id == post) => self.reveal(post),
             Jump::Seeking { started, .. } if self.now - started > TIMEOUT => self.fail("it took too long"),
-            Jump::Seeking { channel, post, asked: false, started } if self.history_known => {
+            Jump::Seeking { channel, post, asked: false, started } if self.list.known => {
                 self.cmd(Cmd::Around { channel: channel.clone(), post: post.clone() });
                 self.jump = Some(Jump::Seeking { channel, post, asked: true, started });
             }
@@ -1049,7 +1048,7 @@ pub(crate) mod tests {
         };
         let url = "https://b.test/t/pl/abc";
         let mut app = app();
-        (app.stay, app.server, app.user) = (true, "https://a.test".into(), "ann".into());
+        (app.login.stay, app.server, app.login.user) = (true, "https://a.test".into(), "ann".into());
         app.servers.others = others();
         assert_eq!(clicked(&mut app, "https://elsewhere.example/t/pl/abc"), 1, "not of my list: the browser, as before");
         assert!(app.jump.is_none());
@@ -1059,7 +1058,7 @@ pub(crate) mod tests {
         app.leave_for_link();
         assert_eq!(app.server, "https://a.test", "nothing happens before the answer");
         // "Open in browser"
-        (app.jump, app.link_ok) = (None, Some(url.into()));
+        (app.jump, app.links.ok) = (None, Some(url.into()));
         assert!(clicked(&mut app, url) == 1 && app.jump.is_none());
 
         clicked(&mut app, url);
@@ -1067,8 +1066,8 @@ pub(crate) mod tests {
         app.jump = Some(Jump::Leaving(e, 0.0));
 
         app.leave_for_link();
-        assert!(app.server.is_empty() && app.url == "https://b.test" && app.jump.is_none());
-        assert_eq!(app.ext_pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
+        assert!(app.server.is_empty() && app.login.url == "https://b.test" && app.jump.is_none());
+        assert_eq!(app.ext.pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
     }
 
     #[test]
@@ -1130,7 +1129,7 @@ pub(crate) mod tests {
         let reply: Post = serde_json::from_value(serde_json::json!({"id": "reply1", "user_id": "u", "channel_id": channel, "root_id": "root1", "message": "m", "create_at": 5})).unwrap();
         app.open_link(Link::Post("reply1".into()));
         app.on_resolved("reply1".into(), Ok(reply.clone()));
-        assert!(app.thread.as_ref().is_some_and(|t| t.root == "root1") && app.thread_jump);
+        assert!(app.thread.as_ref().is_some_and(|t| t.root == "root1") && app.panel.jump);
         app.jump_tick();
         assert!(matches!(app.jump, Some(Jump::InThread { .. })), "waits for the replies");
         // the newest replies of a long thread, without it: read from the start, a page at a time

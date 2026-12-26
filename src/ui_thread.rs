@@ -5,14 +5,29 @@
 
 use super::*;
 
+/// The thread panel, beside the open thread itself (`App::thread`).
+#[derive(Default)]
+pub struct Panel {
+    /// Unsent thread replies by root id, kept when the panel is closed.
+    pub drafts: drafts::DraftMap,
+    /// Heights of the replies' rows, as `around::List::heights`.
+    pub heights: rowcache::Heights,
+    /// my own reply just landed in the open thread: scroll its list to the bottom once
+    pub jump: bool,
+    /// The thread closed last, (channel, root), so Cmd+. can reopen it.
+    pub last: Option<(String, String)>,
+    /// Give the reply box the keyboard the next time it is drawn (Shift+Up, Cmd+.).
+    pub focus: bool,
+}
+
 impl App {
     /// Cmd+V with files on the clipboard (Finder) attaches them and swallows the file name that arrives as text; only when the focus is a
     /// message box or nowhere, and only on a paste event (the clipboard is not read otherwise).
     pub(crate) fn paste_files(&mut self, ui: &mut egui::Ui, any_modal: bool) {
         if !any_modal && self.current.is_some() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
             let focus = ui.memory(|m| m.focused());
-            let in_thread = focus.is_some() && focus == self.box_ids[1];
-            if focus.is_none() || in_thread || focus == self.box_ids[0] {
+            let in_thread = focus.is_some() && focus == self.boxes.ids[1];
+            if focus.is_none() || in_thread || focus == self.boxes.ids[0] {
                 let files = attach::clipboard_files();
                 if !files.is_empty() {
                     ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))));
@@ -30,7 +45,7 @@ impl App {
     /// The thread panel on the right (nothing when no thread is open): header, reply box at the bottom, the replies.
     pub(crate) fn thread_panel(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
         let any_modal = fa.any_modal;
-        fa.th_accept = self.comp_click.take_if(|c| c.0).map(|c| c.1);
+        fa.th_accept = self.comp.click.take_if(|c| c.0).map(|c| c.1);
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let new_replies = self.thread.as_ref().and_then(|t| self.threads.new_on_open(&t.root));
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -69,18 +84,18 @@ impl App {
                     let boxed = egui::Frame::new().fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
                         let id = ui.make_persistent_id("thread_composer");
                         fa.th_id = Some(id);
-                        self.box_ids[1] = Some(id);
-                        if std::mem::take(&mut self.focus_reply) {
+                        self.boxes.ids[1] = Some(id);
+                        if std::mem::take(&mut self.panel.focus) {
                             ui.memory_mut(|m| m.request_focus(id));
                         }
-                        if !any_modal && ui.memory(|m| m.has_focus(id)) && let Some(c) = self.comp.as_mut().filter(|c| c.thread) {
+                        if !any_modal && ui.memory(|m| m.has_focus(id)) && let Some(c) = self.comp.open.as_mut().filter(|c| c.thread) {
                             let (take, esc) = comp_keys(ui, c);
                             if take {
                                 fa.th_accept = Some(c.sel);
                             }
                             if esc {
-                                self.comp_dismissed = Some(c.token.clone());
-                                self.comp = None;
+                                self.comp.dismissed = Some(c.token.clone());
+                                self.comp.open = None;
                             }
                         }
                         fa.thread_focus = ui.memory(|m| m.has_focus(id));
@@ -89,9 +104,9 @@ impl App {
                             self.recall.keys(ui, id, &typing_scope(&th.channel, &th.root), &mut th.draft);
                         }
                         let enter = !any_modal && fa.thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
-                        let keep_keys = self.comp.as_ref().is_some_and(|c| c.thread);
-                        let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard, custom: &self.custom };
-                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused: fa.thread_focus, compact: true, locked, env, schedule: self.caps.scheduled, send: None };
+                        let keep_keys = self.comp.open.as_ref().is_some_and(|c| c.thread);
+                        let env = composer::Env { known: &self.links.known, md: &self.md, guard: &self.links.guard, custom: &self.custom };
+                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.boxes.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.attach.pickers > 0, focused: fa.thread_focus, compact: true, locked, env, schedule: self.caps.scheduled, send: None };
                         let shown = composer::show(ui, &mut core);
                         fa.retry.extend(shown.retry);
                         let bar = shown.bar;
@@ -107,7 +122,7 @@ impl App {
                         }
                         fa.toggle_format |= bar.toggle_format;
                         if bar.toggle_preview {
-                            self.preview[1] = !self.preview[1];
+                            self.boxes.preview[1] = !self.boxes.preview[1];
                         }
                         if bar.attach {
                             fa.thread_pick = Some((th.root.clone(), th.channel.clone()));
@@ -118,27 +133,27 @@ impl App {
                         if bar.emoji {
                             fa.emoji_into = Some(true);
                         }
-                        let confirmed = massmention::take_confirmed(&mut self.mass, &th.channel, &th.root);
+                        let confirmed = massmention::take_confirmed(&mut self.mass.open, &th.channel, &th.root);
                         if confirmed.is_some() {
-                            self.mass_focus = Some(1); // the dialog had the focus
+                            self.mass.focus = Some(1); // the dialog had the focus
                             ui.ctx().request_repaint();
                         }
                         if (bar.send || enter || confirmed.is_some()) && (!th.draft.trim().is_empty() || !th.attachments.is_empty()) {
                             let why = outbox::refusal(&self.sched, &self.cmdst, &th.channel, &th.root, &th.draft, &th.attachments);
                             if why.is_some() {
                                 fa.thread_note = why;
-                            } else if !massmention::hold(&mut self.mass, mass_on && !massmention::quiet_command(&self.cmdst, &th.draft), confirmed.as_deref(), &th.channel, &th.root, &th.draft) {
-                                self.preview[1] = false;
+                            } else if !massmention::hold(&mut self.mass.open, mass_on && !massmention::quiet_command(&self.cmdst, &th.draft), confirmed.as_deref(), &th.channel, &th.root, &th.draft) {
+                                self.boxes.preview[1] = false;
                                 fa.reply = Some((th.channel.clone(), th.root.clone(), std::mem::take(&mut th.draft), std::mem::take(&mut th.attachments)));
                             }
                             ui.memory_mut(|m| m.request_focus(id));
                         }
                     }).response.rect;
-                    if !any_modal && let Some(c) = self.comp.as_ref().filter(|c| c.thread) {
+                    if !any_modal && let Some(c) = self.comp.open.as_ref().filter(|c| c.thread) {
                         let (hit, rect) = comp_list(ui, c, boxed);
-                        self.comp_rect = Some(rect);
+                        self.comp.rect = Some(rect);
                         if let Some(n) = hit {
-                            self.comp_click = Some((true, n));
+                            self.comp.click = Some((true, n));
                             ui.ctx().request_repaint();
                         }
                     }
@@ -158,7 +173,7 @@ impl App {
                         }
                         let mut prev: Option<&Post> = None;
                         // Same cull as the channel list: replies far outside the view are a gap of their measured height.
-                        let (mut clip, th_heights) = (ui.clip_rect(), &mut self.thread_heights);
+                        let (mut clip, th_heights) = (ui.clip_rect(), &mut self.panel.heights);
                         let width = ui.available_width();
                         let visible = || th.posts.iter().filter(|p| !p.is_system());
                         if th_heights.is_empty() {
@@ -189,7 +204,7 @@ impl App {
                         }
                         crate::outbox::rows(ui, self.send.unsent.iter().filter(|u| u.root == th.root), &mut fa.unsent);
                         a11y::reveal(ui);
-                        if std::mem::take(&mut self.thread_jump) && !scrolled {
+                        if std::mem::take(&mut self.panel.jump) && !scrolled {
                             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                         }
                     });

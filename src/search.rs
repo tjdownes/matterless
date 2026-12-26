@@ -73,6 +73,16 @@ fn marked_text(text: &str, marks: &[std::ops::Range<usize>], width: f32) -> egui
     job
 }
 
+/// The message search, and the last searches.
+#[derive(Default)]
+pub struct State {
+    /// The message search window (Ctrl/Cmd+Shift+F).
+    pub open: Option<PostSearch>,
+    /// The last searches (bounded, see `searchq`), kept in the config file.
+    pub recent: Vec<String>,
+    pub owner: String,
+}
+
 impl App {
     /// Start (page 0) or continue (a later page) a search with the window's text and scope.
     pub(crate) fn run_search(&mut self, s: &mut PostSearch, page: u32) {
@@ -96,7 +106,7 @@ impl App {
             s.loading_more = false;
             s.want = None;
             s.marks = searchq::terms(&terms);
-            if !s.quiet && searchq::push_recent(&mut self.recent_searches, &terms) {
+            if !s.quiet && searchq::push_recent(&mut self.find.recent, &terms) {
                 let _ = self.config(&self.server).save(); // best effort: a recent-searches list is not worth an error
             }
         } else {
@@ -126,7 +136,7 @@ impl App {
     /// Ctrl/Cmd+Shift+F: search messages on the server (it understands `from:`, `in:`, `on:`, `before:`, `after:`, "quotes", `-word`,
     /// `word*` and `#tag`; see `searchq` for what is read locally).
     pub(crate) fn search_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(mut s) = self.search.take() else { return };
+        let Some(mut s) = self.find.open.take() else { return };
         self.suggest_people(&mut s);
         let sugg = self.search_suggestions(&s);
         // what the suggestions were built for: picking one edits that text, not whatever was typed since
@@ -198,12 +208,12 @@ impl App {
             self.run_search(&mut s, page);
         }
         if acts.clear_recent {
-            self.recent_searches.clear();
+            self.find.recent.clear();
             let _ = self.config(&self.server).save();
         }
         match acts.open {
             Some(id) => self.jump_to(id), // the window is closed: it was taken out above
-            None if !resp.close => self.search = Some(s),
+            None if !resp.close => self.find.open = Some(s),
             None => {}
         }
     }
@@ -223,12 +233,12 @@ impl App {
     }
 
     fn recent_ui(&self, ui: &mut egui::Ui, acts: &mut Acts) {
-        if self.recent_searches.is_empty() {
+        if self.find.recent.is_empty() {
             return crate::kit::empty_state(ui, icons::Icon::Search, "Type your words and press Enter");
         }
         ui.horizontal_wrapped(|ui| {
             ui.label(crate::kit::caption("Recent"));
-            for q in &self.recent_searches {
+            for q in &self.find.recent {
                 if ui.small_button(clean_name(&searchq::chip(q))).on_hover_text(clean_name(q)).clicked() {
                     acts.recent = Some(q.clone());
                 }
@@ -413,7 +423,7 @@ mod tests {
     }
 
     fn found(app: &mut App) {
-        app.search = Some(PostSearch { query: "text".into(), asked: ("t".into(), "text".into(), true), all: true, results: Some(Ok(vec![row("a", Some("Design")), row("b", None), row("c", Some("Design"))])), ..Default::default() });
+        app.find.open = Some(PostSearch { query: "text".into(), asked: ("t".into(), "text".into(), true), all: true, results: Some(Ok(vec![row("a", Some("Design")), row("b", None), row("c", Some("Design"))])), ..Default::default() });
     }
 
     #[test]
@@ -430,14 +440,14 @@ mod tests {
         assert!(focused(&names).contains(ELSEWHERE), "it says that the team changes: {names:?}");
         assert!(names.iter().any(|n| n == "3 messages found"));
         frames(&ctx, &mut app, key(Key::Enter));
-        assert!(app.search.is_none() && matches!(&app.jump, Some(permalink::Jump::Resolving { post, .. }) if *post == "b".repeat(26)), "Enter opens it and does not search again");
+        assert!(app.find.open.is_none() && matches!(&app.jump, Some(permalink::Jump::Resolving { post, .. }) if *post == "b".repeat(26)), "Enter opens it and does not search again");
         // back to the box
         found(&mut app);
         frames(&ctx, &mut app, vec![]);
         frames(&ctx, &mut app, key(Key::ArrowDown));
         assert!(focused(&frames(&ctx, &mut app, key(Key::ArrowUp))).contains("Search messages"));
         frames(&ctx, &mut app, key(Key::Escape));
-        assert!(app.search.is_none());
+        assert!(app.find.open.is_none());
     }
 
     #[test]
@@ -448,7 +458,7 @@ mod tests {
         found(&mut app);
         (0..3).for_each(|_| drop(frames(&ctx, &mut app, key(Key::ArrowDown))));
         assert_eq!((app.team, app.jump.is_none()), (at, true));
-        app.search = None;
+        app.find.open = None;
         let link = permalink::Link::Post("b".repeat(26));
         app.jump = Some(permalink::Jump::Finding { link: link.clone(), why: String::new(), switched: false, from: app.current.clone(), started: app.now });
         let place = serde_json::json!({"team_id": "o".repeat(26), "channel_id": "x".repeat(26), "has_joined_team": true, "has_joined_channel": true});
@@ -459,18 +469,18 @@ mod tests {
     #[test]
     fn suggestions_are_chosen_with_the_arrows_and_a_plain_enter_still_searches() {
         let (ctx, mut app) = app();
-        let open = |app: &mut App| app.search = Some(PostSearch { query: "in:de".into(), ..Default::default() });
-        let query = |app: &App| app.search.as_ref().map(|s| s.query.clone()).unwrap_or_default();
+        let open = |app: &mut App| app.find.open = Some(PostSearch { query: "in:de".into(), ..Default::default() });
+        let query = |app: &App| app.find.open.as_ref().map(|s| s.query.clone()).unwrap_or_default();
         open(&mut app);
         frames(&ctx, &mut app, vec![]);
-        let sugg = app.search_suggestions(app.search.as_ref().unwrap());
+        let sugg = app.search_suggestions(app.find.open.as_ref().unwrap());
         assert!(sugg.len() >= 2, "{sugg:?}");
         for (presses, takes) in [(vec![Key::Tab], 0), (vec![Key::ArrowDown, Key::Enter], 0), (vec![Key::ArrowDown, Key::ArrowDown, Key::Tab], 1), (vec![Key::ArrowDown, Key::ArrowDown, Key::ArrowUp, Key::Enter], 0)] {
             open(&mut app);
             frames(&ctx, &mut app, vec![]);
             presses.iter().for_each(|k| drop(frames(&ctx, &mut app, key(*k))));
             assert_eq!(query(&app).trim_end(), format!("in:{}", sugg[takes].0), "{presses:?}");
-            assert!(app.search.as_ref().unwrap().asked.1.is_empty(), "picking is not searching");
+            assert!(app.find.open.as_ref().unwrap().asked.1.is_empty(), "picking is not searching");
             // typing goes on in the box
             frames(&ctx, &mut app, vec![egui::Event::Text("x".into())]);
             assert!(query(&app).ends_with('x'), "{presses:?}: {}", query(&app));
@@ -480,10 +490,10 @@ mod tests {
         let names = frames(&ctx, &mut app, key(Key::ArrowDown));
         assert!(names.iter().filter(|n| **n == sugg[0].1).count() >= 2, "the choice is read out: {names:?}");
         frames(&ctx, &mut app, key(Key::Escape));
-        assert!(app.search.as_ref().is_some_and(|s| s.sel.is_none()), "the first Esc only takes the choice back");
+        assert!(app.find.open.as_ref().is_some_and(|s| s.sel.is_none()), "the first Esc only takes the choice back");
         frames(&ctx, &mut app, key(Key::Enter));
-        assert_eq!(app.search.as_ref().unwrap().asked.1, "in:de");
+        assert_eq!(app.find.open.as_ref().unwrap().asked.1, "in:de");
         frames(&ctx, &mut app, key(Key::Escape));
-        assert!(app.search.is_none());
+        assert!(app.find.open.is_none());
     }
 }

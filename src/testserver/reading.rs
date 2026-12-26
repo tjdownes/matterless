@@ -36,7 +36,7 @@ fn a_link_to_an_old_message_shows_it_among_its_neighbours() {
     assert!(h.contains(&69) && h.contains(&71) && !h.contains(&199) && h.windows(2).all(|w| w[1] == w[0] + 1), "{h:?}");
     // what arrives meanwhile is counted, not put after a gap
     let new = send(&bob, &channel.id, "", "news");
-    until(&mut d, "count of new messages", |d| d[0].app.window.as_ref().is_some_and(|w| w.missed == 1));
+    until(&mut d, "count of new messages", |d| d[0].app.list.window.as_ref().is_some_and(|w| w.missed == 1));
     assert!(d[0].app.posts.iter().all(|p| p.id != new.id));
     // on to the end, page by page
     for _ in 0..10 {
@@ -111,7 +111,7 @@ fn one_summary_tells_what_was_missed_while_offline() {
     relay.cut(false);
     // it held for less than 10 s before, so everything is read again 10 s after it is back; a channel list that comes sooner changes nothing (mtl-ri2c)
     within(60, &mut d, "connection", |d| d[0].app.ws_fails == 0);
-    d[0].app.refresh_channels = true;
+    d[0].app.chan.refresh = true;
     until(&mut d, "summary", |_| SHOWN.with(|s| !s.borrow().is_empty()));
     rest(&mut d, 6.0);
     // (one muted, and neither the old mention nor what names nobody)
