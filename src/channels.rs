@@ -10,46 +10,25 @@ use std::time::Duration;
 /// How long the filter / people box must be still before the server is asked.
 const DEBOUNCE: f64 = 0.35;
 
-/// ASCII letters for the accented Latin letters people type (the web client transliterates them too); `None` for any other character.
-/// shortcut: Latin letters only, other scripts become hyphens and the user types the web name; upgrade with a transliteration crate if wanted.
-fn fold(c: char) -> Option<&'static str> {
-    Some(match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",
-        'æ' => "ae",
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
-        'ď' | 'đ' => "d",
-        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
-        'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
-        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
-        'ĺ' | 'ļ' | 'ľ' | 'ł' => "l",
-        'ñ' | 'ń' | 'ņ' | 'ň' => "n",
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o",
-        'œ' => "oe",
-        'ŕ' | 'ŗ' | 'ř' => "r",
-        'ś' | 'ŝ' | 'ş' | 'š' => "s",
-        'ß' => "ss",
-        'ţ' | 'ť' => "t",
-        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
-        'ý' | 'ÿ' | 'ŷ' => "y",
-        'ź' | 'ż' | 'ž' => "z",
-        _ => return None,
-    })
-}
-
-/// The URL name (`name` in the API) for a display name: lowercase `a-z 0-9 _ -`, accents dropped (`é` is `e`), every other run of characters
-/// (spaces, punctuation, other scripts) becomes one `-`, no leading or trailing `-`/`_`, at most 64 characters, at least 2. `None` when nothing
-/// usable is left (an all-symbol or non-Latin name): the dialog then asks for a web name.
+/// The URL name (`name` in the API) for a display name: lowercase `a-z 0-9 _ -`, accents dropped (`é` is `e`), every run of spaces and ASCII
+/// punctuation becomes one `-`, no leading or trailing `-`/`_`, at most 64 characters, at least 2. Whatever else is not ASCII is left out, as
+/// in the web app (`cleanUpUrlable`), þ and ð too: its table has no letters for them. `None` when nothing usable is left (an all-symbol or
+/// non-Latin name): the dialog then asks for a web name.
 pub(crate) fn slug(display: &str) -> Option<String> {
     let mut out = String::new();
     for c in display.trim().chars().flat_map(char::to_lowercase) {
         if c.is_ascii_alphanumeric() || c == '_' {
             out.push(c);
-        } else if let Some(f) = fold(c) {
-            out.push_str(f);
-        } else if ('\u{300}'..='\u{36F}').contains(&c) {
-            continue; // a combining accent (decomposed text): part of the letter before it
-        } else if !out.ends_with('-') {
-            out.push('-');
+        } else if c.is_ascii() || c.is_whitespace() {
+            if !out.ends_with('-') {
+                out.push('-');
+            }
+        } else if !matches!(c, 'þ' | 'ð') {
+            let at = out.len();
+            crate::savedlist::unaccented(c, &mut out);
+            if !out[at..].is_ascii() {
+                out.truncate(at);
+            }
         }
     }
     let cut = |s: &str| s.trim_matches(['-', '_']).to_string();
@@ -618,7 +597,7 @@ impl App {
     pub(crate) fn forget_channel(&mut self, id: &str) {
         self.unread.remove(id);
         self.drafts.remove(id);
-        self.dsync.base.remove(&format!("c:{id}")); // dropped, not deleted: the server hides it
+        self.dsync.base.remove(&draftsync::BoxKey::Channel(id.to_string())); // dropped, not deleted: the server hides it
         self.forget_kept_in(id);
         self.send.kept.remove(id);
         self.attach_stash.remove(id);
@@ -1089,6 +1068,10 @@ mod tests {
         assert_eq!(slug("Straße Ærø").as_deref(), Some("strasse-aero"));
         assert_eq!(slug("cafe\u{301} au lait").as_deref(), Some("cafe-au-lait")); // decomposed accent
         assert_eq!(slug("Ł"), None); // one letter: too short
+        // as `cleanUpUrlable` of the web app names them
+        for (name, web) in [("Việt Nam", "viet-nam"), ("Tiếng Việt Phở Ngữ", "tieng-viet-pho-ngu"), ("Vie\u{323}\u{302}t", "viet"), ("Ĉu ĝi ŭ Ķ", "cu-gi-u-k"), ("Łódź", "lodz"), ("Lǎoshī", "laoshi"), ("Nǐ hǎo", "ni-hao"), ("Ṣaḥīḥ", "sahih"), ("Àḃc", "abc"), ("Ŵẃ ǿ ƒ ﬁ ĳ ʀ", "ww-o-f-fi-ij-r"), ("a≠b", "ab"), ("a日b", "ab"), ("日本 team", "team"), ("Команда ops", "ops"), ("don’t", "dont"), ("Þórður", "orur")] {
+            assert_eq!(slug(name).as_deref(), Some(web), "{name}");
+        }
     }
 
     #[test]

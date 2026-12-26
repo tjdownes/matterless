@@ -220,13 +220,13 @@ mod tests {
         tx.send(Evt::Attempt(n)).unwrap();
         app.drain();
         app.sign_out_keeping(true, Cmd::Abandon);
-        app.status.clear();
-        tx.send(Evt::Err("a failed send".into())).unwrap();
+        let _ = tx.send(Evt::Err("a failed send".into())); // (its channel went with the session)
+        app.events.send(Evt::Err("a failed send".into())); // and even on the new one
         app.drain();
         assert_eq!(app.status, "");
         let n = app.gate.next();
-        tx.send(Evt::Attempt(n)).unwrap();
-        tx.send(Evt::Err("wrong password".into())).unwrap();
+        app.events.send(Evt::Attempt(n));
+        app.events.send(Evt::Err("wrong password".into()));
         app.drain();
         assert!(app.status.contains("wrong password"), "{}", app.status);
     }

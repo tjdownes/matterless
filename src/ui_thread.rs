@@ -65,7 +65,7 @@ impl App {
                     }
                     crate::ui_compose::typing_row(ui, &typing);
                     note_did = self.cmdst.draw(ui, &crate::view_of!(self, any_modal, false, None), |n| n.in_thread(Some(&th.root)));
-                    draftsync::note_ui(ui, &self.dsync, &format!("t:{}", th.root), &mut fa.draft_note);
+                    draftsync::note_ui(ui, &self.dsync, &draftsync::BoxKey::Thread(th.root.clone()), &mut fa.draft_note);
                     let boxed = egui::Frame::new().fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
                         let id = ui.make_persistent_id("thread_composer");
                         fa.th_id = Some(id);

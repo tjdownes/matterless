@@ -7,6 +7,7 @@
 //! (This module is a child of the crate root, so it can reach `App`'s private fields.)
 
 use super::*;
+use draftsync::BoxKey;
 
 /// The texts of the boxes that are not open, by channel or thread root id. A change is counted and its id noted, so that a frame looks
 /// only at what changed instead of hashing every text. (No `DerefMut`: every change goes through a method here.)
@@ -73,9 +74,9 @@ fn fingerprint(owner: &str, current: &str, draft: &str, thread: (&str, &str), ke
     (hash(&|d| (owner, current, blank(draft), thread.0, blank(thread.1), keep, revs).hash(d)), hash(&|d| (draft, thread.1).hash(d)))
 }
 
-/// The channel id of a saved channel draft (`c:<id>`); thread drafts (`t:<root>`) have no channel here, so the list leaves them out.
-fn channel_of(key: &str) -> Option<&str> {
-    key.strip_prefix("c:").filter(|id| !id.is_empty())
+/// The channel id of a saved channel draft; the list leaves thread drafts out.
+fn channel_of(key: &str) -> Option<String> {
+    BoxKey::parse(key)?.channel().map(String::from)
 }
 
 /// The first non-blank line of a draft, cleaned and cut to `PREVIEW_CHARS` (only the start of the line is walked).
@@ -170,7 +171,7 @@ impl App {
                     self.draft.clear();
                 }
                 self.drafts.remove(&id);
-                self.dismiss_mine(&format!("c:{id}"));
+                self.dismiss_mine(&BoxKey::Channel(id.clone()));
                 self.send.kept.remove(&id);
             }
             self.send.unsent.retain(|u| u.error.is_none() || u.opts.burn || !u.root.is_empty() || u.channel != id); // only what the list shows
@@ -234,15 +235,15 @@ impl App {
         self.dsync.dirty = true;
         // a key typed in an open box touches that draft only, however many there are
         if before.is_some_and(|(rest, _)| rest == fp) && failed().next().is_none() {
-            let channel = self.current.as_ref().map(|c| (format!("c:{c}"), &self.draft));
-            for (key, text) in channel.into_iter().chain(self.thread.as_ref().map(|t| (format!("t:{}", t.root), &t.draft))) {
+            let channel = self.current.as_ref().map(|c| (BoxKey::Channel(c.clone()), &self.draft));
+            for (key, text) in channel.into_iter().chain(self.thread.as_ref().map(|t| (BoxKey::Thread(t.root.clone()), &t.draft))) {
                 if self.keeps_drafts() && !text.trim().is_empty() && !self.burns(&key) {
-                    self.remember_dirty |= self.draft_store.put(&key, text);
+                    self.remember_dirty |= self.draft_store.put(&key.to_string(), text);
                 }
             }
             return;
         }
-        let burning: Vec<String> = self.dsync.kept.keys().filter(|k| self.burns(k)).cloned().collect();
+        let burning: Vec<BoxKey> = self.dsync.kept.keys().filter(|k| self.burns(k)).cloned().collect();
         for k in burning {
             self.dsync.kept.entry(k).and_modify(|k| k.burns = true); // for good: switching it off must not save that text again
         }
@@ -263,21 +264,21 @@ impl App {
             }
             return;
         }
-        let mut live: Vec<(String, &str)> = Vec::with_capacity(self.drafts.len() + self.thread_drafts.len() + 2);
+        let mut live: Vec<(BoxKey, &str)> = Vec::with_capacity(self.drafts.len() + self.thread_drafts.len() + 2);
         if let Some(c) = &self.current {
-            live.push((format!("c:{c}"), self.draft.as_str()));
+            live.push((BoxKey::Channel(c.clone()), self.draft.as_str()));
         }
         if let Some(th) = &self.thread {
-            live.push((format!("t:{}", th.root), th.draft.as_str()));
+            live.push((BoxKey::Thread(th.root.clone()), th.draft.as_str()));
         }
-        live.extend(self.drafts.iter().filter(|(c, _)| self.current.as_ref() != Some(*c)).map(|(c, t)| (format!("c:{c}"), t.as_str())));
-        live.extend(self.thread_drafts.iter().filter(|(r, _)| self.thread.as_ref().is_none_or(|th| th.root != **r)).map(|(r, t)| (format!("t:{r}"), t.as_str())));
+        live.extend(self.drafts.iter().filter(|(c, _)| self.current.as_ref() != Some(*c)).map(|(c, t)| (BoxKey::Channel(c.clone()), t.as_str())));
+        live.extend(self.thread_drafts.iter().filter(|(r, _)| self.thread.as_ref().is_none_or(|th| th.root != **r)).map(|(r, t)| (BoxKey::Thread(r.clone()), t.as_str())));
         // text typed with burn-on-read on stays in memory: it is never written
         live.retain(|(key, _)| !self.burns(key));
         // messages that failed to send are unsent text too: they come back in their box after a restart, ahead of what is typed there
-        let mut kept: Vec<(String, String)> = Vec::new();
+        let mut kept: Vec<(BoxKey, String)> = Vec::new();
         for u in failed() {
-            let key = if u.root.is_empty() { format!("c:{}", u.channel) } else { format!("t:{}", u.root) };
+            let key = BoxKey::of(&u.channel, &u.root);
             match kept.iter_mut().find(|k| k.0 == key) {
                 Some(k) => k.1 = format!("{}\n{}", k.1, u.msg),
                 None => kept.push((key, u.msg.clone())),
@@ -293,18 +294,20 @@ impl App {
         }
         live.extend(kept.iter().map(|(k, t)| (k.clone(), t.as_str())));
         // saved text of a box that now has burn-on-read on
-        let burnt: Vec<store::Draft> = self.draft_store.items.iter().filter(|d| self.burns(&d.key)).cloned().collect();
+        let burnt: Vec<store::Draft> = self.draft_store.items.iter().filter(|d| BoxKey::parse(&d.key).is_some_and(|k| self.burns(&k))).cloned().collect();
+        let live: Vec<(String, &str)> = live.into_iter().map(|(k, t)| (k.to_string(), t)).collect();
         let changed = self.draft_store.update(&owner, &live);
         for i in 0..self.draft_store.items.len() {
             let d = &self.draft_store.items[i];
-            if let Some(c) = d.key.starts_with("t:").then(|| self.key_channel(&d.key)).flatten().filter(|c| *c != d.channel) {
+            if let Some(c) = BoxKey::parse(&d.key).filter(|k| k.root().is_some()).and_then(|k| self.key_channel(&k)).filter(|c| *c != d.channel) {
                 self.draft_store.items[i].channel = c;
                 self.remember_dirty = true;
             }
         }
         let (kept_changed, went) = self.draft_store.set_kept(self.dsync.kept.values().filter(|k| !k.burns).map(|k| &k.draft).collect());
-        self.remember_dirty |= kept_changed || self.draft_store.held != self.dsync.held;
-        self.draft_store.held.clone_from(&self.dsync.held);
+        let held = self.dsync.held.iter().map(|(k, h)| (k.to_string(), *h)).collect();
+        self.remember_dirty |= kept_changed || self.draft_store.held != held;
+        self.draft_store.held = held;
         let copies = self.server_copies(false);
         if self.draft_store.server != copies {
             self.draft_store.server = copies;
@@ -333,16 +336,18 @@ impl App {
             }
         }
         for d in saved {
-            let id = d.key.get(2..).unwrap_or_default();
-            if id.is_empty() || safe_id(id).is_err() {
-                continue; // a damaged or edited file never puts odd ids into the app
-            }
-            if d.key.starts_with("t:") && safe_id(&d.channel).is_ok() {
-                self.dsync.threads.insert(id.to_string(), d.channel.clone());
-            }
-            let map = if d.key.starts_with("c:") { &mut self.drafts } else if d.key.starts_with("t:") { &mut self.thread_drafts } else { continue };
-            if !map.contains_key(id) {
-                map.insert(id.to_string(), d.text.clone());
+            let (map, id) = match BoxKey::parse(&d.key) {
+                Some(BoxKey::Channel(id)) => (&mut self.drafts, id),
+                Some(BoxKey::Thread(id)) => {
+                    if safe_id(&d.channel).is_ok() {
+                        self.dsync.threads.insert(id.clone(), d.channel.clone());
+                    }
+                    (&mut self.thread_drafts, id)
+                }
+                None => continue, // a damaged or edited file
+            };
+            if !map.contains_key(&id) {
+                map.insert(id, d.text.clone());
             }
         }
         self.sync_drafts(); // another owner's drafts are dropped here
@@ -374,7 +379,7 @@ mod tests {
         assert_eq!(preview(&"é".repeat(100)).chars().count(), PREVIEW_CHARS + 1); // cut, with the ellipsis
         assert_eq!(preview("a\u{202e}b\u{7}c"), "abc"); // no reordering or control characters
         assert_eq!(preview(""), "");
-        assert_eq!((channel_of("c:abc"), channel_of("t:abc"), channel_of("c:")), (Some("abc"), None, None));
+        assert_eq!((channel_of("c:abc"), channel_of("t:abc"), channel_of("c:")), (Some("abc".into()), None, None));
     }
 
     #[test]

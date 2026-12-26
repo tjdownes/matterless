@@ -435,7 +435,17 @@ fn file_clear(p: &Path, server: &str, only: Option<&str>) -> io::Result<()> {
 /// the app may quit with that question open. Addresses only, each with a number that tells one request from a later one. (The other
 /// stores ask nobody, so their deletes are never left waiting.)
 fn forget_file() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(p) = FORGET.with_borrow(Clone::clone) {
+        return Some(p);
+    }
     (storage() == Storage::Keychain).then(|| Some(crate::userdirs::config()?.join("matterless").join("forget.json")))?
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The scratch file a test uses for `forget.json`. The keychain stays off (`storage`).
+    pub static FORGET: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The delete of a saved sign-in, noted on disk before the keychain is asked. Unanswered or refused, it is made again at the next start;
@@ -447,16 +457,15 @@ pub struct Forget {
 }
 
 impl Forget {
-    pub fn ask(server: &str) -> Self {
+    /// `Err` with it when it could not be noted: the delete is still to be made now.
+    pub fn ask(server: &str) -> (Self, Result<(), String>) {
         Self::ask_in(forget_file(), server)
     }
 
-    fn ask_in(file: Option<PathBuf>, server: &str) -> Self {
+    fn ask_in(file: Option<PathBuf>, server: &str) -> (Self, Result<(), String>) {
         let mark = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()).to_string();
-        if let Some(Err(e)) = file.as_deref().map(|p| file_set(p, server, &mark)) {
-            debug(|| format!("a delete could not be noted: {e}")); // it is still made now
-        }
-        Self { file, server: server.to_string(), mark: Some(mark) }
+        let noted = file.as_deref().map_or(Ok(()), |p| file_set(p, server, &mark)).map_err(|e| format!("could not note that your saved sign-in is to be deleted, so answer the keychain's question before you quit: {e}"));
+        (Self { file, server: server.to_string(), mark: Some(mark) }, noted)
     }
 
     /// What is still to be deleted for `server`, if anything: a sign-in saved over it is its end too.
@@ -643,7 +652,7 @@ mod tests {
         // asked for, and the app quits, or the user says no: noted, with nothing secret, for the owner only
         drop(Forget::ask_in(file(), a));
         assert_eq!(saved(), Ok(None));
-        assert!(Forget::ask_in(file(), a).run(|_| Err("denied".into())).is_err());
+        assert!(Forget::ask_in(file(), a).0.run(|_| Err("denied".into())).is_err());
         assert_eq!(saved(), Ok(None));
         let text = fs::read_to_string(&p).unwrap();
         let noted: Sessions = serde_json::from_str(&text).unwrap();
@@ -655,7 +664,7 @@ mod tests {
             assert_eq!((mode(&p), mode(p.parent().unwrap())), (0o600, 0o700));
         }
         // the next start makes it
-        Forget::ask_in(file(), a).run(|s| { assert_eq!(s, a); Ok(()) }).unwrap();
+        Forget::ask_in(file(), a).0.run(|s| { assert_eq!(s, a); Ok(()) }).unwrap();
         assert!(!p.exists() && saved() == Ok(Some("token")));
         // a new sign-in saved over it ends it, unless I signed out again before that was saved
         for again in [false, true] {
@@ -675,7 +684,7 @@ mod tests {
         assert_eq!(saved(), Ok(None));
         // unreadable: no sign-in is used
         fs::write(&p, "{").unwrap();
-        assert!(saved().is_err());
+        assert!(saved().is_err() && Forget::ask_in(file(), a).1.is_err());
         fs::remove_dir_all(&d).unwrap();
     }
 

@@ -580,7 +580,7 @@ pub struct State {
     busy: Vec<Arc<Saving>>,
     pub note: Option<Note>,
     open_dir: Option<PathBuf>,
-    /// Moves on at every sign-out and sign-in reset: an answer carrying an older number is dropped (like `categories`).
+    /// Moves on at every `reset`: an answer carrying an older number is dropped (like `categories`).
     pub life: u64,
     /// Moves on whenever the Files window opens or closes: a late page of an earlier window is dropped.
     seq: u64,
@@ -614,7 +614,7 @@ impl State {
         !self.busy.is_empty()
     }
 
-    /// Forget everything (sign-out, a new session); the counters keep going up.
+    /// Forget everything (a new session); the counters keep going up.
     pub fn reset(&mut self) {
         self.busy.iter().for_each(|s| s.cancel.cancel());
         *self = State { life: self.life + 1, seq: self.seq + 1, ..Default::default() };
@@ -1113,23 +1113,33 @@ mod tests {
     /// The message was never loaded here: only the row knows whose file it is.
     #[test]
     fn a_file_leaves_the_window_with_a_message_that_was_never_loaded() {
-        let ctx = egui::Context::default();
-        let mut app = demo::app(&ctx, "main");
-        demo::frame(&mut app, vec![]);
-        let rows = || [("f-1", "gone"), ("f-2", "kept"), ("f-3", "")].map(|(id, post)| Row { id: id.into(), post: post.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
-        app.open_files();
-        app.demo_files(rows());
-        for id in ["f-1", "f-2"] {
-            app.files.insert(id.into(), PicState::Loading);
+        // not held at all, or held sealed: an unopened burn-on-read message has no file list
+        for sealed in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo::app(&ctx, "main");
+            demo::frame(&mut app, vec![]);
+            if sealed {
+                let mut p = Post { id: "gone".into(), kind: "burn_on_read".into(), ..app.posts[0].clone() };
+                p.metadata.files = vec![FileInfo { id: "f-1".into(), ..Default::default() }];
+                priority::seal_if_burn(&mut p, app.my_id(), &app.burn.burns);
+                assert!(p.metadata.files.is_empty());
+                app.posts.push(p);
+            }
+            let rows = || [("f-1", "gone"), ("f-2", "kept"), ("f-3", "")].map(|(id, post)| Row { id: id.into(), post: post.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
+            app.open_files();
+            app.demo_files(rows());
+            for id in ["f-1", "f-2"] {
+                app.files.insert(id.into(), PicState::Loading);
+            }
+            app.viewer = Some(FileInfo { id: "f-1".into(), ..Default::default() });
+            app.drop_post("gone".into(), String::new());
+            let listed = |app: &App| app.fl.dlg.as_ref().unwrap().rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+            assert_eq!(listed(&app), ["f-2", "f-3"]);
+            assert!(app.viewer.is_none() && !app.files.contains_key("f-1") && app.files.contains_key("f-2"));
+            app.fl.dlg.as_mut().unwrap().loading = true; // a page that was on its way
+            app.demo_files(rows());
+            assert_eq!(listed(&app), ["f-2", "f-3"]);
         }
-        app.viewer = Some(FileInfo { id: "f-1".into(), ..Default::default() });
-        app.drop_post("gone".into(), String::new());
-        let listed = |app: &App| app.fl.dlg.as_ref().unwrap().rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
-        assert_eq!(listed(&app), ["f-2", "f-3"]);
-        assert!(app.viewer.is_none() && !app.files.contains_key("f-1") && app.files.contains_key("f-2"));
-        app.fl.dlg.as_mut().unwrap().loading = true; // a page that was on its way
-        app.demo_files(rows());
-        assert_eq!(listed(&app), ["f-2", "f-3"]);
     }
 
     #[test]

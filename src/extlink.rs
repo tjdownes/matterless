@@ -70,10 +70,6 @@ impl Pending {
         self.expired(now);
         if ready { self.0.take().map(|(u, _)| u) } else { None }
     }
-
-    pub fn clear(&mut self) {
-        self.0 = None;
-    }
 }
 
 #[cfg(test)]
@@ -118,9 +114,6 @@ mod tests {
         assert!(p.push("mattermost://h/t/channels/b", t0));
         assert_eq!(p.take(false, t0), None);
         assert_eq!(p.take(true, t0).as_deref(), Some("mattermost://h/t/channels/b"));
-        assert_eq!(p.take(true, t0), None);
-        p.push("mattermost://h/t/channels/c", t0);
-        p.clear();
         assert_eq!(p.take(true, t0), None);
     }
 

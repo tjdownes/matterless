@@ -14,7 +14,7 @@ impl App {
             self.servers.watch(&self.events);
         }
         if let Err(e) = self.config(&server).save() {
-            self.status = e;
+            self.add_status(e);
         }
         if self.stay {
             let (pat, to, old) = (self.token_login, server.clone(), store::Forget::waiting(&server));
