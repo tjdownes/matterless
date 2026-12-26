@@ -6,7 +6,7 @@
 
 use crate::admin::testserver::{new_user, off, password, revoke_sessions, set};
 use crate::api::{Channel, Client, THREAD_CAP, WsEvent, ws_loop};
-use crate::bookmarks::{Ans, Req, perform};
+use crate::bookmarks::{Ans, Change, Req, perform};
 use crate::draftsync::Remote;
 use crate::priority::{Level, Prio, SendOpts};
 use crate::proto::{Cmd, Evt};
@@ -484,21 +484,28 @@ fn channel_bookmarks() {
     };
     let names = || list().into_iter().map(|m| m.name).collect::<Vec<_>>();
     assert!(list().is_empty());
-    write(Req::AddLink { name: "One".into(), link: "https://example.com/1".into() });
-    write(Req::AddLink { name: "Two".into(), link: "https://example.com/2".into() });
+    write(Req::AddLink { name: "One".into(), link: "https://example.com/1".into(), emoji: "book".into() });
+    write(Req::AddLink { name: "Two".into(), link: "https://example.com/2".into(), emoji: String::new() });
     let dir = std::env::temp_dir().join(unique());
     std::fs::create_dir(&dir).unwrap();
     let path = dir.join("plan.txt");
     std::fs::write(&path, "the plan").unwrap();
-    write(Req::AddFile { name: "Plan".into(), path });
-    std::fs::remove_dir_all(&dir).unwrap();
+    write(Req::AddFile { name: "Plan".into(), path, emoji: String::new() });
     let marks = list();
     assert_eq!(names(), ["One", "Two", "Plan"]);
     assert_eq!((marks[0].link.as_str(), marks[2].file_name.as_str()), ("https://example.com/1", "plan.txt"));
     assert_eq!(bob.file_bytes(&marks[2].file, 100).unwrap(), b"the plan");
 
-    write(Req::Edit { id: marks[1].id.clone(), name: Some("Second".into()), link: None });
+    write(Req::Edit { id: marks[1].id.clone(), change: Change { name: Some("Second".into()), ..Default::default() } });
     assert_eq!((list()[1].name.as_str(), list()[1].link.as_str()), ("Second", "https://example.com/2"));
+    let new = dir.join("plan-2.txt");
+    std::fs::write(&new, "the new plan").unwrap();
+    write(Req::Edit { id: marks[0].id.clone(), change: Change { emoji: Some(String::new()), ..Default::default() } });
+    write(Req::Edit { id: marks[2].id.clone(), change: Change { emoji: Some("rocket".into()), file: Some(new), ..Default::default() } });
+    std::fs::remove_dir_all(&dir).unwrap();
+    let now = list();
+    assert_eq!((marks[0].emoji.as_str(), now[0].emoji.as_str(), now[2].emoji.as_str(), now[2].name.as_str()), ("book", "", "rocket", "Plan"));
+    assert_eq!(bob.file_bytes(&now[2].file, 100).unwrap(), b"the new plan");
     write(Req::Move { id: marks[2].id.clone(), to: 0 });
     assert_eq!(names(), ["Plan", "One", "Second"]);
     write(Req::Delete { id: marks[0].id.clone() });

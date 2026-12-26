@@ -92,6 +92,8 @@ pub(crate) enum Cmd {
     SavedList { team: String, page: u32 },
     /// Unread counts of every team; my teams read again; the open teams I could join; join or leave a team (spec 053).
     TeamUnread,
+    /// Which channels of this team are muted.
+    TeamMuted(String),
     TeamsRefresh,
     /// Save my team order (my id, comma-separated team ids).
     TeamsOrder { me: String, order: String },
@@ -178,6 +180,8 @@ pub(crate) enum Cmd {
     SetPicture(String, std::path::PathBuf),
     /// When this person was last active (for the profile card).
     ProfileSeen(String),
+    /// In which channels of this team I may add members (for the card's "Add to channel").
+    MayAddTo(String),
     /// Open a direct message from the profile card (failures go to the card).
     Direct(String),
     /// Change my own profile (the body has only the changed fields).
@@ -373,6 +377,9 @@ pub(crate) enum Evt {
     AdminPlugins { epoch: u64, seq: u64, result: Result<admin::PluginsAns, String> },
     Teams(Vec<Team>),
     TeamUnread(HashMap<String, (i64, i64)>),
+    /// A message in a channel (not a direct or group message) as its event tells it, for the other teams' counts. Before its `PostedLive`.
+    TeamPost(teams::TeamPost),
+    TeamMuted(String, std::collections::HashSet<String>),
     TeamsNow(Vec<Team>, Option<String>),
     /// The saved team order as the server has it; None: it could not be read.
     TeamsOrderRead(Option<String>),
@@ -457,6 +464,8 @@ pub(crate) enum Evt {
     Profile { id: String, result: Result<Me, String> },
     ProfileDmFailed { id: String, error: String },
     ProfileSeen { id: String, at: i64 },
+    /// Where in the team I may add members (channel id, `profile::MayAdd`).
+    MayAddTo(String, Result<HashMap<String, crate::profile::MayAdd>, String>),
     Security(u64, crate::security::Reply),
     /// My own profile save ended (the updated user or the server's reason).
     MyProfile(Result<Me, String>),
@@ -484,6 +493,8 @@ pub(crate) enum Evt {
     /// A post from the live connection, with its channel type.
     PostedLive(Post, String),
     Names(Vec<(String, String)>),
+    /// Of the people just asked for by id: whose account is deactivated.
+    Deactivated(Vec<String>),
     /// The custom statuses that came with a name lookup (only people who have one).
     CustomStatuses(Vec<(String, crate::custom_status::CustomStatus)>),
     Err(String),
