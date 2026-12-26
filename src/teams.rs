@@ -508,7 +508,7 @@ impl App {
             }
             Located::Switch => {
                 self.teams = list;
-                let i = pick_team(&self.last_team, &self.teams);
+                let i = pick_team(&self.last.team, &self.teams);
                 self.select_team(i);
                 if let Some(was) = was {
                     self.status = format!("You are no longer in {was}: opened {}.", clean_to(&self.teams[i].display_name, 64));

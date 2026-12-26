@@ -242,7 +242,7 @@ impl App {
             self.cmd(Cmd::CustomEmoji);
         }
         if !self.teams.is_empty() {
-            let first = pick_team(&self.last_team, &self.teams);
+            let first = pick_team(&self.last.team, &self.teams);
             self.select_team(first);
         }
     }

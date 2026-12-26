@@ -507,7 +507,7 @@ impl App {
             && let Some(i) = self.teams.iter().position(|t| t.id == team)
         {
             // follow it: the team switch keeps the unsent text and reopens this channel
-            self.last_channels.insert(team, id);
+            self.last.channels.insert(team, id);
             self.select_team(i);
         } else {
             // it left this team: forget the row, but not the unsent text

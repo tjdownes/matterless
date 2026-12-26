@@ -240,7 +240,7 @@ impl App {
             let channel = self.current.as_ref().map(|c| (BoxKey::Channel(c.clone()), &self.draft));
             for (key, text) in channel.into_iter().chain(self.thread.as_ref().map(|t| (BoxKey::Thread(t.root.clone()), &t.draft))) {
                 if self.keeps_drafts() && !text.trim().is_empty() && !self.burns(&key) {
-                    self.remember_dirty |= self.draft_store.put(&key.to_string(), text);
+                    self.last.dirty |= self.draft_store.put(&key.to_string(), text);
                 }
             }
             return;
@@ -262,7 +262,7 @@ impl App {
             let keep = keep.without_text();
             if self.draft_store != keep {
                 self.draft_store = keep; // nothing unsent stays on the disk
-                self.remember_dirty = true;
+                self.last.dirty = true;
             }
             return;
         }
@@ -303,20 +303,20 @@ impl App {
             let d = &self.draft_store.items[i];
             if let Some(c) = BoxKey::parse(&d.key).filter(|k| k.root().is_some()).and_then(|k| self.key_channel(&k)).filter(|c| *c != d.channel) {
                 self.draft_store.items[i].channel = c;
-                self.remember_dirty = true;
+                self.last.dirty = true;
             }
         }
         let (kept_changed, went) = self.draft_store.set_kept(self.dsync.kept.values().filter(|k| !k.burns).map(|k| &k.draft).collect());
         let held = self.dsync.held.iter().map(|(k, h)| (k.to_string(), *h)).collect();
-        self.remember_dirty |= kept_changed || self.draft_store.held != held;
+        self.last.dirty |= kept_changed || self.draft_store.held != held;
         self.draft_store.held = held;
         let copies = self.server_copies(false);
         if self.draft_store.server != copies {
             self.draft_store.server = copies;
-            self.remember_dirty = true;
+            self.last.dirty = true;
         }
         if changed {
-            self.remember_dirty = true;
+            self.last.dirty = true;
             if burnt.iter().any(|old| !self.draft_store.items.iter().any(|d| d.key == old.key && d.text == old.text)) {
                 self.flush_remembered(true); // it must leave the disk now, not after the throttle
             }
@@ -366,7 +366,7 @@ impl App {
         }
         self.draft_store = store::Drafts::default();
         self.dsync = Default::default(); // signing out deletes nothing on the account
-        self.remember_dirty = false;
+        self.last.dirty = false;
         if self.server.is_empty() { None } else { self.config(&self.server).save().err() } // the caller shows a failure: the drafts are then still on the disk
     }
 }
@@ -425,10 +425,10 @@ mod tests {
         app.draft = "secret".into();
         app.sync_drafts();
         assert_eq!(app.draft_store.items.len(), 1);
-        (app.now, app.remember_saved_at) = (100.0, 99.0); // the throttle would still wait
+        (app.now, app.last.saved_at) = (100.0, 99.0); // the throttle would still wait
         app.send.opts.burn = true; // turned on after typing: the saved copy goes away
         app.sync_drafts();
-        assert!(app.draft_store.items.is_empty() && !app.remember_dirty, "written at once");
+        assert!(app.draft_store.items.is_empty() && !app.last.dirty, "written at once");
         app.open_channel("c-design".into());
         assert!(!app.send.opts.burn && app.draft.is_empty(), "nothing is carried into another channel");
         app.give_up_pending(); // quitting from another channel

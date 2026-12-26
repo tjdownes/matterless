@@ -167,8 +167,8 @@ impl App {
         }
         self.after_channels();
         // the first list after sign-in: back to where I was (or the default channel)
-        if std::mem::take(&mut self.restore) && self.current.is_none() {
-            let last = self.team_id().and_then(|t| self.last_channels.get(t)).cloned();
+        if std::mem::take(&mut self.last.restore) && self.current.is_none() {
+            let last = self.team_id().and_then(|t| self.last.channels.get(t)).cloned();
             if let Some(id) = pick_channel(last.as_deref(), &self.channels) {
                 self.open_channel(id);
             }

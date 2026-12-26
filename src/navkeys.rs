@@ -114,7 +114,7 @@ impl App {
         if to_team == team {
             self.open_channel(to);
         } else if let Some(i) = self.teams.iter().position(|t| t.id == to_team) {
-            self.last_channels.insert(to_team, to); // the team's channel list opens this one when it arrives
+            self.last.channels.insert(to_team, to); // the team's channel list opens this one when it arrives
             self.select_team(i);
         }
     }
@@ -214,7 +214,7 @@ mod tests {
         app.visits.visit(&here_team, &first);
         press(&mut app, back, bm);
         assert_eq!(app.team_id(), Some(there.as_str()));
-        assert_eq!(app.last_channels.get(&there).map(String::as_str), Some("c1"));
+        assert_eq!(app.last.channels.get(&there).map(String::as_str), Some("c1"));
 
         // leaving a channel takes it out of the history
         app.visits.visit("t", "left");

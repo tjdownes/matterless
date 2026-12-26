@@ -427,16 +427,11 @@ struct App {
     applied_theme: Option<([settings::Look; 2], [settings::Scheme; 2])>,
     /// The locale as the environment gives it, read once.
     lang: String,
-    /// Where I was when the app was last used (see `Config`), and whether the next channel list should reopen it.
-    last_team: String,
-    last_channels: HashMap<String, String>,
+    /// Where I was when the app was last used, and when that is saved.
+    last: store::Last,
     /// The last searches (bounded, see `searchq`), kept in the config file.
     recent_searches: Vec<String>,
     recent_owner: String,
-    restore: bool,
-    remember_dirty: bool,
-    remember_saved_at: f64,
-    remember_warned: bool,
     last_notified: HashMap<String, f64>,
     window_focused: bool,
     /// The badge label last sent to the title and the app icon, and whether the window was focused then (see `desktop::badge_due`).
@@ -898,14 +893,9 @@ impl App {
             admin: Default::default(),
             applied_theme: None,
             lang: settings::system_lang(),
-            last_team: remembered_id(&cfg.last_team),
+            last: store::Last { team: remembered_id(&cfg.last_team), channels: cfg.last_channels.iter().filter(|(t, c)| api::safe_id(t).is_ok() && api::safe_id(c).is_ok()).take(50).map(|(t, c)| (t.clone(), c.clone())).collect(), restore: true, saved_at: -100.0, ..Default::default() },
             recent_searches: searchq::clean_recent(cfg.recent_searches),
             recent_owner: cfg.recent_owner,
-            last_channels: cfg.last_channels.iter().filter(|(t, c)| api::safe_id(t).is_ok() && api::safe_id(c).is_ok()).take(50).map(|(t, c)| (t.clone(), c.clone())).collect(),
-            restore: true,
-            remember_dirty: false,
-            remember_saved_at: -100.0,
-            remember_warned: false,
             last_notified: HashMap::new(),
             window_focused: true,
             badge: String::new(), // the window opens as plain "matterless"
@@ -979,7 +969,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_searches(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.login.user.clone(), stay_signed_in: self.login.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.login.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
+        Config { server: server.to_string(), username: self.login.user.clone(), stay_signed_in: self.login.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last.team.clone(), last_channels: self.last.channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.login.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1201,7 +1191,7 @@ impl App {
         self.team_unread.remove(&self.teams[i].id); // the open team shows no count
         self.team_unread_soon = true; // the team I left shows its count now
         self.remember(Some(self.teams[i].id.clone()), None);
-        self.restore = true; // this team's list will reopen the channel I last had here
+        self.last.restore = true; // this team's list will reopen the channel I last had here
         self.cmd(Cmd::Channels(self.teams[i].id.clone()));
         self.cats_request();
         self.load_commands();
@@ -1253,31 +1243,31 @@ impl App {
     /// Remember the open team and channel for the next launch (ids only, in the settings file).
     fn remember(&mut self, team: Option<String>, channel: Option<String>) {
         if let Some(t) = team {
-            self.last_team = t;
+            self.last.team = t;
         }
         if let (Some(c), Some(t)) = (channel, self.team_id().map(String::from)) {
-            self.last_channels.insert(t, c);
-            if self.last_channels.len() > 50 {
-                let keep = self.last_team.clone();
-                self.last_channels.retain(|k, _| *k == keep);
+            self.last.channels.insert(t, c);
+            if self.last.channels.len() > 50 {
+                let keep = self.last.team.clone();
+                self.last.channels.retain(|k, _| *k == keep);
             }
         }
-        self.remember_dirty = true; // written a moment later (see `flush_remembered`), not on every key repeat
+        self.last.dirty = true; // written a moment later (see `flush_remembered`), not on every key repeat
     }
 
     /// Write the remembered team and channel if they changed and the last write was at least 2 seconds ago (or `force`).
     fn flush_remembered(&mut self, force: bool) {
-        if !self.remember_dirty || self.server.is_empty() {
+        if !self.last.dirty || self.server.is_empty() {
             return;
         }
-        if !force && self.now - self.remember_saved_at < 5.0 {
+        if !force && self.now - self.last.saved_at < 5.0 {
             self.ctx.request_repaint_after(std::time::Duration::from_millis(5100)); // the last change must not wait for the next key press
             return;
         }
-        self.remember_dirty = false;
-        self.remember_saved_at = self.now;
+        self.last.dirty = false;
+        self.last.saved_at = self.now;
         if let Err(e) = self.config(&self.server).save()
-            && !std::mem::replace(&mut self.remember_warned, true)
+            && !std::mem::replace(&mut self.last.warned, true)
         {
             self.status = e; // once: a read-only settings folder must not hide every other message
         }

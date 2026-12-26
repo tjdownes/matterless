@@ -239,7 +239,7 @@ impl crate::App {
                 self.boot = crate::boot::Boot::new(true); // the real splash: a saved sign-in is being restored
             }
             _ => {
-                self.last_channels.insert(team_id().into(), MAIN.into());
+                self.last.channels.insert(team_id().into(), MAIN.into());
                 self.burn.members.insert(MAIN.into(), 4); // as many as the details window lists
                 self.pics.files.insert(CHART.into(), crate::PicState::Loading); // (a picture nobody asked for is dropped)
                 for e in events(scene) {

@@ -49,6 +49,18 @@ pub struct Config {
     pub others: Vec<Profile>,
 }
 
+/// Where I was when the app was last used, and when that is saved.
+#[derive(Default)]
+pub struct Last {
+    /// Where I was when the app was last used (see `Config`), and whether the next channel list should reopen it.
+    pub team: String,
+    pub channels: std::collections::HashMap<String, String>,
+    pub restore: bool,
+    pub dirty: bool,
+    pub saved_at: f64,
+    pub warned: bool,
+}
+
 /// What is kept of a server that is not the current one: the same fields as in `Config`.
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Default)]
 #[serde(default)]

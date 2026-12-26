@@ -337,10 +337,10 @@ impl App {
             let p = self.servers.others.remove(i);
             self.servers.unread.remove(server);
             (self.servers.name, self.draft_store, self.recent_searches, self.recent_owner) = (p.name, p.drafts, p.recent_searches, p.recent_owner);
-            (self.last_team, self.last_channels) = (p.last_team, p.last_channels);
+            (self.last.team, self.last.channels) = (p.last_team, p.last_channels);
             // the team list came first and opened another team (the channel list has not arrived yet)
             if !self.teams.is_empty() && self.current.is_none() {
-                let i = pick_team(&self.last_team, &self.teams);
+                let i = pick_team(&self.last.team, &self.teams);
                 if i != self.team {
                     self.select_team(i);
                 }
@@ -865,19 +865,18 @@ mod tests {
         let mut all: Vec<(String, String)> = fields!(App of app =>
         tx, rx, login, logged_in, boot, gate, ext_inbox, ext_pending, quit_hold, ext_focus, me, teams, team, channels, current, posts, names,
         deactivated, asked, draft, status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, more_history, loading_older,
-        history_known, window, post_cap, thread_drafts, recall, counted_replies, alerts, settings, settings_open, admin, applied_theme, lang,
-        last_team, last_channels, recent_searches, recent_owner, restore, remember_dirty, remember_saved_at, remember_warned, last_notified,
-        window_focused, badge, badge_focused, tray, md, prepared, links, draft_store, dsync, missed, pics, viewer, player, video_prefs, yt, web,
-        inline, placed, editing, confirm_post, post_dlg, sched, history, unburned, burn_files, picker, search, about, logo, chans, dm, details,
-        details_seq, chan_owed, crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl, threads, profile, security, fav, rows, sp, cats,
-        chan_rev, row_cache, notif, unread_state, jump, thread_jump, last_thread, visits, focus_reply, confirm_chan, teams_dlg, confirm_team,
-        team_dlg, team_seq, team_admin, team_unread, team_unread_asked, team_unread_soon, team_unread_moved, team_muted, team_order, order_pending,
-        open_team_after, attachments, attach_stash, thread_attach, attach_tx, attach_rx, pickers, my_status_set, cstat, recent, drafts_fp,
-        drafts_open, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, comp, custom, emoji_mgr, emoji_busy, cmdst,
-        interact, preview, box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, edit_backup, edit_stash, edit_seen, deleted,
-        deletes_known, drops, drops_healed, frame, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip,
-        last_tick, last_tick_at, events, update, unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending,
-        server, servers,
+        history_known, window, post_cap, thread_drafts, recall, counted_replies, alerts, settings, settings_open, admin, applied_theme, lang, last,
+        recent_searches, recent_owner, last_notified, window_focused, badge, badge_focused, tray, md, prepared, links, draft_store, dsync, missed,
+        pics, viewer, player, video_prefs, yt, web, inline, placed, editing, confirm_post, post_dlg, sched, history, unburned, burn_files, picker,
+        search, about, logo, chans, dm, details, details_seq, chan_owed, crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl,
+        threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump, thread_jump, last_thread, visits,
+        focus_reply, confirm_chan, teams_dlg, confirm_team, team_dlg, team_seq, team_admin, team_unread, team_unread_asked, team_unread_soon,
+        team_unread_moved, team_muted, team_order, order_pending, open_team_after, attachments, attach_stash, thread_attach, attach_tx, attach_rx,
+        pickers, my_status_set, cstat, recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent,
+        mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight, caps, send, burn,
+        edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops, drops_healed, frame, row_heights, thread_heights, anchor,
+        list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, unknown_channels, drafts, now,
+        lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -891,6 +890,7 @@ mod tests {
         part("links", fields!(linkguard::Links of &app.links => known, known_key, known_at, known_gen, guard, ask, ok));
         part("recent", fields!(recent::State of &app.recent => list, top, loaded, dirty, saved_at));
         part("mass", fields!(massmention::State of &app.mass => open, focus, counts));
+        part("last", fields!(store::Last of &app.last => team, channels, restore, dirty, saved_at, warned));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }
@@ -1412,7 +1412,7 @@ mod tests {
         app.settle_server(saved, "https://b.test");
         assert_eq!(app.servers.name, "Bee");
         assert_eq!(app.draft_store.items[0].text, "for b");
-        assert_eq!(app.last_team, "tb");
+        assert_eq!(app.last.team, "tb");
         assert_eq!(app.servers.others.iter().map(|p| p.server.as_str()).collect::<Vec<_>>(), ["https://a.test"]);
     }
 
