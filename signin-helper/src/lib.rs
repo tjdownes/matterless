@@ -3,6 +3,8 @@
 
 //! What the sign-in window does with each address: the part without GTK, so it is tested on every platform.
 
+mod answer;
+
 use url::Url;
 
 #[derive(Debug, PartialEq)]
@@ -11,13 +13,6 @@ pub enum Nav {
     /// The server's answer, as the `mattermost://` link the app checks (`src/sso.rs`): it is never loaded or given to the system.
     Answer(String),
     Refuse,
-}
-
-/// The one value of `key` in the query (`None` when it is missing or given twice).
-fn one(u: &Url, key: &str) -> Option<String> {
-    let mut all = u.query_pairs().filter(|(k, _)| k == key);
-    let v = all.next()?.1.into_owned();
-    all.next().is_none().then_some(v)
 }
 
 /// The server's subpath, from the start page's address (`src/sso.rs` builds it as subpath + the service's page).
@@ -29,12 +24,7 @@ fn server_path(start: &Url) -> &str {
 /// Is `u` (an http or https address) the server's answer to this very sign-in? Anything else, such as a frame of another site naming
 /// the same path, must not end the window.
 fn answers(u: &Url, start: &Url) -> bool {
-    u.origin() == start.origin()
-        && u.username().is_empty()
-        && u.password().is_none()
-        && u.path() == format!("{}/login/desktop", server_path(start))
-        && one(start, "desktop_token").is_some_and(|t| one(u, "client_token") == Some(t))
-        && one(u, "server_token").is_some()
+    answer::one(start, "desktop_token").is_some_and(|t| answer::code(u, start, server_path(start), &t).is_some())
 }
 
 /// `start` is the page the app asked for, on the server itself.
