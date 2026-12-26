@@ -188,7 +188,8 @@ impl<'a> Dialog<'a> {
                 ui.new_child(egui::UiBuilder::new().sense(egui::Sense::hover()));
                 ui.scope_builder(egui::UiBuilder::new().sense(sense), |ui| drop(frame.show(ui, draw)));
             });
-            drop(area);
+            // (no modal, so `a11y::window` did not name it)
+            area.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Dialog, true, self.title));
             return Outcome { close, rect: got };
         }
         let resp = modal.frame(frame).show(ctx, draw);
@@ -500,6 +501,12 @@ mod tests {
             }
         }
         assert!(found, "a node with the Dialog role and the title as its name");
+        let named = |_| {
+            let mut out = ctx.run_ui(input.clone(), |ui| { Dialog::new("f", "Form").floating(true).show(ui, |ui, d| d.body(ui, |ui, _| drop(ui.label("x")))); });
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.is_some_and(|u| u.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Dialog && n.label() == Some("Form")))
+        };
+        assert!((0..3).any(named), "a form held open for typing has its name too");
     }
 
     fn run(ctx: &egui::Context, events: Vec<egui::Event>, f: impl FnMut(&mut egui::Ui)) {
