@@ -197,8 +197,10 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/main.rs` | The window: the `App` state, start-up and sign-out, the shared helpers, `main_ui` (a short orchestrator of one frame) and the tests |
 | `src/navkeys.rs` | The keys for moving around (team, history, message box, react, details) and the list of visited channels |
 | `src/ui_frame.rs` | The start of a frame, the window-wide shortcuts, and `FrameActs`: what the panels ask for and pass to each other during a frame |
+| `src/ui_login.rs` | The sign-in page and its single sign-on part, with the answers to it |
 | `src/ui_rail.rs`, `src/ui_sidebar.rs`, `src/ui_thread.rs`, `src/ui_center.rs`, `src/ui_compose.rs` | The panels, in layout order: team rail, sidebar (head, lists, footer), thread panel, channel header, channel intro and message list, message box |
 | `src/ui_apply.rs`, `src/ui_windows.rs` | What a frame applies after drawing its panels (row actions, requests, pictures asked for, sidebar and header choices), and the modal windows drawn on top |
+| `src/viewers.rs` | The question before a message is deleted or overwritten, and what opens, closes and places the video player and the YouTube player |
 | `src/away.rs` | Reads my idle time (system-wide on macOS, Windows, GNOME and KDE on X11; else this window's) for the live connection to tell the server, so my dot turns Away and back |
 | `src/drain.rs` | `App::drain`: the receive loop, the gate that drops late events of a session that ended, and one line per event |
 | `src/drain_session.rs`, `src/drain_posts.rs`, `src/drain_media.rs`, `src/drain_misc.rs`, `src/drain_windows.rs` | The event handlers by family: sign-in and session, posts and channels, pictures and uploads, presence and search, answers for windows and lists |
@@ -285,6 +287,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/teamdlg.rs` | The team menu's windows: Create a team, Invite people, Team settings, Manage members (pure rules with tests, one request type, geometry tests) |
 | `src/teams.rs` | Teams like the desktop client: order (`teams_order`, drag to reorder), per-team unread and mention badges, open teams to join, leave, live team events (pure logic with tests) and the Join and Leave windows |
 | `src/search.rs` | The "Search messages" window: the box and its suggestions, recent searches, results and their keys |
+| `src/switcher.rs` | The quick switcher (Ctrl/Cmd+K): channels, direct messages and people by name |
 | `src/searchq.rs` | Message search, the pure parts: Mattermost search syntax read locally, request body, match highlighting (unicode-safe), recent-searches list |
 | `src/recent.rs` | Recently used emoji (the quick bar), shared with the web app's preference |
 | `src/emoji.rs`, `assets/emoji-names.tsv` | Emoji names the way Mattermost writes them (list from iamcal/emoji-data, MIT) plus GitHub and Unicode spellings |

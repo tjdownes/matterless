@@ -101,6 +101,7 @@ mod profile;
 mod security;
 mod unread;
 mod store;
+mod switcher;
 mod teams;
 mod teamadd;
 mod teamdlg;
@@ -131,10 +132,12 @@ mod ui_apply;
 mod ui_center;
 mod ui_compose;
 mod ui_frame;
+mod ui_login;
 mod ui_rail;
 mod ui_sidebar;
 mod ui_thread;
 mod ui_windows;
+mod viewers;
 mod wsproxy;
 use ui_frame::FrameActs;
 #[cfg(test)]
@@ -171,6 +174,7 @@ use icons::Icon;
 use sidebar::{Glyph, Presence, RowArt, RowFlags, SIDEBAR_FOOT, SIDEBAR_HEAD, section, sidebar_row};
 use widgets::{avatar, avatar_at, avatar_color, avatar_texture, day_divider, field, initials, new_messages_line};
 use store::Config;
+use switcher::Switcher;
 use teams::{TeamConfirm, TeamsDlg};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
 use std::{
@@ -840,38 +844,6 @@ fn comp_keys(ui: &mut egui::Ui, c: &mut Comp) -> (bool, bool) {
     (tab || ent, esc)
 }
 
-#[derive(Default)]
-struct Switcher {
-    query: String,
-    sel: usize,
-    asked: String,
-    /// The text waiting for the typing to pause, and when it last changed.
-    typed: (String, f64),
-    people: sidebar::Tracked<Vec<Me>>,
-    found: Found,
-}
-
-/// What the switcher lists for `key` (the text, my id, and the stamps of the channels, the names and the people the server found):
-/// labelling and searching every channel in every frame cost too much.
-#[derive(Default)]
-struct Found {
-    key: Option<(String, String, [u64; 3])>,
-    /// Label, id and glyph of the matching channels.
-    chans: Vec<(String, String, Glyph)>,
-    /// The people I have no direct channel with yet.
-    people: Vec<Me>,
-}
-
-#[derive(Clone, Copy)]
-enum Hit {
-    Chan(usize),
-    Person(usize),
-    /// The profile card of a person (right-click or Shift+click).
-    Card(usize),
-    /// "Create a direct message": the typed text matched nobody.
-    NewDm,
-}
-
 /// The `PostView` of the message list and of the thread panel. A macro and not a method: the thread panel holds `&mut self.thread` while
 /// it draws, so only a field-by-field borrow of the rest of `App` is allowed. `modal_open`: a modal window is open (the list asks again
 /// when it draws, the thread panel passes the value from the start of the frame); `inline_ok` and `inline`: the YouTube card that plays in
@@ -1359,67 +1331,6 @@ impl App {
             self.row_heights.remove(&r.post_id); // chips change the row's height
         }
     }
-    /// The question before a message is deleted, or before my edit is saved over someone else's message.
-    fn show_post_confirm(&mut self, ui: &mut egui::Ui) {
-        let Some((id, save)) = self.confirm_post.clone() else { return };
-        let me = self.my_id().to_string();
-        let post = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id);
-        let burn = post.is_some_and(priority::is_burn);
-        let mine = post.is_some_and(|p| p.user_id == me);
-        let author = post.filter(|_| !mine).map(|p| self.names.get(&p.user_id).map_or_else(|| "someone else".to_string(), |n| clean_to(n, 40)));
-        let preview = match &save {
-            Some(text) => Some(notify::preview(text, 80)),
-            None => post.map(|p| if burn { String::from("Burn-on-read message") } else { notify::preview(p.preview_text(), 80) }),
-        };
-        // the server deletes a thread with its first message
-        let replies = post.filter(|p| save.is_none() && p.root_id.is_empty()).map_or(0, |p| p.reply_count);
-        let title = match (&save, burn) {
-            (Some(_), _) => "Change someone else's message?",
-            (None, true) => "Delete for everyone?",
-            (None, false) => "Delete this message?",
-        };
-        let mut d = dialog::Dialog::new("confirm_delete", title);
-        if save.is_some() {
-            d = d.no_default(); // asked by the Enter that saved the edit: a second one must not answer
-        }
-        let answer = kit::confirm(ui, d, if save.is_some() { "Save" } else { "Delete" }, save.is_none(), |ui| {
-            if let Some(who) = &author {
-                ui.label(kit::muted(&format!("Written by {who}.")));
-            }
-            if let Some(text) = &preview {
-                ui.label(RichText::new(format!("“{text}”")).color(pal().body));
-            }
-            ui.label(kit::muted(match (&save, burn) {
-                (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
-                (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
-                (None, false) => "It is removed for everyone and cannot be undone.",
-            }));
-            if replies > 0 {
-                ui.label(kit::muted(&if replies == 1 { "Its reply is deleted too.".to_string() } else { format!("Its {replies} replies are deleted too.") }));
-            }
-            true
-        });
-        if answer == Some(true) {
-            if let Some(text) = save {
-                self.finish_edit(id, text);
-            } else if !burn {
-                self.cmd(Cmd::DeletePost(id));
-            } else if mine && self.begin_act(&id, "burn") {
-                self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
-            }
-        }
-        if answer.is_some() {
-            self.confirm_post = None;
-        }
-    }
-
-    /// The video player, a window over everything: Esc or a click outside closes it (and stops the helper and the sound).
-    fn show_player(&mut self, ui: &mut egui::Ui) {
-        let Some(p) = self.player.as_mut() else { return };
-        if p.show(ui, &mut self.video_prefs) {
-            self.player = None;
-        }
-    }
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
@@ -1429,144 +1340,6 @@ impl App {
     /// The one list of windows: all but the switcher, search and the pinned and saved lists, which some keys treat differently.
     fn windows_over_lists(&self) -> bool {
         self.pickers > 0 || self.link_ask.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
-    }
-
-    /// Clicks on YouTube cards: play in place in the list, open the player window ("Larger", or a card outside the main list), stop.
-    /// Never both at once, never over another window; the single web view is destroyed whenever the video no longer has a place.
-    fn show_youtube(&mut self, ui: &mut egui::Ui) {
-        let click = youtube::take_click(ui.ctx());
-        let other = self.other_windows();
-        if !self.logged_in {
-            self.close_youtube();
-            return;
-        }
-        if other && self.yt.is_some() {
-            self.close_youtube(); // never a native view above another window
-            return;
-        }
-        if self.player.is_some() {
-            self.close_youtube(); // the attachment player has sound too: never two at once
-        }
-        // the message is gone or no longer has the link (deleted, edited, another channel): the video stops
-        if let Some(i) = &self.inline
-            && !self.posts.iter().any(|p| p.id == i.post && youtube::find(&p.message, &p.metadata.embeds).iter().any(|v| v.id == i.video.id))
-        {
-            self.close_youtube();
-        }
-        let give_up_keyboard = |ui: &egui::Ui| {
-            ui.ctx().memory_mut(|m| {
-                if let Some(id) = m.focused() {
-                    m.surrender_focus(id); // the message box must not take keys meant for the player
-                }
-            });
-        };
-        match click {
-            Some(youtube::Click::Inline { post, video, title }) if !other && self.yt.is_none() => {
-                give_up_keyboard(ui);
-                self.web.close(); // one web view only: a video already playing in place is replaced
-                self.inline = Some(youtube::Inline::new(post, video, title));
-            }
-            Some(youtube::Click::Modal { video, title }) if !other && self.yt.is_none() => {
-                give_up_keyboard(ui);
-                self.inline = None;
-                self.web.close();
-                self.yt = Some(youtube::Open::new(video, title));
-            }
-            Some(youtube::Click::Stop) => self.close_youtube(),
-            Some(youtube::Click::Larger) if !other => {
-                if let Some(i) = self.inline.as_mut()
-                    && i.larger.is_none()
-                {
-                    i.larger = Some((self.web.ask_time(), std::time::Instant::now())); // the page's current time, then the player window starts there
-                }
-            }
-            _ => {}
-        }
-        // "Larger": wait (briefly) for the time, then hand the video over to the player window
-        let mut hand_over = None;
-        if let Some(i) = &self.inline
-            && let Some((rx, asked)) = &i.larger
-        {
-            let time = match rx.try_recv() {
-                Ok(t) => Some(t),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
-                Err(std::sync::mpsc::TryRecvError::Empty) if asked.elapsed() > youtube::TIME_WAIT => Some(None),
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-                    None
-                }
-            };
-            if let Some(t) = time {
-                let mut video = i.video.clone();
-                video.start = t.filter(|&t| t > 0).unwrap_or(video.start); // not readable, or not started: the card's own start
-                hand_over = Some((video, i.title.clone()));
-            }
-        }
-        if let Some((video, title)) = hand_over {
-            if other {
-                if let Some(i) = self.inline.as_mut() {
-                    i.larger = None; // a window opened meanwhile: the video stays where it is
-                }
-            } else {
-                self.inline = None;
-                self.web.close();
-                self.yt = Some(youtube::Open::new(video, title));
-            }
-        }
-        if let Some(y) = self.yt.as_mut()
-            && y.show(ui.ctx())
-        {
-            self.close_youtube();
-        }
-    }
-
-    /// Close the player window and the in-place player and destroy the web view (stops the video and the sound).
-    fn close_youtube(&mut self) {
-        self.yt = None;
-        self.inline = None;
-        self.web.close();
-    }
-
-    /// After the frame is drawn: put the web view over the player's picture (window or in place), hide it, or destroy it.
-    fn youtube_sync(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let zoom = ctx.zoom_factor();
-        let placed = self.placed.take();
-        if self.yt.is_some() || self.inline.is_none() {
-            let placed = self.yt.as_mut().and_then(|y| y.rect.take());
-            let want = self.yt.as_ref().zip(placed).and_then(|(y, r)| youtube::bounds((r.min.x, r.min.y), (r.width(), r.height()), zoom).map(|b| (&y.video, b)));
-            if let Err(why) = self.web.sync(frame, want.map_or(webplayer::Place::Gone, |(v, b)| webplayer::Place::Show(v, b)))
-                && let Some(y) = self.yt.as_mut()
-            {
-                y.error = Some(clean_to(&why, 120));
-            }
-            return;
-        }
-        let other = self.other_windows();
-        let Some(i) = self.inline.as_mut() else { return };
-        if i.error.is_some() {
-            self.web.close();
-            return;
-        }
-        if ctx.input(|inp| inp.pointer.any_pressed()) {
-            self.web.give_back_keyboard(); // a click that reached egui was not meant for the video: the composer gets its keys
-        }
-        // the picture's place this frame (None: its row was not drawn, so the web view is hidden, not destroyed)
-        let bounds = placed.as_ref().and_then(|p| youtube::bounds((p.rect.min.x, p.rect.min.y), (p.rect.width(), p.rect.height()), zoom));
-        let show = match (&placed, bounds) {
-            (Some(p), Some(_)) => !other && youtube::shown(p.rect, p.clip, i.last, &p.avoid) && !youtube::covered(ctx, p.rect),
-            _ => false,
-        };
-        if placed.as_ref().is_some_and(|p| !youtube::same(i.last, p.rect)) {
-            ctx.request_repaint(); // the picture moved: look again next frame, to show the view once it holds still
-        }
-        i.last = placed.as_ref().map(|p| p.rect);
-        let place = match bounds {
-            Some(b) if show => webplayer::Place::Show(&i.video, b),
-            _ => webplayer::Place::Hide(&i.video),
-        };
-        if let Err(why) = self.web.sync(frame, place) {
-            i.error = Some(clean_to(&why, 120));
-        }
     }
 
     fn flush_lookups(&mut self) {
@@ -1926,140 +1699,12 @@ impl App {
         self.cmd(Cmd::Posts(id));
     }
 
-    /// Bring `sw.found` up to date with the text, the channels, the names and the people found.
-    fn switcher_find(&self, sw: &mut Switcher) {
-        let me = self.my_id();
-        let stamps = [self.channels.stamp(), self.names.stamp(), sw.people.stamp()];
-        if sw.found.key.as_ref().is_some_and(|(q, m, s)| *q == sw.query && m == me && *s == stamps) {
-            return;
-        }
-        let labels: Vec<String> = self.channels.iter().map(|c| self.label(c)).collect();
-        let glyph = |c: &Channel| match c.kind.as_str() { "P" => Glyph::Ring, "O" => Glyph::Hash, _ => Glyph::Dot };
-        let chans = filter(&labels, &sw.query, 8).into_iter().map(|i| (labels[i].clone(), self.channels[i].id.clone(), glyph(&self.channels[i]))).collect();
-        // People you already have a direct channel with show up as channels above.
-        let has_dm = |id: &str| self.channels.iter().any(|c| c.kind == "D" && dm_other(&c.name, me) == Some(id));
-        let people = sw.people.iter().filter(|u| u.id != me && !has_dm(&u.id)).take(5).cloned().collect();
-        sw.found = Found { key: Some((sw.query.clone(), me.to_string(), stamps)), chans, people };
-    }
-
-    /// Ctrl/Cmd+K: filter this team's channels and DMs by name, and search the server for people to message.
-    fn switcher_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(mut sw) = self.switcher.take() else { return };
-        let q = sw.query.trim().to_string();
-        if q.len() >= 2 && q != sw.asked {
-            if sw.typed.0 != q {
-                sw.typed = (q.clone(), self.now);
-            }
-            if self.now - sw.typed.1 >= 0.3 {
-                sw.asked = q.clone();
-                self.cmd(Cmd::Search(q.clone()));
-            } else {
-                self.ctx.request_repaint_after(std::time::Duration::from_millis(320)); // the pause must be noticed without another key press
-            }
-        } else if q.len() < 2 {
-            sw.typed.0.clear();
-            sw.asked.clear();
-            if !sw.people.is_empty() {
-                sw.people.clear(); // (only then: it moves the stamp)
-            }
-        }
-        self.switcher_find(&mut sw);
-        let Found { chans, people, .. } = &sw.found;
-        let mut rows: Vec<Hit> = (0..chans.len()).map(Hit::Chan).collect();
-        rows.extend((0..people.len()).map(Hit::Person));
-        if !q.is_empty() && people.is_empty() {
-            rows.push(Hit::NewDm);
-        }
-
-        let shift_enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter));
-        let (down, up, enter) = ui.input_mut(|i| {
-            (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-        });
-        if down {
-            sw.sel += 1;
-        }
-        if up {
-            sw.sel = sw.sel.saturating_sub(1);
-        }
-        sw.sel = sw.sel.min(rows.len().saturating_sub(1));
-        let mut chosen = enter.then(|| rows.get(sw.sel).copied()).flatten();
-        if shift_enter && let Some(Hit::Person(i)) = rows.get(sw.sel) {
-            chosen = Some(Hit::Card(*i)); // the keyboard way to a person's card
-        }
-
-        let resp = crate::dialog::Dialog::new("switcher", "Find channels").subtitle("Type to find a channel or person. Up and Down browse, Enter opens; Shift+Enter or right-click a person for their profile.").show(ui, |ui, dlg| {
-            let first = dlg.first_frame;
-            dlg.body(ui, |ui, _| {
-                let r = crate::kit::search_field(ui, ui.make_persistent_id("switcher-q"), &mut sw.query, "Jump to a channel or person", 512);
-                crate::kit::focus_open(ui, &r, first);
-                for (n, h) in rows.iter().enumerate() {
-                    let first_person = matches!(h, Hit::Person(_)) && (n == 0 || matches!(rows[n - 1], Hit::Chan(_)));
-                    if first_person {
-                        section(ui, "People");
-                    }
-                    let clicked = match h {
-                        Hit::Chan(i) => sidebar_row(ui, &chans[*i].0, chans[*i].2, n == sw.sel, false, 0, RowFlags::default()).clicked(),
-                        Hit::Person(i) => {
-                            let r = sidebar_row(ui, &people[*i].username, Glyph::Dot, n == sw.sel, false, 0, RowFlags::default());
-                            if r.secondary_clicked() || (r.clicked() && ui.input(|s| s.modifiers.shift)) {
-                                chosen = Some(Hit::Card(*i));
-                            }
-                            r.clicked() && chosen.is_none()
-                        }
-                        Hit::Card(_) => false,
-                        Hit::NewDm => sidebar_row(ui, "Create a direct message…", Glyph::Dot, n == sw.sel, false, 0, RowFlags::default()).clicked(),
-                    };
-                    if clicked {
-                        chosen = Some(*h);
-                    }
-                }
-                if rows.is_empty() {
-                    crate::kit::empty_state(ui, icons::Icon::Search, "No matches");
-                }
-            });
-        });
-        match chosen {
-            Some(Hit::Chan(i)) => self.open_channel(chans[i].1.clone()),
-            Some(Hit::Person(i)) => {
-                self.names.insert(people[i].id.clone(), people[i].username.clone());
-                self.cmd(Cmd::Dm(people[i].id.clone()));
-            }
-            Some(Hit::Card(i)) => {
-                self.names.insert(people[i].id.clone(), people[i].username.clone());
-                self.open_profile(people[i].id.clone());
-            }
-            Some(Hit::NewDm) => {
-                self.open_dm_with(q);
-            }
-            None if !resp.close => self.switcher = Some(sw),
-            None => {}
-        }
-    }
-
     /// Raise the window for a link from outside, at most every 5 s: a flood of links must not keep stealing focus.
     fn focus_for_link(&mut self, ctx: &egui::Context, now: std::time::Instant) {
         // (a hidden window is always brought up: the link would otherwise be opened where nobody sees it)
         if self.tray.hidden || self.ext_focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
             self.ext_focus = Some(now);
             self.show_window(ctx);
-        }
-    }
-
-    /// What our sign-in window (Linux) has to say.
-    fn poll_sso_window(&mut self, ctx: &egui::Context) {
-        let Some(sso::Step::Waiting(a)) = &mut self.sso else { return };
-        let Some(answer) = a.window.as_mut().and_then(signin_window::Window::poll) else { return };
-        match answer {
-            signin_window::Answer::Link(link) => {
-                self.focus_for_link(ctx, std::time::Instant::now());
-                self.on_sso_answer(&link);
-                if matches!(self.sso, Some(sso::Step::Waiting(_))) {
-                    self.sso = None; // the window is gone: nothing else can arrive
-                    self.status = "The sign-in answer does not belong to this server and attempt. Check that the server address is the one the server itself uses.".into();
-                }
-            }
-            signin_window::Answer::Closed => (self.sso, self.status) = (None, "The sign-in window was closed. If you had finished signing in there, check that the server address is the one the server itself uses.".into()),
-            signin_window::Answer::Failed => (self.sso, self.status) = (None, sso::UNAVAILABLE.into()),
         }
     }
 
@@ -2781,157 +2426,6 @@ impl App {
         }
     }
 
-    fn login_screen(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            // the form is taller than the smallest window once the sign-in services are listed
-            let height = ui.available_height();
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space((height - 540.0).max(0.0) / 2.0);
-                    ui.allocate_ui(vec2(380.0, 540.0), |ui| {
-                        ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                            ui.horizontal(|ui| {
-                                if let Some(t) = &self.logo {
-                                    ui.add(egui::Image::new((t.id(), vec2(48.0, 48.0))));
-                                }
-                                ui.label(RichText::new("matterless").size(26.0).strong());
-                            });
-                            ui.add_space(4.0);
-                            let intro = if self.use_token {
-                                "Sign in with a personal access token: create one in Mattermost under Profile > Security > Personal Access Tokens (your administrator must allow them). If your account signs in with Google, GitLab or SAML, you can also use the browser button below."
-                            } else {
-                                "Sign in to your Mattermost server. Your password is only sent to the server you enter."
-                            };
-                            ui.label(RichText::new(intro).color(pal().muted));
-                            ui.add_space(18.0);
-                            field(ui, "Server", &mut self.url, false);
-                            let enter_field = if self.use_token {
-                                field(ui, "Personal access token", &mut self.pat, true)
-                            } else {
-                                field(ui, "Username or email", &mut self.user, false);
-                                let pw = field(ui, "Password", &mut self.pass, true);
-                                let mf = field(ui, "MFA code (if enabled)", &mut self.mfa, false);
-                                if pw.lost_focus() { pw } else { mf }
-                            };
-                            match store::storage() {
-                                store::Storage::Keychain => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in on this computer"))),
-                                store::Storage::File => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)"))),
-                                store::Storage::Off => {
-                                    let mut unavailable = false; // a disabled box must not look ticked
-                                    ui.add_enabled(false, egui::Checkbox::new(&mut unavailable, "Stay signed in (unavailable: keychain off)"));
-                                }
-                            }
-                            ui.add_space(8.0);
-                            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            let btn = egui::Button::new(RichText::new(if self.busy { "Logging in…" } else { "Log in" }).color(pal().on_accent).strong()).fill(pal().accent).min_size(vec2(ui.available_width(), 44.0));
-                            let pressed_enter = enter && enter_field.lost_focus() && !self.about;
-                            let clicked = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| ui.add(btn).clicked()).inner; // (not disabled while busy: egui would fade the label to a low contrast; clicks are ignored below) (centred: the column's left alignment put the label at the left edge)
-                            if (clicked || pressed_enter) && !self.busy {
-                                self.busy = true;
-                                self.status = "logging in…".into();
-                                self.token_login = self.use_token;
-                                if self.use_token {
-                                    let token = std::mem::take(&mut self.pat);
-                                    let attempt = self.next_gen();
-                                    self.cmd(Cmd::LoginToken { url: self.url.clone(), token, attempt });
-                                } else {
-                                    let (pass, mfa) = (std::mem::take(&mut self.pass), std::mem::take(&mut self.mfa));
-                                    let attempt = self.next_gen();
-                                    self.cmd(Cmd::Login { url: self.url.clone(), user: self.user.clone(), pass, mfa, attempt });
-                                }
-                            }
-                            ui.add_space(4.0);
-                            let switch = if self.use_token { "Use username and password instead" } else { "Use a personal access token instead" };
-                            if ui.link(switch).clicked() {
-                                self.use_token = !self.use_token;
-                                self.status.clear();
-                            }
-                            self.sso_ui(ui);
-                            ui.add_space(8.0);
-                            let col = if self.status.ends_with('…') { pal().muted } else { pal().error };
-                            ui.label(RichText::new(&self.status).color(col));
-                            ui.add_space(8.0);
-                            self.server_links(ui);
-                            if ui.link("About matterless").clicked() {
-                                self.about = true;
-                            }
-                        });
-                    });
-                });
-            });
-        });
-        self.about_ui(ui);
-    }
-}
-
-impl App {
-    /// The single sign-on part of the login form.
-    fn sso_ui(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        let (mut ask, mut chosen, mut cancel) = (false, None, false);
-        match &self.sso {
-            // a password or token sign-in is on its way: this would silently cancel it
-            None if self.busy => {}
-            None => ask = ui.link(if sso::IN_APP { "Single sign-on" } else { "Sign in with your browser (single sign-on)" }).clicked(),
-            // the address was edited after asking: what is listed belongs to the old one
-            Some(sso::Step::Asking(u) | sso::Step::Choose(u, _)) if api::normalize(&self.url).ok().as_deref() != Some(u) => cancel = true,
-            Some(sso::Step::Asking(_)) => {
-                ui.label(RichText::new("Asking the server…").color(pal().muted));
-                cancel = ui.link("Cancel").clicked();
-            }
-            Some(sso::Step::Choose(server, list)) => {
-                for p in list {
-                    if ui.button(format!("Continue with {}", p.label)).clicked() {
-                        chosen = Some((server.clone(), p.clone()));
-                    }
-                }
-                cancel = ui.link("Cancel").clicked();
-            }
-            Some(sso::Step::Waiting(_)) => {
-                let how = if sso::IN_APP { "Sign in in the window that opened." } else { "Sign in in your browser. When it asks, let it open matterless." };
-                ui.label(RichText::new(how).color(pal().muted));
-                cancel = ui.link("Cancel").clicked();
-            }
-        }
-        if cancel {
-            self.next_gen();
-        }
-        if ask && sso::IN_APP && signin_window::helper().is_none() {
-            self.status = sso::UNAVAILABLE.into();
-        } else if ask {
-            match api::normalize(&self.url) {
-                Ok(url) => {
-                    let attempt = self.next_gen();
-                    (self.busy, self.status) = (false, String::new());
-                    self.sso = Some(sso::Step::Asking(url.clone()));
-                    self.cmd(Cmd::SsoOptions { url, attempt });
-                }
-                Err(e) => self.status = e.to_string(),
-            }
-        }
-        if let Some((server, p)) = chosen {
-            match sso::Attempt::new(&server, std::time::Instant::now()) {
-                Ok(mut a) => {
-                    self.status.clear();
-                    if !sso::IN_APP {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(a.page(&p)));
-                    } else {
-                        // never the system browser instead: its answer would pass through a command line
-                        let ctx = ui.ctx().clone();
-                        let opened = signin_window::helper().and_then(|h| signin_window::open(std::process::Command::new(h), &a.page(&p), move || ctx.request_repaint()).ok());
-                        let Some(w) = opened else {
-                            self.status = sso::UNAVAILABLE.into();
-                            self.sso = None;
-                            return;
-                        };
-                        a.window = Some(w);
-                    }
-                    self.sso = Some(sso::Step::Waiting(a));
-                }
-                Err(e) => self.status = e,
-            }
-        }
-    }
 }
 
 impl eframe::App for App {
@@ -3416,37 +2910,6 @@ mod tests {
         assert_eq!(pick_channel(None, &[]), None);
         assert_eq!(remembered_id("abc123"), "abc123");
         assert_eq!(remembered_id("../x"), "");
-    }
-
-    #[test]
-    fn the_switcher_lists_what_is_there_now() {
-        let mut app = App::new(egui::Context::default(), Default::default(), None);
-        (app.me, *app.channels) = (Some(demo::me()), demo::channels());
-        let me = app.my_id().to_string();
-        let person = |id: &str, name: &str| -> Me { serde_json::from_value(serde_json::json!({"id": id, "username": name})).unwrap() };
-        let mut sw = Switcher { query: "zeb".into(), ..Default::default() };
-        let found = |app: &App, sw: &mut Switcher| {
-            app.switcher_find(sw);
-            (sw.found.chans.iter().map(|c| c.0.clone()).collect::<Vec<_>>().join(","), sw.found.people.len())
-        };
-        assert_eq!(found(&app, &mut sw), (String::new(), 0));
-        *sw.people = vec![person("u-zeb", "zebra"), person(&me, "zeb-me")];
-        assert_eq!(found(&app, &mut sw), (String::new(), 1), "the server's answer, without me");
-        app.channels[0].display_name = "Zebras".into();
-        assert_eq!(found(&app, &mut sw).0, "Zebras", "a renamed channel");
-        let mut dm = app.channels[0].clone();
-        (dm.id, dm.kind, dm.name) = ("d-zeb".into(), "D".into(), format!("u-zeb__{me}"));
-        app.channels.push(dm);
-        assert_eq!(found(&app, &mut sw), ("Zebras".into(), 0), "a direct channel takes the person's place; its name is not known yet");
-        app.names.insert("u-zeb".into(), "zeb".into());
-        assert_eq!(found(&app, &mut sw).0, "Zebras,zeb");
-        sw.query = "zebr".into();
-        assert_eq!(found(&app, &mut sw).0, "Zebras");
-        app.channels.remove(0);
-        assert_eq!(found(&app, &mut sw).0, "");
-        // nothing changed: nothing is made again
-        sw.found.chans.push(("kept".into(), String::new(), Glyph::Dot));
-        assert_eq!(found(&app, &mut sw).0, "kept");
     }
 
     fn burn_app() -> App {
