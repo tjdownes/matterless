@@ -633,5 +633,6 @@ mod tests {
             assert!(is_pasted(&d.join("a.png")));
             assert!(!is_pasted(&d.join("..").join("a.png")));
         }
+        let _ = std::fs::remove_dir_all(d);
     }
 }

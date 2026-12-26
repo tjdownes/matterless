@@ -167,11 +167,12 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), None);
         app.stay = true;
-        let end = Instant::now() + Duration::from_secs(30);
+        let (start, mut retry) = (Instant::now(), Instant::now());
         while !app.logged_in || app.server.is_empty() {
-            assert!(Instant::now() < end, "not signed in: {}", app.status);
-            if !app.busy {
-                // (again when another test's sign-in replaced this one: the newest attempt is the process's)
+            assert!(start.elapsed() < Duration::from_secs(30), "not signed in: {}", app.status);
+            // another test's newer attempt cancels this one, as the number is the process's: with an error, or without a word at its very end
+            if !app.busy || Instant::now() >= retry {
+                retry = Instant::now() + Duration::from_secs(2);
                 app.busy = true;
                 let attempt = app.next_gen();
                 app.cmd(Cmd::LoginToken { url: url.clone(), token: "t".into(), attempt });
