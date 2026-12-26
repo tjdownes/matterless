@@ -557,6 +557,9 @@ pub fn buttons(ui: &mut egui::Ui, caps: &Caps, o: &mut SendOpts, box_top: f32) {
     if caps.priority {
         let r = icons::toggle(ui, Icon::Alert, "Message priority", "Message priority", o.prio.is_set(), egui::Role::Button);
         // the demo's screenshot scene asks for the popover to be open (once)
+        #[cfg(not(any(test, feature = "demo")))]
+        let force = None;
+        #[cfg(any(test, feature = "demo"))]
         let force = ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::NULL.with("demo_open_priority"))).map(|_| egui::SetOpenCommand::Bool(true));
         egui::Popup::menu(&r).open_memory(force.or(r.clicked().then_some(egui::SetOpenCommand::Toggle))).gap((r.rect.top() - box_top).max(0.0) + 6.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| popover(ui, caps, &mut o.prio));
     }

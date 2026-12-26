@@ -190,6 +190,7 @@ impl App {
         let Some(v) = self.fl.pdf.as_mut() else { return };
         v.ui(ui, height, burn);
         if let Some(ask) = v.next_job() {
+            #[cfg(any(test, feature = "demo"))]
             if let Some(file) = v.demo.clone() {
                 v.on_answer(ui.ctx(), ask, helper_for(ask).and_then(|mut h| answer(&mut h, file, ask, &|| false)));
                 return ui.ctx().request_repaint();

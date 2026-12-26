@@ -76,6 +76,7 @@ pub struct View {
     find: Find,
     pub closed: CancelOnDrop,
     /// The demo's file, for which no worker is asked.
+    #[cfg(any(test, feature = "demo"))]
     pub demo: Option<std::sync::Arc<Vec<u8>>>,
 }
 
@@ -213,7 +214,7 @@ impl View {
     pub fn ui(&mut self, ui: &mut egui::Ui, height: f32, burn: bool) {
         let muted = |ui: &mut egui::Ui, t: &str| drop(ui.label(crate::kit::muted(t)));
         if !self.wanted {
-            if self.demo.is_none() && helper().is_none() {
+            if helper().is_none() {
                 return muted(ui, NO_HELPER);
             }
             muted(ui, "Preview downloads the file and draws its pages here. That happens in a separate program without access to the contents of your files or the network, and nothing in the PDF is run.");
