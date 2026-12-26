@@ -155,7 +155,7 @@ pub struct Settings {
     pub no_social_previews: bool,
     #[serde(deserialize_with = "lenient")]
     pub play_limit: PlayLimit,
-    /// Off by default: show the Admin console entry in the account menu (its pages are placeholders).
+    /// Off by default: show the Admin console entry in the account menu.
     #[serde(deserialize_with = "lenient")]
     pub show_admin_preview: bool,
     /// Account preferences kept on the server (see `serverprefs`), here as the app uses them. Inverted, so that the default is "on".
@@ -966,7 +966,7 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome
     *c |= kit::switch_row(ui, "Show the time on every message", "", &mut s.always_timestamps).changed();
     ui.add_space(8.0);
     na(ui, "Teammate name display", "names are shown as usernames.");
-    na(ui, "Collapsed reply threads", "replies are shown in the channel, and the Threads window lists the threads you follow.");
+    na(ui, "Collapsed reply threads", "this app follows your account's setting; change it in the web app.");
     na(ui, "Channel display", "the message list always uses the full width.");
     na(ui, "Language", "the app is in English only.");
 }
@@ -976,21 +976,21 @@ fn sidebar_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     ui.add_space(8.0);
     o.changed |= switch_not(ui, "Show profile pictures and icons in the sidebar", "Off: the plain list with a dot or ring in front of each name.", &mut s.plain_sidebar);
     ui.add_space(8.0);
-    o.changed |= kit::switch_row(ui, "Show text labels on the top buttons", "Off: icons only (Jump to, Threads, Browse channels, Saved messages); hover one for its name.", &mut s.top_labels).changed();
+    o.changed |= kit::switch_row(ui, "Show text labels on the top buttons", "Off: icons only (Filter by unread, Jump to, Threads, Browse channels, Saved messages); hover one for its name.", &mut s.top_labels).changed();
     ui.add_space(8.0);
     let mut on = s.categories_on();
     if kit::switch_row(ui, "Use my server's sidebar categories", "Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Off: the app's own grouping, and nothing is read or written.", &mut on).changed() {
         (s.server_categories, o.changed) = (Some(on), true);
     }
     ui.add_space(8.0);
-    na(ui, "Number of direct messages to show", "every direct message conversation is listed.");
+    na(ui, "Number of direct messages to show", "choose it in the sidebar: the … menu of the Direct messages title, under Show….");
 }
 
 fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome) {
     heading(ui, "In this app");
     o.changed |= choice(ui, "Desktop notifications for", &mut s.notify, &[(NotifyMode::All, "All messages"), (NotifyMode::Mentions, "As my account is set"), (NotifyMode::Nothing, "Nothing")]);
     o.changed |= kit::switch_row(ui, "Play a sound", "", &mut s.sound).changed();
-    note(ui, "\"All\" never overrides a muted channel or a channel's own level; \"Nothing\" overrides everything. The Alerts switch in the sidebar is a master switch on top.");
+    note(ui, "\"All\" never overrides a muted channel or a channel's own level; \"Nothing\" overrides everything. The Desktop alerts switch in the sidebar is a master switch on top.");
     ui.add_space(8.0);
     heading(ui, "My account (saved on the server)");
     if a.me.is_none() {
@@ -1030,7 +1030,7 @@ fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut O
     off(ui, a.no_email, "email notifications");
     ui.add_space(8.0);
     na(ui, "Notification sound and duration", "the sound is the Play a sound switch above.");
-    na(ui, "Automatic replies", "an enterprise feature of the server.");
+    na(ui, "Automatic replies", "set them in the web app, where your server allows them.");
 }
 
 /// The hosts whose pictures load without a click. Saved with a button: a half-typed name is another site.
@@ -1061,10 +1061,10 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     o.changed |= choice(ui, "Send messages on (account)", &mut s.send_mode, &[(SendMode::Enter, "Enter"), (SendMode::CtrlEnter, "Ctrl+Enter (Cmd+Enter on a Mac)"), (SendMode::CtrlEnterInCode, "Enter, but Ctrl+Enter inside a code block")]);
     note(ui, "Shift+Enter is always a new line.");
     ui.add_space(8.0);
-    o.changed |= switch_not(ui, "Load link pictures straight from their sites when my server has no image proxy", "Like the official web app. Those sites see your address. Off: each picture waits for a click. With an image proxy your server always fetches them, after a click.", &mut s.ask_before_direct_pictures);
+    o.changed |= switch_not(ui, "Load link pictures straight from their sites when my server has no image proxy", "Like the official web app. Those sites see your address. Off: each picture waits for a click, except from the hosts below. With an image proxy your server fetches them after a click (without one for the hosts below); if it cannot, you can load one directly.", &mut s.ask_before_direct_pictures);
     picture_hosts_box(ui, s, o);
     o.changed |= switch_not(ui, "Ask X for previews of its links", "X gives your server nothing to preview, so this computer asks X. X sees your address. Off, or with the setting above off: the link stays plain.", &mut s.no_social_previews);
-    o.changed |= kit::switch_row(ui, "Show the admin console preview", "Adds Admin console… to your account menu if your server account may use it. It can change users, teams, channels and server settings. A few pages are still placeholders.", &mut s.show_admin_preview).changed();
+    o.changed |= kit::switch_row(ui, "Show the admin console preview", "Adds Admin console… to your account menu if your server account may use it. It can change users, teams, channels and server settings.", &mut s.show_admin_preview).changed();
     o.changed |= switch_not(ui, "Keep drafts between runs", "Unsent text is saved in your settings file, as plain text that only your user account can read. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.", &mut s.forget_drafts);
     let keep = !s.forget_drafts;
     let mut searches = !s.forget_searches && keep;
@@ -1080,8 +1080,8 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         note(ui, "A file above 16 MB is downloaded to a temporary file while the player is open. Pictures of videos in messages are only made up to 16 MB, whatever is chosen here.");
         ui.add_space(8.0);
     }
-    na(ui, "Scroll position when viewing an unread channel", "a channel opens at its newest message.");
-    na(ui, "Unread count on the tab", "the window title and the Dock show the unread count already.");
+    na(ui, "Scroll position when viewing an unread channel", "a channel opens at its first unread message, else at the newest.");
+    na(ui, "Unread count on the tab", "the window title and the app icon show the number of your mentions, or a dot for other unread messages.");
     heading(ui, "This app");
     o.changed |= switch_not(ui, "Check for updates", "About once a day, asks github.com for a small signed file that names the newest version. It sends no server address, name or token, and installs nothing. You can also check from About.", &mut s.no_update_check);
     let icon = if cfg!(target_os = "macos") { "Show an icon in the menu bar" } else { "Show an icon in the tray" };
@@ -1114,7 +1114,7 @@ fn security_tab(ui: &mut egui::Ui) -> bool {
     ui.add_space(8.0);
     let open = kit::primary(ui, "Open security settings…", true);
     ui.add_space(8.0);
-    note(ui, "Passwords and new tokens are never saved by this app. Your session key is kept in the system keychain, and the Sign out button removes it.");
+    note(ui, "Passwords and new tokens are never saved by this app. With Stay signed in, your session key is kept in the system keychain, and the Sign out button removes it.");
     open
 }
 

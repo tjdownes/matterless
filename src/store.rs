@@ -88,6 +88,10 @@ pub struct Draft {
     /// The channel of a thread draft (empty for a channel draft): a reply typed offline can be sent without opening its thread.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub channel: String,
+    /// The app that wrote it kept burn-on-read text out of this file. 0.5.0 and older did not, and lack the field (anything odd counts as
+    /// lacking): such a text may have been meant to burn, so it stays off the server until it is changed (`draftsync::Hold`).
+    #[serde(default, deserialize_with = "crate::settings::lenient")]
+    pub plain: bool,
 }
 
 // by hand: a stray `{:?}` (a log line, a failed assert) must never print what someone wrote
@@ -188,7 +192,7 @@ impl Drafts {
             return false;
         }
         let channel = found.map(|i| self.items.remove(i).channel).unwrap_or_default();
-        self.items.push(Draft { key: key.to_string(), text: text.to_string(), at: unix_now(), channel });
+        self.items.push(Draft { key: key.to_string(), text: text.to_string(), at: unix_now(), channel, plain: true });
         while self.items.len() > MAX_DRAFTS {
             let old = self.items.remove(0);
             self.pushed_out.insert(old.key, old.text);
@@ -713,7 +717,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000, channel: String::new() }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into(), update_seen: "2026-12-21T10:00:00Z".into(), name: "Work".into(), others: vec![Profile { server: "https://other.example.com".into(), ..Default::default() }] };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000, channel: String::new(), plain: true }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into(), update_seen: "2026-12-21T10:00:00Z".into(), name: "Work".into(), others: vec![Profile { server: "https://other.example.com".into(), ..Default::default() }] };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
         // a config written before notifications existed still loads, with alerts on

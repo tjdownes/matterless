@@ -77,7 +77,7 @@ impl App {
             self.notice_ui(ui);
             self.file_note_ui(ui);
             if let Some(c) = &self.current {
-                draftsync::note_ui(ui, &self.dsync, &draftsync::BoxKey::Channel(c.clone()), &mut fa.draft_note);
+                draftsync::note_ui(ui, &self.dsync, &draftsync::BoxKey::Channel(c.clone()), self.draft_sync_on() && !self.burns(&draftsync::BoxKey::Channel(c.clone())), &mut fa.draft_note);
             }
             let mut accept: Option<usize> = self.comp.click.take_if(|c| !c.0).map(|c| c.1);
             let composer = egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
@@ -152,7 +152,9 @@ impl App {
                         let cursor: Option<usize> = out.cursor_range.map(|c| c.primary.index.into());
                         let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
                         let recalled = self.current.as_ref().is_some_and(|ch| self.recall.holds(&typing_scope(ch, ""), &self.draft));
-                        let token = if !any_modal && !locked && !selecting && !recalled && r.has_focus() { cursor.and_then(|c| complete::token_at(&self.draft, c).map(|t| (t, c))) } else { None };
+                        // (a held text is not shown to the server word by word either)
+                        let held = self.current.as_ref().is_some_and(|ch| self.dsync.holds(&draftsync::BoxKey::Channel(ch.clone()), &self.draft));
+                        let token = if !any_modal && !locked && !selecting && !recalled && !held && r.has_focus() { cursor.and_then(|c| complete::token_at(&self.draft, c).map(|t| (t, c))) } else { None };
                         if r.has_focus() || self.comp.open.as_ref().is_some_and(|c| !c.thread) {
                             self.comp_refresh(ui.ctx(), token, false);
                         }
