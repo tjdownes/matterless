@@ -117,7 +117,9 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   app's defaults, and Reset to defaults leads back to them in all four columns (bookmark, custom group, playbook, run, agent and shared channel
   permissions included), and in that of playbook and run administrators; a permission the server does not know is refused; OAuth apps (provider off, create, edit,
   regenerate, delete, public client, one that registered itself); counting and revoking access tokens that live too long; the "plugins are off" explanation; incoming webhooks
-  (create, post through, edit, delete), outgoing webhooks (the token survives an edit, regenerate, delete), slash commands (create, run, edit, regenerate, delete).
+  (create, post through, edit, delete), outgoing webhooks (the token survives an edit, regenerate, delete), slash commands (create, run, edit, regenerate, delete);
+  the program at the other end (the test) is called with the token the page shows, before and after Regenerate, by a webhook's trigger words and by a command, and its
+  answer is posted; a plain member neither sees nor changes them; a channel's web name that does not exist is refused.
 - **Forms from integrations** (`src/interact/testserver.rs`; the whole app, and the test is the integration, which the container calls at
   `host.docker.internal`; the server's list of allowed internal addresses is put back): a form opened by a slash command and one opened by a button of a
   webhook's message; what arrives for every kind of field (number, check box, menus of people, channels and own choices, radio, group, grid, date, a time in another

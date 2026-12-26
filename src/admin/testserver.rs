@@ -18,6 +18,7 @@ use super::users::{self, Team};
 use super::{Space, channel_target, channels, crud, oauth_apps, plugins, team_target, teams};
 use crate::api::Client;
 use crate::security::{self, Act as MyAct, Done, Reply};
+use crate::testhttp;
 use crate::testserver::{MAIL_HOST, Server, Undo, global, mail, mailbox, my, now_ms, outsider, patch, person, refused, room, token_in, unique};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -554,6 +555,70 @@ fn slash_command() {
     assert!(!token.is_empty() && fresh.secret("") != token);
     delete_hook(&admin, &fresh);
     assert!(run().unwrap_err().starts_with("404"), "a deleted command still runs");
+}
+
+/// The other program is the test: what it gets from an outgoing webhook and a command, with the token the page shows.
+#[test]
+#[ignore = "needs the local test server"]
+fn the_other_program_gets_the_token_the_page_shows() {
+    let Some(s) = Server::get() else { return };
+    let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
+    let _one = global();
+    let _undo = set(&admin, "ServiceSettings.AllowedUntrustedInternalConnections", MAIL_HOST);
+    let (team, channel) = room(&alice, &bob);
+    let (tx, calls) = std::sync::mpsc::channel();
+    let here = testhttp::serve(usize::MAX, move |r| {
+        let json = serde_json::from_slice::<Value>(&r.body);
+        let form = url::form_urlencoded::parse(&r.body).map(|(k, v)| (k.into_owned(), Value::from(v))).collect::<serde_json::Map<_, _>>();
+        let _ = tx.send((json.is_ok(), json.unwrap_or(form.into())));
+        testhttp::answer(200, r#"{"text": "on its way", "response_type": "in_channel"}"#)
+    });
+    let url = format!("http://{MAIL_HOST}:{}/hook", here.rsplit(':').next().unwrap());
+    let call = || calls.recv_timeout(std::time::Duration::from_secs(30)).expect("the server called nobody");
+    let write = |c: &Client, w| write_hook(c, w);
+    let regenerate = |d: &Hook| write(&admin, hooks::Write::Regenerate { kind: d.kind, id: d.row.id.clone(), stamp: d.stamp }).unwrap().unwrap();
+    let refused_to_bob = |d: &Hook| {
+        let (kind, id, stamp) = (d.kind, d.row.id.clone(), d.stamp);
+        let list = hooks::fetch(&bob, hooks::Req::List(hooks::Query { kind, team: team.clone(), ..Default::default() }));
+        assert!(!matches!(list, Ok(hooks::Ans::List { rows, .. }) if rows.iter().any(|r| r.id == id)), "a member sees it");
+        assert!(write(&bob, hooks::Write::Regenerate { kind, id: id.clone(), stamp }).is_err());
+        assert!(write(&bob, hooks::Write::Update { kind, id: id.clone(), stamp, values: vec![("display_name", "Mine".into())] }).is_err());
+        assert!(write(&bob, hooks::Write::Delete { kind, id: id.clone(), stamp }).is_err());
+        assert!(listed(&admin, kind, &team, &id));
+    };
+
+    let word = unique();
+    let values = |channel: &str| vec![("content_type", "application/json".into()), ("channel", channel.into()), ("trigger_words", format!("{word}\nother")), ("trigger_when", "1".into()), ("callback_urls", url.clone())];
+    let create = |channel: &str| write(&admin, hooks::Write::Create { kind: Kind::Outgoing, team: team.clone(), values: values(channel) });
+    assert!(create("no-such-channel").is_err(), "a channel that does not exist was accepted");
+    let made = create(&channel.name).unwrap().unwrap();
+    refused_to_bob(&made);
+    let say = |text: &str| bob.send(&channel.id, "", text, &[], &Default::default(), "").unwrap();
+    let post = say(&format!("{word}ing now")); // "the first word starts with a trigger word"
+    let (json, body) = call();
+    assert!(json && body["token"] == made.secret("") && body["post_id"] == post.id && body["text"] == post.message && body["channel_name"] == channel.name, "{}", body["text"]);
+    let start = std::time::Instant::now();
+    while !alice.posts(&channel.id).unwrap().iter().any(|p| p.message == "on its way") {
+        assert!(start.elapsed().as_secs() < 30, "the answer was not posted");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let fresh = regenerate(&made);
+    say(&format!("{word} again"));
+    assert!(call().1["token"] == fresh.secret("") && fresh.secret("") != made.secret(""));
+    delete_hook(&admin, &fresh);
+
+    let values = vec![("trigger", word.clone()), ("url", url.clone()), ("method", "P".into())];
+    let made = write(&admin, hooks::Write::Create { kind: Kind::Command, team: team.clone(), values }).unwrap().unwrap();
+    refused_to_bob(&made);
+    let run = |c: &Client| c.execute_command(&team, &channel.id, "", &format!("/{word} blue")).map_err(|e| e.to_string());
+    run(&bob).unwrap();
+    let (json, body) = call();
+    assert!(!json && body["token"] == made.secret("") && body["command"] == format!("/{word}") && body["text"] == "blue" && body["user_name"] == "bob");
+    let fresh = regenerate(&made);
+    run(&bob).unwrap();
+    assert!(call().1["token"] == fresh.secret("") && fresh.secret("") != made.secret(""));
+    delete_hook(&admin, &fresh);
+    assert!(calls.try_recv().is_err(), "called once too often");
 }
 
 // ---- OAuth apps, plugins, access tokens
