@@ -118,16 +118,16 @@ impl App {
                         if bar.emoji {
                             fa.emoji_into = Some(true);
                         }
-                        let confirmed = massmention::take_confirmed(&mut self.mass, &th.channel, &th.root);
+                        let confirmed = massmention::take_confirmed(&mut self.mass.open, &th.channel, &th.root);
                         if confirmed.is_some() {
-                            self.mass_focus = Some(1); // the dialog had the focus
+                            self.mass.focus = Some(1); // the dialog had the focus
                             ui.ctx().request_repaint();
                         }
                         if (bar.send || enter || confirmed.is_some()) && (!th.draft.trim().is_empty() || !th.attachments.is_empty()) {
                             let why = outbox::refusal(&self.sched, &self.cmdst, &th.channel, &th.root, &th.draft, &th.attachments);
                             if why.is_some() {
                                 fa.thread_note = why;
-                            } else if !massmention::hold(&mut self.mass, mass_on && !massmention::quiet_command(&self.cmdst, &th.draft), confirmed.as_deref(), &th.channel, &th.root, &th.draft) {
+                            } else if !massmention::hold(&mut self.mass.open, mass_on && !massmention::quiet_command(&self.cmdst, &th.draft), confirmed.as_deref(), &th.channel, &th.root, &th.draft) {
                                 self.preview[1] = false;
                                 fa.reply = Some((th.channel.clone(), th.root.clone(), std::mem::take(&mut th.draft), std::mem::take(&mut th.attachments)));
                             }

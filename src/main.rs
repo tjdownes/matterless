@@ -582,12 +582,8 @@ struct App {
     /// Who is typing where: `typing_scope` -> (user id, time it was last seen); and where and when I last told the server I am typing.
     typing: HashMap<String, Vec<(String, f64)>>,
     typing_sent: (String, f64),
-    /// A message with @all, @channel or @here waiting to be confirmed.
-    mass: Option<massmention::Mass>,
-    /// The box (0 channel, 1 reply) that gets the focus back once that dialog is gone.
-    mass_focus: Option<usize>,
-    /// Channel sizes lately seen (and when), so a small channel is not even asked about.
-    mass_counts: HashMap<String, (i64, std::time::Instant)>,
+    /// The question before a message to everybody.
+    mass: massmention::State,
     /// The suggestion list of the message boxes.
     comp: autocomplete::State,
     /// The server's custom emoji and their pictures (spec 037).
@@ -861,9 +857,7 @@ impl App {
             presence_asked: -1000.0,
             typing: HashMap::new(),
             typing_sent: (String::new(), -100.0),
-            mass: None,
-            mass_focus: None,
-            mass_counts: HashMap::new(),
+            mass: Default::default(),
             comp: Default::default(),
             custom: Default::default(),
             emoji_mgr: None,

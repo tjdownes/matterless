@@ -221,10 +221,10 @@ impl App {
         for uid in std::mem::take(&mut fa.retry) {
             self.retry_upload(uid);
         }
-        let confirmed = self.current.as_ref().and_then(|ch| massmention::take_confirmed(&mut self.mass, ch, ""));
+        let confirmed = self.current.as_ref().and_then(|ch| massmention::take_confirmed(&mut self.mass.open, ch, ""));
         let send = send || confirmed.is_some();
         if confirmed.is_some() {
-            self.mass_focus = Some(0); // the dialog had the focus
+            self.mass.focus = Some(0); // the dialog had the focus
             ui.ctx().request_repaint();
         }
         if send && let Some(why) = outbox::refusal(&self.sched, &self.cmdst, self.current.as_deref().unwrap_or_default(), "", &self.draft, &self.attachments) {
@@ -237,7 +237,7 @@ impl App {
         } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
             && let Some(ch) = self.current.clone() {
                 let on = self.mass_applies(&ch, &self.draft);
-                if massmention::hold(&mut self.mass, on, confirmed.as_deref(), &ch, "", &self.draft) {
+                if massmention::hold(&mut self.mass.open, on, confirmed.as_deref(), &ch, "", &self.draft) {
                     return; // asked first: the text stays in the box
                 }
                 let msg = std::mem::take(&mut self.draft);

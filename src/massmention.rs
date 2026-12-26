@@ -71,16 +71,27 @@ pub fn hold(slot: &mut Option<Mass>, on: bool, confirmed: Option<&str>, channel:
     true
 }
 
+/// The question before a message to everybody.
+#[derive(Default)]
+pub struct State {
+    /// A message with @all, @channel or @here waiting to be confirmed.
+    pub open: Option<massmention::Mass>,
+    /// The box (0 channel, 1 reply) that gets the focus back once that dialog is gone.
+    pub focus: Option<usize>,
+    /// Channel sizes lately seen (and when), so a small channel is not even asked about.
+    pub counts: HashMap<String, (i64, std::time::Instant)>,
+}
+
 impl App {
     /// A channel's member count arrived: a small channel needs no question.
     pub(crate) fn mass_members(&mut self, channel: &str, members: i64) {
         if members > 0 {
-            if self.mass_counts.len() >= COUNTS_MAX {
-                self.mass_counts.clear();
+            if self.mass.counts.len() >= COUNTS_MAX {
+                self.mass.counts.clear();
             }
-            self.mass_counts.insert(channel.to_string(), (members, std::time::Instant::now()));
+            self.mass.counts.insert(channel.to_string(), (members, std::time::Instant::now()));
         }
-        if let Some(m) = self.mass.as_mut().filter(|m| m.channel == channel && m.members.is_none()) {
+        if let Some(m) = self.mass.open.as_mut().filter(|m| m.channel == channel && m.members.is_none()) {
             m.members = Some(members);
             m.ok |= (1..=NOTIFY_ALL_MEMBERS).contains(&members);
             self.ctx.request_repaint();
@@ -88,15 +99,15 @@ impl App {
     }
 
     pub(crate) fn known_small(&self, channel: &str) -> bool {
-        self.mass_counts.get(channel).is_some_and(|(n, at)| *n <= NOTIFY_ALL_MEMBERS && at.elapsed() < COUNT_TTL)
+        self.mass.counts.get(channel).is_some_and(|(n, at)| *n <= NOTIFY_ALL_MEMBERS && at.elapsed() < COUNT_TTL)
     }
 
     pub(crate) fn mass_ui(&mut self, ui: &mut egui::Ui) {
         // the frame after the dialog went: its modal layer no longer takes the focus away from the box
-        if let Some(id) = self.mass_focus.take().and_then(|b| self.box_ids[b]) {
+        if let Some(id) = self.mass.focus.take().and_then(|b| self.box_ids[b]) {
             ui.memory_mut(|mem| mem.request_focus(id));
         }
-        let Some(mut m) = self.mass.take() else { return };
+        let Some(mut m) = self.mass.open.take() else { return };
         // the box it came from is gone (another channel, the thread closed): forget it, the text is kept as a draft
         let forward = m.root == crate::forward::MASS_ROOT;
         let there = if forward {
@@ -106,7 +117,7 @@ impl App {
             return;
         }
         if m.ok {
-            self.mass = Some(m); // the box sends it on the next frame
+            self.mass.open = Some(m); // the box sends it on the next frame
             return;
         }
         if !std::mem::replace(&mut m.asked, true) {
@@ -129,10 +140,10 @@ impl App {
         });
         let (go, cancel) = (answer == Some(true), answer == Some(false));
         if cancel && !forward {
-            self.mass_focus = Some(usize::from(!m.root.is_empty()));
+            self.mass.focus = Some(usize::from(!m.root.is_empty()));
         } else if !cancel {
             m.ok = go;
-            self.mass = Some(m);
+            self.mass.open = Some(m);
         }
         if go || cancel {
             ui.ctx().request_repaint(); // one more frame: the box sends it, or takes the focus back
@@ -212,25 +223,25 @@ mod app_tests {
             }
             *draft(&mut app, b) = "@all hello".into();
             press(&ctx, &mut app, b);
-            assert!(app.mass.is_some() && app.any_modal(), "box {b}: asks");
+            assert!(app.mass.open.is_some() && app.any_modal(), "box {b}: asks");
             assert_eq!(draft(&mut app, b), "@all hello", "box {b}: the text stays");
             app.on_burn_info(ch.clone(), 6, None);
             frame(&mut app, vec![]);
-            assert!(app.mass.as_ref().is_some_and(massmention::Mass::open), "box {b}: more than five waits for me");
-            app.mass = None; // Cancel
+            assert!(app.mass.open.as_ref().is_some_and(massmention::Mass::open), "box {b}: more than five waits for me");
+            app.mass.open = None; // Cancel
             frame(&mut app, vec![]);
             assert_eq!(draft(&mut app, b), "@all hello");
             press(&ctx, &mut app, b);
             app.on_burn_info(ch.clone(), 5, None); // small: goes without a question
             frame(&mut app, vec![]);
-            assert!(app.mass.is_none() && draft(&mut app, b).is_empty(), "box {b}: sent");
+            assert!(app.mass.open.is_none() && draft(&mut app, b).is_empty(), "box {b}: sent");
             *draft(&mut app, b) = "@all next".into();
             press(&ctx, &mut app, b);
-            assert!(app.mass.is_none() && draft(&mut app, b).is_empty(), "box {b}: known to be small, no dialog at all");
+            assert!(app.mass.open.is_none() && draft(&mut app, b).is_empty(), "box {b}: known to be small, no dialog at all");
             app.caps.confirm_mentions = false;
             *draft(&mut app, b) = "@all again".into();
             press(&ctx, &mut app, b);
-            assert!(app.mass.is_none() && draft(&mut app, b).is_empty(), "box {b}: setting off");
+            assert!(app.mass.open.is_none() && draft(&mut app, b).is_empty(), "box {b}: setting off");
         }
     }
 
@@ -270,11 +281,11 @@ mod app_tests {
             app.on_burn_info(ch.clone(), 6, None);
             frame(&mut app, enter());
             frame(&mut app, vec![]);
-            assert!(app.mass.as_ref().is_some_and(massmention::Mass::open), "box {b}: a double Enter must not confirm");
+            assert!(app.mass.open.as_ref().is_some_and(massmention::Mass::open), "box {b}: a double Enter must not confirm");
             let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
             frame(&mut app, vec![esc]);
             frame(&mut app, vec![]);
-            assert!(app.mass.is_none(), "box {b}: Esc");
+            assert!(app.mass.open.is_none(), "box {b}: Esc");
             assert!(focused(&ctx, &app), "box {b}: Esc focus {:?}", ctx.memory(|m| m.focused()));
             assert_eq!((draft(&mut app, b).as_str(), sends()), ("@all hello", 0));
 
@@ -287,8 +298,8 @@ mod app_tests {
             for _ in 0..3 {
                 frame(&mut app, vec![]);
             }
-            let state = (app.mass.as_ref().map(|m| m.ok), draft(&mut app, b).clone(), ctx.memory(|m| m.focused()), app.box_ids[b]);
-            assert!(app.mass.is_none() && draft(&mut app, b).is_empty() && focused(&ctx, &app), "box {b}: sent {state:?}");
+            let state = (app.mass.open.as_ref().map(|m| m.ok), draft(&mut app, b).clone(), ctx.memory(|m| m.focused()), app.box_ids[b]);
+            assert!(app.mass.open.is_none() && draft(&mut app, b).is_empty() && focused(&ctx, &app), "box {b}: sent {state:?}");
             assert_eq!(sends(), 1, "box {b}");
 
             // five members: goes by itself, the box keeps the focus
@@ -325,7 +336,7 @@ mod app_tests {
             let (ctx, mut app) = app();
             app.draft = text.into();
             press(&ctx, &mut app, 0);
-            assert_eq!(app.mass.is_some(), asks, "{text}");
+            assert_eq!(app.mass.open.is_some(), asks, "{text}");
         }
     }
 
@@ -343,7 +354,7 @@ mod app_tests {
             let opts = app.send.opts.clone();
             app.draft = "/me @all waves".into();
             press(&ctx, &mut app, 0);
-            assert!(app.status.starts_with("A command cannot use") && app.mass.is_none() && app.send.unsent.is_empty());
+            assert!(app.status.starts_with("A command cannot use") && app.mass.open.is_none() && app.send.unsent.is_empty());
             assert!(app.draft == "/me @all waves" && app.send.opts == opts, "text and chips stay");
         }
     }
@@ -355,7 +366,7 @@ mod app_tests {
         app.channels.iter_mut().find(|c| c.id == ch).unwrap().kind = "D".into();
         app.draft = "@all hello".into();
         press(&ctx, &mut app, 0);
-        assert!(app.mass.is_none() && app.draft.is_empty());
+        assert!(app.mass.open.is_none() && app.draft.is_empty());
     }
 
     #[test]
@@ -369,12 +380,12 @@ mod app_tests {
         app.attachments.push(Att { path: "x".into(), name: "x".into(), size: 1, uid: 1, channel: ch.clone(), up: attach::Up::Done("f1".into()), since: None, attempt: 0, thumb: None });
         app.draft = "@all hello".into();
         press(&ctx, &mut app, 0);
-        assert!(app.mass.is_some());
+        assert!(app.mass.open.is_some());
         frame(&mut app, vec![]);
         let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
         frame(&mut app, vec![esc]);
         frame(&mut app, vec![]);
-        assert!(app.mass.is_none());
+        assert!(app.mass.open.is_none());
         assert_eq!((app.draft.as_str(), app.attachments.len()), ("@all hello", 1));
         assert!(app.send.opts == opts, "priority kept");
     }
@@ -384,10 +395,10 @@ mod app_tests {
         let (ctx, mut app) = app();
         app.draft = "@here now".into();
         press(&ctx, &mut app, 0);
-        assert!(app.mass.is_some());
+        assert!(app.mass.open.is_some());
         app.current = Some("elsewhere".into());
         frame(&mut app, vec![]);
-        assert!(app.mass.is_none() && app.draft == "@here now");
+        assert!(app.mass.open.is_none() && app.draft == "@here now");
     }
 
     #[test]
