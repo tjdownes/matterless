@@ -50,5 +50,6 @@ disallowed-methods = [
     { path = "arboard::Clipboard::new", reason = "read with attach::clipboard_files, write with egui's copy_text", allow-invalid = true },
     { path = "objc2_foundation::NSDateFormatter::dateFormatFromTemplate_options_locale", reason = "the user's clock: only osprefs::read_clock", allow-invalid = true },
     { path = "taskbar_badge::system::short_time", reason = "the user's clock: only osprefs::read_clock", allow-invalid = true },
+    { path = "wayland_client::Connection::connect_to_env", reason = "the user's desktop: only wlidle::idle", allow-invalid = true },
     { path = "url_handler::install", reason = "takes over the open-URL event: only main", allow-invalid = true },
 ]

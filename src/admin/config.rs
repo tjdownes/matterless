@@ -49,7 +49,8 @@ const MINIMUM: [(&str, i64); 14] = [
 ];
 /// An idle timeout is off (0) or at least this many minutes (the web console's limit).
 const IDLE_MINIMUM: i64 = 5;
-const RESTART: [&str; 11] = ["ServiceSettings.ReadTimeout", "ServiceSettings.WriteTimeout", "ServiceSettings.Forward80To443", "ServiceSettings.LetsEncryptCertificateCacheFile", "ServiceSettings.ListenAddress", "ServiceSettings.ConnectionSecurity", "ServiceSettings.TLS", "ServiceSettings.UseLetsEncrypt", "SqlSettings.", "RateLimitSettings.", "MetricsSettings."];
+/// Read only when the server starts (12.2.1: the last four were tried on the test server, as was that the metrics settings are not).
+const RESTART: [&str; 13] = ["ServiceSettings.ReadTimeout", "ServiceSettings.WriteTimeout", "ServiceSettings.Forward80To443", "ServiceSettings.LetsEncryptCertificateCacheFile", "ServiceSettings.ListenAddress", "ServiceSettings.ConnectionSecurity", "ServiceSettings.TLS", "ServiceSettings.UseLetsEncrypt", "SqlSettings.", "ServiceSettings.WebserverMode", "ServiceSettings.AllowCorsFrom", "ServiceSettings.Cors", "RateLimitSettings."];
 const SSO: [&str; 6] = ["GitLabSettings", "GoogleSettings", "Office365Settings", "OpenIdSettings", "LdapSettings", "SamlSettings"];
 
 pub enum Req {
@@ -545,6 +546,9 @@ mod tests {
         let c = changes(&l, page("rate_limiting"), &edits(&[("RateLimitSettings.PerSec", "20"), ("RateLimitSettings.VaryByHeader", "")])).unwrap();
         assert_eq!(patch(&cfg, &c), json!({"RateLimitSettings": {"PerSec": 20, "VaryByHeader": ""}}));
         assert!(needs_restart(&c));
+        for (path, needs) in [("ServiceSettings.WebserverMode", true), ("ServiceSettings.AllowCorsFrom", true), ("ServiceSettings.CorsAllowCredentials", true), ("MetricsSettings.Enable", false)] {
+            assert_eq!(needs_restart(&[Change { field: field(path), was: String::new(), to: Secret(String::new()) }]), needs, "{path}");
+        }
         assert!(changes(&l, smtp, &edits(&[("EmailSettings.SMTPServerTimeout", "ten")])).is_err());
     }
 

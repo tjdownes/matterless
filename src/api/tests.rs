@@ -578,6 +578,8 @@ fn user_updated_carries_a_custom_status_only_with_props() {
     assert!(matches!(user(r#"{"desktop":"none"}"#), Some(super::WsEvent::UserProps(_, _, Some(m))) if m.notify_props.as_ref().unwrap()["desktop"] == "none"));
     assert!(matches!(user("{}"), Some(super::WsEvent::UserProps(_, _, None))) && matches!(user("null"), Some(super::WsEvent::UserProps(_, _, None))), "a trimmed copy says nothing");
     assert!(ev(r#"{"event":"user_updated","data":{"user":{"id":"u1"}}}"#).is_none(), "a trimmed user says nothing");
+    // an account that never set a status: the server leaves its empty `props` out
+    assert!(matches!(ev(r#"{"event":"user_updated","data":{"user":{"id":"u1","username":"a","notify_props":{"desktop":"none"}}}}"#), Some(super::WsEvent::UserProps(_, None, Some(_)))));
     assert!(ev(r#"{"event":"user_updated","data":{"user":{"id":"../","props":{}}}}"#).is_none());
     let me: super::Me = serde_json::from_str(r#"{"id":"u1","username":"a","props":{"customStatus":"{\"text\":\"x\"}"}}"#).unwrap();
     assert_eq!(me.custom_status.unwrap().text, "x");

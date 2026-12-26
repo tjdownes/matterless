@@ -849,7 +849,7 @@ fn members_part(ui: &mut egui::Ui, d: &Details, v: &View, a: &mut Acts) {
 }
 
 fn member_row(ui: &mut egui::Ui, d: &Details, p: &Person, v: &View, a: &mut Acts) {
-    crate::kit::list_row(ui, &p.name, 36.0, false, |ui, row| {
+    crate::kit::list_row(ui, &p.name, 36.0, false, false, |ui, row| {
         row.actions(ui, |ui| {
             if p.id == v.me {
                 ui.label(RichText::new("(you)").size(12.0).color(pal().faint));
@@ -969,7 +969,7 @@ fn add_part(ui: &mut egui::Ui, d: &mut Details, v: &View, a: &mut Acts) {
             _ => HashSet::new(),
         };
         for u in d.found.iter().filter(|u| u.id != v.me && !listed.contains(u.id.as_str()) && safe_id(&u.id).is_ok()).take(6) {
-            crate::kit::list_row(ui, &u.username, 36.0, false, |ui, row| {
+            crate::kit::list_row(ui, &u.username, 36.0, false, false, |ui, row| {
                 row.actions(ui, |ui| {
                     if crate::kit::secondary(ui, "Add…", !d.member_busy) {
                         a.add = Some(u.clone());

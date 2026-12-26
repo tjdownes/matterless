@@ -989,7 +989,7 @@ fn browse_row(ui: &mut egui::Ui, d: &ChanDlg, r: &ChanRow, v: &Browse, a: &mut A
     let in_it = !r.archived && v.joined.contains(r.id.as_str());
     let asking = r.archived && d.confirm_restore.as_deref() == Some(r.id.as_str());
     let note = if asking { format!("{}: restore that channel for its members?", r.name) } else { row_note(in_it, d.counts.get(&r.id).copied(), r) };
-    let clicked = crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
+    let clicked = crate::kit::list_row(ui, &r.title, 44.0, false, in_it, |ui, row| {
         row.actions(ui, |ui| {
             if asking {
                 if crate::kit::primary(ui, "Restore", !d.busy) {

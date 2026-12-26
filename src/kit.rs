@@ -512,8 +512,9 @@ impl RowParts<'_> {
 }
 
 /// One clickable list row (`label`: its screen-reader name), `height` high (44 for two lines, 36 for one): hover and selected fills.
+/// `clicks`: a click on the row does something. Its text cannot be selected then, as that would take the click; in other rows it can.
 /// `add` draws it with `RowParts`. The row's own response is the click target; buttons inside it take their own clicks.
-pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, add: impl FnOnce(&mut egui::Ui, &RowParts)) -> Response {
+pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, clicks: bool, add: impl FnOnce(&mut egui::Ui, &RowParts)) -> Response {
     let p = pal();
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
@@ -522,6 +523,7 @@ pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, add
     }
     // made for every row, in view or not: what is drawn inside must not move the ids of the rows after it (Tab would lose its place)
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    child.style_mut().interaction.selectable_labels &= !clicks;
     if ui.is_rect_visible(rect) {
         let fill = if selected { p.accent.gamma_multiply(0.08) } else if ui.rect_contains_pointer(rect) { p.strong.gamma_multiply(0.06) } else { Color32::TRANSPARENT };
         ui.painter().rect_filled(rect, RADIUS, fill);
@@ -621,7 +623,7 @@ pub fn banner(ui: &mut egui::Ui, tone: Tone, text: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -643,7 +645,7 @@ mod tests {
             ctx.run_ui(input, |ui| {
                 egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                     for _ in 0..40 {
-                        list_row(ui, "row", 44.0, false, |ui, row| row.actions(ui, |ui| { secondary(ui, "Join", true); }));
+                        list_row(ui, "row", 44.0, false, false, |ui, row| row.actions(ui, |ui| { secondary(ui, "Join", true); }));
                     }
                 });
             })
@@ -661,6 +663,31 @@ mod tests {
             }
         }
         assert_eq!((rows.len(), buttons.len()), (40, 40));
+    }
+
+    /// Double-clicks at `pos` and copies: the text copied.
+    pub(crate) fn copied(ctx: &egui::Context, pos: egui::Pos2, mut ui: impl FnMut(&mut egui::Ui)) -> Option<String> {
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut copied = None;
+        for events in [vec![], vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![button(true)], vec![button(false)], vec![egui::Event::Copy]] {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, &mut ui);
+            out.textures_delta.clear();
+            copied = out.platform_output.commands.iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None }).or(copied);
+        }
+        copied
+    }
+
+    #[test]
+    fn the_text_of_a_row_takes_the_click_or_can_be_copied() {
+        for clicks in [true, false] {
+            let ctx = egui::Context::default();
+            crate::theme(&ctx);
+            let mut clicked = false;
+            let text = copied(&ctx, egui::pos2(60.0, 26.0), |ui| {
+                clicked |= list_row(ui, "row", 36.0, false, clicks, |ui, row| row.text(ui, |ui| drop(ui.add(egui::Label::new("abcdefghijklmnopqrstuvwxyz").truncate())))).clicked();
+            });
+            assert_eq!((clicked, text.as_deref()), (clicks, (!clicks).then_some("abcdefghijklmnopqrstuvwxyz")));
+        }
     }
 
     #[test]
@@ -709,7 +736,7 @@ mod tests {
         for _ in 0..2 {
             let mut out = ctx.run_ui(input.clone(), |ui| {
                 ui.set_width(400.0);
-                list_row(ui, "row", 44.0, false, |ui, row| {
+                list_row(ui, "row", 44.0, false, false, |ui, row| {
                     row.actions(ui, |ui| {
                         secondary(ui, "Join", true);
                         button_left = ui.min_rect().left();

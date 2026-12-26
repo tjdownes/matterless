@@ -433,10 +433,13 @@ impl App {
         }
     }
 
-    /// The read mark of a thread: now, or its newest reply held if the server's clock is ahead of mine.
+    /// The read mark of a thread: now, or just after the newest reply known here if the server's clock is ahead of mine (at the reply's own time
+    /// the server still counts its mention: tried on 12.2.1).
     fn read_at(&self, root: &str) -> i64 {
-        let newest = self.thread.iter().filter(|t| t.root == root).flat_map(|t| t.posts.iter().map(|p| p.create_at)).max();
-        jiff::Timestamp::now().as_millisecond().max(newest.unwrap_or(0))
+        let held = self.thread.iter().filter(|t| t.root == root).flat_map(|t| t.posts.iter().map(|p| p.create_at));
+        let listed = self.threads.rows.iter().filter(|r| r.id == root).map(|r| r.last_reply_at); // (one that is not open)
+        let newest = held.chain(listed).max().unwrap_or(0);
+        jiff::Timestamp::now().as_millisecond().max(newest.saturating_add(1))
     }
 
     fn send_read(&mut self, root: String, at: i64) {
@@ -643,7 +646,7 @@ impl App {
                             let mark = if r.unread > 0 { "● " } else { "" };
                             let draft = self.panel.drafts.get(&r.id).is_some_and(|t| !t.trim().is_empty()); // an unsent reply waits in it
                             let on = sel.as_ref() == Some(&r.id);
-                            let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, on, |ui, row| {
+                            let hit = crate::kit::list_row(ui, &clean_to(&r.text, 80), 56.0, on, true, |ui, row| {
                                 row.actions(ui, |ui| {
                                     if crate::kit::secondary_tip(ui, "Unfollow", true, "Stop following this thread") {
                                         unfollow = Some(r.id.clone());
@@ -947,7 +950,10 @@ mod tests {
         app.open_thread("old".into());
         let late = jiff::Timestamp::now().as_millisecond() + 3_600_000;
         app.thread.as_mut().unwrap().posts = vec![serde_json::from_value(json!({"id": "x", "user_id": "o", "channel_id": "c", "message": "m", "create_at": late})).unwrap()];
-        assert_eq!(app.read_at("old"), late);
+        assert_eq!(app.read_at("old"), late + 1);
+        // also from the list, for a thread that is not open (an archived channel's), whatever the server says
+        app.threads.rows.extend([row("shut", late + 5), row("odd", i64::MAX)]);
+        assert_eq!((app.read_at("shut"), app.read_at("odd")), (late + 6, i64::MAX));
 
         // a refused "mark unread" lifts the hold
         app.thread_mark_unread("old".into(), "x".into());

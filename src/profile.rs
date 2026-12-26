@@ -499,7 +499,7 @@ impl App {
                     egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
                         for t in &channels {
                             let text = format!("{}  ~{}{}", t.name, t.handle, if t.private { " · private" } else { "" });
-                            let r = crate::kit::list_row(ui, &text, 32.0, false, |ui, row| {
+                            let r = crate::kit::list_row(ui, &text, 32.0, false, true, |ui, row| {
                                 row.text(ui, |ui| {
                                     let mut job = egui::text::LayoutJob::default();
                                     job.append(&t.name, 0.0, egui::TextFormat::simple(FontId::proportional(14.0), pal().text));

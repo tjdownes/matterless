@@ -37,7 +37,7 @@ pub enum WsEvent {
     BurnAllRead(String, i64),
     /// Someone's presence changed: (user id, status text).
     Status(String, String, Option<i64>),
-    /// A user object with `props` arrived (`user_updated`): the user's id and custom status.
+    /// A user object with `props`, or my own, arrived (`user_updated`): the user's id and custom status.
     /// ... and the whole user when it brings notification settings (only my own does).
     UserProps(String, Option<crate::custom_status::CustomStatus>, Option<Box<Me>>),
     /// Someone is typing: (`typing_scope` of the channel and thread, user id).
@@ -278,11 +278,13 @@ pub(super) fn post_change_event(v: &Value) -> Option<WsEvent> {
         return safe_id(user).is_ok().then(|| WsEvent::Status(user.to_string(), status.chars().take(16).collect(), v["data"]["dnd_end_time"].as_i64()));
     }
     if v["event"] == "user_updated" {
-        // only a user object that carries `props` says anything about the custom status (a trimmed one must not clear it)
+        // a trimmed user object without `props` says nothing about the custom status and must not clear it; my own is whole, and the server
+        // leaves empty `props` out of it
         let u = v["data"]["user"].as_object()?;
-        let (id, props) = (u.get("id")?.as_str()?, u.get("props")?);
+        let mine = u.get("notify_props").and_then(Value::as_object).is_some_and(|p| !p.is_empty());
+        let none = Value::Object(Default::default());
+        let (id, props) = (u.get("id")?.as_str()?, u.get("props").or(mine.then_some(&none))?);
         return (safe_id(id).is_ok() && props.is_object()).then(|| {
-            let mine = u.get("notify_props").and_then(Value::as_object).is_some_and(|p| !p.is_empty());
             let me = mine.then(|| serde_json::from_value(v["data"]["user"].clone()).ok()).flatten();
             WsEvent::UserProps(id.to_string(), crate::custom_status::from_props(props), me)
         });

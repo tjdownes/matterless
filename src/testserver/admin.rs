@@ -5,6 +5,7 @@
 
 use super::device::{Device, rest, until};
 use super::*;
+use crate::{settings::Settings, store::Config};
 use eframe::egui;
 
 /// Where the console's menu and its page are.
@@ -13,7 +14,7 @@ const PAGE: f32 = 760.0;
 
 /// The console, open on the page with this name in its menu.
 fn console(s: &Server, page: &str) -> [Device; 1] {
-    let mut d = [Device::new(&s.url, &s.login("admin"))];
+    let mut d = [Device::with(&s.url, &s.login("admin"), Config { settings: Settings { show_admin_preview: true, ..Default::default() }, ..Default::default() })];
     until(&mut d, "right to the console", |d| d[0].app.admin_entry());
     d[0].app.open_admin();
     d[0].press_below(MENU, &format!("    {page}"));

@@ -238,7 +238,7 @@ impl Add {
                 let on = self.picked.iter().any(|x| x.id == p.id);
                 let barred = p.guest && !self.may.guests;
                 let label = p.label();
-                let r = kit::list_row(ui, &label, 36.0, on, |ui, row| {
+                let r = kit::list_row(ui, &label, 36.0, on, !barred, |ui, row| {
                     row.actions(ui, |ui| drop(ui.label(kit::caption(if barred { "You may not add guests" } else if on { "Picked" } else { "" }))));
                     row.text(ui, |ui| drop(ui.add(egui::Label::new(RichText::new(&label).color(if barred { pal().muted } else { pal().text })).truncate())));
                 });
