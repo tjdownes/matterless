@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The messages around a linked one (bead mtl-07j). A message far back is not reached by paging: the server is asked for the page before it
-//! and the page after it. When those do not touch what the list holds they replace it, and the list is a window on the past (`App::window`):
+//! and the page after it. When those do not touch what the list holds they replace it, and the list is a window on the past (`List::window`):
 //! messages that arrive are not added to it but counted as unread (`App::on_screen`), "Load newer messages" extends it, and it ends, and
 //! the channel is read, when nothing newer is left.
 
@@ -25,37 +25,62 @@ pub struct Window {
 /// Most pages one click on "Load newer messages" asks for.
 const AUTO_MAX: usize = 20;
 
+/// What the message list holds of the open channel, and how it is laid out.
+#[derive(Default)]
+pub struct List {
+    /// Earlier history may exist (the last page was full).
+    pub more: bool,
+    /// The `before` post id of the page being fetched (the answer is matched to it, not to whatever is oldest by then).
+    pub loading_older: Option<String>,
+    /// The first page has been seen.
+    pub known: bool,
+    /// The list shows the messages around a linked one, not the latest (see `around`).
+    pub window: Option<around::Window>,
+    /// How many posts to keep in memory for the open channel; grows when the user loads earlier messages.
+    pub cap: usize,
+    /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
+    pub heights: rowcache::Heights,
+    /// Keeps the first visible message in place when rows above it are re-measured.
+    pub anchor: rowcache::Anchor,
+    /// The channel list ended last frame at its bottom (a cold list then lays out its newest rows first).
+    pub at_bottom: bool,
+    /// The one post that just arrived at the bottom, for its fade-in (`motion::Fresh`).
+    pub fresh: motion::Fresh,
+    /// Ids of replies already counted in a root post's `reply_count`.
+    pub counted: HashSet<String>,
+}
+
 impl App {
     /// Drop the held messages and what was measured of them: the list starts over.
     pub fn forget_history(&mut self) {
         self.posts.clear();
-        self.row_heights.clear();
-        self.anchor.reset();
-        self.list_at_bottom = true;
-        self.more_history = false;
-        self.loading_older = None;
-        self.history_known = false;
-        self.post_cap = MAX_POSTS;
-        self.window = None;
+        self.list.heights.clear();
+        self.list.anchor.reset();
+        self.list.at_bottom = true;
+        self.list.more = false;
+        self.list.loading_older = None;
+        self.list.known = false;
+        self.list.cap = MAX_POSTS;
+        self.list.window = None;
     }
 
     /// The list shows a part of the past for certain.
     pub fn in_past(&self) -> bool {
-        self.window.as_ref().is_some_and(|w| !w.seeking)
+        self.list.window.as_ref().is_some_and(|w| !w.seeking)
     }
 
     /// Open a channel for a message in it.
     pub fn open_channel_for_message(&mut self, id: String) {
         self.open_channel_at(id, false);
-        self.window = Some(Window { seeking: true, ..Default::default() });
+        self.list.window = Some(Window { seeking: true, ..Default::default() });
     }
 
     /// The message was found among the latest, or is not looked for any more: the latest messages are what is shown, so they are read.
     pub fn settle_window(&mut self) {
-        if self.window.is_none() || self.in_past() || self.seeking_any() {
+        if self.list.window.is_none() || self.in_past() || self.seeking_any() {
             return;
         }
-        self.window = None;
+        self.list.window = None;
         if !self.chat_hidden() {
             self.read_shown();
         }
@@ -70,7 +95,7 @@ impl App {
 
     /// The latest messages are shown again: the channel is read, and they are asked for.
     fn end_window(&mut self, channel: String) {
-        self.window = None;
+        self.list.window = None;
         if !self.chat_hidden() {
             self.read_shown();
         }
@@ -80,7 +105,7 @@ impl App {
     /// The way back to the latest messages, with how many are waiting there.
     pub fn latest_label(&self) -> String {
         let unread = self.current.as_ref().and_then(|c| self.unread.get(c)).map_or(0, |u| u.0);
-        match self.window.as_ref().map_or(0, |w| (w.missed as i64).max(unread)) {
+        match self.list.window.as_ref().map_or(0, |w| (w.missed as i64).max(unread)) {
             0 => "Jump to latest".into(),
             1 => "1 new message: Jump to latest".into(),
             n => format!("{n} new messages: Jump to latest"),
@@ -96,22 +121,22 @@ impl App {
             Ok(r) => r,
             Err(e) => return self.fail(&e),
         };
-        apply_delete(&mut page, &self.deleted);
+        apply_delete(&mut page, &self.dels.ids);
         if !page.iter().any(|p| p.id == post) {
             return self.fail("it is not in this channel's history (it may have been deleted)");
         }
-        self.counted_replies.extend(page.iter().filter(|p| !p.root_id.is_empty()).map(|p| p.id.clone()));
+        self.list.counted.extend(page.iter().filter(|p| !p.root_id.is_empty()).map(|p| p.id.clone()));
         let held: HashSet<&str> = self.posts.iter().map(|p| p.id.as_str()).collect();
         if page.iter().any(|p| held.contains(p.id.as_str())) {
             // one stretch with what is held
             if page.first().map(|p| p.create_at) < self.posts.first().map(|p| p.create_at) {
-                (self.more_history, self.loading_older) = (more, None);
+                (self.list.more, self.list.loading_older) = (more, None);
             }
-            self.row_heights.clear(); // (day dividers and grouping change where the two meet)
+            self.list.heights.clear(); // (day dividers and grouping change where the two meet)
         } else {
             self.forget_history();
-            self.window = Some(Window::default());
-            (self.more_history, self.history_known, self.list_at_bottom) = (more, true, false);
+            self.list.window = Some(Window::default());
+            (self.list.more, self.list.known, self.list.at_bottom) = (more, true, false);
             self.unread_state.scroll = false;
         }
         self.add_page(page);
@@ -122,7 +147,7 @@ impl App {
     /// it right, and the page may have been read before my last edit or reaction (it comes from the pool). Two things it can have missed are
     /// taken from the page: a newer edit (missed while offline), and the count of a root whose new reply is on the page before its live event.
     fn add_page(&mut self, page: Vec<Post>) {
-        self.post_cap = usize::MAX;
+        self.list.cap = usize::MAX;
         let mut held = reconcile(std::mem::take(&mut self.posts), &page);
         let ids: HashSet<&str> = held.iter().map(|p| p.id.as_str()).collect();
         let grown: HashSet<&str> = page.iter().filter(|p| !p.root_id.is_empty() && !ids.contains(p.id.as_str())).map(|p| p.root_id.as_str()).collect();
@@ -133,16 +158,16 @@ impl App {
                 h.reply_count = h.reply_count.max(p.reply_count);
             }
             // (not over an edit of mine on its way, nor the text of a burn-on-read message I opened, which a page does not have)
-            if p.edit_at > h.edit_at && !self.edit_backup.contains_key(&p.id) && !priority::is_burn(p) {
+            if p.edit_at > h.edit_at && !self.edit.backup.contains_key(&p.id) && !priority::is_burn(p) {
                 apply_edit(std::slice::from_mut(h), p, true);
-                self.row_heights.remove(&p.id);
+                self.list.heights.remove(&p.id);
             }
         }
         self.posts = merge_posts(held, page, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
     }
 
     pub fn load_newer(&mut self) {
-        if let Some(w) = &mut self.window {
+        if let Some(w) = &mut self.list.window {
             w.auto = 0;
         }
         self.ask_newer();
@@ -150,7 +175,7 @@ impl App {
 
     fn ask_newer(&mut self) {
         let (Some(channel), Some(after)) = (self.current.clone(), self.posts.last().map(|p| p.id.clone())) else { return };
-        let Some(w) = self.window.as_mut().filter(|w| w.asked.is_none() && !w.seeking) else { return };
+        let Some(w) = self.list.window.as_mut().filter(|w| w.asked.is_none() && !w.seeking) else { return };
         w.asked = Some(after.clone());
         self.cmd(Cmd::Newer { channel, after });
     }
@@ -159,7 +184,7 @@ impl App {
         if self.current.as_deref() != Some(channel) {
             return;
         }
-        let Some(w) = self.window.as_mut().filter(|w| w.asked.as_deref() == Some(after)) else { return };
+        let Some(w) = self.list.window.as_mut().filter(|w| w.asked.as_deref() == Some(after)) else { return };
         w.asked = None;
         w.auto += 1;
         let more = w.auto < AUTO_MAX;
@@ -171,9 +196,9 @@ impl App {
             }
         };
         let short = page.len() < PAGE;
-        apply_delete(&mut page, &self.deleted);
-        self.counted_replies.extend(page.iter().filter(|p| !p.root_id.is_empty()).map(|p| p.id.clone()));
-        self.row_heights.remove(after);
+        apply_delete(&mut page, &self.dels.ids);
+        self.list.counted.extend(page.iter().filter(|p| !p.root_id.is_empty()).map(|p| p.id.clone()));
+        self.list.heights.remove(after);
         self.add_page(page);
         if self.posts.last().is_none_or(|p| p.id == after) {
             // Nothing newer: the channel's end, but for what arrives right now. Messages are added live again, and the latest page fills
@@ -196,7 +221,7 @@ mod tests {
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
         let ch = app.current.clone().unwrap();
-        (app.posts, app.history_known, app.more_history) = (posts(&ch, 900..960), true, true);
+        (app.posts, app.list.known, app.list.more) = (posts(&ch, 900..960), true, true);
         (app, ch, sent)
     }
 
@@ -224,7 +249,7 @@ mod tests {
         let asked: Vec<Cmd> = sent.try_iter().filter(|c| matches!(c, Cmd::Around { .. } | Cmd::Older { .. })).collect();
         assert!(matches!(&asked[..], [Cmd::Around { post, .. }] if *post == id), "one request, no paging");
         app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
-        assert!(app.window.is_some() && app.more_history && ids(&app) == ("p40".into(), "p159".into(), 120));
+        assert!(app.list.window.is_some() && app.list.more && ids(&app) == ("p40".into(), "p159".into(), 120));
         assert_eq!(app.jump.as_ref().and_then(|j| j.scroll(app.now)), Some(id.as_str()));
 
         // what arrives now, and a refetch of the latest page, would leave a hole
@@ -237,12 +262,12 @@ mod tests {
         assert_eq!(sent.try_iter().filter(|c| matches!(c, Cmd::Newer { after, .. } if after == "p159")).count(), 1);
         app.on_newer(&ch, "p158", Ok(vec![])); // not the answer to it
         app.on_newer(&ch, "p159", Ok(posts(&ch, 160..160 + PAGE as i64)));
-        assert!(app.window.is_some() && app.posts.len() == 120 + PAGE);
+        assert!(app.list.window.is_some() && app.posts.len() == 120 + PAGE);
         app.load_newer();
         app.on_newer(&ch, "p219", Ok(posts(&ch, 220..250)));
-        assert!(app.window.is_some() && sent.try_iter().any(|c| matches!(c, Cmd::Newer { after, .. } if after == "p249")), "a short page may not be the end");
+        assert!(app.list.window.is_some() && sent.try_iter().any(|c| matches!(c, Cmd::Newer { after, .. } if after == "p249")), "a short page may not be the end");
         app.on_newer(&ch, "p249", Ok(vec![]));
-        assert!(app.window.is_none());
+        assert!(app.list.window.is_none());
         assert!(matches!(&sent.try_iter().collect::<Vec<_>>()[..], [Cmd::Read(_), Cmd::Posts(_)]), "read, and the latest page is asked for");
         // one arrives before that page: no hole
         app.on_posted(posts(&ch, 254..255).remove(0), Some("O".into()));
@@ -287,7 +312,7 @@ mod tests {
             let mut other = posts(&ch, 962..963).remove(0);
             other.user_id = app.my_id().to_string();
             app.on_posted(other, Some("O".into()));
-            assert!(app.window.is_some() && reads() == 0, "sent from another device");
+            assert!(app.list.window.is_some() && reads() == 0, "sent from another device");
             if how == "button" {
                 app.show_latest();
             } else {
@@ -309,7 +334,7 @@ mod tests {
         let mut p = posts(&ch, 960..961).remove(0);
         (p.user_id, p.pending_post_id) = (app.my_id().to_string(), "mine:1".into());
         app.on_posted(p, Some("O".into()));
-        assert!(app.window.is_none());
+        assert!(app.list.window.is_none());
     }
 
     #[test]
@@ -344,7 +369,7 @@ mod tests {
                 _ => {}
             }
             app.jump_tick();
-            assert_eq!((app.in_past(), app.window.is_some(), reads(), app.unread.contains_key(&ch)), (wait, wait, usize::from(!wait), wait), "{n}");
+            assert_eq!((app.in_past(), app.list.window.is_some(), reads(), app.unread.contains_key(&ch)), (wait, wait, usize::from(!wait), wait), "{n}");
             if wait {
                 app.show_latest();
                 assert_eq!((reads(), app.unread.contains_key(&ch)), (1, false));
@@ -376,7 +401,7 @@ mod tests {
         let id = seek(&mut app, &ch, 100);
         app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
         app.on_open_channel(app.my_id().to_string(), ch, String::new());
-        assert!(app.window.is_none());
+        assert!(app.list.window.is_none());
     }
 
     #[test]
@@ -388,7 +413,7 @@ mod tests {
         app.drop_post("p159".into(), String::new()); // the one the page was asked after
         app.drop_post("p160".into(), String::new()); // one in the page on its way
         app.on_newer(&ch, "p159", Ok(posts(&ch, 160..220)));
-        assert!(app.window.is_some());
+        assert!(app.list.window.is_some());
         assert_eq!(ids(&app), ("p40".into(), "p219".into(), 178));
     }
 
@@ -399,7 +424,7 @@ mod tests {
         app.posts[0].message = "edited while the page was on its way".into();
         app.on_around(&ch, &id, Ok((posts(&ch, 810..930), false)));
         assert!(app.posts[90].id == "p900" && app.posts[90].message.starts_with("edited"));
-        assert!(app.window.is_none() && !app.more_history);
+        assert!(app.list.window.is_none() && !app.list.more);
         assert_eq!(ids(&app), ("p810".into(), "p959".into(), 150));
     }
 
@@ -416,7 +441,7 @@ mod tests {
             } else {
                 app.show_latest();
             }
-            assert!(app.window.is_none() && !app.history_known && sent.try_iter().any(|c| matches!(c, Cmd::Posts(_))));
+            assert!(app.list.window.is_none() && !app.list.known && sent.try_iter().any(|c| matches!(c, Cmd::Posts(_))));
             app.on_posts(posts(&ch, 901..961));
             assert_eq!(ids(&app), ("p901".into(), "p960".into(), 60));
         }
@@ -428,7 +453,7 @@ mod tests {
             let (mut app, ch, _sent) = app();
             let id = seek(&mut app, &ch, 100);
             app.on_around(&ch, &id, answer);
-            assert!(app.window.is_none() && app.jump.is_none() && app.posts.len() == 60 && app.status.contains(says), "{}", app.status);
+            assert!(app.list.window.is_none() && app.jump.is_none() && app.posts.len() == 60 && app.status.contains(says), "{}", app.status);
             app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
             assert_eq!(app.posts.len(), 60, "nobody waits for it any more");
         }
@@ -445,7 +470,7 @@ mod tests {
         for _ in 0..4 {
             ctx.run_ui(egui::RawInput::default(), |ui| app.main_ui(ui)).textures_delta.clear();
         }
-        assert!(app.window.is_some() && !app.list_at_bottom);
+        assert!(app.list.window.is_some() && !app.list.at_bottom);
     }
 
     #[test]
@@ -457,7 +482,7 @@ mod tests {
             app.posts[5].reply_count = 1;
             app.posts[6].edit_at = 9;
             if mine {
-                app.edit_backup.insert("p907".into(), Default::default());
+                app.edit.backup.insert("p907".into(), Default::default());
             }
             let mut page = posts(&ch, 880..961);
             let at = |n: usize| n - 880;
@@ -521,9 +546,9 @@ mod tests {
         let id = seek(&mut app, &ch, 100);
         app.on_around(&ch, "p500", Ok((posts(&ch, 480..520), true))); // of a jump before this one
         app.on_around("elsewhere", &id, Ok((posts("elsewhere", 40..160), true)));
-        assert!(app.window.is_none() && ids(&app).2 == 60 && app.seeking(&id));
+        assert!(app.list.window.is_none() && ids(&app).2 == 60 && app.seeking(&id));
         // the message was deleted while the page was on its way
-        app.deleted.insert("p101".into());
+        app.dels.ids.insert("p101".into());
         app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
         assert!(ids(&app).2 == 119 && !app.posts.iter().any(|p| p.id == "p101"));
         app.on_newer(&ch, "p159", Ok(posts(&ch, 160..220))); // nothing was asked for

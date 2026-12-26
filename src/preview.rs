@@ -143,14 +143,14 @@ impl App {
 
     /// A GIF's still thumbnail has the same id as the GIF itself: forget it, so the viewer fetches the animation.
     pub(crate) fn drop_still(&mut self, f: &FileInfo) {
-        if is_gif(f) && f.size <= media::GIF_MAX_BYTES as i64 && !matches!(self.files.get(&f.id), Some(PicState::Animated(_))) {
-            self.files.remove(&f.id);
+        if is_gif(f) && f.size <= media::GIF_MAX_BYTES as i64 && !matches!(self.pics.files.get(&f.id), Some(PicState::Animated(_))) {
+            self.pics.files.remove(&f.id);
         }
     }
 
     /// The viewer: a window over everything, Esc or a click outside closes it.
     pub(crate) fn show_viewer(&mut self, ui: &mut egui::Ui) {
-        let Some(f) = self.viewer.clone() else {
+        let Some(f) = self.media.viewer.clone() else {
             self.fl.preview = None;
             self.close_pdf();
             return;
@@ -164,11 +164,11 @@ impl App {
         // ask for what is shown, when it is not here or on its way
         if picture {
             self.fl.preview = None;
-            if !self.files.contains_key(&f.id) {
+            if !self.pics.files.contains_key(&f.id) {
                 let animated = is_gif(&f) && f.size <= media::GIF_MAX_BYTES as i64;
-                self.want_files.borrow_mut().push((f.id.clone(), if animated { Want::Gif } else { Want::Picture }));
+                self.pics.want_files.borrow_mut().push((f.id.clone(), if animated { Want::Gif } else { Want::Picture }));
             }
-            self.seen_files.borrow_mut().push(f.id.clone());
+            self.pics.seen_files.borrow_mut().push(f.id.clone());
         } else if pdf {
             self.fl.preview = None;
             self.fl.pdf.get_or_insert_with(|| crate::pdf_view::View::new(&f.id));
@@ -191,7 +191,7 @@ impl App {
             .show(ui.ctx(), |ui| {
                 crate::a11y::window(ui, &f.name);
                 if picture {
-                    let shown = match self.files.get(&f.id) {
+                    let shown = match self.pics.files.get(&f.id) {
                         Some(PicState::Animated(a)) => {
                             let (t, wait) = a.at(self.now);
                             if let Some(wait) = wait {
@@ -208,7 +208,7 @@ impl App {
                         let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75) / natural.y.max(1.0)).clamp(0.01, 2.0);
                         ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
                     } else {
-                        let missing = matches!(self.files.get(&f.id), Some(PicState::Missing));
+                        let missing = matches!(self.pics.files.get(&f.id), Some(PicState::Missing));
                         ui.add_space(crate::kit::CONTROL_H); // the close button must not cover the status text
                         let _status = ui.label(RichText::new(if missing { "This picture could not be loaded." } else { "Loading picture…" }).color(pal().muted));
                         #[cfg(test)]
@@ -274,11 +274,11 @@ impl App {
         }
         self.note_clicks(show, dismiss);
         if close || resp.should_close() {
-            self.viewer = None;
+            self.media.viewer = None;
             self.fl.preview = None;
             self.close_pdf();
         } else if go.is_some() {
-            self.viewer = go;
+            self.media.viewer = go;
             ui.ctx().request_repaint();
         }
     }
@@ -350,26 +350,26 @@ mod tests {
     #[test]
     fn switching_channel_closes_the_viewer() {
         let mut app = app();
-        app.viewer = Some(file("t", "a.txt", "text/plain", false));
+        app.media.viewer = Some(file("t", "a.txt", "text/plain", false));
         app.fl.preview = Some(Text { id: "t".into(), lines: Some(Ok(vec!["secret".into()])) });
         app.open_channel(app.channels[0].id.clone());
-        assert!(app.viewer.is_none() && app.fl.preview.is_none());
+        assert!(app.media.viewer.is_none() && app.fl.preview.is_none());
     }
 
     #[test]
     fn a_gifs_still_thumbnail_is_dropped_before_viewing() {
         let mut app = app();
-        app.files.insert("g".into(), PicState::Missing);
-        app.files.insert("p".into(), PicState::Missing);
+        app.pics.files.insert("g".into(), PicState::Missing);
+        app.pics.files.insert("p".into(), PicState::Missing);
         app.drop_still(&file("g", "a.gif", "image/gif", true));
         app.drop_still(&file("p", "a.png", "image/png", true));
-        assert!(!app.files.contains_key("g") && app.files.contains_key("p"));
+        assert!(!app.pics.files.contains_key("g") && app.pics.files.contains_key("p"));
     }
 
     #[test]
     fn a_burn_file_gets_no_public_link_and_stale_answers_are_dropped() {
         let mut app = app();
-        app.burn_files.borrow_mut().insert("b".into());
+        app.burn.files.borrow_mut().insert("b".into());
         app.copy_public_link("b");
         assert_eq!(app.fl.link_seq, 0);
         app.copy_public_link("a");
@@ -394,7 +394,7 @@ mod tests {
                 crate::demo::frame(app, events);
             };
             frame(&mut app, vec![]);
-            app.viewer = Some(file(name.0, name.1, name.2, name.0 == "p"));
+            app.media.viewer = Some(file(name.0, name.1, name.2, name.0 == "p"));
             (0..3).for_each(|_| frame(&mut app, vec![]));
             let seen = |what: &str| crate::icons::SEEN.with(|s| s.borrow().iter().find(|(n, _)| n == what).map(|(_, r)| *r));
             let close = seen("media close").expect("a close button");
@@ -406,7 +406,7 @@ mod tests {
             let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
             frame(&mut app, vec![egui::Event::PointerMoved(at), press(true)]);
             frame(&mut app, vec![press(false)]);
-            assert!(app.viewer.is_none(), "{}", name.1);
+            assert!(app.media.viewer.is_none(), "{}", name.1);
         }
     }
 
@@ -418,13 +418,13 @@ mod tests {
         frame(&mut app, vec![]);
         app.posts.truncate(1);
         app.posts[0].metadata.files = vec![file("p1", "a.png", "image/png", true), file("p2", "b.png", "image/png", true)];
-        app.viewer = Some(app.posts[0].metadata.files[0].clone());
+        app.media.viewer = Some(app.posts[0].metadata.files[0].clone());
         frame(&mut app, vec![]);
         let right = egui::Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
         frame(&mut app, vec![right]);
-        assert_eq!(app.viewer.as_ref().unwrap().id, "p2");
+        assert_eq!(app.media.viewer.as_ref().unwrap().id, "p2");
         // text: an answer for another file or another session changes nothing
-        app.viewer = Some(file("t1", "a.txt", "text/plain", false));
+        app.media.viewer = Some(file("t1", "a.txt", "text/plain", false));
         frame(&mut app, vec![]);
         app.on_file_text("t2".into(), app.fl.life, Ok(vec!["other".into()]));
         app.on_file_text("t1".into(), app.fl.life + 1, Ok(vec!["old".into()]));
@@ -432,7 +432,7 @@ mod tests {
         app.on_file_text("t1".into(), app.fl.life, Ok(vec!["hello".into()]));
         frame(&mut app, vec![]);
         assert_eq!(app.fl.preview.as_ref().unwrap().lines, Some(Ok(vec!["hello".to_string()])));
-        app.viewer = None;
+        app.media.viewer = None;
         frame(&mut app, vec![]);
         assert!(app.fl.preview.is_none(), "the text is not kept once the viewer is closed");
         // a public link is only asked for when the server allows it

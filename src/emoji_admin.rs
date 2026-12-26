@@ -265,7 +265,7 @@ impl App {
             self.lookup(&id);
         }
         if choose {
-            self.pickers += 1;
+            self.attach.pickers += 1;
             attach::pick(ui.ctx(), &self.attach_tx, attach::Dest::Emoji);
         }
         if upload && let Some(path) = m.file.clone() {

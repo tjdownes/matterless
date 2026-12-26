@@ -422,8 +422,8 @@ pub struct CatState {
     pub life: u64,
     /// Channels that left my channel list this session: never sent back.
     pub gone: HashSet<String>,
-    /// `App::chan_rev` when the channel set was last compared.
-    pub seen_rev: u64,
+    /// The stamp of `App::channels` when the channel set was last compared.
+    pub seen_at: u64,
     /// The name of a Create that is in flight (the list does not have it until the next fetch).
     creating: Option<String>,
     /// The channel ids last seen (to notice a change of the set).
@@ -679,12 +679,12 @@ impl App {
     }
 
     /// Notice a change of my channel set (join, leave, new direct message, archive): the server moved channels between categories too.
-    /// Called every frame while categories are in use; free unless `chan_rev` moved (it is bumped wherever the channel list changes).
+    /// Called every frame while categories are in use; free unless the channel list was touched.
     pub fn cats_watch_channels(&mut self) {
-        if self.cats.seen_rev == self.chan_rev {
+        if self.cats.seen_at == self.channels.stamp() {
             return;
         }
-        self.cats.seen_rev = self.chan_rev;
+        self.cats.seen_at = self.channels.stamp();
         if self.cats.note_channels(self.channels.iter().map(|c| c.id.as_str())) {
             self.cats_request();
         }
@@ -1228,7 +1228,7 @@ impl App {
         let g = match c.kind.as_str() {
             "P" => Glyph::Ring,
             "O" => Glyph::Hash,
-            "D" => dm_other(&c.name, self.my_id()).map_or(Glyph::Dot, |u| Glyph::Person(self.presence.get(u).copied().unwrap_or(Presence::Offline))),
+            "D" => dm_other(&c.name, self.my_id()).map_or(Glyph::Dot, |u| Glyph::Person(self.who.presence.get(u).copied().unwrap_or(Presence::Offline))),
             _ => Glyph::Dot,
         };
         let (n, m) = self.unread.get(&c.id).copied().unwrap_or_default();
@@ -1236,13 +1236,13 @@ impl App {
         let person = if lead == Some(icons::Lead::Person) { dm_other(&c.name, self.my_id()) } else { None };
         let art = lead.map(|lead| RowArt {
             lead,
-            pic: person.and_then(|u| avatar_texture(&self.avatars, u)).map(|t| t.id()),
+            pic: person.and_then(|u| avatar_texture(&self.pics.avatars, u)).map(|t| t.id()),
             color: avatar_color(person.unwrap_or("")),
-            presence: person.and_then(|u| self.presence.get(u).copied()).unwrap_or(Presence::Offline),
+            presence: person.and_then(|u| self.who.presence.get(u).copied()).unwrap_or(Presence::Offline),
         });
         let blocked = self.menus_blocked();
         let status = dm_other(&c.name, self.my_id()).filter(|_| c.kind == "D").and_then(|u| if u == self.my_id() { self.my_custom() } else { self.custom_of(u) });
-        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && (self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()) || self.has_failed(&c.id)), art, more: !blocked, drag: cat.is_some() && !blocked, status: status.map_or("", |s| crate::custom_status::glyph(&s.emoji)) });
+        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && (self.drafts.others.get(&c.id).is_some_and(|d| !d.trim().is_empty()) || self.has_failed(&c.id)), art, more: !blocked, drag: cat.is_some() && !blocked, status: status.map_or("", |s| crate::custom_status::glyph(&s.emoji)) });
         let r = match status {
             Some(s) => r.on_hover_ui(|ui| {
                 ui.label(crate::custom_status::line(s));
@@ -1252,9 +1252,9 @@ impl App {
         if let Some(u) = person
             && ui.is_rect_visible(r.rect)
         {
-            self.avatar_drawn.borrow_mut().insert(u.to_string(), self.frame);
-            if !self.avatars.contains_key(u) {
-                self.want_avatars.borrow_mut().push(u.to_string()); // only rows on screen ask, so only the people shown are fetched
+            self.pics.avatars_drawn.borrow_mut().insert(u.to_string(), self.frame);
+            if !self.pics.avatars.contains_key(u) {
+                self.pics.want_avatars.borrow_mut().push(u.to_string()); // only rows on screen ask, so only the people shown are fetched
             }
         }
         if r.clicked() {

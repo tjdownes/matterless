@@ -28,7 +28,7 @@ impl Device {
         assert!(local(url));
         let mut d = Device::start(cfg);
         // (the number of the newest sign-in is the process's: this one is never the older one)
-        (d.app.stay, d.app.logged_in) = (true, true);
+        (d.app.login.stay, d.app.logged_in) = (true, true);
         d.app.cmd(Cmd::Resume { url: url.into(), token: c.token().into(), pat: false, attempt: u64::MAX });
         d.ready();
         d
@@ -44,12 +44,12 @@ impl Device {
     /// Signs in on the login page: with a password, or (no user name) an access token.
     pub(crate) fn log_in(&mut self, url: &str, user: &str, secret: &str) {
         assert!(local(url));
-        self.app.use_token = user.is_empty();
-        self.app.url = url.into();
+        self.app.login.use_token = user.is_empty();
+        self.app.login.url = url.into();
         if user.is_empty() {
-            self.app.pat = secret.into();
+            self.app.login.pat = secret.into();
         } else {
-            (self.app.user, self.app.pass) = (user.into(), secret.into());
+            (self.app.login.user, self.app.login.pass) = (user.into(), secret.into());
         }
         self.click("Log in");
         self.ready();
@@ -113,13 +113,13 @@ impl Device {
 
     pub(crate) fn open(&mut self, channel: &str) {
         self.app.open_channel(channel.into());
-        until(std::slice::from_mut(self), "messages", |d| d[0].app.history_known);
+        until(std::slice::from_mut(self), "messages", |d| d[0].app.list.known);
     }
 
     /// Enter in the message box (`thread`: the reply box).
     pub(crate) fn enter(&mut self, thread: bool) {
         (0..3).for_each(|_| drop(self.frame(vec![])));
-        let id = self.app.box_ids[usize::from(thread)].expect("the box");
+        let id = self.app.boxes.ids[usize::from(thread)].expect("the box");
         self.app.ctx.memory_mut(|m| m.request_focus(id));
         self.frame(vec![]);
         for pressed in [true, false] {

@@ -478,7 +478,7 @@ impl App {
                 (self.sched.busy, self.sched.stale) = (None, true);
                 self.status = warn;
                 if take_back.is_some() {
-                    self.unburned = take_back; // a priority warning must not clear an earlier offer
+                    self.burn.unburned = take_back; // a priority warning must not clear an earlier offer
                 }
             }
         }
@@ -494,24 +494,24 @@ impl App {
             }
             gone(&mut th.attachments);
         } else if !root.is_empty() {
-            if self.thread_drafts.get(root).is_some_and(|t| t == msg) {
-                self.thread_drafts.remove(root);
+            if self.panel.drafts.get(root).is_some_and(|t| t == msg) {
+                self.panel.drafts.remove(root);
             }
-            self.thread_attach.get_mut(root).map(gone);
+            self.attach.threads.get_mut(root).map(gone);
         } else if self.current.as_deref() == Some(channel) {
             if self.draft == msg {
                 self.draft.clear();
                 self.forget_undo(0);
                 self.send.opts = Default::default();
             }
-            gone(&mut self.attachments);
+            gone(&mut self.attach.open);
         } else {
             // (a message of files only has no saved text: its priority and burn settings still go)
-            if self.drafts.get(channel).map_or("", String::as_str) == msg {
-                self.drafts.remove(channel);
+            if self.drafts.others.get(channel).map_or("", String::as_str) == msg {
+                self.drafts.others.remove(channel);
                 self.send.kept.remove(channel);
             }
-            self.attach_stash.get_mut(channel).map(gone);
+            self.attach.stash.get_mut(channel).map(gone);
         }
     }
 
@@ -522,7 +522,7 @@ impl App {
     /// The text and files of a box.
     fn box_of(&self, channel: &str, root: &str) -> Option<(&str, &[Att])> {
         if root.is_empty() {
-            (self.current.as_deref() == Some(channel)).then_some((self.draft.as_str(), self.attachments.as_slice()))
+            (self.current.as_deref() == Some(channel)).then_some((self.draft.as_str(), self.attach.open.as_slice()))
         } else {
             self.thread.as_ref().filter(|t| t.root == root).map(|t| (t.draft.as_str(), t.attachments.as_slice()))
         }
@@ -567,7 +567,7 @@ impl App {
         let opts = if root.is_empty() { self.send.opts.clone() } else { Default::default() };
         self.sched.busy = Some((channel.into(), root.into()));
         self.status = "Scheduling…".into();
-        self.comp = None; // the box is read-only now: no suggestion may be put into it
+        self.comp.open = None; // the box is read-only now: no suggestion may be put into it
         self.cmd(Cmd::Sched(Op::Create { channel: channel.into(), root: root.into(), msg, file_ids, uids, opts, at_ms, repeat }));
     }
 
@@ -900,11 +900,11 @@ pub(crate) mod tests {
         app.on_scheduled(done("typed since", None));
         assert!(app.draft.is_empty() && app.status.starts_with("Message scheduled for"));
         // answered after a channel switch: the stashed draft goes
-        app.drafts.insert("c-engineering".into(), "gone".into());
+        app.drafts.others.insert("c-engineering".into(), "gone".into());
         app.current = Some("c-design".into());
         app.draft = "gone".into();
         app.on_scheduled(done("gone", None));
-        assert!(app.drafts.is_empty() && app.draft == "gone");
+        assert!(app.drafts.others.is_empty() && app.draft == "gone");
     }
 
     #[test]
@@ -1115,9 +1115,9 @@ pub(crate) mod tests {
         let mut app = app();
         app.sched.busy = Some(Default::default());
         app.on_scheduled(Ans::Unapplied { warn: "not burned".into(), take_back: Some(("c-engineering".into(), "p1".into())) });
-        assert!(app.sched.busy.is_none() && app.status == "not burned" && app.unburned.is_some());
+        assert!(app.sched.busy.is_none() && app.status == "not burned" && app.burn.unburned.is_some());
         app.on_scheduled(Ans::Unapplied { warn: "no priority".into(), take_back: None });
-        assert!(app.status == "no priority" && app.unburned.is_some());
+        assert!(app.status == "no priority" && app.burn.unburned.is_some());
     }
 
     #[test]

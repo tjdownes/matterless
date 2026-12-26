@@ -308,7 +308,7 @@ impl App {
     pub(crate) fn add_bookmark(&mut self, ctx: &egui::Context, file: bool) {
         let Some(channel) = self.current.clone() else { return };
         if file {
-            self.pickers += 1;
+            self.attach.pickers += 1;
             attach::pick(ctx, &self.attach_tx, Dest::Bookmark(channel));
         } else {
             self.bm.dlg = Some(Dlg::new(channel, What::AddLink, String::new()));
@@ -343,7 +343,7 @@ impl App {
         } else if let Some(l) = permalink::parse(&self.server, &m.link) {
             self.open_link(l);
         } else if markdown::disguises(&m.name, &m.link) {
-            self.link_ask = Some((m.name.clone(), m.link.clone()));
+            self.links.ask = Some((m.name.clone(), m.link.clone()));
         } else if !m.link.is_empty() {
             ctx.open_url(egui::OpenUrl::new_tab(m.link.clone())); // checked again by `markdown::filter_open_url`
         }
@@ -526,7 +526,7 @@ impl App {
                 if let What::Edit(m, new) = &d.what && !m.file.is_empty() {
                     ui.label(crate::kit::caption("File"));
                     ui.horizontal(|ui| {
-                        pick_file = crate::kit::secondary(ui, "Replace file…", !busy && self.pickers == 0);
+                        pick_file = crate::kit::secondary(ui, "Replace file…", !busy && self.attach.pickers == 0);
                         let shown = new.as_deref().map_or_else(|| m.file_name.clone(), upload_name);
                         ui.add(egui::Label::new(RichText::new(clean_to(&shown, 200)).color(pal().text)).truncate());
                     });
@@ -547,7 +547,7 @@ impl App {
             self.picker = Some((PickFor::Bookmark, String::new(), true));
         }
         if pick_file {
-            self.pickers += 1;
+            self.attach.pickers += 1;
             attach::pick(ui.ctx(), &self.attach_tx, Dest::Bookmark(d.channel.clone()));
         }
         if go && ok && !picking {

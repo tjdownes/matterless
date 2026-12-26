@@ -34,19 +34,19 @@ impl App {
                 self.begin_edit(id, text);
             }
             if a.edit_cancel {
-                *self.editing.borrow_mut() = None;
+                *self.edit.open.borrow_mut() = None;
             }
             if let Some((id, text)) = a.edit_save {
                 let me = self.my_id().to_string();
                 let theirs = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id && p.user_id != me && !text.trim().is_empty() && p.message != text);
                 if theirs {
-                    self.confirm_post = Some((id, Some(text))); // the editor stays open until the answer
+                    self.edit.confirm = Some((id, Some(text))); // the editor stays open until the answer
                 } else {
                     self.finish_edit(id, text);
                 }
             }
             if let Some(id) = a.delete {
-                self.confirm_post = Some((id, None));
+                self.edit.confirm = Some((id, None));
             }
             if let Some(id) = a.history {
                 self.open_history(id);
@@ -91,11 +91,11 @@ impl App {
     /// Older messages, the thread and its reply box, the send of a reply, name lookups and the presence of my direct-message partners.
     pub(crate) fn apply_requests(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
         if fa.load_older
-            && self.loading_older.is_none()
+            && self.list.loading_older.is_none()
             && let (Some(channel), Some(before)) = (self.current.clone(), oldest_id(&self.posts).map(String::from))
         {
-            self.loading_older = Some(before.clone());
-            self.post_cap = usize::MAX; // live posts must not trim the oldest one while we wait: the answer is matched to it
+            self.list.loading_older = Some(before.clone());
+            self.list.cap = usize::MAX; // live posts must not trim the oldest one while we wait: the answer is matched to it
             self.cmd(Cmd::Older { channel, before });
         }
         if fa.load_newer {
@@ -116,7 +116,7 @@ impl App {
         if let Some(id) = fa.th_id.take() {
             if let Some(n) = fa.th_accept.take() {
                 self.comp_accept(ui.ctx(), id, n, true);
-            } else if fa.th_focus || self.comp.as_ref().is_some_and(|c| c.thread) {
+            } else if fa.th_focus || self.comp.open.as_ref().is_some_and(|c| c.thread) {
                 self.comp_refresh(ui.ctx(), fa.th_word.take(), true);
             }
         }
@@ -124,7 +124,7 @@ impl App {
             self.status = n.into();
         }
         if let Some((root, channel)) = fa.thread_pick.take() {
-            self.pickers += 1;
+            self.attach.pickers += 1;
             attach::pick(ui.ctx(), &self.attach_tx, Dest::Thread(root, channel));
         }
         if std::mem::take(&mut fa.earlier_replies) {
@@ -151,8 +151,8 @@ impl App {
         }
         self.lookup_dm_names();
         // presence of my direct-message partners: ask now and then (live changes arrive as events after the first answer)
-        if self.now - self.presence_asked > 60.0 && !self.channels.is_empty() {
-            self.presence_asked = self.now;
+        if self.now - self.who.presence_asked > 60.0 && !self.channels.is_empty() {
+            self.who.presence_asked = self.now;
             let me = self.my_id().to_string();
             let ids: Vec<String> = std::iter::once(me.as_str()).chain(self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me))).map(String::from).take(500).collect(); // me and 499 partners
             if !ids.is_empty() {
@@ -169,30 +169,30 @@ impl App {
         self.flush_lookups();
         // Ask once for each picture that is not known yet.
         // at most NEW_AVATARS a frame: the rest are asked again by the next frame (their rows still lack the picture)
-        for id in std::mem::take(&mut *self.want_avatars.borrow_mut()).into_iter().take(NEW_AVATARS) {
-            if let std::collections::hash_map::Entry::Vacant(e) = self.avatars.entry(id.clone()) {
+        for id in std::mem::take(&mut *self.pics.want_avatars.borrow_mut()).into_iter().take(NEW_AVATARS) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.pics.avatars.entry(id.clone()) {
                 e.insert(PicState::Loading);
                 self.cmd(Cmd::Media(Key::Avatar(id)));
             }
         }
         self.evict_avatars();
         self.ask_team_icons();
-        for (id, want) in std::mem::take(&mut *self.want_files.borrow_mut()) {
+        for (id, want) in std::mem::take(&mut *self.pics.want_files.borrow_mut()) {
             if self.burn.gone_files.contains(&id) {
                 continue; // whatever still lists it: its message burned
             }
-            if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.pics.files.entry(id.clone()) {
                 e.insert(PicState::Loading);
-                self.file_last_drawn.insert(id.clone(), self.frame);
+                self.pics.files_drawn.insert(id.clone(), self.frame);
                 self.cmd(Cmd::Media(match want {
                     Want::Video => Key::Video(id),
-                    Want::Gif if !self.still_only.contains(&id) => Key::Gif(id),
+                    Want::Gif if !self.pics.still_only.contains(&id) => Key::Gif(id),
                     Want::Gif | Want::Picture => Key::Picture(id),
                 }));
             }
         }
-        for id in std::mem::take(&mut *self.seen_files.borrow_mut()) {
-            self.file_last_drawn.insert(id, self.frame);
+        for id in std::mem::take(&mut *self.pics.seen_files.borrow_mut()) {
+            self.pics.files_drawn.insert(id, self.frame);
         }
         self.evict_pictures();
         if self.custom.reread_due(self.now) {
@@ -207,7 +207,7 @@ impl App {
                     m.surrender_focus(id); // the arrow keys belong to the viewer, not the message box
                 }
             });
-            self.viewer = Some(f);
+            self.media.viewer = Some(f);
             ui.ctx().request_repaint(); // the viewer asks for what it shows when it is drawn
         }
         if let Some(f) = fa.play_video.take() {
@@ -217,7 +217,7 @@ impl App {
 
     /// Open the player on a video or a sound file.
     pub(crate) fn play_media(&mut self, ctx: &egui::Context, f: &FileInfo) {
-        self.viewer = None;
+        self.media.viewer = None;
         ctx.memory_mut(|m| {
             if let Some(id) = m.focused() {
                 m.surrender_focus(id); // the message box must not take the space bar meant for the player
@@ -225,7 +225,7 @@ impl App {
         });
         let p = player::Player::new(f);
         self.cmd(Cmd::PlayVideo { id: f.id.clone(), size: f.size.max(0) as u64, burn: self.is_burn_file(&f.id), closed: p.closed() });
-        self.player = Some(p);
+        self.media.player = Some(p);
     }
 
     /// What the panels asked for, applied in the order of `main_ui`. False after a sign-out: nothing else is drawn this frame.

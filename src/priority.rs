@@ -730,6 +730,11 @@ pub struct BurnState {
     pub skew: Option<i64>,
     /// The reading time the server is configured with (seconds), for a post that does not carry its own.
     pub secs: u32,
+    /// A post that was sent as burn-on-read but came back as a normal one: the banner above the box offers to delete it.
+    pub unburned: Option<(String, String)>,
+    /// Ids of files that belong to a burn-on-read post I have seen (recorded before the post is sealed, so a Files-window row for one is
+    /// still view only). At most `BURN_FILES_MAX`; cleared at sign-out. shortcut: at the cap new ids are not added, which is only a risk after 5,000 such files.
+    pub files: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
 /// Channels whose size is remembered for the author's view.

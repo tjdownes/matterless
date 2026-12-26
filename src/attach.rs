@@ -21,6 +21,19 @@ pub enum Up {
     Failed(String),
 }
 
+/// The files waiting to go with messages (those of the open thread are in `Thread`).
+#[derive(Default)]
+pub struct State {
+    /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
+    pub open: Vec<Att>,
+    /// Attachments of other channels (like drafts).
+    pub stash: std::collections::HashMap<String, Vec<Att>>,
+    /// Attachments of thread replies that are not open now (like `ui_thread::Panel::drafts`), by root id.
+    pub threads: std::collections::HashMap<String, Vec<Att>>,
+    /// File pickers still open (each is a modal).
+    pub pickers: usize,
+}
+
 /// A file waiting to go with a message (spec 062): it is uploaded as soon as it is attached, and keeps the id the server gave it.
 #[derive(Clone)]
 pub struct Att {

@@ -235,13 +235,13 @@ impl crate::App {
         match scene {
             "login" => {}
             "splash" => {
-                self.url = "chat.example.com".into();
+                self.login.url = "chat.example.com".into();
                 self.boot = crate::boot::Boot::new(true); // the real splash: a saved sign-in is being restored
             }
             _ => {
-                self.last_channels.insert(team_id().into(), MAIN.into());
+                self.last.channels.insert(team_id().into(), MAIN.into());
                 self.burn.members.insert(MAIN.into(), 4); // as many as the details window lists
-                self.files.insert(CHART.into(), crate::PicState::Loading); // (a picture nobody asked for is dropped)
+                self.pics.files.insert(CHART.into(), crate::PicState::Loading); // (a picture nobody asked for is dropped)
                 for e in events(scene) {
                     tx.try_send(e).expect("the queue holds the fixtures");
                 }
@@ -383,8 +383,8 @@ impl crate::App {
                 (self.update.last_check, self.update.found) = (crate::update::now() - 3 * 3600, Some(demo_offer()));
                 self.update.line = "matterless 0.5.0 is available.".into();
             }
-            ("confirmburn", false) => self.confirm_post = Some(("q-6".into(), None)),
-            ("confirm", false) => self.confirm_post = self.posts.iter().find(|p| !p.message.is_empty()).map(|p| (p.id.clone(), None)),
+            ("confirmburn", false) => self.edit.confirm = Some(("q-6".into(), None)),
+            ("confirm", false) => self.edit.confirm = self.posts.iter().find(|p| !p.message.is_empty()).map(|p| (p.id.clone(), None)),
             ("archive", false) => self.ask_leave("c-design".into(), "design".into(), false, true),
             ("leavechan", false) => self.ask_leave("c-design".into(), "design".into(), true, false),
             ("create", false) => self.demo_chans("create"),
@@ -398,7 +398,7 @@ impl crate::App {
             ("browse", false) => self.open_chans(),
             ("browse", true) => {
                 let list: Vec<_> = channels().into_iter().filter(|c| c.kind == "O").take(6).enumerate().map(|(i, mut c)| { if i > 1 { c.id = format!("x-{}", c.id); } c.purpose = format!("Everything about {}", c.display_name); c }).collect();
-                let (seq, win) = self.chans.as_ref().map_or((0, 0), |d| (d.seq, d.win));
+                let (seq, win) = self.chan.dlg.as_ref().map_or((0, 0), |d| (d.seq, d.win));
                 let counts = list.iter().enumerate().map(|(i, c)| (c.id.clone(), 3 + 7 * i as i64)).collect();
                 self.on_browse(team, String::new(), 0, seq, Ok(list));
                 self.on_chan_counts(win, counts);
@@ -418,17 +418,17 @@ impl crate::App {
             ("status", false) => self.open_cstat_dialog(),
             ("notif", false) => self.open_notif_dialog(MAIN.into()),
             ("notif", true) => self.on_notify_loaded(MAIN.into(), Ok(Default::default())),
-            ("search", false) => self.search = Some(Default::default()),
+            ("search", false) => self.find.open = Some(Default::default()),
             ("files", false) => self.open_files(),
             ("files", true) => {
                 let row = |id: &str, name: &str, size: i64, user: &str| crate::files::Row { id: id.into(), post: String::new(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - 40 * MIN, thumb: false };
                 self.demo_files(vec![row("f1", "throughput.png", 184_320, "ivy"), row("f2", "release-notes.pdf", 2_411_008, "bob"), row("f3", "benchmarks.csv", 9_216, "ann")]);
             }
             ("pdf" | "pdfzoom", false) => {
-                self.viewer = Some(crate::api::FileInfo { id: "f-report".into(), name: "q4-report.pdf".into(), size: 1_204_511, ..Default::default() });
+                self.media.viewer = Some(crate::api::FileInfo { id: "f-report".into(), name: "q4-report.pdf".into(), size: 1_204_511, ..Default::default() });
                 self.demo_pdf(scene == "pdfzoom");
             }
-            ("audio", false) => self.player = Some(crate::player::Player::demo(&crate::api::FileInfo { id: "f-song".into(), name: "standup-recording.m4a".into(), size: 2_310_144, ..Default::default() }, 154_000)),
+            ("audio", false) => self.media.player = Some(crate::player::Player::demo(&crate::api::FileInfo { id: "f-song".into(), name: "standup-recording.m4a".into(), size: 2_310_144, ..Default::default() }, 154_000)),
             ("threads", false) => self.open_threads(),
             ("threads", true) => {
                 let row = |id: &str, author: &str, text: &str, replies, unread| crate::threads::Row { id: id.into(), channel: MAIN.into(), author: uid(author), text: text.into(), replies, last_reply_at: BASE / 1000, unread, mentions: 0 };
@@ -439,10 +439,10 @@ impl crate::App {
             ("jointeam", false) => self.open_join_team(),
             ("jointeam", true) => self.on_team_browse(Ok(vec![crate::teams::JoinRow { id: "t-lab".into(), title: "Research Lab".into(), about: "Open to everyone".into() }, crate::teams::JoinRow { id: "t-eng".into(), title: "Platform".into(), about: String::new() }])),
             ("leaveteam", false) => self.ask_leave_team(1),
-            ("link", false) => self.link_ask = Some(("example.com/docs".into(), "https://login.example.net/docs?ref=chat".into())),
+            ("link", false) => self.links.ask = Some(("example.com/docs".into(), "https://login.example.net/docs?ref=chat".into())),
             ("confirmread", false) => self.rows.confirm_read = Some(("Channels".into(), (0..25).map(|i| format!("c{i}")).collect(), 25)),
             ("catnew", false) => self.demo_cat(false),
-            ("teammenu", false) => drop(self.team_admin.insert(team, true)),
+            ("teammenu", false) => drop(self.team_state.admin.insert(team, true)),
             ("createteam" | "inviteteam" | "addpeople" | "teamsettings" | "teamaccess" | "teammembers", a) => self.demo_team(scene, a),
             _ => {}
         }

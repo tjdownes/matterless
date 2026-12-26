@@ -397,8 +397,8 @@ impl App {
 
     pub(crate) fn box_text(&self, key: &BoxKey) -> &str {
         let text = match key {
-            BoxKey::Channel(id) => if self.current.as_ref() == Some(id) { Some(&self.draft) } else { self.drafts.get(id) },
-            BoxKey::Thread(id) => self.thread.as_ref().filter(|t| t.root == *id).map(|t| &t.draft).or_else(|| self.thread_drafts.get(id)),
+            BoxKey::Channel(id) => if self.current.as_ref() == Some(id) { Some(&self.draft) } else { self.drafts.others.get(id) },
+            BoxKey::Thread(id) => self.thread.as_ref().filter(|t| t.root == *id).map(|t| &t.draft).or_else(|| self.panel.drafts.get(id)),
         };
         text.map_or("", |t| if t.trim().is_empty() { "" } else { t.as_str() })
     }
@@ -408,12 +408,12 @@ impl App {
             *h = hash(&text); // only the user ends that
         }
         let (open, n, map, id) = match key {
-            BoxKey::Channel(id) => ((self.current.as_ref() == Some(id)).then_some(&mut self.draft), 0, &mut self.drafts, id),
-            BoxKey::Thread(id) => (self.thread.as_mut().filter(|t| t.root == *id).map(|t| &mut t.draft), 1, &mut self.thread_drafts, id),
+            BoxKey::Channel(id) => ((self.current.as_ref() == Some(id)).then_some(&mut self.draft), 0, &mut self.drafts.others, id),
+            BoxKey::Thread(id) => (self.thread.as_mut().filter(|t| t.root == *id).map(|t| &mut t.draft), 1, &mut self.panel.drafts, id),
         };
         match open {
             Some(d) => {
-                if let Some(id) = self.box_ids[n] && let Some(mut st) = egui::TextEdit::load_state(&self.ctx, id) && let Some(mut at) = st.cursor.char_range() {
+                if let Some(id) = self.boxes.ids[n] && let Some(mut st) = egui::TextEdit::load_state(&self.ctx, id) && let Some(mut at) = st.cursor.char_range() {
                     for c in [&mut at.primary, &mut at.secondary] {
                         c.index = merge3::follow(d, &text, c.index.into()).into();
                     }
@@ -435,7 +435,7 @@ impl App {
     /// Whether putting `new` in the box holding `mine` would take the draft text past `MAX_TOTAL`. Then the server's copy stays there and
     /// nothing is written over it.
     fn over_total(&mut self, mine: &str, new: &str) -> bool {
-        let held = || self.drafts.values().chain(self.thread_drafts.values()).chain(self.thread.as_ref().map(|t| &t.draft)).chain([&self.draft]).chain(self.dsync.kept.values().map(|k| &k.draft.text)).map(String::len).sum::<usize>();
+        let held = || self.drafts.others.values().chain(self.panel.drafts.values()).chain(self.thread.as_ref().map(|t| &t.draft)).chain([&self.draft]).chain(self.dsync.kept.values().map(|k| &k.draft.text)).map(String::len).sum::<usize>();
         let over = new.len() > mine.len() && held() + new.len() - mine.len() > MAX_TOTAL;
         if over {
             self.status = "Too much draft text: some drafts from your other devices are not shown here.".into();
@@ -473,18 +473,18 @@ impl App {
     /// The files of a box, open or not.
     fn box_atts(&self, key: &BoxKey) -> &[Att] {
         let list = match key {
-            BoxKey::Channel(id) => if self.current.as_ref() == Some(id) { Some(&self.attachments) } else { self.attach_stash.get(id) },
-            BoxKey::Thread(id) => self.thread.as_ref().filter(|t| t.root == *id).map(|t| &t.attachments).or_else(|| self.thread_attach.get(id)),
+            BoxKey::Channel(id) => if self.current.as_ref() == Some(id) { Some(&self.attach.open) } else { self.attach.stash.get(id) },
+            BoxKey::Thread(id) => self.thread.as_ref().filter(|t| t.root == *id).map(|t| &t.attachments).or_else(|| self.attach.threads.get(id)),
         };
         list.map_or(&[], |v| v)
     }
 
     fn box_atts_mut(&mut self, key: &BoxKey) -> &mut Vec<Att> {
         match (key, &mut self.thread) {
-            (BoxKey::Channel(id), _) if self.current.as_ref() == Some(id) => &mut self.attachments,
-            (BoxKey::Channel(id), _) => self.attach_stash.entry(id.clone()).or_default(),
+            (BoxKey::Channel(id), _) if self.current.as_ref() == Some(id) => &mut self.attach.open,
+            (BoxKey::Channel(id), _) => self.attach.stash.entry(id.clone()).or_default(),
             (BoxKey::Thread(id), Some(t)) if t.root == *id => &mut t.attachments,
-            (BoxKey::Thread(id), _) => self.thread_attach.entry(id.clone()).or_default(),
+            (BoxKey::Thread(id), _) => self.attach.threads.entry(id.clone()).or_default(),
         }
     }
 
@@ -562,7 +562,7 @@ impl App {
 
     pub(crate) fn dismiss_mine(&mut self, key: &BoxKey) {
         self.dsync.kept.remove(key);
-        self.drafts_fp = None;
+        self.drafts.fp = None;
         self.dsync.dirty = true;
         self.dsync.check.insert(key.clone());
     }
@@ -638,7 +638,7 @@ impl App {
         self.dsync.foreign.remove(key);
         self.dsync.dirty = true;
         self.dsync.check.insert(key.clone());
-        self.drafts_fp = None;
+        self.drafts.fp = None;
     }
 
     /// The server has no such draft any more: it was sent or deleted elsewhere. `at`: the version that went (0: not known).
@@ -884,7 +884,7 @@ impl App {
         }
         self.dsync.dirty = true;
         self.dsync.check.insert(key.clone());
-        self.drafts_fp = None;
+        self.drafts.fp = None;
         let at = self.dsync.stamps.remove(&key).unwrap_or(0);
         match error {
             Some(_) => {
@@ -998,14 +998,14 @@ impl App {
         let mut keys = std::mem::take(&mut self.dsync.check);
         keys.extend(std::mem::replace(&mut self.dsync.open, open.clone()));
         keys.extend(open.iter().cloned());
-        keys.extend(self.attach_stash.iter().filter(|(_, l)| !l.is_empty()).map(|(c, _)| BoxKey::Channel(c.clone())));
-        keys.extend(self.thread_attach.iter().filter(|(_, l)| !l.is_empty()).map(|(r, _)| BoxKey::Thread(r.clone())));
-        keys.extend(self.drafts.take_changed().into_iter().map(BoxKey::Channel));
-        keys.extend(self.thread_drafts.take_changed().into_iter().map(BoxKey::Thread));
+        keys.extend(self.attach.stash.iter().filter(|(_, l)| !l.is_empty()).map(|(c, _)| BoxKey::Channel(c.clone())));
+        keys.extend(self.attach.threads.iter().filter(|(_, l)| !l.is_empty()).map(|(r, _)| BoxKey::Thread(r.clone())));
+        keys.extend(self.drafts.others.take_changed().into_iter().map(BoxKey::Channel));
+        keys.extend(self.panel.drafts.take_changed().into_iter().map(BoxKey::Thread));
         if std::mem::take(&mut self.dsync.all) {
             keys.extend(self.dsync.base.keys().cloned());
-            keys.extend(self.drafts.keys().cloned().map(BoxKey::Channel));
-            keys.extend(self.thread_drafts.keys().cloned().map(BoxKey::Thread));
+            keys.extend(self.drafts.others.keys().cloned().map(BoxKey::Channel));
+            keys.extend(self.panel.drafts.keys().cloned().map(BoxKey::Thread));
         }
         keys.extend(self.dsync.refused.iter().filter(|(_, (_, at))| now >= *at).map(|(k, _)| k.clone()));
         let room = MAX_WRITES.saturating_sub(self.dsync.busy.len());
@@ -1019,7 +1019,7 @@ impl App {
             // (`team_read`: only then is it known whether burn-on-read is offered)
             if self.dsync.held.get(&key).is_some_and(|h| (team_read && !self.caps.burn) || self.box_text(&key).is_empty() || *h != hash(self.box_text(&key))) {
                 self.dsync.held.remove(&key); // changed here, empty, or no draft can be burn-on-read
-                self.drafts_fp = None;
+                self.drafts.fp = None;
             }
             let channel = self.key_channel(&key).filter(|c| self.channels.iter().any(|x| x.id == *c));
             let look = Look {
@@ -1059,7 +1059,7 @@ impl App {
                 self.dsync.own.insert(key.clone(), want.text.clone());
             }
             self.dsync.busy.insert(key.clone(), (!want.text.is_empty()).then(|| hash(&want.text)));
-            self.drafts_fp = None; // the notes on disk name what is on its way
+            self.drafts.fp = None; // the notes on disk name what is on its way
             self.dsync.refused.remove(&key);
             let root = key.root().unwrap_or("").to_string();
             let draft = (!want.text.is_empty()).then_some(want);
@@ -1098,7 +1098,7 @@ impl App {
     /// The other half, at sign-in. A copy counts again when its text is restored with it, or when it is a deletion still to be made.
     /// Text that was cut when saved, or saved for a message that failed to send, is not compared with the server's copy.
     pub(crate) fn restore_server_copies(&mut self, saved: &[store::Draft]) {
-        for n in self.draft_store.server.iter().take(MAX_NOTES) {
+        for n in self.drafts.store.server.iter().take(MAX_NOTES) {
             let Some(key) = BoxKey::parse(&n.key) else { continue };
             let text = saved.iter().find(|d| d.key == n.key);
             let counts = if n.deleted { text.is_none() } else { text.is_some_and(|d| d.text.len() < store::MAX_DRAFT_BYTES - 3) };
@@ -1210,7 +1210,7 @@ mod tests {
         let mut app = demo::app(&egui::Context::default(), "main");
         app.me = Some(demo::me());
         (*app.channels, app.teams, app.team) = (demo::channels(), demo::teams(), 0);
-        (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
+        (app.logged_in, app.login.stay, app.server) = (true, true, "https://x.test".into());
         (app.caps.sync_drafts, app.dsync.prefs_known) = (true, true);
         app.open_channel(C.into());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1414,13 +1414,13 @@ mod tests {
         for (t, sent, left) in [(92_000, vec!["other"], 1), (93_000, vec!["other", "mine"], 0)] {
             app.draft = "hello, typed just now".into();
             stored(&mut app, "hello, typed just now", t);
-            app.attachments = vec![attach::on_server("mine", "m.txt", 5, C)];
+            app.attach.open = vec![attach::on_server("mine", "m.txt", 5, C)];
             app.dsync.base.get_mut(&chan(C)).unwrap().files = vec!["mine".into()];
             let mut post = Post { create_at: t + 500, ..post.clone() };
             post.metadata.files = sent.iter().map(|id| crate::api::FileInfo { id: id.to_string(), ..Default::default() }).collect();
             app.note_sent(&post);
             app.on_draft_live(true, at("hello, typed just now", t));
-            assert_eq!((app.attachments.len(), app.draft.is_empty()), (left, left == 0), "{sent:?}");
+            assert_eq!((app.attach.open.len(), app.draft.is_empty()), (left, left == 0), "{sent:?}");
         }
         app.draft = "hello, typed just now".into();
         // seen there and sent a few seconds later: gone here too
@@ -1451,7 +1451,7 @@ mod tests {
     fn nothing_enters_a_box_while_someone_types_in_it() {
         let ctx = egui::Context::default();
         let (mut app, rx) = app();
-        (app.ctx, app.box_ids[0]) = (ctx.clone(), Some(egui::Id::NULL.with("box")));
+        (app.ctx, app.boxes.ids[0]) = (ctx.clone(), Some(egui::Id::NULL.with("box")));
         step(&mut app, 0.0);
         app.on_draft_live(false, at("end", 1_000));
         app.sync_drafts();
@@ -1461,12 +1461,12 @@ mod tests {
             app.on_draft_live(false, at("top\nend", 2_000));
             assert_eq!(app.draft, typed);
         }
-        composer::set_selection(&ctx, app.box_ids[0].unwrap(), (2, 2));
+        composer::set_selection(&ctx, app.boxes.ids[0].unwrap(), (2, 2));
         step(&mut app, 1.0);
         assert_eq!(app.draft, "my end", "still typing");
         step(&mut app, 1.5);
         assert_eq!(app.draft, "top\nmy end", "after the pause, without another event");
-        assert_eq!(composer::selection(&ctx, app.box_ids[0].unwrap(), &app.draft), (6, 6), "the cursor is still after my word");
+        assert_eq!(composer::selection(&ctx, app.boxes.ids[0].unwrap(), &app.draft), (6, 6), "the cursor is still after my word");
         assert!(writes(&rx).is_empty(), "nothing was written over theirs");
         step(&mut app, 3.0);
         assert_eq!(writes(&rx), [(chan(C), Some("top\nmy end".into()))]);
@@ -1618,12 +1618,12 @@ mod tests {
                 app.dsync.base.insert(chan(C), Base::from(&Remote { text: "offline edit".into(), ..Default::default() }));
             }
             app.sync_drafts();
-            assert_eq!(!app.draft_store.server.is_empty(), synced);
-            let stored = app.draft_store.clone();
-            (app.dsync, app.draft_store) = (Default::default(), stored);
+            assert_eq!(!app.drafts.store.server.is_empty(), synced);
+            let stored = app.drafts.store.clone();
+            (app.dsync, app.drafts.store) = (Default::default(), stored);
             app.draft.clear();
             app.restore_drafts();
-            (app.draft, app.dsync.prefs_known) = (app.drafts.remove(C).unwrap(), true);
+            (app.draft, app.dsync.prefs_known) = (app.drafts.others.remove(C).unwrap(), true);
             step(&mut app, 0.0);
             assert!(writes(&rx).is_empty(), "nothing is written before the list is read");
             let team = app.team_id().unwrap().to_string();
@@ -1636,9 +1636,9 @@ mod tests {
     fn restart(app: &mut App) {
         let stored = app.config("https://x.test").drafts;
         let stored: store::Drafts = serde_json::from_str(&serde_json::to_string(&stored).unwrap()).unwrap();
-        (app.dsync, app.draft_store, app.drafts_fp) = (Default::default(), stored, None);
+        (app.dsync, app.drafts.store, app.drafts.fp) = (Default::default(), stored, None);
         (app.draft, app.current, app.send) = (String::new(), None, Default::default());
-        app.drafts.clear();
+        app.drafts.others.clear();
         app.restore_drafts();
         app.open_channel(C.into());
         app.dsync.prefs_known = true;
@@ -1708,7 +1708,7 @@ mod tests {
                 app.draft.clear();
             }
             app.sync_drafts();
-            assert!(app.draft_store.server[0].deleted && app.draft_store.items.is_empty(), "no text kept (burn {burn})");
+            assert!(app.drafts.store.server[0].deleted && app.drafts.store.items.is_empty(), "no text kept (burn {burn})");
             restart(&mut app);
             step(&mut app, 0.0);
             writes(&rx);
@@ -1721,7 +1721,7 @@ mod tests {
         let (mut app, _rx) = synced_hello();
         app.wipe_drafts();
         app.sync_drafts();
-        assert!(app.draft_store.server.is_empty());
+        assert!(app.drafts.store.server.is_empty());
     }
 
     #[test]
@@ -1739,11 +1739,11 @@ mod tests {
     #[test]
     fn a_reply_typed_offline_is_sent_after_a_restart_without_opening_its_thread() {
         let (mut app, rx) = app();
-        app.thread_drafts.insert("root1".into(), "reply".into());
+        app.panel.drafts.insert("root1".into(), "reply".into());
         app.dsync.threads.insert("root1".into(), C.into());
         app.sync_drafts();
-        assert_eq!(app.draft_store.items[0].channel, C);
-        app.thread_drafts.clear();
+        assert_eq!(app.drafts.store.items[0].channel, C);
+        app.panel.drafts.clear();
         restart(&mut app);
         step(&mut app, 0.0);
         app.dsync.fetching = false;
@@ -1815,7 +1815,7 @@ mod tests {
         let ids: Vec<String> = app.channels.iter().map(|c| c.id.clone()).filter(|c| c != C).collect();
         assert!(ids.len() > MAX_WRITES);
         for id in &ids {
-            app.drafts.insert(id.clone(), "offline".into());
+            app.drafts.others.insert(id.clone(), "offline".into());
         }
         step(&mut app, 0.0);
         step(&mut app, 3.0);
@@ -1837,7 +1837,7 @@ mod tests {
         }
         assert_eq!(sent.len(), ids.len(), "each once");
         // one that is not open and changes later is noticed
-        app.drafts.remove(&ids[0]);
+        app.drafts.others.remove(&ids[0]);
         step(&mut app, 0.0);
         assert_eq!(writes(&rx), [(chan(&ids[0]), None)]);
     }
@@ -1845,7 +1845,7 @@ mod tests {
     #[test]
     fn server_drafts_past_the_total_cap_stay_on_the_server() {
         let (mut app, rx) = app();
-        app.drafts.insert("other".into(), "x".repeat(MAX_TOTAL));
+        app.drafts.others.insert("other".into(), "x".repeat(MAX_TOTAL));
         app.on_draft_live(false, theirs("from my phone"));
         assert!(app.draft.is_empty() && app.dsync.foreign.contains_key(&theirs("x").key()));
         app.draft = "mine".into();
@@ -1860,7 +1860,7 @@ mod tests {
         for over_total in [false, true] {
             let (mut app, rx) = app();
             if over_total {
-                app.drafts.insert("other".into(), "x".repeat(MAX_TOTAL));
+                app.drafts.others.insert("other".into(), "x".repeat(MAX_TOTAL));
             } else {
                 app.draft = "m".repeat(MAX_BYTES);
             }
@@ -1883,7 +1883,7 @@ mod tests {
     #[test]
     fn the_total_cap_holds_nothing_that_would_not_grow_a_box() {
         let (mut app, rx) = synced_hello();
-        app.drafts.insert("other".into(), "x".repeat(MAX_TOTAL));
+        app.drafts.others.insert("other".into(), "x".repeat(MAX_TOTAL));
         app.on_draft_live(false, theirs("hello")); // my own words coming back
         app.draft = "hello, more".into();
         app.on_draft_live(false, theirs("hello"));
@@ -1972,10 +1972,10 @@ mod tests {
             let (mut app, rx) = app();
             if seen_from_there { app.on_draft_live(false, at("my secret", 1_000)) } else { app.draft = "my secret".into(); stored(&mut app, "my secret", 1_000) }
             app.sync_drafts();
-            assert_eq!(app.draft_store.items.len(), 1);
+            assert_eq!(app.drafts.store.items.len(), 1);
             app.on_draft_live(false, burned("my secret and more", 20_000));
             app.sync_drafts();
-            assert!(app.draft.is_empty() && app.draft_store.items.is_empty() && app.dsync.burns_elsewhere(&chan(C)) && !app.burns(&key));
+            assert!(app.draft.is_empty() && app.drafts.store.items.is_empty() && app.dsync.burns_elsewhere(&chan(C)) && !app.burns(&key));
             step(&mut app, 3.0);
             assert!(writes(&rx).is_empty(), "theirs stays on the server");
         }
@@ -1991,7 +1991,7 @@ mod tests {
             app.on_draft_live(false, burned("my secret", 20_000));
             app.sync_drafts();
             assert_eq!(app.draft, "my secret, typed on");
-            assert!(app.send.opts.burn && app.burns(&key) && app.draft_store.items.is_empty() && app.draft_store.server.iter().all(|s| s.deleted));
+            assert!(app.send.opts.burn && app.burns(&key) && app.drafts.store.items.is_empty() && app.drafts.store.server.iter().all(|s| s.deleted));
             step(&mut app, 3.0);
             step(&mut app, 3.0);
             assert!(writes(&rx).is_empty(), "neither shared nor written over theirs");
@@ -2006,9 +2006,9 @@ mod tests {
         let (mut app, _rx) = app();
         let other = app.channels.iter().find(|c| c.id != C).unwrap().id.clone();
         app.on_draft_live(false, ServerDraft { channel: other.clone(), ..at("my secret", 1_000) });
-        app.drafts.insert(other.clone(), "my secret, typed on".into());
+        app.drafts.others.insert(other.clone(), "my secret, typed on".into());
         app.on_draft_live(false, ServerDraft { channel: other.clone(), ..burned("my secret", 20_000) });
-        assert!(app.burns(&chan(&other)) && app.drafts[&other] == "my secret, typed on");
+        assert!(app.burns(&chan(&other)) && app.drafts.others[&other] == "my secret, typed on");
     }
 
     /// "call Ann today" typed and stored here, then written over by a device that never saw it, more than a minute later.
@@ -2039,15 +2039,15 @@ mod tests {
         step(&mut app, 3.0);
         assert!(writes(&rx).is_empty(), "it is not a draft: the server never gets it");
         // it is on the disk like the draft, and back after a restart
-        assert!(app.draft_store.kept.iter().any(|d| d.text == "plan call Ann today"));
-        assert!(!format!("{:?}", app.draft_store).contains("Ann"));
+        assert!(app.drafts.store.kept.iter().any(|d| d.text == "plan call Ann today"));
+        assert!(!format!("{:?}", app.drafts.store).contains("Ann"));
         restart(&mut app);
         assert_eq!((app.draft.as_str(), kept(&app)), ("plan B", Some("plan call Ann today")));
         // changed since the restart, as far as is known: both stay
         app.restore_mine(&key);
         assert!(app.draft.contains("plan B") && app.draft.contains("call Ann today") && kept(&app).is_none(), "{:?}", app.draft);
         app.sync_drafts();
-        assert!(app.draft_store.kept.is_empty());
+        assert!(app.drafts.store.kept.is_empty());
         // the box is as it was then: their words stay too, and the result is written like typed text
         let (mut app, rx) = overwritten();
         app.restore_mine(&key);
@@ -2097,7 +2097,7 @@ mod tests {
             let (mut app, _rx) = overwritten();
             end(&mut app);
             app.sync_drafts();
-            assert!(!app.dsync.kept.contains_key(&key) && app.draft_store.kept.is_empty(), "way {i}");
+            assert!(!app.dsync.kept.contains_key(&key) && app.drafts.store.kept.is_empty(), "way {i}");
         }
         // a message without its words leaves it
         let (mut app, _rx) = overwritten();
@@ -2107,7 +2107,7 @@ mod tests {
         let (mut app, _rx) = overwritten();
         app.settings.forget_drafts = true;
         app.sync_drafts();
-        assert!(kept(&app).is_some() && app.draft_store.kept.is_empty());
+        assert!(kept(&app).is_some() && app.drafts.store.kept.is_empty());
     }
 
     #[test]
@@ -2121,17 +2121,17 @@ mod tests {
         app.on_draft_live(false, at("other", 100_000));
         app.on_draft_live(true, at("other", 200_000));
         app.sync_drafts();
-        assert!(app.draft == "secret" && kept(&app).is_none() && app.draft_store.kept.is_empty());
+        assert!(app.draft == "secret" && kept(&app).is_none() && app.drafts.store.kept.is_empty());
         // burn-on-read switched on over a kept text: that leaves the disk
         let (mut app, _rx) = overwritten();
         (app.send.opts.channel, app.send.opts.burn) = (C.into(), true);
         app.sync_drafts();
-        assert!(app.burns(&key) && app.draft_store.kept.is_empty());
+        assert!(app.burns(&key) && app.drafts.store.kept.is_empty());
         // the kept text is part of a draft that was made burn-on-read elsewhere
         let (mut app, _rx) = overwritten();
         app.on_draft_live(false, ServerDraft { burn: true, ..at("plan B plan call Ann today", 400_000) });
         app.sync_drafts();
-        assert!(kept(&app).is_none() && app.draft_store.kept.is_empty() && app.draft.is_empty());
+        assert!(kept(&app).is_none() && app.drafts.store.kept.is_empty() && app.draft.is_empty());
     }
 
     #[test]
@@ -2160,16 +2160,16 @@ mod tests {
         let (mut app, rx) = app();
         let reply = |text: &str, t: i64| ServerDraft { root: "root1".into(), ..at(text, t) };
         app.on_draft_live(false, reply("my reply", 1_000));
-        app.thread_drafts.insert("root1".into(), "my reply typed on".into());
+        app.panel.drafts.insert("root1".into(), "my reply typed on".into());
         app.on_draft_live(false, ServerDraft { burn: true, ..reply("my reply", 20_000) });
         app.sync_drafts();
-        assert!(app.draft_store.items.is_empty(), "in the box and in memory only");
-        app.thread_drafts.insert("root1".into(), "my reply typed on and on".into());
+        assert!(app.drafts.store.items.is_empty(), "in the box and in memory only");
+        app.panel.drafts.insert("root1".into(), "my reply typed on and on".into());
         app.on_draft_live(false, reply("plain again", 30_000));
         app.on_draft_live(true, reply("plain again", 30_000));
         step(&mut app, 3.0);
         step(&mut app, 3.0);
-        assert!(writes(&rx).is_empty() && app.thread_drafts["root1"] == "my reply typed on and on" && app.draft_store.items.is_empty());
+        assert!(writes(&rx).is_empty() && app.panel.drafts["root1"] == "my reply typed on and on" && app.drafts.store.items.is_empty());
         // the same while its thread is open (one box typed in is saved another way than all of them)
         let mut post = demo::posts().remove(0);
         (post.id, post.channel_id) = ("root1".into(), C.into());
@@ -2177,10 +2177,10 @@ mod tests {
         app.sync_drafts();
         app.thread.as_mut().unwrap().draft.push_str(" typed on");
         app.sync_drafts();
-        assert!(app.draft_store.items.is_empty());
+        assert!(app.drafts.store.items.is_empty());
         // sent or emptied: the next reply is a new draft, written once the list was read again
         app.thread.as_mut().unwrap().draft.clear();
-        app.thread_drafts.clear();
+        app.panel.drafts.clear();
         step(&mut app, 0.0);
         assert!(app.dsync.unshared.is_empty() && app.dsync.team.is_none());
         step(&mut app, 0.0);
@@ -2217,10 +2217,10 @@ mod tests {
         for (i, way) in ways.iter().enumerate() {
             let (mut app, rx) = overwritten();
             app.sync_drafts();
-            assert_eq!(app.draft_store.kept.len(), 1);
+            assert_eq!(app.drafts.store.kept.len(), 1);
             way(&mut app);
             app.sync_drafts();
-            assert!(kept(&app).is_some() && app.draft_store.kept.is_empty(), "way {i}");
+            assert!(kept(&app).is_some() && app.drafts.store.kept.is_empty(), "way {i}");
             // more is kept with it: still not
             app.draft = "for Zoe".into();
             app.dsync.base.remove(&key);
@@ -2228,7 +2228,7 @@ mod tests {
             step(&mut app, 100.0);
             app.on_draft_live(false, at("else", 700_000));
             app.sync_drafts();
-            assert!(kept(&app).unwrap().contains("Zoe") && app.draft_store.kept.is_empty(), "way {i}");
+            assert!(kept(&app).unwrap().contains("Zoe") && app.drafts.store.kept.is_empty(), "way {i}");
             read_again(&mut app, vec![at("else", 700_000)]);
             writes(&rx);
             app.restore_mine(&key);
@@ -2236,7 +2236,7 @@ mod tests {
             for _ in 0..3 {
                 step(&mut app, 3.0);
             }
-            assert!(writes(&rx).iter().all(|(_, text)| text.is_none()) && app.draft_store.items.is_empty() && app.draft_store.kept.is_empty(), "way {i}");
+            assert!(writes(&rx).iter().all(|(_, text)| text.is_none()) && app.drafts.store.items.is_empty() && app.drafts.store.kept.is_empty(), "way {i}");
         }
         // a reply: its text comes back, not to the disk or the server
         let (mut app, rx) = app();
@@ -2245,7 +2245,7 @@ mod tests {
         app.restore_mine(&reply());
         step(&mut app, 0.0);
         step(&mut app, 3.0);
-        assert!(app.thread_drafts["root1"] == "my reply" && app.draft_store.items.is_empty() && writes(&rx).is_empty());
+        assert!(app.panel.drafts["root1"] == "my reply" && app.drafts.store.items.is_empty() && writes(&rx).is_empty());
     }
 
     #[test]
@@ -2343,7 +2343,7 @@ mod tests {
         assert_eq!(writes(&rx), [(key.clone(), Some(app.draft.clone()))]);
         assert!(app.dsync.held.is_empty());
         app.sync_drafts();
-        assert!(app.draft_store.held.is_empty());
+        assert!(app.drafts.store.held.is_empty());
         // stored the moment it was deleted: held as well
         let (mut app, rx) = synced_secret();
         app.draft = "my secret plan, now".into();
@@ -2508,7 +2508,7 @@ mod tests {
             ("t:", Box::new(|app| {
                 app.dsync.kept.clear();
                 app.dsync.threads.insert("root1".into(), C.into());
-                app.thread_drafts.insert("root1".into(), "secret".into());
+                app.panel.drafts.insert("root1".into(), "secret".into());
                 app.dsync.unshared.insert(reply());
             })),
         ];
@@ -2659,35 +2659,35 @@ mod tests {
     fn a_file_added_while_the_other_device_wrote_stays() {
         let (mut app, rx) = app();
         app.on_draft_live(false, at("text", 1_000));
-        app.attachments.push(attach::on_server("mine", "m.txt", 5, C));
+        app.attach.open.push(attach::on_server("mine", "m.txt", 5, C));
         app.dsync.busy.insert(chan(C), None);
         app.dsync.stamps.insert(chan(C), 9_000);
         app.on_draft_saved(chan(C), Some(Remote { text: "text".into(), files: vec!["mine".into()], ..Default::default() }), None);
         app.on_draft_live(false, with_files("text more", &["theirs"], 9_400));
-        assert_eq!((app.draft.as_str(), attach::ids(&app.attachments)), ("text more", vec!["mine".to_string(), "theirs".to_string()]));
+        assert_eq!((app.draft.as_str(), attach::ids(&app.attach.open)), ("text more", vec!["mine".to_string(), "theirs".to_string()]));
         step(&mut app, 0.0);
         step(&mut app, 3.0);
         assert_eq!(sent_files(&rx), [["mine", "theirs"]], "and the other device gets it");
         // also when the server could not describe the file yet
         app.on_draft_live(false, ServerDraft { listed: vec!["mine".into(), "theirs".into()], ..with_files("text more", &["theirs"], 30_000) });
-        assert_eq!(app.attachments.len(), 2);
+        assert_eq!(app.attach.open.len(), 2);
         app.on_draft_live(false, with_files("text more", &["mine", "theirs"], 80_000));
         app.on_draft_live(false, with_files("text more", &["theirs"], 85_000));
-        assert_eq!(attach::ids(&app.attachments), ["theirs"], "taken out there");
+        assert_eq!(attach::ids(&app.attach.open), ["theirs"], "taken out there");
     }
 
     /// What typing leaves on the disk is the same as when everything is looked at again.
     #[test]
     fn a_key_updates_the_saved_copy_of_its_draft_only() {
         let (mut app, rx) = app();
-        app.drafts.insert("other".into(), "elsewhere".into());
+        app.drafts.others.insert("other".into(), "elsewhere".into());
         for (n, text) in ["h", "he", "he ", "", "x", "x y"].into_iter().enumerate() {
             app.draft = text.into();
             step(&mut app, if n == 2 { 3.0 } else { 0.1 });
-            let quick = app.draft_store.clone();
-            app.drafts_fp = None;
+            let quick = app.drafts.store.clone();
+            app.drafts.fp = None;
             app.sync_drafts();
-            assert!(quick == app.draft_store, "{text:?}: {quick:?} {:?}", app.draft_store);
+            assert!(quick == app.drafts.store, "{text:?}: {quick:?} {:?}", app.drafts.store);
         }
         writes(&rx);
         // a write that is out is on record although the typing goes on
@@ -2697,7 +2697,7 @@ mod tests {
         assert_eq!(writes(&rx).len(), 1);
         app.draft.push('!');
         app.sync_drafts();
-        assert!(app.draft_store.server.iter().any(|s| s.hash == hash("x y z")));
+        assert!(app.drafts.store.server.iter().any(|s| s.hash == hash("x y z")));
     }
 
     fn with_files(text: &str, files: &[&str], t: i64) -> ServerDraft {
@@ -2718,46 +2718,46 @@ mod tests {
         app.draft = "see this".into();
         let mut up = attach::on_server("mine", "a.txt", 5, C);
         up.up = attach::Up::Uploading;
-        app.attachments.push(up);
+        app.attach.open.push(up);
         step(&mut app, 0.0);
         step(&mut app, 3.0);
         assert_eq!(sent_files(&rx), [Vec::<String>::new()], "text does not wait for the upload");
         saved(&mut app, Some("see this"));
-        assert!(!app.kept_on_server(&app.attachments[0]), "a server switch would lose it");
-        app.attachments[0].up = attach::Up::Done("mine".into());
+        assert!(!app.kept_on_server(&app.attach.open[0]), "a server switch would lose it");
+        app.attach.open[0].up = attach::Up::Done("mine".into());
         step(&mut app, 0.0);
         step(&mut app, 3.0);
         assert_eq!(sent_files(&rx), [["mine"]]);
         let sent = Remote { text: "see this".into(), files: vec!["mine".into()], ..Default::default() };
         app.on_draft_saved(chan(C), Some(sent), None);
-        assert!(app.kept_on_server(&app.attachments[0]));
+        assert!(app.kept_on_server(&app.attach.open[0]));
         let text = std::mem::take(&mut app.draft);
-        assert!(!app.kept_on_server(&app.attachments[0]), "the draft is about to be deleted there");
+        assert!(!app.kept_on_server(&app.attach.open[0]), "the draft is about to be deleted there");
         app.draft = text;
         // the same files in another order are no change
         app.on_draft_live(false, with_files("see this", &["theirs", "mine"], 9_000));
         step(&mut app, 3.0);
         step(&mut app, 3.0);
-        assert!(app.attachments.len() == 2 && writes(&rx).is_empty());
+        assert!(app.attach.open.len() == 2 && writes(&rx).is_empty());
         // without text the server cannot hold them: the draft goes, my files stay
         app.draft.clear();
         step(&mut app, 0.0);
-        assert_eq!((writes(&rx), app.attachments.len()), (vec![(chan(C), None)], 2));
+        assert_eq!((writes(&rx), app.attach.open.len()), (vec![(chan(C), None)], 2));
     }
 
     #[test]
     fn files_of_another_device_show_here_and_go_when_they_are_gone_there() {
         let (mut app, rx) = app();
-        app.attachments.push(attach::on_server("mine", "m.txt", 5, C));
+        app.attach.open.push(attach::on_server("mine", "m.txt", 5, C));
         app.on_draft_live(false, with_files("text", &["f1", "f2"], 1_000));
-        assert_eq!(attach::ids(&app.attachments), ["mine", "f1", "f2"]);
-        assert_eq!((app.attachments[1].name.as_str(), attach::gate(&app.attachments)), ("f1.txt", attach::Gate::Ready), "it can be sent");
+        assert_eq!(attach::ids(&app.attach.open), ["mine", "f1", "f2"]);
+        assert_eq!((app.attach.open[1].name.as_str(), attach::gate(&app.attach.open)), ("f1.txt", attach::Gate::Ready), "it can be sent");
         app.on_draft_live(false, with_files("text", &["f1", "f2"], 1_000));
         app.on_draft_live(false, with_files("text", &["f2"], 2_000));
-        assert_eq!(attach::ids(&app.attachments), ["mine", "f2"], "removed there");
-        app.attachments.retain(|a| a.name != "f2.txt");
+        assert_eq!(attach::ids(&app.attach.open), ["mine", "f2"], "removed there");
+        app.attach.open.retain(|a| a.name != "f2.txt");
         app.on_draft_live(false, with_files("text more", &["f2"], 3_000));
-        assert_eq!(attach::ids(&app.attachments), ["mine"], "removed here, and it stays removed");
+        assert_eq!(attach::ids(&app.attach.open), ["mine"], "removed here, and it stays removed");
         step(&mut app, 0.0);
         step(&mut app, 3.0);
         assert_eq!(sent_files(&rx), [["mine"]]);
@@ -2766,10 +2766,10 @@ mod tests {
         app.on_draft_live(false, with_files("text", &["mine", "f3"], 20_000));
         app.draft.push_str(" and mine");
         app.on_draft_live(true, with_files("text", &["mine", "f3"], 20_000));
-        assert_eq!((app.draft.as_str(), app.attachments.len()), ("text and mine", 0));
+        assert_eq!((app.draft.as_str(), app.attach.open.len()), ("text and mine", 0));
         // a box that is not open, and a thread
         app.on_draft_live(false, ServerDraft { root: "root1".into(), ..with_files("reply", &["f4"], 1_000) });
-        assert_eq!((app.thread_drafts.get("root1").map(String::as_str), attach::ids(&app.thread_attach["root1"])), (Some("reply"), vec!["f4".to_string()]));
+        assert_eq!((app.panel.drafts.get("root1").map(String::as_str), attach::ids(&app.attach.threads["root1"])), (Some("reply"), vec!["f4".to_string()]));
     }
 
     #[test]
@@ -2777,7 +2777,7 @@ mod tests {
         let (mut app, rx) = app();
         assert!(!app.dsync.burns_elsewhere(&chan(C)));
         app.on_draft_live(false, ServerDraft { burn: true, ..with_files("their secret", &["f1"], 1_000) });
-        assert!(app.dsync.burns_elsewhere(&chan(C)) && app.draft.is_empty() && app.attachments.is_empty());
+        assert!(app.dsync.burns_elsewhere(&chan(C)) && app.draft.is_empty() && app.attach.open.is_empty());
         app.draft = "mine".into();
         step(&mut app, 0.0);
         step(&mut app, 3.0);
@@ -2800,7 +2800,7 @@ mod tests {
             assert_eq!(writes(&rx).len(), 1); // no answer: the connection is gone
             if burn { app.send.opts.burn = true } else { app.draft.clear() }
             app.sync_drafts();
-            assert!(app.draft_store.items.is_empty() && app.draft_store.server.iter().all(|s| s.deleted), "{:?}", app.draft_store.server.len());
+            assert!(app.drafts.store.items.is_empty() && app.drafts.store.server.iter().all(|s| s.deleted), "{:?}", app.drafts.store.server.len());
             restart(&mut app);
             step(&mut app, 0.0);
             writes(&rx);

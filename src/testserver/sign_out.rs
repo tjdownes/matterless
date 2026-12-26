@@ -36,7 +36,7 @@ fn after_a_sign_out_the_next_account_sees_nothing_of_the_first() {
     assert!(refused(session.me(), "401") && first.c.me().is_ok(), "that session, and no other");
     let clean = |d: &mut Device| {
         let app = &d.app;
-        assert!(app.draft.is_empty() && app.drafts.is_empty() && app.thread_drafts.is_empty() && app.posts.iter().all(|p| p.channel_id != channel.id));
+        assert!(app.draft.is_empty() && app.drafts.others.is_empty() && app.panel.drafts.is_empty() && app.posts.iter().all(|p| p.channel_id != channel.id));
         assert!(app.channels.iter().all(|c| c.id != channel.id));
         let seen: Vec<String> = d.texts().into_iter().filter(|t| t.contains(&mark)).collect();
         assert!(seen.is_empty(), "{seen:?}");

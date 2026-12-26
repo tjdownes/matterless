@@ -222,7 +222,7 @@ impl App {
         if let Some(act) = self.servers.act.take() {
             self.switch_server(act);
         }
-        if !self.busy && !self.boot.splash() {
+        if !self.login.busy && !self.boot.splash() {
             self.removal_answer();
             self.store_answers();
             let (hosts, whys): (Vec<_>, Vec<_>) = take(&mut *self.servers.failed.lock().unwrap_or_else(|e| e.into_inner())).into_iter().unzip();
@@ -300,7 +300,7 @@ impl App {
     /// A clicked notification of another server: switch there (unless I am there by now), then open the message like a link from outside,
     /// which waits for the sign-in and the channel list. A refused switch says why on the status line.
     pub(crate) fn server_click(&mut self, ctx: &egui::Context) {
-        if self.busy || (self.logged_in && self.server.is_empty()) || !self.servers.storing.is_empty() {
+        if self.login.busy || (self.logged_in && self.server.is_empty()) || !self.servers.storing.is_empty() {
             return; // a sign-in is on its way, or is still being saved: the click waits for it
         }
         let Some((server, post)) = self.servers.clicked.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
@@ -310,14 +310,14 @@ impl App {
         }
         if self.current_server() == server && !post.is_empty() {
             let place = server.split_once("://").map_or(server.as_str(), |s| s.1);
-            self.ext_pending.push(&format!("mattermost://{place}/_/pl/{post}"), std::time::Instant::now()); // (the team part is not looked at)
+            self.ext.pending.push(&format!("mattermost://{place}/_/pl/{post}"), std::time::Instant::now()); // (the team part is not looked at)
         }
         ctx.request_repaint();
     }
 
     /// The address of the server on screen: the session's, else the one on the sign-in form.
     fn current_server(&self) -> &str {
-        if self.server.is_empty() { &self.url } else { &self.server }
+        if self.server.is_empty() { &self.login.url } else { &self.server }
     }
 
     /// A session began on `server`; `saved` is the settings file as it was. A different current server is kept in the list when there
@@ -329,18 +329,18 @@ impl App {
                 self.forget_saved(&old); // do not leave the previous server's token behind
             } else {
                 self.servers.others.push(saved.take_active());
-                self.draft_store = Default::default();
+                self.drafts.store = Default::default();
             }
             self.servers.name.clear();
         }
         if let Some(i) = self.servers.others.iter().position(|p| p.server == server) {
             let p = self.servers.others.remove(i);
             self.servers.unread.remove(server);
-            (self.servers.name, self.draft_store, self.recent_searches, self.recent_owner) = (p.name, p.drafts, p.recent_searches, p.recent_owner);
-            (self.last_team, self.last_channels) = (p.last_team, p.last_channels);
+            (self.servers.name, self.drafts.store, self.find.recent, self.find.owner) = (p.name, p.drafts, p.recent_searches, p.recent_owner);
+            (self.last.team, self.last.channels) = (p.last_team, p.last_channels);
             // the team list came first and opened another team (the channel list has not arrived yet)
             if !self.teams.is_empty() && self.current.is_none() {
-                let i = pick_team(&self.last_team, &self.teams);
+                let i = pick_team(&self.last.team, &self.teams);
                 if i != self.team {
                     self.select_team(i);
                 }
@@ -350,19 +350,19 @@ impl App {
 
     /// Whether the current sign-in can be used again later: "Stay signed in" is on (it never is without a store) and the token was saved.
     pub(crate) fn keeps_session(&self) -> bool {
-        self.stay && self.servers.saved
+        self.login.stay && self.servers.saved
     }
 
     /// Why a switch would lose something, if it would.
     pub(crate) fn switch_blocker(&self) -> Option<String> {
-        let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).chain(self.dsync.kept.values().map(|k| k.draft.text.as_str())).any(|t| !t.trim().is_empty());
+        let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.others.values().map(String::as_str)).chain(self.panel.drafts.values().map(String::as_str)).chain(self.dsync.kept.values().map(|k| k.draft.text.as_str())).any(|t| !t.trim().is_empty());
         let why = if self.servers.removing.is_some() {
             Some("A server is being removed: answer the keychain prompt first, or restart the app.") // also keeps its token from being used, or saved again, meanwhile
         } else if !self.servers.storing.is_empty() {
             Some("Your saved sign-in is still being changed: answer the keychain prompt first, or restart the app.") // whether the session can be kept is not known yet
         } else if self.quit_would_drop() {
             Some("Save or discard what you typed in the Admin console first.")
-        } else if self.pickers > 0 || self.all_atts().any(|a| !self.kept_on_server(a)) {
+        } else if self.attach.pickers > 0 || self.all_atts().any(|a| !self.kept_on_server(a)) {
             Some("Send or remove the attached files first.")
         } else if self.fl.saving() {
             Some("A file is still being saved: wait for it, or cancel it, first.")
@@ -372,7 +372,7 @@ impl App {
             return Some(format!("Burn-on-read text is never saved, and some waits in {}. Open it and send or clear the text, or choose Restore or Dismiss above the box. Signing out drops it.", self.box_name(&key)));
         } else if !self.send.unsent.is_empty() || !self.send.in_flight.is_empty() {
             Some("A message is not sent yet: wait for it, or delete it.")
-        } else if self.editing.borrow().is_some() {
+        } else if self.edit.open.borrow().is_some() {
             Some("Save or cancel the message you are editing first.")
         } else if matches!(self.update.install, update::Install::Busy(_)) {
             Some("An update is downloading: wait for it first.")
@@ -413,8 +413,8 @@ impl App {
             self.status = why;
             return;
         }
-        if !self.edit_stash.is_empty() && self.servers.discard_asked.as_ref() != Some(&self.edit_stash) {
-            self.servers.discard_asked = Some(self.edit_stash.clone());
+        if !self.edit.stash.is_empty() && self.servers.discard_asked.as_ref() != Some(&self.edit.stash) {
+            self.servers.discard_asked = Some(self.edit.stash.clone());
             self.status = "You have unsaved edits: edit those messages again to save them, or switch again to discard them.".into();
             return;
         }
@@ -422,9 +422,9 @@ impl App {
         self.flush_prefs(true);
         self.sync_drafts();
         self.flush_remembered(true);
-        if self.recent_dirty && self.recent_loaded {
+        if self.recent.dirty && self.recent.loaded {
             let me = self.my_id().to_string();
-            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent)));
+            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent.list)));
         }
         let mut cfg = self.config_now(Config::load);
         match act {
@@ -462,7 +462,7 @@ impl App {
         spell::forget();
         embeds::forget_failures();
         social::forget();
-        let mut next = App::with_config(self.ctx.clone(), self.ext_inbox.clone(), cfg, self.demo.is_none());
+        let mut next = App::with_config(self.ctx.clone(), self.ext.inbox.clone(), cfg, self.demo.is_none());
         next.demo = self.demo.take();
         // device-wide things carry over, nothing of a server does
         (next.now, next.window_focused) = (self.now, self.window_focused);
@@ -470,7 +470,7 @@ impl App {
         next.next_gen(); // an attempt of the old worker that is still running stops
         next.quit_hold = self.quit_hold.clone();
         next.update = take(&mut self.update);
-        next.video_prefs = take(&mut self.video_prefs);
+        next.media.prefs = take(&mut self.media.prefs);
         (next.badge, next.badge_focused) = (take(&mut self.badge), self.badge_focused);
         next.tray = take(&mut self.tray); // the menu, the Dock and the quit hook hold its signals
         next.tray.back = None; // a channel of the old server
@@ -662,7 +662,7 @@ impl App {
 
     /// The login form's way to the other servers.
     pub(crate) fn server_links(&mut self, ui: &mut egui::Ui) {
-        if self.busy || self.servers.others.is_empty() {
+        if self.login.busy || self.servers.others.is_empty() {
             return;
         }
         ui.label(RichText::new("Your other servers").color(pal().muted));
@@ -697,9 +697,9 @@ mod tests {
         let mut app = crate::demo::app(&egui::Context::default(), "main");
         app.logged_in = true;
         app.server = "https://a.test".into();
-        app.stay = true;
-        app.draft_store = draft("https://a.test\nu1", "words for a");
-        (app.recent_searches, app.recent_owner) = (vec!["looked for a".into()], "a".into());
+        app.login.stay = true;
+        app.drafts.store = draft("https://a.test\nu1", "words for a");
+        (app.find.recent, app.find.owner) = (vec!["looked for a".into()], "a".into());
         app.servers.others = vec![Profile { recent_searches: vec!["looked for b".into()], recent_owner: "b".into(), ..two().others.remove(0) }];
         for (drafts, searches) in [(true, true), (true, false), (false, true)] {
             (app.settings.forget_drafts, app.settings.forget_searches) = (!drafts, !searches);
@@ -744,7 +744,7 @@ mod tests {
         let mut app = demo::app(&egui::Context::default(), "main");
         app.drain();
         assert!(app.current.is_some() && !app.posts.is_empty() && !app.names.is_empty());
-        (app.logged_in, app.stay, app.server, app.user) = (true, true, "https://a.test".into(), "ann".into());
+        (app.logged_in, app.login.stay, app.server, app.login.user) = (true, true, "https://a.test".into(), "ann".into());
         app.servers.others = two().others;
         app
     }
@@ -760,8 +760,8 @@ mod tests {
         answer.send(Ok(())).unwrap();
         app.servers_tick();
         app.leave_for_link();
-        assert_eq!(app.url, "https://b.test");
-        assert_eq!(app.ext_pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
+        assert_eq!(app.login.url, "https://b.test");
+        assert_eq!(app.ext.pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
 
         let mut app = on_a();
         crate::permalink::tests::agreed(&mut app, "https://b.test/t/pl/abc");
@@ -777,7 +777,7 @@ mod tests {
         let mut app = on_a();
         app.draft = "typed on a".into();
         app.names.insert("u9".into(), "someone_on_a".into());
-        app.ext_pending.push("mattermost://a.test/t/channels/c", std::time::Instant::now());
+        app.ext.pending.push("mattermost://a.test/t/channels/c", std::time::Instant::now());
         let undo = egui::Id::NULL.with("box");
         app.ctx.data_mut(|d| d.insert_temp(undo, "typed on a".to_string()));
         let old_events = app.events.clone();
@@ -787,14 +787,14 @@ mod tests {
         assert_eq!(embeds::why("emoji:e1").as_deref(), Some("from a"));
         app.switch_server(Act::Switch("https://b.test".into()));
 
-        assert_eq!(app.url, "https://b.test");
+        assert_eq!(app.login.url, "https://b.test");
         assert!(!app.logged_in && app.server.is_empty() && app.me.is_none());
         assert!(app.posts.is_empty() && app.channels.is_empty() && app.teams.is_empty() && app.names.is_empty() && app.current.is_none());
-        assert!(app.draft.is_empty() && app.thread.is_none() && app.files.is_empty() && app.avatars.is_empty());
+        assert!(app.draft.is_empty() && app.thread.is_none() && app.pics.files.is_empty() && app.pics.avatars.is_empty());
         assert_eq!(app.ctx.data_mut(|d| d.get_temp::<String>(undo)), None);
-        assert_eq!(app.ext_pending.take(true, std::time::Instant::now()), None);
+        assert_eq!(app.ext.pending.take(true, std::time::Instant::now()), None);
         assert_eq!(app.servers.total(), (false, 0));
-        assert!(app.draft_store.items.iter().all(|d| !d.text.contains("on a")));
+        assert!(app.drafts.store.items.iter().all(|d| !d.text.contains("on a")));
         // a late answer (or a notification click) of the old worker goes to a channel nobody reads
         old_events.send(Evt::Err("from a".into()));
         old_events.send(Evt::OpenChannel { user: "me".into(), channel: old_drafts_channel.clone(), root: String::new() });
@@ -815,17 +815,17 @@ mod tests {
         assert!(a.drafts.items.iter().any(|d| d.text == "typed on a" && d.key == format!("c:{old_drafts_channel}")));
         assert!(a.drafts.owner.starts_with("https://a.test\n"));
         // signed in on B (signed out, the current server is read from the settings file, which demo mode does not have)
-        (app.logged_in, app.stay, app.server) = (true, true, "https://b.test".into());
+        (app.logged_in, app.login.stay, app.server) = (true, true, "https://b.test".into());
         app.switch_server(Act::Switch("https://a.test".into()));
-        assert!(app.draft_store.items.iter().any(|d| d.text == "typed on a"));
+        assert!(app.drafts.store.items.iter().any(|d| d.text == "typed on a"));
         assert_eq!(app.servers.others[0].server, "https://b.test");
     }
 
     /// The fields of a state by name, as text: what is in it, or how much. One that can only be told by its type ends in "?".
     /// Every field has to be named, or it does not compile: a new one is in the test below at once.
     macro_rules! fields {
-        ($t:ident of $from:expr => $($f:ident),* $(,)?) => {{
-            let $t { $($f),* } = $from;
+        ($($t:ident)::+ of $from:expr => $($f:ident),* $(,)?) => {{
+            let $($t)::+ { $($f),* } = $from;
             vec![$((stringify!($f), (&Show($f)).text())),*]
         }};
     }
@@ -861,32 +861,44 @@ mod tests {
     }
 
     fn app_fields(app: &App) -> Vec<(String, String)> {
-        use priority::{BurnState, SendState};
-        let mut all = fields!(App of app =>
-        tx, rx, url, user, pass, mfa, logged_in, boot, gate, ext_inbox, ext_pending, quit_hold, ext_focus, me, teams, team, channels, current, posts,
-        names, deactivated, asked, draft, status, ok_status, switcher, unread_only, unread, stay, busy, use_token, sso, pat, token_login, ctx, demo,
-        thread, more_history, loading_older, history_known, window, post_cap, thread_drafts, recall, counted_replies, alerts, settings, settings_open,
-        admin, applied_theme, lang, last_team, last_channels, recent_searches, recent_owner, restore, remember_dirty, remember_saved_at,
-        remember_warned, last_notified, window_focused, badge, badge_focused, tray, md, prepared, known, known_key, known_at, known_gen, guard,
-        link_ask, link_ok, draft_store, dsync, missed, avatars, team_icons, files, picture_retry, still_only, file_last_drawn, avatar_drawn,
-        want_files, video_len, video_ok, seen_files, preview_ok, viewer, player, video_prefs, yt, web, inline, placed, editing, confirm_post, post_dlg,
-        sched, history, unburned, burn_files, picker, search, about, logo, chans, dm, details, details_seq, chan_owed, crt_owed, server_chans,
-        converting, chan_fetched_at, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump,
-        thread_jump, last_thread, visits, focus_reply, confirm_chan, teams_dlg, confirm_team, team_dlg, team_seq, team_admin, team_unread,
-        team_unread_asked, team_unread_soon, team_unread_moved, team_muted, team_order, order_pending, open_team_after, attachments, attach_stash,
-        thread_attach, attach_tx, attach_rx, pickers, my_status_set, cstat, recent, recent_top, recent_loaded, recent_dirty, drafts_fp,
-        drafts_open, recent_saved_at, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, mass_focus, mass_counts, comp,
-        comp_dismissed, comp_remote, comp_sent, comp_due, comp_seq, comp_click, comp_rect, custom, emoji_mgr, emoji_busy, cmdst, interact, preview,
-        box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops,
-        drops_healed, frame, want_avatars, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at,
-        events, update, unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
-        );
-        all.retain(|f| !["send", "burn", "servers"].contains(&f.0)); // (their parts instead)
-        all.extend(fields!(SendState of &app.send => opts, kept, in_flight, echo_warn, unsent, next_id));
-        all.extend(fields!(BurnState of &app.burn => burns, opened, gone_files, burned, act_busy, members, asked, skew, secs));
-        let mut all: Vec<(String, String)> = all.into_iter().map(|(n, v)| (n.into(), v)).collect();
-        let servers = fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed);
-        all.extend(servers.into_iter().map(|(n, v)| (format!("servers.{n}"), v)));
+        // (a group's own fields come as `group.field`, below)
+        let mut all: Vec<(String, String)> = fields!(App of app =>
+        tx, rx, login, logged_in, boot, gate, ext, quit_hold, me, teams, team, channels, current, posts, names, deactivated, lookups, draft,
+        status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, list, panel, recall, alerts, settings, settings_open,
+        admin, applied_theme, lang, last, find, last_notified, window_focused, badge, badge_focused, tray, md, prepared, links, drafts, dsync,
+        missed, pics, media, edit, post_dlg, sched, history, picker, about, logo, chan, dm, details, details_seq, crt_owed, pins, bm, fl, threads,
+        profile, security, fav, rows, sp, cats, row_cache, notif, unread_state, jump, visits, team_state, attach, attach_tx, attach_rx,
+        who, cstat, recent, prefs_dirty, prefs_saved_at, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, boxes, reactions_in_flight,
+        caps, send, burn, dels, frame, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, now, server, servers,
+        ).into_iter().map(|(n, v)| (n.into(), v)).collect();
+        let mut part = |group: &str, parts: Vec<(&str, String)>| {
+            all.retain(|f| f.0 != group);
+            all.extend(parts.into_iter().map(|(n, v)| (format!("{group}.{n}"), v)));
+        };
+        part("send", fields!(priority::SendState of &app.send => opts, kept, in_flight, echo_warn, unsent, next_id));
+        part("burn", fields!(priority::BurnState of &app.burn => burns, opened, gone_files, burned, act_busy, members, asked, skew, secs, unburned, files));
+        part("comp", fields!(autocomplete::State of &app.comp => open, dismissed, remote, sent, due, seq, click, rect));
+        part("pics", fields!(pics::Pics of &app.pics => avatars, team_icons, files, retry, still_only, files_drawn, avatars_drawn, want_avatars, want_files, seen_files, video_len, video_ok, preview_ok));
+        part("login", fields!(ui_login::Form of &app.login => url, user, pass, mfa, pat, stay, use_token, busy, sso));
+        part("links", fields!(linkguard::Links of &app.links => known, known_key, known_at, known_gen, guard, ask, ok));
+        part("recent", fields!(recent::State of &app.recent => list, top, loaded, dirty, saved_at));
+        part("mass", fields!(massmention::State of &app.mass => open, focus, counts));
+        part("last", fields!(store::Last of &app.last => team, channels, restore, dirty, saved_at, warned));
+        part("team_state", fields!(teams::State of &app.team_state => browse, confirm, dlg, seq, admin, unread, unread_asked, unread_soon, unread_moved, muted, order, order_pending, open_after));
+        part("attach", fields!(attach::State of &app.attach => open, stash, threads, pickers));
+        part("edit", fields!(history::Edit of &app.edit => open, backup, stash, seen, confirm));
+        part("media", fields!(viewers::State of &app.media => viewer, player, prefs, yt, web, inline, placed));
+        part("chan", fields!(channels::State of &app.chan => dlg, confirm, owed, server, converting, fetched_at, unknown, refresh, refreshed_at));
+        part("list", fields!(around::List of &app.list => more, loading_older, known, window, cap, heights, anchor, at_bottom, fresh, counted));
+        part("dels", fields!(drain_posts::Deletes of &app.dels => ids, known, drops, healed));
+        part("boxes", fields!(composer::Boxes of &app.boxes => preview, ids, last, refocus));
+        part("who", fields!(drain_misc::Who of &app.who => presence, presence_asked, my_status_set, typing, typing_sent));
+        part("panel", fields!(ui_thread::Panel of &app.panel => drafts, heights, jump, last, focus));
+        part("lookups", fields!(drain_misc::Lookups of &app.lookups => asked, pending, blocked_until));
+        part("find", fields!(search::State of &app.find => open, recent, owner));
+        part("drafts", fields!(drafts::State of &app.drafts => others, store, fp, unfolded));
+        part("ext", fields!(extlink::State of &app.ext => inbox, pending, focus));
+        part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }
 
@@ -907,10 +919,10 @@ mod tests {
             }
             names
         };
-        assert_eq!(assigned(include_str!("servers.rs"), "start_over"), ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "tray.back", "clicked", "unread", "failed", "ending", "removing", "store", "storing"]);
-        assert_eq!(assigned(include_str!("main.rs"), "sign_out_keeping"), ["url", "stay", "status"]);
+        assert_eq!(assigned(include_str!("servers.rs"), "start_over"), ["demo", "now", "window_focused", "gate", "quit_hold", "update", "media.prefs", "badge", "badge_focused", "tray", "tray.back", "clicked", "unread", "failed", "ending", "removing", "store", "storing"]);
+        assert_eq!(assigned(include_str!("main.rs"), "sign_out_keeping"), ["login.url", "login.stay", "status"]);
         // the rest of what may differ: the clocks, and what is the same by its type only
-        let carried = ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "url", "stay", "last_tick", "last_tick_at", "ctx", "servers.clicked", "servers.unread", "servers.failed", "servers.ending", "servers.removing", "servers.store", "servers.storing"];
+        let carried = ["demo", "now", "window_focused", "gate", "quit_hold", "update", "media.prefs", "badge", "badge_focused", "tray", "login.url", "login.stay", "last_tick", "last_tick_at", "ctx", "servers.clicked", "servers.unread", "servers.failed", "servers.ending", "servers.removing", "servers.store", "servers.storing"];
 
         for on_purpose in [true, false] {
             let mut app = on_a();
@@ -922,19 +934,19 @@ mod tests {
             let leaks = || HashMap::from([(t(), t())]);
             // what was typed, of each kind
             app.draft = "LEAK open box".into();
-            app.drafts.insert("c-random".into(), "LEAK plain draft".into());
-            app.drafts.insert("c-burn".into(), "LEAK burn-on-read".into());
+            app.drafts.others.insert("c-random".into(), "LEAK plain draft".into());
+            app.drafts.others.insert("c-burn".into(), "LEAK burn-on-read".into());
             app.send.kept.insert("c-burn".into(), priority::SendOpts { channel: "c-burn".into(), burn: true, ..Default::default() });
-            app.thread_drafts.insert(t(), t());
+            app.panel.drafts.insert(t(), t());
             app.thread = Some(Thread { root: t(), channel: current, posts: vec![post.clone()], draft: "LEAK reply".into(), attachments: vec![], error: String::new(), cap: 1, cut: false, newest_missing: false, filling: None });
             app.dsync.unshared.insert(draftsync::BoxKey::Thread(t()));
-            *app.editing.borrow_mut() = Some((t(), t(), true));
-            (app.edit_backup, app.edit_stash, app.edit_seen) = (leaks(), leaks(), HashMap::from([(t(), 1)]));
-            (app.pass, app.mfa, app.pat) = (t(), t(), t());
-            (app.recent_searches, app.recent_owner) = (vec![t()], t());
+            *app.edit.open.borrow_mut() = Some((t(), t(), true));
+            (app.edit.backup, app.edit.stash, app.edit.seen) = (leaks(), leaks(), HashMap::from([(t(), 1)]));
+            (app.login.pass, app.login.mfa, app.login.pat) = (t(), t(), t());
+            (app.find.recent, app.find.owner) = (vec![t()], t());
             // burn-on-read
-            app.unburned = Some((t(), t()));
-            app.burn_files.borrow_mut().insert(t());
+            app.burn.unburned = Some((t(), t()));
+            app.burn.files.borrow_mut().insert(t());
             app.burn.burned.insert(t());
             app.burn.opened.borrow_mut().insert(t(), post.clone());
             app.burn.gone_files.insert(t());
@@ -946,15 +958,15 @@ mod tests {
             // caches and pictures
             app.names.insert(t(), t());
             let texture = app.ctx.load_texture("LEAK", egui::ColorImage::filled([1, 1], egui::Color32::RED), Default::default());
-            for map in [&mut app.avatars, &mut app.files] {
+            for map in [&mut app.pics.avatars, &mut app.pics.files] {
                 map.insert(t(), PicState::Ready(texture.clone()));
             }
-            app.team_icons.insert(t(), (1, PicState::Ready(texture)));
-            app.counted_replies.insert(t());
+            app.pics.team_icons.insert(t(), (1, PicState::Ready(texture)));
+            app.list.counted.insert(t());
             app.last_notified.insert(t(), 1.0);
-            app.team_unread.insert(t(), (1, 1));
-            app.typing.insert(t(), vec![(t(), 1.0)]);
-            (app.team_order, app.last_thread, app.link_ok) = (Some(t()), Some((t(), t())), Some(t()));
+            app.team_state.unread.insert(t(), (1, 1));
+            app.who.typing.insert(t(), vec![(t(), 1.0)]);
+            (app.team_state.order, app.panel.last, app.links.ok) = (Some(t()), Some((t(), t())), Some(t()));
             (app.announce, app.ok_status, app.status) = ((t(), t()), t(), t());
             app.custom.set_list(Ok(vec![]));
             app.servers.saved = true;
@@ -972,7 +984,7 @@ mod tests {
                 std::fs::write(file, "x").unwrap();
                 app.attach_tx.send(attach::Done { dest: Dest::Channel(t()), result: Ok(vec![file.clone()]), ours, picker: !ours }).unwrap();
             }
-            app.ext_pending.push("mattermost://a.test/t/channels/leak", std::time::Instant::now());
+            app.ext.pending.push("mattermost://a.test/t/channels/leak", std::time::Instant::now());
             let undo = egui::Id::NULL.with("box");
             app.ctx.data_mut(|d| d.insert_temp(undo, t()));
             let (events, picked) = (app.events.clone(), app.attach_tx.clone());
@@ -991,7 +1003,7 @@ mod tests {
             app.drain();
             app.logged_in = false;
 
-            let kept = Config { stay_signed_in: false, ..app.config(&app.url) };
+            let kept = Config { stay_signed_in: false, ..app.config(&app.login.url) };
             let texts: Vec<&str> = kept.drafts.items.iter().map(|d| d.text.as_str()).collect();
             if on_purpose {
                 assert!(texts.is_empty() && kept.recent_searches.is_empty() && kept.recent_owner.is_empty());
@@ -1003,9 +1015,9 @@ mod tests {
             fresh.drain(); // (it sets `servers.level`, and ran above)
             for ((name, now), (_, new)) in app_fields(&app).into_iter().zip(app_fields(&fresh)) {
                 assert!(carried.contains(&name.as_str()) || now == new, "{name}: {now}, not {new}");
-                assert!(!now.contains("LEAK") || (!on_purpose && ["recent_searches", "recent_owner"].contains(&name.as_str())), "{name}: {now}");
+                assert!(!now.contains("LEAK") || (!on_purpose && ["find.recent", "find.owner"].contains(&name.as_str())), "{name}: {now}");
             }
-            assert!(app.ext_pending.take(true, std::time::Instant::now()).is_none());
+            assert!(app.ext.pending.take(true, std::time::Instant::now()).is_none());
             assert_eq!(app.ctx.data_mut(|d| d.get_temp::<String>(undo)), None);
             assert_eq!(app.boot.phase(), boot::Phase::Login, "the form, not another sign-in with the saved token");
             demo::frame(&mut app, vec![]);
@@ -1122,11 +1134,11 @@ mod tests {
     #[test]
     fn a_failed_sign_out_is_told_after_the_switch_once_no_sign_in_is_running() {
         let mut app = on_a();
-        app.stay = false;
+        app.login.stay = false;
         let (tx, rx) = mpsc::sync_channel(4);
         app.rx = rx; // the old worker's answers
         app.switch_server(Act::Switch("https://b.test".into()));
-        app.busy = true;
+        app.login.busy = true;
         tx.send(Evt::Err("from a".into())).unwrap();
         tx.send(Evt::LogoutFailed("offline".into())).unwrap();
         while app.servers.failed.lock().unwrap().is_empty() {
@@ -1134,7 +1146,7 @@ mod tests {
         }
         app.servers_tick();
         assert!(app.status.is_empty(), "a sign-in would wipe it");
-        app.busy = false;
+        app.login.busy = false;
         app.servers_tick();
         assert!(app.status.contains("a.test: offline") && !app.status.contains("from a"), "{}", app.status);
     }
@@ -1322,7 +1334,7 @@ mod tests {
             if restored {
                 app.boot = boot::Boot::new(true);
                 app.on_stored(Ok(Some(("token".into(), false))));
-                (app.busy, app.logged_in, app.boot) = (false, true, boot::Boot::new(false));
+                (app.login.busy, app.logged_in, app.boot) = (false, true, boot::Boot::new(false));
             } else {
                 app.next_gen();
             }
@@ -1331,7 +1343,7 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             app.tx = tx;
             app.switch_server(Act::Switch("https://b.test".into()));
-            assert_eq!(app.url, "https://b.test");
+            assert_eq!(app.login.url, "https://b.test");
             assert!(!app.servers.saved, "nothing is known of the next sign-in yet");
             rx.try_iter().filter(|c| matches!(c, Cmd::Logout | Cmd::Abandon)).map(|c| matches!(c, Cmd::Logout)).collect::<Vec<_>>()
         };
@@ -1357,10 +1369,10 @@ mod tests {
         app.switch_server(Act::Add);
         assert!(app.logged_in && app.server == "https://a.test" && app.status.contains("not sent"));
         app.send.in_flight.clear();
-        *app.editing.borrow_mut() = Some(("p".into(), "half".into(), false));
+        *app.edit.open.borrow_mut() = Some(("p".into(), "half".into(), false));
         app.switch_server(Act::Add);
         assert!(app.logged_in);
-        *app.editing.borrow_mut() = None;
+        *app.edit.open.borrow_mut() = None;
         app.settings.forget_drafts = true;
         app.draft = "not kept anywhere".into();
         app.switch_server(Act::Add);
@@ -1379,23 +1391,23 @@ mod tests {
             if channel == here {
                 app.draft = "secret".into();
             } else {
-                app.drafts.insert(channel.clone(), "secret".into());
+                app.drafts.others.insert(channel.clone(), "secret".into());
             }
             app.switch_server(Act::Add);
             assert!(app.logged_in && app.status.contains("Burn-on-read"), "{channel}");
             app.draft.clear();
-            app.drafts.remove(&channel);
+            app.drafts.others.remove(&channel);
         }
         app.send.opts = Default::default();
         // unsaved edits: asked about once, and again when they change
-        app.edit_stash.insert("p1".into(), "half".into());
+        app.edit.stash.insert("p1".into(), "half".into());
         app.switch_server(Act::Add);
         assert!(app.logged_in && app.status.contains("switch again"));
-        app.edit_stash.insert("p2".into(), "more".into());
+        app.edit.stash.insert("p2".into(), "more".into());
         app.switch_server(Act::Add);
         assert!(app.logged_in);
         app.switch_server(Act::Add);
-        assert!(!app.logged_in && app.url.is_empty() && app.edit_stash.is_empty());
+        assert!(!app.logged_in && app.login.url.is_empty() && app.edit.stash.is_empty());
         assert_eq!(app.servers.others.len(), 2);
     }
 
@@ -1406,17 +1418,17 @@ mod tests {
         saved.others.clear();
         app.settle_server(saved, "https://b.test");
         assert_eq!(app.servers.name, "Bee");
-        assert_eq!(app.draft_store.items[0].text, "for b");
-        assert_eq!(app.last_team, "tb");
+        assert_eq!(app.drafts.store.items[0].text, "for b");
+        assert_eq!(app.last.team, "tb");
         assert_eq!(app.servers.others.iter().map(|p| p.server.as_str()).collect::<Vec<_>>(), ["https://a.test"]);
     }
 
     #[test]
     fn a_deleted_message_takes_its_unsaved_edit_with_it() {
         let mut app = on_a();
-        app.edit_stash.insert("p1".into(), "half".into());
+        app.edit.stash.insert("p1".into(), "half".into());
         app.drop_post("p1".into(), String::new());
-        assert!(app.edit_stash.is_empty());
+        assert!(app.edit.stash.is_empty());
     }
 
     #[test]
@@ -1507,7 +1519,7 @@ mod tests {
             let ctx = app.ctx.clone();
             app.server_click(&ctx);
         };
-        let waiting = |app: &mut App| app.ext_pending.take(true, std::time::Instant::now()).and_then(|u| permalink::parse("https://b.test", &u));
+        let waiting = |app: &mut App| app.ext.pending.take(true, std::time::Instant::now()).and_then(|u| permalink::parse("https://b.test", &u));
         let mut app = on_a();
         // refused: something would be lost
         app.send.in_flight.insert(1, Default::default());
@@ -1520,15 +1532,15 @@ mod tests {
         // the slot outlives the switch
         let slot = app.servers.clicked.clone();
         click(&mut app, "https://b.test");
-        assert_eq!(app.url, "https://b.test");
+        assert_eq!(app.login.url, "https://b.test");
         assert_eq!(waiting(&mut app), Some(permalink::Link::Post("p1".into())));
         *slot.lock().unwrap() = Some(("https://b.test".into(), "p2".into()));
         // while signing in the click waits, then opens without another switch
         let ctx = app.ctx.clone();
-        app.busy = true;
+        app.login.busy = true;
         app.server_click(&ctx);
         assert!(waiting(&mut app).is_none());
-        app.busy = false;
+        app.login.busy = false;
         app.server_click(&ctx);
         assert_eq!(waiting(&mut app), Some(permalink::Link::Post("p2".into())));
         assert_eq!(app.servers.others.len(), 1);
@@ -1550,7 +1562,7 @@ mod tests {
         answer.send(()).unwrap();
         stored(&mut app);
         app.server_click(&ctx);
-        assert_eq!(app.url, "https://b.test");
+        assert_eq!(app.login.url, "https://b.test");
     }
 
     #[test]

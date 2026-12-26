@@ -291,7 +291,7 @@ impl App {
             return self.open_my_profile();
         }
         self.profile.card = Some(Card { id: id.clone(), shown: None, opening: false, error: String::new(), seen: 0, picking: false, confirm: None });
-        self.want_avatars.borrow_mut().push(id.clone());
+        self.pics.want_avatars.borrow_mut().push(id.clone());
         self.cmd(Cmd::Profile(id.clone()));
         if self.caps.last_active {
             self.cmd(Cmd::ProfileSeen(id.clone()));
@@ -448,7 +448,7 @@ impl App {
     fn card_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut card) = self.profile.card.take() else { return };
         let known = self.names.get(&card.id).map(|n| clean_name(n));
-        let presence = self.presence.get(&card.id).copied();
+        let presence = self.who.presence.get(&card.id).copied();
         let custom = self.custom_of(&card.id).map(custom_status::line).filter(|l| !l.is_empty());
         let (mut message, mut mention, mut copy, mut pick_toggle, mut pick) = (false, false, false, false, None);
         let none = HashMap::new();
@@ -463,7 +463,7 @@ impl App {
         let resp = crate::dialog::Dialog::new("profile-card", &title).width(420.0).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 ui.horizontal_top(|ui| {
-                    avatar(ui, &card.id, &name, 72.0, avatar_texture(&self.avatars, &card.id));
+                    avatar(ui, &card.id, &name, 72.0, avatar_texture(&self.pics.avatars, &card.id));
                     ui.vertical(|ui| {
                         if let Some(d) = d.filter(|d| d.title != d.username) {
                             ui.label(RichText::new(format!("@{}", d.username)).color(pal().muted));
@@ -575,9 +575,9 @@ impl App {
             dlg.body(ui, |ui, _| {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        avatar(ui, &me.id, &me.username, 56.0, avatar_texture(&self.avatars, &me.id));
+                        avatar(ui, &me.id, &me.username, 56.0, avatar_texture(&self.pics.avatars, &me.id));
                         let label = if self.profile.uploading { "Uploading…" } else { "Change picture…" };
-                        choose = crate::kit::secondary_tip(ui, label, !self.profile.uploading && self.pickers == 0, "A PNG or JPEG of at most 10 MB; it changes at once, without Save");
+                        choose = crate::kit::secondary_tip(ui, label, !self.profile.uploading && self.attach.pickers == 0, "A PNG or JPEG of at most 10 MB; it changes at once, without Save");
                     });
                     ui.vertical(|ui| {
                         for (label, text, max) in [("First name", &mut d.first, NAME_MAX), ("Last name", &mut d.last, NAME_MAX), ("Nickname", &mut d.nickname, NAME_MAX), ("Position", &mut d.position, POSITION_MAX)] {
@@ -609,7 +609,7 @@ impl App {
             self.cmd(Cmd::Direct(me.id.clone()));
         }
         if choose {
-            self.pickers += 1;
+            self.attach.pickers += 1;
             attach::pick(ui.ctx(), &self.attach_tx, Dest::Avatar);
         }
         if save && let Some(body) = patch_body(&me, &d.first, &d.last, &d.nickname, &d.position) {
@@ -905,7 +905,7 @@ mod tests {
             assert_eq!(seen.contains("mixes letters of two alphabets"), warned, "{first}: {seen}");
         }
         app.profile.close();
-        app.link_ask = Some(("https://pаypal.com".into(), "https://pаypal.com/x".into()));
+        app.links.ask = Some(("https://pаypal.com".into(), "https://pаypal.com/x".into()));
         let seen = draw(&mut app);
         assert!(seen.contains("look-alike letters") && seen.contains("https://xn--pypal-4ve.com/x"), "{seen}");
     }

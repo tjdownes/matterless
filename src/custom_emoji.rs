@@ -294,7 +294,7 @@ impl State {
             self.drawn.insert(id, frame);
         }
         let ready: Vec<(String, u64)> = self.pics.iter().filter(|(_, p)| matches!(p, Pic::Ready(_) | Pic::Animated(..))).map(|(id, _)| (id.clone(), self.drawn.get(id).copied().unwrap_or(0))).collect();
-        for id in crate::pictures_to_evict(&ready, MAX_TEXTURES, frame, None) {
+        for id in crate::pics::pictures_to_evict(&ready, MAX_TEXTURES, frame, None) {
             self.pics.remove(&id);
             self.drawn.remove(&id);
         }

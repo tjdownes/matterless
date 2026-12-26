@@ -19,8 +19,8 @@ impl App {
                         for (i, t) in self.teams.iter().enumerate() {
                             let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click_and_drag());
                             let active = i == self.team;
-                            let badge = if active { teams::Badge::None } else { teams::badge(self.team_unread.get(&t.id)) };
-                            let icon = match self.team_icons.get(&t.id) {
+                            let badge = if active { teams::Badge::None } else { teams::badge(self.team_state.unread.get(&t.id)) };
+                            let icon = match self.pics.team_icons.get(&t.id) {
                                 Some((_, PicState::Ready(tex))) => Some(tex),
                                 _ => None,
                             };
@@ -75,7 +75,7 @@ impl App {
                             if resp.secondary_clicked() {
                                 fa.ask_role = Some(i);
                             }
-                            let admin = self.team_admin.get(&t.id) == Some(&true);
+                            let admin = self.team_state.admin.get(&t.id) == Some(&true);
                             let mut menu = |ui: &mut egui::Ui| {
                                 for (text, slot, on) in [("Move up", i.wrapping_sub(1), i > 0), ("Move down", i + 2, i + 1 < self.teams.len())] {
                                     if ui.add_enabled(on, egui::Button::new(text)).clicked() {

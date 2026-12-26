@@ -347,7 +347,7 @@ impl App {
     }
 
     pub fn dnd_now(&self) -> bool {
-        self.cstat.away_office || dnd_active(self.presence.get(self.my_id()).copied() == Some(Presence::Dnd), self.cstat.dnd_until, now_unix())
+        self.cstat.away_office || dnd_active(self.who.presence.get(self.my_id()).copied() == Some(Presence::Dnd), self.cstat.dnd_until, now_unix())
     }
 
     /// When my Do Not Disturb ends ("until 14:30"), if it is on and the end is known.
@@ -378,8 +378,8 @@ impl App {
     pub fn set_dnd(&mut self, d: DndFor) {
         let me = self.my_id().to_string();
         let end = d.end(&crate::dates::now());
-        self.my_status_set = Some(std::time::Instant::now());
-        self.presence.insert(me.clone(), Presence::Dnd);
+        self.who.my_status_set = Some(std::time::Instant::now());
+        self.who.presence.insert(me.clone(), Presence::Dnd);
         self.cstat.dnd_until = end;
         self.cstat.away_office = false;
         self.cmd(Cmd::SetDnd(me, end));

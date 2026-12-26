@@ -39,6 +39,15 @@ pub fn accept(raw: &str) -> Option<String> {
 /// How long a link may wait for a sign-in before it is forgotten (a link opened long ago must not jump the app later).
 pub const TTL: Duration = Duration::from_secs(300);
 
+/// Links from outside the app.
+#[derive(Default)]
+pub struct State {
+    /// `mattermost://` links from outside the app (macOS Apple event), and the latest one that waits for a signed-in app.
+    pub inbox: Inbox,
+    pub pending: Pending,
+    pub focus: Option<std::time::Instant>,
+}
+
 /// The one latest link that waits until the app can open it (signed in, channels loaded), for at most `TTL`. A newer link replaces an
 /// older one. The clock is a parameter so tests need no sleeping.
 #[derive(Default)]

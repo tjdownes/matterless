@@ -8,6 +8,19 @@ use super::*;
 /// How many more times the channel list is read for a new direct message that it does not have yet.
 pub(crate) const UNKNOWN_RETRIES: u8 = 2;
 
+/// What is known of deleted messages in the open channel.
+#[derive(Default)]
+pub struct Deletes {
+    /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
+    pub ids: std::collections::HashSet<String>,
+    /// Every delete in the open channel up to this server time is known: the newest post of its first page, or heard live since.
+    pub known: i64,
+    /// How often the live connection dropped, and up to which drop the missed deletes are known. While these differ, what is heard live
+    /// says nothing about what was missed.
+    pub drops: u32,
+    pub healed: u32,
+}
+
 impl App {
     pub(crate) fn on_post_sent(&mut self, p: Post, send_id: u64) {
         self.send.unsent.retain(|u| u.send_id != send_id);
@@ -24,7 +37,7 @@ impl App {
         self.status = warn;
         // a plain post that was meant to burn: offer to take it back (another warning must not clear an earlier offer)
         if o.burn && !priority::is_burn(p) && !p.id.is_empty() {
-            self.unburned = Some((p.channel_id.clone(), p.id.clone()));
+            self.burn.unburned = Some((p.channel_id.clone(), p.id.clone()));
         }
     }
 
@@ -52,7 +65,7 @@ impl App {
         let a = self.posts.iter_mut().filter(mine).map(&f).count();
         let b = self.thread.as_mut().map_or(0, |t| t.posts.iter_mut().filter(mine).map(&f).count());
         if a + b > 0 {
-            self.row_heights.remove(id);
+            self.list.heights.remove(id);
         }
         a + b > 0
     }
@@ -79,7 +92,7 @@ impl App {
         let me = self.my_id().to_string();
         let ids: Vec<String> = self.posts.iter().filter(|p| p.user_id == me && priority::is_burn(p)).map(|p| p.id.clone()).collect();
         for id in ids {
-            self.row_heights.remove(&id);
+            self.list.heights.remove(&id);
         }
     }
 
@@ -94,7 +107,7 @@ impl App {
         let in_channel = posts::apply_ack(&mut self.posts, &a, add);
         let in_thread = self.thread.as_mut().is_some_and(|t| posts::apply_ack(&mut t.posts, &a, add));
         if in_channel || in_thread {
-            self.row_heights.remove(&a.post_id);
+            self.list.heights.remove(&a.post_id);
         }
     }
 
@@ -112,16 +125,16 @@ impl App {
 
     pub(crate) fn on_edit_failed(&mut self, id: String, message: String, error: String) {
         // put the old text back (the new one was shown optimistically)
-        if let Some(original) = self.edit_backup.remove(&id) {
+        if let Some(original) = self.edit.backup.remove(&id) {
             set_message(&mut self.posts, &id, &original);
             if let Some(t) = self.thread.as_mut() {
                 set_message(&mut t.posts, &id, &original);
             }
         }
         let on_screen = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id);
-        let reopen = on_screen && self.editing.borrow().is_none();
+        let reopen = on_screen && self.edit.open.borrow().is_none();
         if reopen {
-            *self.editing.borrow_mut() = Some((id, message.clone(), true)); // give the user's text back
+            *self.edit.open.borrow_mut() = Some((id, message.clone(), true)); // give the user's text back
         }
         self.status = edit_failure_message(&error, &message, reopen);
     }
@@ -134,19 +147,19 @@ impl App {
             }
         }
         // a new conversation this answer does not list yet: ask again (throttled in `frame_start`), a few times
-        for (id, left) in &mut self.unknown_channels {
+        for (id, left) in &mut self.chan.unknown {
             if *left > 0 && !c.iter().any(|n| &n.id == id) {
                 *left -= 1;
-                self.refresh_channels = true;
+                self.chan.refresh = true;
             }
         }
-        // A group message being made into a channel (`converting`: false while the request runs, true once done) may be missing from a
+        // A group message being made into a channel (`chan.converting`: false while the request runs, true once done) may be missing from a
         // list without being gone: its unsent text stays. A list that shows it as a channel ends that.
-        self.converting.retain(|id, _| !c.iter().any(|n| &n.id == id && n.kind == "P"));
+        self.chan.converting.retain(|id, _| !c.iter().any(|n| &n.id == id && n.kind == "P"));
         // Gone = in the last list the server gave, not in this one (a channel I just joined or opened is not yet in an older list).
-        let gone: Vec<String> = self.server_chans.iter().filter(|o| !self.converting.contains_key(*o) && !c.iter().any(|n| &n.id == *o)).cloned().collect();
-        let local: Vec<Channel> = self.channels.iter().filter(|o| (!self.server_chans.contains(&o.id) || self.converting.get(&o.id) == Some(&false)) && !c.iter().any(|n| n.id == o.id)).cloned().collect();
-        self.server_chans = c.iter().map(|n| n.id.clone()).collect();
+        let gone: Vec<String> = self.chan.server.iter().filter(|o| !self.chan.converting.contains_key(*o) && !c.iter().any(|n| &n.id == *o)).cloned().collect();
+        let local: Vec<Channel> = self.channels.iter().filter(|o| (!self.chan.server.contains(&o.id) || self.chan.converting.get(&o.id) == Some(&false)) && !c.iter().any(|n| n.id == o.id)).cloned().collect();
+        self.chan.server = c.iter().map(|n| n.id.clone()).collect();
         *self.channels = c;
         self.channels.extend(local); // joined or opened here, not in this (older) answer yet
         // a channel I was in is gone elsewhere (removed, archived, deleted): never leave me reading it
@@ -160,15 +173,15 @@ impl App {
         }
         self.dsync.left.retain(|id| !self.channels.iter().any(|c| &c.id == id));
         self.boot.channels();
-        self.chan_rev = self.chan_rev.wrapping_add(1);
+        self.channels_changed();
         self.cats_watch_channels();
         if !self.cats.active() {
             self.cats_request(); // a retry after a failed first ask (an old server answers each time; that is one cheap request per refresh)
         }
         self.after_channels();
         // the first list after sign-in: back to where I was (or the default channel)
-        if std::mem::take(&mut self.restore) && self.current.is_none() {
-            let last = self.team_id().and_then(|t| self.last_channels.get(t)).cloned();
+        if std::mem::take(&mut self.last.restore) && self.current.is_none() {
+            let last = self.team_id().and_then(|t| self.last.channels.get(t)).cloned();
             if let Some(id) = pick_channel(last.as_deref(), &self.channels) {
                 self.open_channel(id);
             }
@@ -186,11 +199,11 @@ impl App {
         }
         // shortcut: with collapsed threads a page has no replies, so one that races the fetch is counted twice until the next load
         // The server's reply_count already includes the replies it sent us; don't count them again when they echo live.
-        self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
-        if !self.history_known {
-            self.history_known = true;
-            self.more_history = p.len() >= PAGE;
-            self.deletes_known = p.iter().map(|x| x.create_at).max().unwrap_or(0);
+        self.list.counted.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
+        if !self.list.known {
+            self.list.known = true;
+            self.list.more = p.len() >= PAGE;
+            self.dels.known = p.iter().map(|x| x.create_at).max().unwrap_or(0);
         }
         if !self.posts.is_empty() {
             latex::scrub(&self.ctx); // a refetch: a held message may be gone or changed
@@ -199,18 +212,18 @@ impl App {
         // "Load earlier" (which pages back from the oldest loaded post) could never fill it. Start over from the new page.
         if let Some(keep) = gap_survivors(&self.posts, &p) {
             self.posts = keep;
-            self.more_history = p.len() >= PAGE;
-            self.loading_older = None;
-            self.post_cap = MAX_POSTS;
-            self.row_heights.clear();
+            self.list.more = p.len() >= PAGE;
+            self.list.loading_older = None;
+            self.list.cap = MAX_POSTS;
+            self.list.heights.clear();
         }
         // posts deleted meanwhile (and the replies of such a root) must not come back from a fetch that started before the delete
         let mut p = p;
-        apply_delete(&mut p, &self.deleted);
+        apply_delete(&mut p, &self.dels.ids);
         // keep live posts that arrived while the list was loading, drop ones the page no longer has
         let held = reconcile(std::mem::take(&mut self.posts), &p);
-        self.posts = merge_posts(p, held, self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
-        self.more_history |= self.posts.len() >= self.post_cap; // the merge may have trimmed the oldest
+        self.posts = merge_posts(p, held, self.list.cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
+        self.list.more |= self.posts.len() >= self.list.cap; // the merge may have trimmed the oldest
         self.unread_posts_in();
         let me = self.my_id().to_string();
         let mine: Vec<String> = self.posts.iter().filter(|p| p.user_id == me && priority::is_burn(p)).map(|p| p.channel_id.clone()).take(1).collect();
@@ -222,32 +235,32 @@ impl App {
     /// What was deleted while the live connection was down. Only this answer ends the gap: after a failed request the next reconnect asks
     /// from the same time again. (A channel opened since then has a page newer than the gap.)
     pub(crate) fn on_deleted(&mut self, drops: u32, list: Vec<(String, String)>) {
-        if drops == self.drops {
-            self.drops_healed = drops; // an answer for an older drop has nothing to end
+        if drops == self.dels.drops {
+            self.dels.healed = drops; // an answer for an older drop has nothing to end
         }
         // shortcut: the root's count may have been read after this delete, so it is lowered only for a reply known here; for another
         // one it can stay too high until the root is loaded again (a held reply knows its root itself)
-        let list = list.into_iter().map(|(id, root)| if self.counted_replies.contains(&id) { (id, root) } else { (id, String::new()) }).collect();
+        let list = list.into_iter().map(|(id, root)| if self.list.counted.contains(&id) { (id, root) } else { (id, String::new()) }).collect();
         self.drop_posts(list);
     }
 
     pub(crate) fn on_older(&mut self, p: Vec<Post>) {
-        self.loading_older = None;
-        self.more_history = p.len() >= PAGE;
-        self.anchor.keep();
-        self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
+        self.list.loading_older = None;
+        self.list.more = p.len() >= PAGE;
+        self.list.anchor.keep();
+        self.list.counted.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
         let hide = self.me.as_ref().filter(|_| self.settings.hide_join_leave).map(|m| m.username.as_str());
         if let Some(first) = channel_posts(&self.posts, hide).first() {
-            self.row_heights.remove(&first.id); // it may have gained or lost a day divider or its grouping
+            self.list.heights.remove(&first.id); // it may have gained or lost a day divider or its grouping
         }
-        self.post_cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
+        self.list.cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
         let mut p = p;
-        apply_delete(&mut p, &self.deleted);
-        self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.post_cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
+        apply_delete(&mut p, &self.dels.ids);
+        self.posts = merge_posts(p, std::mem::take(&mut self.posts), self.list.cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
     }
 
     pub(crate) fn on_older_failed(&mut self, error: String) {
-        self.loading_older = None;
+        self.list.loading_older = None;
         self.status = format!("Could not load earlier messages: {error}");
     }
 
@@ -260,7 +273,7 @@ impl App {
                 latex::scrub(&self.ctx); // as in `on_posts`
             }
             let mut p = fetch.posts;
-            apply_delete(&mut p, &self.deleted);
+            apply_delete(&mut p, &self.dels.ids);
             let held = reconcile(std::mem::take(&mut th.posts), &p);
             th.posts = merge_posts(p, held, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
             self.thread_loaded(&root);
@@ -301,7 +314,6 @@ impl App {
         self.close_card();
         if !self.channels.iter().any(|x| x.id == c.id) {
             self.channels.push(c.clone());
-            self.chan_rev = self.chan_rev.wrapping_add(1);
         }
         self.open_channel(c.id);
     }
@@ -318,13 +330,13 @@ mod tests {
         app.on_posted(post("new-dm"), Some("D".into()));
         app.on_posted(post("other-team"), Some("O".into()));
         let mut asks = 0;
-        while std::mem::take(&mut app.refresh_channels) {
+        while std::mem::take(&mut app.chan.refresh) {
             asks += 1;
             app.on_channels(app.channels.to_vec());
         }
         assert_eq!(asks, 1 + UNKNOWN_RETRIES);
         app.on_posted(post("new-dm"), Some("D".into()));
-        assert!(!app.refresh_channels, "not asked for again on every post");
+        assert!(!app.chan.refresh, "not asked for again on every post");
     }
 
     #[test]
@@ -371,7 +383,7 @@ mod tests {
         assert_eq!(asked(), [(100, 3)]);
         app.on_deleted(3, vec![]);
         app.on_deleted(2, vec![]); // a late answer for an older drop does not reopen the gap
-        assert_eq!(app.drops_healed, app.drops);
+        assert_eq!(app.dels.healed, app.dels.drops);
     }
 
     #[test]
@@ -400,7 +412,7 @@ mod tests {
         let mut app = demo::app(&egui::Context::default(), "main");
         let post = |id: &str, root: &str, replies: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "someone", "channel_id": "c", "message": "hi", "create_at": 1, "root_id": root, "reply_count": replies})).unwrap() };
         app.posts = vec![post("root", "", 3), post("held", "root", 0)];
-        app.counted_replies.insert("counted".into());
+        app.list.counted.insert("counted".into());
         let gone = |id: &str| (id.to_string(), "root".to_string());
         app.on_deleted(0, vec![gone("unknown")]);
         assert_eq!(app.posts[0].reply_count, 3, "the count was read without it");
@@ -413,12 +425,12 @@ mod tests {
         let mut app = demo::app(&egui::Context::default(), "main");
         let post = |id: &str, root: &str, replies: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "someone", "channel_id": "c", "message": "hi", "create_at": 1, "root_id": root, "reply_count": replies})).unwrap() };
         app.posts = vec![post("root", "", 5), post("r1", "root", 0), post("r2", "root", 0), post("other", "", 1), post("o1", "other", 0), post("kept", "", 0)];
-        *app.editing.borrow_mut() = Some(("r2".into(), "text".into(), false));
+        *app.edit.open.borrow_mut() = Some(("r2".into(), "text".into(), false));
         let gone = |id: &str, root: &str| (id.to_string(), root.to_string());
-        app.counted_replies.insert("r1".into()); // so that its second entry reaches the guard against counting twice
+        app.list.counted.insert("r1".into()); // so that its second entry reaches the guard against counting twice
         // a reply twice, and a root whose loaded reply is not named
         app.on_deleted(0, vec![gone("r1", "root"), gone("r2", "root"), gone("r1", "root"), gone("other", "")]);
         assert_eq!(app.posts.iter().map(|p| (p.id.as_str(), p.reply_count)).collect::<Vec<_>>(), [("root", 3), ("kept", 0)]);
-        assert!(app.editing.borrow().is_none() && ["r1", "r2", "other"].iter().all(|id| app.deleted.contains(*id)));
+        assert!(app.edit.open.borrow().is_none() && ["r1", "r2", "other"].iter().all(|id| app.dels.ids.contains(*id)));
     }
 }

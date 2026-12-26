@@ -12,7 +12,7 @@ impl App {
         self.show_player(ui);
         self.show_youtube(ui);
         for url in embeds::take_retries(ui.ctx()) {
-            embeds::forget(&url, &mut self.files, &mut self.preview_ok.borrow_mut()); // "Try again" on a preview picture
+            embeds::forget(&url, &mut self.pics.files, &mut self.pics.preview_ok.borrow_mut()); // "Try again" on a preview picture
         }
         self.show_post_confirm(ui);
         self.show_post_dlg(ui);
