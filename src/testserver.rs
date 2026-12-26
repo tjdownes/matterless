@@ -547,7 +547,8 @@ fn thread_unread_counts_and_marks() {
     // (replies, unread, mentions) of the thread in bob's list
     let mine = |unread: bool| crate::threads::parse(&bob.threads_page(&team, "", unread).unwrap()).rows.into_iter().find(|r| r.id == root.id).map(|r| (r.replies, r.unread, r.mentions));
     assert_eq!(mine(false), Some((2, 2, 1)));
-    bob.thread_read(&team, &root.id, now_ms().max(last.create_at)).unwrap(); // (the server's clock may be ahead: `read_at` in threads.rs)
+    // what the app sends when the server's clock is ahead of this one (`read_at` in threads.rs); a mark at the reply's own time leaves its mention
+    bob.thread_read(&team, &root.id, last.create_at + 1).unwrap();
     assert_eq!((mine(false), mine(true)), (Some((2, 0, 0)), None));
     bob.thread_unread(&team, &root.id, &first.id).unwrap();
     assert_eq!(mine(true), Some((2, 2, 1)));

@@ -408,9 +408,10 @@ impl App {
         }
     }
 
-    /// The read mark of a thread: now, or its newest reply held if the server's clock is ahead of mine.
+    /// The read mark of a thread: now, or just after its newest reply held if the server's clock is ahead of mine (at the reply's own time
+    /// the server still counts its mention: tried on 12.2.1).
     fn read_at(&self, root: &str) -> i64 {
-        let newest = self.thread.iter().filter(|t| t.root == root).flat_map(|t| t.posts.iter().map(|p| p.create_at)).max();
+        let newest = self.thread.iter().filter(|t| t.root == root).flat_map(|t| t.posts.iter().map(|p| p.create_at + 1)).max();
         jiff::Timestamp::now().as_millisecond().max(newest.unwrap_or(0))
     }
 
@@ -922,7 +923,7 @@ mod tests {
         app.open_thread("old".into());
         let late = jiff::Timestamp::now().as_millisecond() + 3_600_000;
         app.thread.as_mut().unwrap().posts = vec![serde_json::from_value(json!({"id": "x", "user_id": "o", "channel_id": "c", "message": "m", "create_at": late})).unwrap()];
-        assert_eq!(app.read_at("old"), late);
+        assert_eq!(app.read_at("old"), late + 1);
 
         // a refused "mark unread" lifts the hold
         app.thread_mark_unread("old".into(), "x".into());
