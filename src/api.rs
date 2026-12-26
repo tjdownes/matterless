@@ -1243,18 +1243,34 @@ impl Client {
         Ok(serde_json::from_value(self.call("GET", &format!("/posts/{}", safe_id(id)?), None)?)?)
     }
 
-    /// Where a link points: a message's channel and team (`/posts/{id}/info`, which also answers for channels I have not joined), or
-    /// a channel of `team` by its name.
+    /// Where a link points: a message's channel and team (`/posts/{id}/info`, which also answers for channels I have not joined),
+    /// a channel of `team` by its name, or a person by username.
     pub fn locate(&self, team: &str, link: &crate::permalink::Link) -> R<crate::permalink::Place> {
         use crate::permalink::{Link, Place};
         match link {
-            Link::Post(id) => Place::from_info(&self.call("GET", &format!("/posts/{}/info", safe_id(id)?), None)?).ok_or_else(|| "unexpected answer".into()),
+            Link::Post(id) => {
+                let info = self.call("GET", &format!("/posts/{}/info", safe_id(id)?), None).or_else(|e| {
+                    // an old server without that address: a message I may read says its channel, and the channel its team
+                    let channel = self.post_by_id(id).map_err(|_| e)?.channel_id;
+                    let c = self.call("GET", &format!("/channels/{}", safe_id(&channel)?), None)?;
+                    R::Ok(json!({"team_id": c["team_id"], "channel_id": c["id"], "channel_type": c["type"], "channel_display_name": c["display_name"], "has_joined_team": true, "has_joined_channel": c["type"] != "O"}))
+                })?;
+                Place::from_info(&info).ok_or_else(|| "unexpected answer".into())
+            }
+            Link::Person(name) => {
+                if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) || name.starts_with('.') {
+                    return Err("not a username".into());
+                }
+                let u = self.call("GET", &format!("/users/username/{name}"), None)?;
+                Ok(Place { team: String::new(), channel: safe_id(u["id"].as_str().unwrap_or(""))?.into(), name: String::new(), open: false, in_team: true, in_channel: false })
+            }
             Link::Channel { name, .. } => {
                 let team = safe_id(team)?;
                 let c: Channel = serde_json::from_value(self.call("GET", &format!("/teams/{team}/channels/name/{}", safe_id(name)?), None)?)?;
                 safe_id(&c.id)?;
-                // only asked for a channel that is not in my list
-                Ok(Place { team: team.into(), channel: c.id, name: crate::clean_to(&c.display_name, 64), open: c.kind == "O", in_team: true, in_channel: false })
+                // only asked for a channel that is not in my list; the server shows a direct or group message only to its members
+                let direct = matches!(c.kind.as_str(), "D" | "G");
+                Ok(Place { team: if direct { String::new() } else { team.into() }, channel: c.id, name: crate::clean_to(&c.display_name, 64), open: c.kind == "O", in_team: true, in_channel: direct })
             }
         }
     }
@@ -1262,6 +1278,27 @@ impl Client {
     /// The page of posts just before the post with id `before`.
     pub fn posts_before(&self, channel: &str, before: &str) -> R<Vec<Post>> {
         self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&before={}{}", safe_id(channel)?, safe_id(before)?, self.roots_only()))
+    }
+
+    /// The page of posts just after the post with id `after`.
+    pub fn posts_after(&self, channel: &str, after: &str) -> R<Vec<Post>> {
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&after={}{}", safe_id(channel)?, safe_id(after)?, self.roots_only()))
+    }
+
+    /// The post `id` with the page before it and the page after it, and whether there are older ones. The server compares times: asked for
+    /// what follows the last post before it, it answers with the post itself and all that share its millisecond.
+    pub fn posts_around(&self, channel: &str, id: &str) -> R<(Vec<Post>, bool)> {
+        let mut posts = self.posts_before(channel, id)?;
+        let more = !posts.is_empty(); // (a short page is not the beginning: an old server hides burn-on-read messages after counting)
+        let from = match posts.last().map(|p| p.id.clone()) {
+            Some(last) => last,
+            None => {
+                posts.push(self.post_by_id(id)?); // the channel's first message
+                id.to_string()
+            }
+        };
+        posts.extend(self.posts_after(channel, &from)?);
+        Ok((posts, more))
     }
 
     /// With collapsed reply threads a page of a channel is root posts only (their `reply_count` comes with them).
@@ -1508,15 +1545,17 @@ impl Client {
 
     /// The root post and its replies, oldest first, read `THREAD_PAGE` at a time (see `page_thread`).
     pub fn thread(&self, root: &str, cap: usize) -> R<ThreadFetch> {
-        let root = safe_id(root)?;
-        page_thread(cap, THREAD_MAX_PAGES, |from| {
-            let mut path = format!("{}/api/v4/posts/{root}/thread?perPage={THREAD_PAGE}&direction=down", self.base);
-            if let Some((id, at)) = from {
-                path += &format!("&fromPost={}&fromCreateAt={at}", safe_id(id)?);
-            }
-            let mut r = self.fetch(path, 30)?;
-            oldest_first(&r.body_mut().read_to_string()?)
-        })
+        page_thread(cap, THREAD_MAX_PAGES, |from| self.thread_page(root, from))
+    }
+
+    /// One page of a thread, after the post `from` (id and time).
+    pub fn thread_page(&self, root: &str, from: Option<(&str, i64)>) -> R<Vec<Post>> {
+        let mut path = format!("{}/api/v4/posts/{}/thread?perPage={THREAD_PAGE}&direction=down", self.base, safe_id(root)?);
+        if let Some((id, at)) = from {
+            path += &format!("&fromPost={}&fromCreateAt={at}", safe_id(id)?);
+        }
+        let mut r = self.fetch(path, 30)?;
+        oldest_first(&r.body_mut().read_to_string()?)
     }
 
     /// A user's profile picture, as the server stores it (at most `MAX_AVATAR_BYTES`); the caller decodes it with strict limits.
@@ -3069,6 +3108,54 @@ pub(crate) mod tests {
             }
         });
         url
+    }
+
+    /// A client of a local server that answers each path (after `/api/v4`) with what `answer` says, or 404.
+    fn client_of(answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> super::Client {
+        let base = scripted(move |what, _| {
+            Some(what.strip_prefix("GET /api/v4").and_then(&answer).map_or_else(|| reply("404 Not Found", 0, "{}"), |b| reply("200 OK", 0, &b)))
+        });
+        super::Client::from_token(&base, "t").unwrap()
+    }
+
+    #[test]
+    fn the_messages_around_one_are_a_page_before_it_and_a_page_after() {
+        let page = |ids: &[&str]| {
+            let posts: serde_json::Map<String, serde_json::Value> = ids.iter().map(|i| (i.to_string(), serde_json::json!({"id": i, "user_id": "u", "channel_id": "c1", "message": "m", "create_at": i[1..].parse::<i64>().unwrap()}))).collect();
+            serde_json::json!({"order": ids.iter().rev().collect::<Vec<_>>(), "posts": posts}).to_string()
+        };
+        let c = client_of(move |path| {
+            Some(match path {
+                "/channels/c1/posts?per_page=60&before=p3" => page(&["p1", "p2"]),
+                "/channels/c1/posts?per_page=60&after=p2" => page(&["p3", "p4"]),
+                "/channels/c1/posts?per_page=60&before=p1" => page(&[]),
+                "/channels/c1/posts?per_page=60&after=p1" => page(&["p2", "p3"]),
+                "/posts/p1" => r#"{"id":"p1","user_id":"u","channel_id":"c1","message":"m","create_at":1}"#.to_string(),
+                _ => return None,
+            })
+        });
+        let ids = |id: &str| c.posts_around("c1", id).map(|(p, more)| (p.into_iter().map(|p| p.id).collect::<Vec<_>>().join(" "), more)).unwrap();
+        assert_eq!(ids("p3"), ("p1 p2 p3 p4".into(), true));
+        assert_eq!(ids("p1"), ("p1 p2 p3".into(), false));
+        assert!(c.posts_around("c1", "../x").is_err());
+    }
+
+    #[test]
+    fn an_old_server_says_where_a_message_is_by_its_channel() {
+        use crate::permalink::Link;
+        let c = client_of(|path| {
+            Some(match path {
+                "/posts/p1" => r#"{"id":"p1","user_id":"u","channel_id":"c1","message":"m"}"#.to_string(),
+                "/channels/c1" => r#"{"id":"c1","team_id":"t2","type":"P","display_name":"Plans","name":"plans"}"#.to_string(),
+                "/users/username/ann.lee" => r#"{"id":"u9","username":"ann.lee"}"#.to_string(),
+                _ => return None,
+            })
+        });
+        let p = c.locate("t1", &Link::Post("p1".into())).unwrap();
+        assert!(p.team == "t2" && p.channel == "c1" && p.in_team && p.in_channel && !p.open);
+        assert!(c.locate("t1", &Link::Post("p2".into())).is_err());
+        assert_eq!(c.locate("t1", &Link::Person("ann.lee".into())).unwrap().channel, "u9");
+        assert!(c.locate("t1", &Link::Person("../me".into())).is_err());
     }
 
     /// A server that begins to answer and then says nothing more, and a sign that it did.

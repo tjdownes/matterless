@@ -4,6 +4,18 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Refreshing a very long thread no longer holds up sending** (bead mtl-fk1q): a thread loaded as a whole is read again page by page after a reconnect, and what you are reading stays.
+- **Links into another server of your list open in the app** (bead mtl-yiu0): a message, channel or direct-message link asks first, naming the server and its address, then switches and opens it there. Only the exact address of a server you added counts, and each server is asked only with its own sign-in.
+- **Links to old messages open at once, however old** (bead mtl-07j): the app asks for the messages around the linked one instead of loading earlier messages page by page (up to 30 requests, and nothing further back than about 1800 messages). **Load newer messages** and **Jump to latest** lead back. What arrives meanwhile stays unread and is notified; the button counts it.
+- **Links into direct and group messages that the sidebar does not show** (bead mtl-5my): a closed conversation is listed again, and one the app does not know yet is looked up once more before the link fails. On an old server that cannot say which team a message belongs to, the app now finds out from the message's channel.
+- **Links to direct messages open in the app** (bead mtl-j14): `…/messages/@name` opens your messages with that person, or their card when there are none yet (**Message** starts them); links to group messages open too. The reply a link points to is marked in the thread panel's own list.
+- **Fixed: a link to a system notice that is not listed did nothing** (bead mtl-7yy1). The status line now says why, for example that join and leave messages are switched off and where to switch them on.
+- **Links to a reply go to the reply** (bead mtl-fk1q): the thread panel scrolls to it and marks it, also in a thread longer than the 1000 replies loaded at first (the whole thread is then loaded, up to 10,000 posts). Before, the panel stayed at the newest reply.
+- **`~channel` names of public channels you have not joined are links** (bead mtl-bnf): a click asks before joining, naming the channel and its team. The server says which names those are.
+- **Always load pictures from hosts you choose** (bead mtl-2mi3): Settings > Advanced has a list of exact host names whose pictures in messages load without a click. Empty by default, so nothing changes until you add one.
+- **Link previews** (bead mtl-01s): a quoted message names its author instead of "Someone", a linked picture in a format the app cannot read (such as SVG) says so instead of offering a button that fails, and the Load button works after 256 pictures too.
+- **Fixed: with an image proxy on the server, the link shown for an image in a message went to the proxy instead of the image's own site** (bead mtl-th3w). It needs a browser session, so the browser showed an error, and it hid where the image is from.
+- **The note after Copy public link names the site the link points to** (bead mtl-vaex): the server chooses that address, so look before you share it. Reading the text of an X post no longer takes quadratic time on text full of `&`.
 - **Fixed: the number beside a team's icon missed mentions in replies when collapsed reply threads are off** (bead mtl-upuy).
 - **Fixed: a message deleted while you were offline could stay in a channel that had been empty when you opened it** (bead mtl-hhtn).
 - **The Files window says so when the server lists only the newest 100 files** (bead mtl-bfhp), as Mattermost does without a search engine.

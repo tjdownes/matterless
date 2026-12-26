@@ -255,7 +255,12 @@ pub struct PostProps {
     pub bot: crate::botpost::BotProps,
     /// Bot cards (`props.attachments`).
     pub cards: Vec<crate::cards::Card>,
+    /// The channels its text names with `~` that the server says I may know of (`props.channel_mentions`): (URL name, its team's).
+    pub channels: Vec<(String, String)>,
 }
+
+/// Most channels taken from `props.channel_mentions` of one post.
+const MAX_CHANNELS: usize = 50;
 
 impl PostProps {
     pub fn from_json(props: &Value) -> PostProps {
@@ -263,9 +268,10 @@ impl PostProps {
         let about = ["username", "addedUsername", "removedUsername"].iter().filter_map(|k| props[*k].as_str()).filter(username).map(String::from).collect();
         let text = |a: &str, b: &str| props[a].as_str().or_else(|| props[b].as_str()).unwrap_or("").chars().take(600).collect();
         let (old, new) = (text("old_header", "old_purpose"), text("new_header", "new_purpose"));
+        let channels = props["channel_mentions"].as_object().into_iter().flatten().filter_map(|(name, c)| Some((name.clone(), c["team_name"].as_str()?.to_string()))).take(MAX_CHANNELS).collect();
         let force = &props["force_notification"];
         let silent = props["silent_notification"] == true && force != &Value::Bool(true) && force.as_str().is_none_or(str::is_empty);
-        PostProps { silent, old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about, bot: crate::botpost::BotProps::from_json(props), cards: crate::cards::parse(&props["attachments"]) }
+        PostProps { silent, channels, old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about, bot: crate::botpost::BotProps::from_json(props), cards: crate::cards::parse(&props["attachments"]) }
     }
 }
 

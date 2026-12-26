@@ -101,6 +101,7 @@ pub(crate) fn apply_edit(posts: &mut [Post], edited: &Post, pin_locked: bool) ->
                 }
                 p.message = edited.message.clone();
                 p.props.cards = edited.props.cards.clone(); // a bot updates its card this way
+                p.props.channels = edited.props.channels.clone();
                 if edited.metadata.expire_at != 0 {
                     p.metadata.expire_at = edited.metadata.expire_at; // a burn-on-read post opened (see `priority`)
                     p.metadata.files = edited.metadata.files.clone();

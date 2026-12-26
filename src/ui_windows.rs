@@ -35,7 +35,7 @@ impl App {
     /// The Settings window, and what a change in it sets going (preferences, categories).
     pub(crate) fn settings_window(&mut self, ui: &mut egui::Ui) {
         if let Some(mut tab) = self.settings_open {
-            let before = self.settings;
+            let before = self.settings.clone();
             let o = settings::show(ui, &mut self.settings, &mut tab, &settings::Account { me: self.me.as_ref(), saving: self.sp.notify_busy });
             let (changed, close) = (o.changed, o.close);
             // the demo writes nothing outside itself
@@ -85,6 +85,7 @@ impl App {
         self.about_ui(ui);
         self.chans_ui(ui);
         self.join_link_ui(ui);
+        self.elsewhere_ui(ui);
         self.dm_ui(ui);
         self.teams_ui(ui);
         self.team_dlg_ui(ui);

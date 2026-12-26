@@ -100,9 +100,7 @@ impl App {
             if let Some(ch) = self.current.clone() {
                 self.cmd(Cmd::Posts(ch));
             }
-            if let Some(th) = &self.thread {
-                self.cmd(Cmd::Thread(th.root.clone(), th.cap));
-            }
+            self.fetch_thread();
         }
     }
 
@@ -176,6 +174,9 @@ impl App {
     }
 
     pub(crate) fn on_posts(&mut self, p: Vec<Post>) {
+        if self.in_past() {
+            return; // the latest messages do not touch the ones shown
+        }
         // shortcut: with collapsed threads a page has no replies, so one that races the fetch is counted twice until the next load
         // The server's reply_count already includes the replies it sent us; don't count them again when they echo live.
         self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
@@ -256,11 +257,13 @@ impl App {
             let held = reconcile(std::mem::take(&mut th.posts), &p);
             th.posts = merge_posts(p, held, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
             self.thread_loaded(&root);
+            self.thread_arrived(&root, fetch.cut);
         }
     }
 
     pub(crate) fn on_thread_failed(&mut self, root: String, error: String) {
         if let Some(th) = self.thread.as_mut().filter(|t| t.root == root) {
+            th.filling = None;
             th.error = format!("Could not load this thread: {error}");
         }
     }
@@ -274,7 +277,7 @@ impl App {
         let held = self.unread_state.hold.then(|| self.current.clone()).flatten();
         for m in ms {
             if self.on_screen(&m.channel_id) && held.as_deref() != Some(&m.channel_id) {
-                continue; // being read (under the Admin console the open channel counts like the others)
+                continue; // being read (under the Admin console, or while the list shows the past, the open channel counts like the others)
             }
             let chan = self.channels.iter().find(|c| c.id == m.channel_id);
             let total = chan.map_or(0, |c| c.total_msg_count);

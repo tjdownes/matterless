@@ -1952,7 +1952,7 @@ mod tests {
         // the same while its thread is open (one box typed in is saved another way than all of them)
         let mut post = demo::posts().remove(0);
         (post.id, post.channel_id) = ("root1".into(), C.into());
-        app.thread = Some(Thread { root: "root1".into(), channel: C.into(), posts: vec![post], draft: "my reply".into(), attachments: vec![], error: String::new(), cap: 200, cut: false, newest_missing: false });
+        app.thread = Some(Thread { root: "root1".into(), channel: C.into(), posts: vec![post], draft: "my reply".into(), attachments: vec![], error: String::new(), cap: 200, cut: false, newest_missing: false, filling: None });
         app.sync_drafts();
         app.thread.as_mut().unwrap().draft.push_str(" typed on");
         app.sync_drafts();

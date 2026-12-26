@@ -217,7 +217,7 @@ impl App {
             });
         });
         if let Some(t) = new_tone {
-            let old = self.settings;
+            let old = self.settings.clone();
             self.settings.skin_tone = t;
             self.write_prefs(serverprefs::diff(&old, &self.settings));
             self.save_settings();

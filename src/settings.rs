@@ -102,7 +102,7 @@ pub enum NotifyMode {
     Nothing,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 #[serde(default)] // a config file from an older version, or with a field missing, still loads
 pub struct Settings {
     #[serde(deserialize_with = "lenient")]
@@ -143,6 +143,9 @@ pub struct Settings {
     /// Off by default (so link pictures load by themselves): when the server has no image proxy, ask before loading a link picture straight from its site.
     #[serde(deserialize_with = "lenient")]
     pub ask_before_direct_pictures: bool,
+    /// Hosts whose pictures load without a click, as saved by `advanced_tab` (`picture_hosts`; empty by default).
+    #[serde(deserialize_with = "lenient")]
+    pub picture_hosts: String,
     /// Off by default (so lookups are on): do not ask X for previews of its links (see `social`).
     #[serde(deserialize_with = "lenient")]
     pub no_social_previews: bool,
@@ -637,11 +640,46 @@ pub fn still() -> bool {
 
 thread_local! {
     static VIEW: Cell<(bool, bool, SendMode, bool, PlayLimit)> = const { Cell::new((false, false, SendMode::Enter, false, PlayLimit::Mb256)) };
+    /// `Settings::picture_hosts`, and the hosts in it.
+    static PICTURE_HOSTS: std::cell::RefCell<(String, Vec<String>)> = const { std::cell::RefCell::new((String::new(), Vec::new())) };
+}
+
+/// Most hosts whose pictures load without a click, and the characters of the box they are typed in.
+const HOSTS_MAX: usize = 50;
+const HOSTS_CHARS: usize = 2000;
+
+/// The host names in a typed list, as addresses hold them (lower case, other alphabets as `xn--…`, so a look-alike shows), and the entries
+/// that are not one.
+fn picture_hosts(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut hosts, mut bad) = (vec![], vec![]);
+    for e in text.split([',', ';']).flat_map(str::split_whitespace) {
+        match url::Host::parse(e) {
+            Ok(url::Host::Domain(d)) if hosts.len() < HOSTS_MAX && d.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) => {
+                if !hosts.contains(&d) {
+                    hosts.push(d);
+                }
+            }
+            _ => bad.push(e.to_string()),
+        }
+    }
+    (hosts, bad)
+}
+
+/// Whether I chose to load pictures from this address's host without a click: exactly that host (no subdomains), on the usual port.
+pub fn picture_host(url: &str) -> bool {
+    PICTURE_HOSTS.with_borrow(|(_, hosts)| {
+        !hosts.is_empty() && url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.port().is_none() && u.host_str().is_some_and(|h| hosts.iter().any(|x| x == h)))
+    })
 }
 
 /// Mirrors the switches for the drawing code, like `set_still`.
 pub fn set_view(s: &Settings) {
     VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode, s.show_latex, s.play_limit));
+    PICTURE_HOSTS.with_borrow_mut(|h| {
+        if h.0 != s.picture_hosts {
+            *h = (s.picture_hosts.clone(), picture_hosts(&s.picture_hosts).0);
+        }
+    });
     crate::spell::set_enabled(!s.no_spell_check);
 }
 
@@ -951,11 +989,36 @@ fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut O
     na(ui, "Automatic replies", "an enterprise feature of the server.");
 }
 
+/// The hosts whose pictures load without a click. Saved with a button: a half-typed name is another site.
+fn picture_hosts_box(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
+    ui.add_space(4.0);
+    ui.label(RichText::new("Always load pictures from these hosts").strong());
+    note(ui, "Exact host names, separated by commas (img.example.com does not include example.com). Pictures from them load without a click, through your server if it has an image proxy; if not, those sites see your address.");
+    let id = ui.make_persistent_id("picture_hosts_buf");
+    let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| s.picture_hosts.clone());
+    let r = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(320.0).char_limit(HOSTS_CHARS).hint_text("for example: img.example.com"));
+    crate::a11y::name(&r, "Always load pictures from these hosts");
+    if r.changed() {
+        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+    }
+    let (hosts, bad) = picture_hosts(&buf);
+    if !bad.is_empty() {
+        note(ui, &format!("Not a host name, or more than {HOSTS_MAX}: {}", crate::clean_to(&bad.join(", "), 120)));
+    }
+    if ui.add_enabled(bad.is_empty() && buf != s.picture_hosts, egui::Button::new("Save hosts")).clicked() {
+        s.picture_hosts = hosts.join(", ");
+        o.changed = true;
+        ui.data_mut(|d| d.remove_temp::<String>(id)); // shows what was saved: the names as addresses hold them
+    }
+    ui.add_space(4.0);
+}
+
 fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     o.changed |= choice(ui, "Send messages on (account)", &mut s.send_mode, &[(SendMode::Enter, "Enter"), (SendMode::CtrlEnter, "Ctrl+Enter (Cmd+Enter on a Mac)"), (SendMode::CtrlEnterInCode, "Enter, but Ctrl+Enter inside a code block")]);
     note(ui, "Shift+Enter is always a new line.");
     ui.add_space(8.0);
     o.changed |= switch_not(ui, "Load link pictures straight from their sites when my server has no image proxy", "Like the official web app. Those sites see your address. Off: each picture waits for a click. With an image proxy your server always fetches them, after a click.", &mut s.ask_before_direct_pictures);
+    picture_hosts_box(ui, s, o);
     o.changed |= switch_not(ui, "Ask X for previews of its links", "X gives your server nothing to preview, so this computer asks X. X sees your address. Off, or with the setting above off: the link stays plain.", &mut s.no_social_previews);
     o.changed |= kit::switch_row(ui, "Show the admin console preview", "Adds Admin console… to your account menu if your server account may use it. It can change users, teams, channels and server settings. A few pages are still placeholders.", &mut s.show_admin_preview).changed();
     o.changed |= switch_not(ui, "Keep drafts between runs", "Unsent text is saved in your settings file, as plain text that only your user account can read. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.", &mut s.forget_drafts);
@@ -1135,7 +1198,7 @@ mod tests {
         let mut found = vec![];
         for (tab, _) in TABS {
             let ctx = egui::Context::default();
-            let mut s = start;
+            let mut s = start.clone();
             let switches = (0..3).map(|_| frame(&ctx, &mut s, tab, None).1).last().unwrap();
             for (id, label, on) in switches {
                 let (o, _) = frame(&ctx, &mut s, tab, Some(id));
@@ -1338,6 +1401,24 @@ mod tests {
     fn unknown_values_from_a_newer_version_do_not_break_the_file() {
         let s: Settings = serde_json::from_str(r#"{"theme":"Sepia","clock":7,"sound":true,"notify":"All"}"#).unwrap();
         assert!(s.theme == Theme::Dark && s.clock == Clock::System && s.sound && s.notify == NotifyMode::All);
+    }
+
+    #[test]
+    fn pictures_load_without_a_click_only_from_exactly_the_listed_hosts() {
+        assert!(!picture_host("https://img.example.com/a.png"), "none by default");
+        let (hosts, bad) = picture_hosts("IMG.Example.com, img.example.com; b\u{fc}cher.example https://x.example/ a.example:8443 *.example.org 10.0.0.1");
+        assert_eq!(hosts, ["img.example.com", "xn--bcher-kva.example"]);
+        assert_eq!(bad, ["https://x.example/", "a.example:8443", "*.example.org", "10.0.0.1"]);
+        assert_eq!(picture_hosts(&(0..99).map(|n| format!("h{n}.example ")).collect::<String>()).0.len(), HOSTS_MAX);
+        set_view(&Settings { picture_hosts: hosts.join(", "), ..Default::default() });
+        for ok in ["https://img.example.com/a.png", "http://IMG.example.com/", "https://img.example.com:443/a", "https://b\u{fc}cher.example/a"] {
+            assert!(picture_host(ok), "{ok}");
+        }
+        for no in ["https://example.com/a", "https://a.img.example.com/", "https://img.example.com.evil.example/", "https://img.example.com@evil.example/", "https://img.example.com:8443/", "https://img.example.com./", "https://\u{456}mg.example.com/", "ftp://img.example.com/a", ""] {
+            assert!(!picture_host(no), "{no}");
+        }
+        set_view(&Settings::default());
+        assert!(!picture_host("https://img.example.com/a.png"));
     }
 
     #[test]
