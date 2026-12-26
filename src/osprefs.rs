@@ -27,6 +27,7 @@ pub fn follow(ctx: &egui::Context) {
     if READ_ONCE.swap(true, Relaxed) && !focused {
         return;
     }
+    crate::notify::read_permission();
     let ctx = ctx.clone();
     let read = move || {
         let last = (REDUCED.load(Relaxed), TEXT_PERCENT.load(Relaxed));

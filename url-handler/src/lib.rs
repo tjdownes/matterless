@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Receives the macOS "open this URL" Apple event (`kAEGetURL`) that winit does not expose, and hands each URL string to a callback;
-//! and lets the app veto a quit (`hold_quit`), which winit does not expose either.
+//! lets the app veto a quit (`hold_quit`), which winit does not expose either; and reads whether the user lets this app show notifications.
 //! This is one of six crates of the project with `unsafe` (the others: `taskbar-badge`, `spell-win` and the helper programs
 //! `latex-helper`, `pdf-helper` and `video-helper`); off macOS `install` does nothing.
 
@@ -26,6 +26,13 @@ pub fn on_reopen(reopen: impl Fn() + Send + Sync + 'static) {
     imp::on_reopen(Box::new(reopen));
 }
 
+/// Asks macOS for this app's notification permission and gives `answer` the number (`UNAuthorizationStatus`: 0 never asked, 1 denied,
+/// 2 allowed, ...), on a thread of the system's. Nobody waits, the user is not asked, nothing is changed. No answer outside an app bundle
+/// (`cargo run`), when macOS refuses, and off macOS. The first call can take a moment: not on the UI thread.
+pub fn notification_status(answer: impl Fn(isize) + Send + 'static) {
+    imp::notification_status(answer);
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use objc2::rc::Retained;
@@ -35,6 +42,28 @@ mod imp {
 
     #[link(name = "AppKit", kind = "framework")]
     unsafe extern "C" {}
+    #[link(name = "UserNotifications", kind = "framework")]
+    unsafe extern "C" {}
+
+    pub fn notification_status(answer: impl Fn(isize) + Send + 'static) {
+        let done = block2::RcBlock::new(move |settings: *mut AnyObject| {
+            // SAFETY: the UNNotificationSettings that macOS passes, valid during the call; a plain getter that returns an NSInteger enum.
+            if let Some(settings) = unsafe { settings.as_ref() } {
+                answer(unsafe { msg_send![settings, authorizationStatus] });
+            }
+        });
+        // SAFETY: plain getters, and a method that copies the block it gets and may be called on any thread; the block is Send. Outside an app
+        // bundle the notification center raises an exception: the path is looked at, not the bundle's identifier, which the
+        // notification library replaces with another app's. What it raises all the same is caught, and is no answer.
+        let _ = objc2::exception::catch(std::panic::AssertUnwindSafe(|| unsafe {
+            let bundle: Retained<AnyObject> = msg_send![objc2::class!(NSBundle), mainBundle];
+            let path: Option<Retained<objc2_foundation::NSString>> = msg_send![&*bundle, bundlePath];
+            if path.is_some_and(|p| p.to_string().ends_with(".app")) {
+                let center: Retained<AnyObject> = msg_send![objc2::class!(UNUserNotificationCenter), currentNotificationCenter];
+                let _: () = msg_send![&*center, getNotificationSettingsWithCompletionHandler: &*done];
+            }
+        }));
+    }
 
     static CALLBACK: OnceLock<Box<dyn Fn(String) + Send + Sync>> = OnceLock::new();
     static HOLD: OnceLock<Box<dyn Fn() -> bool + Send + Sync>> = OnceLock::new();
@@ -160,4 +189,17 @@ mod imp {
     pub fn install(_cb: Box<dyn Fn(String) + Send + Sync>) {}
     pub fn hold_quit(_hold: Box<dyn Fn() -> bool + Send + Sync>) {}
     pub fn on_reopen(_reopen: Box<dyn Fn() + Send + Sync>) {}
+    pub fn notification_status(_answer: impl Fn(isize) + Send + 'static) {}
+}
+
+#[cfg(test)]
+mod tests {
+    /// A test program is no app bundle, where macOS would raise an exception that ends the process.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // a test program gets no answer: that is what is tested
+    fn outside_an_app_nobody_is_asked_about_notifications() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::notification_status(move |status| tx.send(status).unwrap());
+        assert_eq!(rx.recv(), Err(std::sync::mpsc::RecvError), "the answer's closure is dropped unused");
+    }
 }
