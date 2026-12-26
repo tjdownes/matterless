@@ -7,7 +7,7 @@
 //! shortcut: the first 60 team schemes and 50 channel search results; `sysconsole_*` permissions are left out (the System Roles page's job).
 use super::channels;
 use super::confirm::{Answer, Confirm};
-use super::list::{self, Line, cl, friendly, table, title, col, Col};
+use super::list::{self, Line, cl, friendly, read_table, title, col, Col};
 use super::perms::role_names;
 use super::schemes_edit::{self as edit, Changes, LEVELS, ModChanges, Role, RoleWrite};
 use super::schemes_team as team;
@@ -493,7 +493,7 @@ fn perm_table(ui: &mut egui::Ui, perms: &[Perm], columns: usize, want: &str) {
         Line { cells: std::iter::once(p.name.clone()).chain(marks).collect(), dim: false, hover: label.clone(), label }
     };
     let cols: Vec<Col> = HEADS[..=columns].iter().enumerate().map(|(i, h)| if i == 0 { col(h, 220.0, 1.0, 0) } else { col(h, 70.0, 0.0, 0) }).collect();
-    table(ui, "admin_perm_rows", &cols, &rows, row, None);
+    read_table(ui, "admin_perm_rows", &cols, &rows, row);
 }
 
 /// "Review changes…" (true when clicked) and "Undo all".
@@ -642,7 +642,7 @@ fn moderation_section(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str,
                     let label = format!("{name}: members {members}, guests {guests}");
                     Line { cells: vec![name.clone(), members, guests], dim: false, hover: name, label }
                 };
-                table(ui, "admin_mod_rows", &[col("Permission", 220.0, 2.0, 0), col("Members", 90.0, 1.0, 0), col("Guests", 90.0, 1.0, 0)], rows, row, None);
+                read_table(ui, "admin_mod_rows", &[col("Permission", 220.0, 2.0, 0), col("Members", 90.0, 1.0, 0), col("Guests", 90.0, 1.0, 0)], rows, row);
                 return out;
             }
             for m in rows.iter().filter(|m| MODERATED.contains(&m.key.as_str())) {

@@ -424,7 +424,7 @@ impl App {
         }
     }
 
-    /// A live `user_updated`: my own status replaces mine, another person's is remembered. Only a user object that carries `props` counts.
+    /// A live `user_updated`: my own status replaces mine, another person's is remembered. A trimmed user object without `props` does not get here.
     pub fn on_user_props(&mut self, id: String, c: Option<CustomStatus>) {
         if id == self.my_id() {
             if let Some(m) = self.me.as_mut() {
@@ -479,7 +479,7 @@ impl App {
                     crate::kit::section_header(ui, "Recent");
                     for (e, t) in &recent {
                         let l = [glyph(e), t.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
-                        if crate::kit::list_row(ui, &l, 36.0, false, |ui, row| row.text(ui, |ui| drop(ui.add(egui::Label::new(l.as_str()).truncate())))).clicked() && !d.saving {
+                        if crate::kit::list_row(ui, &l, 36.0, false, true, |ui, row| row.text(ui, |ui| drop(ui.add(egui::Label::new(l.as_str()).truncate())))).clicked() && !d.saving {
                             d.emoji = e.clone();
                             d.text = t.clone();
                         }

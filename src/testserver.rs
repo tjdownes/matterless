@@ -4,10 +4,12 @@
 //! The app's own client against a real Mattermost server on this computer (tools/testserver, docs/testing.md). Ignored by default and
 //! run only with `MATTERLESS_TEST_SERVER` set; no other host is ever contacted. Nothing here touches the keychain or the app's files.
 
+mod account;
 pub(crate) mod device;
 mod drafts;
 mod reading;
 mod security_window;
+mod sign_out;
 
 use crate::admin::testserver::{new_user, off, password, revoke_sessions, set};
 use crate::api::{Channel, Client, THREAD_CAP, WsEvent, ws_loop};
@@ -541,11 +543,12 @@ fn thread_unread_counts_and_marks() {
     let (team, channel) = room(&alice, &bob);
     let root = send(&bob, &channel.id, "", "a question");
     let first = send(&alice, &channel.id, &root.id, "an answer");
-    send(&alice, &channel.id, &root.id, "@bob another");
+    let last = send(&alice, &channel.id, &root.id, "@bob another");
     // (replies, unread, mentions) of the thread in bob's list
     let mine = |unread: bool| crate::threads::parse(&bob.threads_page(&team, "", unread).unwrap()).rows.into_iter().find(|r| r.id == root.id).map(|r| (r.replies, r.unread, r.mentions));
     assert_eq!(mine(false), Some((2, 2, 1)));
-    bob.thread_read(&team, &root.id, now_ms()).unwrap();
+    // what the app sends when the server's clock is ahead of this one (`read_at` in threads.rs); a mark at the reply's own time leaves its mention
+    bob.thread_read(&team, &root.id, last.create_at + 1).unwrap();
     assert_eq!((mine(false), mine(true)), (Some((2, 0, 0)), None));
     bob.thread_unread(&team, &root.id, &first.id).unwrap();
     assert_eq!(mine(true), Some((2, 2, 1)));

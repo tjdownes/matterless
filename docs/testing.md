@@ -45,7 +45,7 @@ Needs Docker with Compose, `curl`, `openssl` and `python3`.
 
 ```bash
 tools/testserver/server.sh pull   # once: downloads the images (the only command that downloads anything)
-tools/testserver/server.sh up     # start at http://127.0.0.1:18065 and seed it
+tools/testserver/server.sh up     # start at http://127.0.0.1:18065 and seed it (a new one takes 1 to 2 minutes until it is ready)
 tools/testserver/server.sh test   # restart the server (its data stays) and run the tests
 tools/testserver/server.sh down   # stop, keep the data
 tools/testserver/server.sh wipe   # stop and delete the data and passwords
@@ -59,14 +59,18 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   `tools/check-secrets.sh` refuses to commit files with those names, and the script's `curl` calls never use a proxy.
 - The tests run only with `MATTERLESS_TEST_SERVER` set (`server.sh test` sets it) and refuse any address other than
   `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files (see "What a test run may touch").
-- A run takes about 10 minutes; two of them are the wait for a refused sign-in to be believed.
+- A run takes about 13 minutes; two of them are the wait for a refused sign-in to be believed.
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
 - Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
   cannot be put back. Test channels (over 200 per run) and teams are archived and test users and
-  bots deactivated at the end; the server keeps them like that until `wipe`. A run that was killed puts nothing back: if a later run then fails
-  (for example `permission_defaults_and_reset`, which expects the server's default roles), `wipe` and `up`.
+  bots deactivated at the end; the server keeps them like that until `wipe`. A run that was killed puts nothing back: changed settings and roles, installed plugins, a brand
+  image and a saved SMTP password stay. Only `RestrictSystemAdmin` is switched off by the next `up`. After a killed run, `wipe` and `up`.
 - One test is a mail server itself (a port on 127.0.0.1 for as long as the tests run): the container reaches it as `host.docker.internal`, which
   Docker Desktop and Colima provide. With Docker on Linux that test fails (add `extra_hosts` to `compose.yaml` there).
+- Plugins are on, but none runs until a test installs one, and only those that the image brings along (`/mattermost/prepackaged_plugins`): `compose.yaml` switches
+  off automatic installation and the remote marketplace, so nothing is fetched. Each test removes its plugins at the end (saving a setting takes many
+  seconds while several run); their entries in the server's settings stay until `wipe`.
+- Two tests use `mmctl --local` through `docker exec`: for `RestrictSystemAdmin`, which no administrator can take back, and to see that a secret was stored.
 - `compose.yaml` turns on the server's feature flag for weekly scheduled messages, which 12.2.1 leaves off.
 - Under emulation the server can crash or hang while Docker still calls it healthy (then every request times out). It holds its garbage
   collector back because of that and grows by about 1.3 GiB per run, so `test` restarts it first. Only one
@@ -113,15 +117,26 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   reload the configuration, invalidate invites (a pending one stops working), new public link salt (old links stop working), test the site URL,
   the email test, the file storage test (on S3 only that it fails with the server's reason), recycle database connections; every setting the pages list exists, except
   three theme settings of newer servers; four theme and app version settings changed and put back; the two
-  LaTeX settings reach the app, which draws a formula of a real message; the plugin switches, the one for plugins before login included, each alone (no plugin runs); GitLab sign-in is
+  LaTeX settings reach the app, which draws a formula of a real message; the plugin switches, each alone; GitLab sign-in is
   offered when the server has it (the offer only).
 - **Admin, permissions and integrations:** a change to the members' role and a channel's moderation, both undone; the server's default roles are the
   app's defaults, and Reset to defaults leads back to them in all four columns (bookmark, custom group, playbook, run, agent and shared channel
   permissions included), and in that of playbook and run administrators; a permission the server does not know is refused; OAuth apps (provider off, create, edit,
-  regenerate, delete, public client, one that registered itself); counting and revoking access tokens that live too long; the "plugins are off" explanation; incoming webhooks
+  regenerate, delete, public client, one that registered itself); counting and revoking access tokens that live too long; incoming webhooks
   (create, post through, edit, delete), outgoing webhooks (the token survives an edit, regenerate, delete), slash commands (create, run, edit, regenerate, delete);
   the program at the other end (the test) is called with the token the page shows, before and after Regenerate, by a webhook's trigger words and by a command, and its
   answer is posted; a plain member neither sees nor changes them; a channel's web name that does not exist is refused.
+- **Admin console pages** (`src/admin/testserver/console.rs`, mostly the whole app): 35 settings with a value the server refuses, each named as the reason, and one told beside its
+  box until it is edited, with nothing saved; a saved SMTP password emptied, all other settings and secrets as before; the brand image uploaded, shown,
+  given to the sign-in page, removed; the server's rate limit, web server mode and CORS origin change nothing until a restart, as the page's hint says; with `RestrictSystemAdmin` on, a
+  setting that the server silently keeps is named and not told as saved, and the actions are refused; the `null` answer of `/config/environment` (what a plain user gets).
+- **Plugins** (the same file): list, status, enable and disable with the status right at once, one that cannot start with its reason (Legal Hold needs a licence), remove
+  with the typed name and install again from the image, all plugins off and on while the page is open, which plugins are named before login with and without the
+  restriction, a plugin's slash command offered while it runs; Playbooks refuses a playbook and a run once the permission is taken away.
+- **My account on several devices** (`src/testserver/account.rs`, the whole app two or three times): a custom status with an end from the window, cleared, from the recent ones, and its end, on both my
+  devices and a colleague's; the time zone, saved, read back and followed; the account's theme as the web app writes it, drawn with at least 4.5:1; a muted category mutes its
+  channels in both apps and on the server; a new secret for an access token (the old one refused at once), not offered to an app signed in with a token.
+- **Sign-out** (`src/testserver/sign_out.rs`): the session is refused at once, and the next account on the same app sees no message, draft or name of the first.
 - **Links, notification settings and what was missed** (`src/testserver/reading.rs`, the whole app): a link to a message far back in another channel loads the messages
   around it and shows it, one that arrives meanwhile is only counted, "Load newer messages" goes on to the newest without a gap, and Jump to latest goes
   straight there; a channel's notification level, mute and "Ignore @channel" from the dialog, read back from the server and seen by a second device; after a lost
@@ -144,11 +159,12 @@ Every "old copy" case above checks that the app refuses to write over a change m
 - Needs a licence that the free Entry one does not include: the delegated administrator roles (system manager, user manager, read-only admin, shared channel manager;
   the server answers "Custom Permission Schemes not supported by current license"), so also what those roles may read, and team override schemes
   (creating one is a 501, which the app explains; that is all that is tested). Group-synced teams and channels need a directory server.
-- Plugins: `compose.yaml` turns them off, so the list, enable, disable and remove, what the switch for plugins before login does, and what playbook
-  and run permissions allow are not tested (only that both are saved).
+- Plugins: signature checks, uploads, and a server with plugins of its own (not from the image).
+- A restart in the middle of a run. Tried once by hand (2026-12-26): the rate limit, the web server mode and the CORS settings work after a restart, and the metrics settings at once.
+- A cloud server (needs a cloud licence) and a server with no setting from its environment.
 - "Revoke everyone" was run once by hand (2026-12-25; it would sign the other tests out): refused for a plain user, and it ends every session.
 - Not run yet: setting and ending a weekly repeat (`a_scheduled_message_can_start_and_stop_repeating_every_week`, written with bead mtl-1dl1).
-- Not run: a successful S3 test, how formulas look beside the web app, a sign-in through a single sign-on service, and the `null` answer of `/config/environment` (this server always has settings from its environment; a unit test covers it).
+- Not run: a successful S3 test, how formulas look beside the web app, and a sign-in through a single sign-on service.
 - Which entry of the sessions list is this app: the server does not say, and lists it as "Unknown/0.0", which the window shows as an unknown program (bead mtl-w0ka).
 - Forms: the web app itself was not run beside it (its source was read), nor a form by a plugin or one that answers with a link to open.
 - Two different servers at once (above it is one server under two names), notification clicks and the keychain.

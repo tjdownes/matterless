@@ -810,7 +810,7 @@ mod tests {
         for _ in 0..3 {
             ctx.enable_accesskit();
             let mut out = ctx.run_ui(Default::default(), |ui| {
-                crate::kit::list_row(ui, "Ann Lee", 44.0, false, |ui, row| row.actions(ui, |ui| { crate::kit::secondary(ui, "Remove", true); }));
+                crate::kit::list_row(ui, "Ann Lee", 44.0, false, false, |ui, row| row.actions(ui, |ui| { crate::kit::secondary(ui, "Remove", true); }));
                 crate::kit::secondary(ui, "Remove", true);
             });
             out.textures_delta.clear();
