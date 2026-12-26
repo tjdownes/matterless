@@ -425,7 +425,7 @@ pub struct ChanConfirm {
 impl App {
     pub fn chan_modal(&self) -> bool {
         // (the About window and the category name dialog count too: they are modal windows and every modal guard asks this)
-        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || matches!(self.jump, Some(permalink::Jump::Confirm(_))) || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.as_ref().is_some_and(massmention::Mass::open) || self.interact.open.is_some()
+        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || matches!(self.jump, Some(permalink::Jump::Confirm(_))) || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.as_ref().is_some_and(massmention::Mass::open) || self.interact.open.as_ref().is_some_and(|d| d.typing.is_none())
     }
 
     pub fn open_chans(&mut self) {
@@ -612,6 +612,7 @@ impl App {
         self.unread.remove(id);
         self.drafts.remove(id);
         self.dsync.base.remove(&format!("c:{id}")); // dropped, not deleted: the server hides it
+        self.forget_kept_in(id);
         self.send.kept.remove(id);
         self.attach_stash.remove(id);
         self.send.unsent.retain(|u| u.channel != id);
@@ -797,10 +798,10 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(crate::kit::caption(&result_count(rows.len(), waiting || arch_loading || (pages && d.more))));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.checkbox(&mut d.hide_joined, "Hide joined");
+                                crate::kit::outlined(ui, |ui| ui.checkbox(&mut d.hide_joined, "Hide joined"));
                                 if d.kind != TypeFilter::Archived {
                                     let mut hide = !d.show_archived;
-                                    if ui.checkbox(&mut hide, "Hide archived").changed() {
+                                    if crate::kit::outlined(ui, |ui| ui.checkbox(&mut hide, "Hide archived")).changed() {
                                         d.show_archived = !hide;
                                     }
                                 }
@@ -1022,36 +1023,28 @@ impl App {
     pub fn chan_confirm_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut c) = self.confirm_chan.take() else { return };
         let team = self.team_id().map(str::to_string);
-        let mut go = false;
-        let mut cancel = false;
         let title = if c.archive { format!("Archive # {} for everyone?", c.name) } else { format!("Leave {} channel # {}?", if c.private { "private" } else { "public" }, c.name) };
-        let out = crate::dialog::Dialog::new("confirm_chan", &title).keep_on_backdrop().actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                if c.archive {
-                    ui.label(crate::kit::muted("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here."));
-                    let prompt = format!("Type {} to confirm", confirm_word(&c.name));
-                    crate::kit::Field::new(&prompt, &mut c.typed).max(130).show(ui);
-                } else {
-                    let how = if c.private { "It is private: you can only come back if someone adds you again." } else { "You can join it again from Browse channels." };
-                    ui.label(crate::kit::muted(&format!("You stop getting its messages. {how}")));
-                }
-                if !c.error.is_empty() {
-                    crate::kit::banner(ui, crate::kit::Tone::Error, &c.error);
-                }
-            });
-            dlg.footer(ui, |ui| {
-                let ready = !c.busy && (!c.archive || c.typed.trim() == confirm_word(&c.name)); // after the body: it has the text of this frame
-                go = crate::kit::danger(ui, if c.archive { "Archive channel" } else { "Leave channel" }, ready);
-                cancel = crate::kit::secondary(ui, "Cancel", true);
-            });
+        let label = if c.archive { "Archive channel" } else { "Leave channel" };
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_chan", &title).keep_on_backdrop(), label, true, |ui| {
+            if c.archive {
+                ui.label(kit::muted("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here."));
+                let prompt = format!("Type {} to confirm", confirm_word(&c.name));
+                kit::Field::new(&prompt, &mut c.typed).max(130).show(ui);
+            } else {
+                let how = if c.private { "It is private: you can only come back if someone adds you again." } else { "You can join it again from Browse channels." };
+                ui.label(kit::muted(&format!("You stop getting its messages. {how}")));
+            }
+            if !c.error.is_empty() {
+                kit::banner(ui, kit::Tone::Error, &c.error);
+            }
+            !c.busy && (!c.archive || c.typed.trim() == confirm_word(&c.name)) // after the box: it has the text of this frame
         });
-        let go = go && !c.busy && (!c.archive || c.typed.trim() == confirm_word(&c.name));
-        if go && let Some(team) = team {
+        if answer == Some(true) && let Some(team) = team {
             c.busy = true;
             c.error.clear();
             self.cmd(if c.archive { Cmd::Archive { team, id: c.id.clone() } } else { Cmd::Leave { team, id: c.id.clone() } });
         }
-        if !cancel && !out.close {
+        if answer != Some(false) {
             self.confirm_chan = Some(c);
         }
     }

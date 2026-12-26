@@ -349,7 +349,7 @@ struct Session {
     /// Custom emoji pictures: small, and never queued behind big pictures.
     media_emoji: Sender<Key>,
     /// The video the player wants (it must not wait behind posters).
-    play_video: Sender<String>,
+    play_video: Sender<crate::mediathreads::Play>,
     /// Pages of the PDF in the viewer.
     pdf: Sender<Option<crate::pdf::Job>>,
     /// Its own background threads and limits, so that a server that hangs delays nothing of the next one. The threads end with the session,
@@ -738,8 +738,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             };
             let _ = queue.send(key);
         }
-        Cmd::PlayVideo(id) => {
-            let _ = session.play_video.send(id);
+        Cmd::PlayVideo { id, size, burn, closed } => {
+            let _ = session.play_video.send(crate::mediathreads::Play { id, size, burn, closed });
         }
         Cmd::Pdf(job) => {
             let _ = session.pdf.send(job);
@@ -1122,15 +1122,18 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
         }
         Cmd::DraftsFetch(team) => {
             bg(c, out, fail!(team; |e| Evt::DraftsFetched { team, result: Err(e) }), move |c, out| {
+                if let Some((on, secs)) = c.burn_offered() {
+                    out.send(Evt::BurnOffered(on, secs));
+                }
                 let result = c.drafts(&team).map_err(|e| e.to_string());
                 out.send(Evt::DraftsFetched { team, result });
             });
         }
         Cmd::DraftSave { key, channel, root, draft } => {
             let (k, sent) = (key.clone(), draft.clone());
-            bg(c, out, fail!(k, sent; |e| Evt::DraftSaved { key: k, sent, error: Some(e) }), move |c, out| {
-                let error = c.save_draft(&channel, &root, draft.as_ref()).err().map(|e| e.to_string());
-                out.send(Evt::DraftSaved { key, sent: draft, error });
+            bg(c, out, fail!(k, sent; |e| Evt::DraftSaved { key: k, sent, result: Err(e) }), move |c, out| {
+                let result = c.save_draft(&channel, &root, draft.as_ref()).map_err(|e| e.to_string());
+                out.send(Evt::DraftSaved { key, sent: draft, result });
             });
         }
         Cmd::NotifyProps { id, body, prev } => {
@@ -1408,7 +1411,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
         // user-triggered and as slow as the integration behind it: in the pool, and a refusal gives the text back like a failed send
         Cmd::Command { team, channel, root, command } => {
             bg(c, out, fail!(channel, root, command; |e| Evt::SendFailed { channel, root, msg: command, error: e, send_id: 0 }), move |c, out| match c.execute_command(&team, &channel, &root, &command) {
-                Ok(v) => out.send(Evt::CommandDone(team, channel, commands::trigger_of(&command).unwrap_or_default(), commands::outcome(&v))),
+                Ok(v) => out.send(Evt::CommandDone(team, (channel, root), commands::trigger_of(&command).unwrap_or_default(), commands::outcome(&v))),
                 Err(e) => out.send(Evt::SendFailed { channel, root, msg: command, error: e.to_string(), send_id: 0 }),
             });
         }
@@ -1719,6 +1722,17 @@ mod tests {
         calls().into_iter().for_each(|c| cmds.send(c).unwrap());
         let got: Vec<String> = calls().iter().map(|_| asked.recv_timeout(Duration::from_secs(5)).expect("a request that waited for the old server")).collect();
         assert_eq!(got.iter().filter(|w| w.contains("autocomplete")).count(), 2, "{got:?}");
+    }
+
+    /// Burn-on-read switched on while signed in: known before the list whose gaps it explains.
+    #[test]
+    fn a_draft_list_comes_after_the_burn_on_read_setting() {
+        let base = scripted(|what, body| if what.contains("/config/client") { Some(reply("200 OK", 0, r#"{"EnableBurnOnRead":"true","FeatureFlagBurnOnRead":"true","BurnOnReadDurationSeconds":"600"}"#)) } else { echo(what, body) });
+        let (cmds, rx) = on(&base);
+        cmds.send(Cmd::DraftsFetch("t1".into())).unwrap();
+        let got = until(&rx, "drafts", |e| matches!(e, Evt::DraftsFetched { .. }));
+        // somewhere before the list: an event of another request may come between them
+        assert!(got.iter().any(|e| matches!(e, Evt::BurnOffered(true, 600))));
     }
 
     #[test]

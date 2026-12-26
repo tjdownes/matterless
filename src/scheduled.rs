@@ -423,6 +423,7 @@ impl App {
 
     /// The server has the message: it leaves its box. Text typed since stays.
     fn clear_scheduled_box(&mut self, channel: &str, root: &str, msg: &str, uids: &[u64]) {
+        self.draft_sent(channel, root, msg);
         let gone = |list: &mut Vec<Att>| list.retain(|a| !uids.contains(&a.uid));
         if let Some(th) = self.thread.as_mut().filter(|t| !root.is_empty() && t.root == root) {
             if th.draft == msg {

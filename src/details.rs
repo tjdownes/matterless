@@ -27,9 +27,10 @@ fn clean_header(s: &str) -> String {
     t.trim().chars().take(HEADER_MAX).collect()
 }
 
-/// What the top bar shows after the channel name: the header if there is one, else the purpose; one line, cleaned.
+/// What the top bar shows after the channel name: the header if there is one, else the purpose; one line, cleaned. The header is Markdown:
+/// here only its text (a click shows it in full, where a link says where it goes).
 pub fn top_text(c: &Channel) -> String {
-    let h = one_line(&c.header, 300);
+    let h = one_line(&crate::markdown::text_of(&c.header), 300);
     if h.is_empty() { one_line(&c.purpose, 300) } else { h }
 }
 
@@ -314,7 +315,7 @@ impl App {
         let ids: Vec<String> = users.iter().map(|u| u.id.clone()).collect();
         self.history.rights.insert(d.id.clone(), (self.now, crate::history::Rights { known: true, rename_public: true, to_private: true, member_roles: true, ..Default::default() }));
         d.roster = Some(Ok(Roster::new(&ids, users, 0, MEMBERS_PAGE)));
-        (d.header, d.purpose, d.edit_ready) = ("Sprint 42 board: https://example.com/board".into(), "Where engineering talks".into(), true);
+        d.edit_ready = true;
     }
 
     fn load_details(&mut self) {

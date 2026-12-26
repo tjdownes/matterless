@@ -37,6 +37,7 @@ impl App {
         let typing = self.typing_text(self.thread.as_ref().map(|t| typing_scope(&t.channel, &t.root)).as_deref());
         // worked out here: inside the panel the thread is borrowed
         let mass_on = self.thread.as_ref().is_some_and(|t| self.mass_applies(&t.channel, ""));
+        let mut note_did = Default::default();
         if let Some(th) = self.thread.as_mut() {
             egui::Panel::right("thread").exact_size(380.0).resizable(false).frame(egui::Frame::new().fill(pal().panel)).show(ui, |ui| {
                 ui.multiply_opacity(motion::enter_with(ui.ctx(), egui::Id::NULL.with("m_thread"), motion::key(&th.root), motion::BASE, true));
@@ -63,6 +64,8 @@ impl App {
                         ui.colored_label(pal().error, &th.error);
                     }
                     crate::ui_compose::typing_row(ui, &typing);
+                    note_did = self.cmdst.draw(ui, &crate::view_of!(self, any_modal, false, None), |n| n.in_thread(Some(&th.root)));
+                    draftsync::note_ui(ui, &self.dsync, &format!("t:{}", th.root), &mut fa.draft_note);
                     let boxed = egui::Frame::new().fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
                         let id = ui.make_persistent_id("thread_composer");
                         fa.th_id = Some(id);
@@ -196,5 +199,6 @@ impl App {
                 });
             });
         }
+        self.note_did(note_did);
     }
 }

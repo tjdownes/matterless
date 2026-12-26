@@ -10,6 +10,10 @@ use super::*;
 const COLS: usize = 9;
 const CELL: f32 = 38.0;
 const ROW_H: f32 = 38.0;
+/// The dialog's height besides the list: title, search box, tabs, skin tones and the space between them.
+const CHROME_H: f32 = 202.0;
+/// The skin tones and the space above them.
+const FOOT_H: f32 = 34.0;
 const RECENT_SHOWN: usize = COLS * 2;
 const TONE_NAMES: [&str; 6] = ["No", "Light", "Medium light", "Medium", "Medium dark", "Dark"];
 
@@ -43,8 +47,12 @@ impl App {
         let recent: Vec<&'static emoji::Emoji> = self.recent.iter().filter_map(|(n, _)| emoji::lookup(n).filter(|e| emoji::offered(e))).take(RECENT_SHOWN).collect();
         let width = COLS as f32 * CELL + 16.0;
         let title = if matches!(post, PickFor::Reaction(_)) { "Add a reaction" } else { "Choose an emoji" };
-        let resp = crate::dialog::Dialog::new("emoji_picker", title).width(width).height((screen.y * 0.55).clamp(200.0, 430.0) + 190.0).show(ui, |ui, dlg| {
+        // whole rows only: at rest no emoji is cut at the bottom
+        let list_h = |room: f32| (room / ROW_H).floor().max(1.0) * ROW_H;
+        let resp = crate::dialog::Dialog::new("emoji_picker", title).width(width).height(list_h((screen.y * 0.55).clamp(200.0, 430.0)) + CHROME_H).show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
+                #[cfg(test)]
+                icons::SEEN.with(|s| s.borrow_mut().push(("picker body".into(), ui.max_rect())));
                 let r = crate::kit::search_field(ui, ui.make_persistent_id("picker-q"), &mut query, "Search emoji by name", 64);
                 if std::mem::take(&mut needs_focus) {
                     r.request_focus();
@@ -105,7 +113,17 @@ impl App {
                 }
                 ui.add_space(4.0);
 
-                let height = (ui.available_height() - 34.0).max(60.0); // what the dialog leaves (it is as high as the window allows)
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                if rows.is_empty() {
+                    ui.add_space(8.0);
+                    if let Some(e) = custom.error() {
+                        ui.label(RichText::new(format!("Custom emoji could not be loaded: {}", clean_name(e))).size(12.0).color(pal().faint));
+                    } else {
+                        ui.label(RichText::new("No emoji match").color(pal().muted));
+                    }
+                }
+                let room = ui.available_height() - FOOT_H; // what the dialog leaves (it is as high as the window allows)
+                let height = list_h(room);
                 let mut area = egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]);
                 // a different query is a different list: start it at the top (browsing and searching share one scroll position)
                 let qid = ui.make_persistent_id("picker-last-query");
@@ -117,16 +135,8 @@ impl App {
                 if let Some(at) = jump {
                     area = area.vertical_scroll_offset(at as f32 * ROW_H);
                 }
-                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                if rows.is_empty() {
-                    ui.add_space(8.0);
-                    if let Some(e) = custom.error() {
-                        ui.label(RichText::new(format!("Custom emoji could not be loaded: {}", clean_name(e))).size(12.0).color(pal().faint));
-                    } else {
-                        ui.label(RichText::new("No emoji match").color(pal().muted));
-                    }
-                }
-                area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
+                #[cfg_attr(not(test), allow(unused_variables))]
+                let list = area.show_rows(ui, ROW_H, rows.len(), |ui, range| {
                     for row in &rows[range] {
                         match row {
                             Row::Header(t) => {
@@ -172,6 +182,8 @@ impl App {
                         }
                     }
                 });
+                #[cfg(test)]
+                icons::SEEN.with(|s| s.borrow_mut().push(("picker list".into(), list.inner_rect)));
                 // Enter in the search box picks the best hit
                 // (a single-line text box gives up focus when Enter is pressed: that is the moment to look for it)
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -182,7 +194,7 @@ impl App {
                         r.request_focus(); // nothing to pick: keep typing
                     }
                 }
-                ui.add_space(4.0);
+                ui.add_space(4.0 + (room - height).max(0.0)); // the tones stay at the bottom
                 ui.horizontal(|ui| {
                     ui.label(crate::kit::caption("Skin tone"));
                     ui.add_space(8.0);
@@ -250,6 +262,30 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| a.show_picker(ui));
         out.textures_delta.clear();
         out.platform_output.accesskit_update
+    }
+
+    #[test]
+    fn the_list_shows_whole_rows_and_the_skin_tones_stay_inside() {
+        store::set_demo(); // no config file is written
+        for (h, q) in [(360.0, ""), (500.0, ""), (613.0, ""), (800.0, ""), (1000.0, ""), (500.0, "smile"), (800.0, "zzzz"), (613.0, "zzzz")] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut a = App::new(ctx.clone(), Default::default(), None);
+            a.picker = Some((PickFor::Box { thread: false }, q.into(), true));
+            let mut tree = None;
+            for _ in 0..4 {
+                icons::SEEN.with(|s| s.borrow_mut().clear());
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, h))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| a.show_picker(ui));
+                out.textures_delta.clear();
+                tree = out.platform_output.accesskit_update;
+            }
+            let get = |name: &str| icons::SEEN.with(|s| s.borrow().iter().rev().find(|(n, _)| n == name).map(|(_, r)| *r)).unwrap();
+            let (list, body) = (get("picker list"), get("picker body"));
+            assert!((list.height() / ROW_H).fract() < 0.01, "{h} {q}: {} is not whole rows", list.height());
+            let tones = tree.unwrap().nodes.iter().find(|(_, n)| n.label() == Some("Medium skin tone")).and_then(|(_, n)| n.bounds()).expect("the tone button");
+            assert!(tones.y0 as f32 >= list.bottom() && tones.y1 as f32 <= body.bottom() + 0.5, "{h} {q}: tones {tones:?} under {list:?} in {body:?}");
+        }
     }
 
     #[test]

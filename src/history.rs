@@ -276,6 +276,65 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_question_for_my_rights_is_no_answer() {
+        // the first request gets this, the next one is refused
+        for status in ["500 Internal Server Error", "403 Forbidden", "200 OK"] {
+            let url = crate::api::tests::serve(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{{\"roles\":\"system_user\"}} ").into_bytes());
+            assert!(load_rights(&Client::from_token(&url, "t").unwrap(), "", "c1").is_err(), "{status}");
+        }
+        assert!(load_rights(&Client::from_token("http://127.0.0.1:9", "t").unwrap(), "", "../c").is_err());
+    }
+
+    #[test]
+    fn an_edit_that_waited_warns_when_the_message_is_newer() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let post = |edit_at: i64, text: &str| serde_json::from_value::<Post>(json!({"id": "p1", "user_id": "u-ann", "channel_id": "c", "message": text, "edit_at": edit_at})).unwrap();
+        for (then, warns) in [(post(0, "old"), false), (post(7, "newer"), true)] {
+            app.posts = vec![post(0, "old")];
+            app.status.clear();
+            app.begin_edit("p1".into(), "old".into());
+            app.editing.borrow_mut().as_mut().unwrap().1 = "half done".into();
+            app.drop_editor(); // another channel, and back
+            app.posts = vec![then];
+            app.begin_edit("p1".into(), "newer".into());
+            assert_eq!(app.editing.borrow().as_ref().unwrap().1, "half done");
+            assert_eq!(app.status.contains("after you began this edit"), warns, "{}", app.status);
+            if warns {
+                // away and back once more: it is still based on the old text
+                app.drop_editor();
+                app.status.clear();
+                app.begin_edit("p1".into(), "newer".into());
+                assert!(app.status.contains("after you began this edit"));
+            }
+            *app.editing.borrow_mut() = None;
+        }
+        app.status.clear();
+        app.begin_edit("p1".into(), "newer".into());
+        assert!(app.status.is_empty(), "a fresh edit starts from the newer text");
+    }
+
+    #[test]
+    fn deleting_the_first_message_of_a_thread_mentions_its_replies() {
+        for (replies, root, want) in [(0, "", ""), (1, "", "Its reply is deleted too."), (4, "", "Its 4 replies are deleted too."), (4, "p0", "")] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+            app.posts = vec![serde_json::from_value(json!({"id": "p1", "root_id": root, "user_id": "u-ann", "channel_id": "c", "message": "hi", "reply_count": replies})).unwrap()];
+            app.confirm_post = Some(("p1".into(), None));
+            let mut shown = String::new();
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.show_post_confirm(ui));
+                out.textures_delta.clear();
+                shown = format!("{:?}", out.platform_output.accesskit_update);
+            }
+            assert!(shown.contains("cannot be undone"));
+            assert_eq!(shown.contains("deleted too"), !want.is_empty());
+            assert!(shown.contains(want), "{replies} {root}");
+        }
+    }
+
+    #[test]
     fn versions_are_cleaned_capped_and_dated() {
         let v = versions(&json!([{"message": "two\u{202e}", "create_at": 1, "edit_at": 5}, 7, {"message": "one", "create_at": 1, "edit_at": 0}, {}]));
         assert_eq!(v, vec![Version { at: 5, text: "two".into() }, Version { at: 1, text: "one".into() }, Version { at: 0, text: String::new() }]);

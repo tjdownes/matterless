@@ -45,7 +45,7 @@ pub(crate) enum Cmd {
     Older { channel: String, before: String },
     Media(Key),
     /// Fetch the whole video or sound file (or take it from the cache) for the player.
-    PlayVideo(String),
+    PlayVideo { id: String, size: u64, burn: bool, closed: Arc<crate::api::Cancel> },
     EditPost { id: String, message: String },
     DeletePost(String),
     /// Add or remove my reaction.
@@ -281,7 +281,7 @@ pub(crate) enum Evt {
     /// An animated custom emoji (by emoji id).
     EmojiAnim(String, media::Animation),
     /// The whole file of the video in the player (or why it could not be fetched).
-    VideoBytes(String, Result<Arc<Vec<u8>>, String>),
+    VideoMedia(String, Result<crate::video::Media, String>),
     /// A video's poster frame and length (the length is sent first, the poster follows as `Picture`).
     VideoLength(String, i64),
     /// The server's custom emoji list, or the server's reason it could not be read.
@@ -342,8 +342,11 @@ pub(crate) enum Evt {
     OlderFailed(String, String, String),
     /// The WebSocket came back after a gap: refetch what may have been missed.
     Resync,
+    /// Burn-on-read was switched on or off on the server: read before each draft list, whose gaps mean something else then.
+    BurnOffered(bool, u32),
     DraftsFetched { team: String, result: Result<Vec<crate::draftsync::ServerDraft>, String> },
-    DraftSaved { key: String, sent: Option<crate::draftsync::Remote>, error: Option<String> },
+    /// `result`: the server's time of the stored version.
+    DraftSaved { key: String, sent: Option<crate::draftsync::Remote>, result: Result<i64, String> },
     DraftLive(bool, Box<crate::draftsync::ServerDraft>),
     /// The live connection was refused by the server: the session is over.
     SessionEnded,
@@ -480,7 +483,7 @@ pub(crate) enum Evt {
     /// A live event says some followed thread changed.
     ThreadsStale,
     /// A command ran: (team, channel, its trigger, what the server answered).
-    CommandDone(String, String, String, commands::Outcome),
+    CommandDone(String, (String, String), String, commands::Outcome),
     /// An integration asks for a form.
     Dialog(Box<crate::interact::Request>),
     ActionDone(Box<crate::interact::Click>, Result<serde_json::Value, String>),

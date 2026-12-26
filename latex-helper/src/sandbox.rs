@@ -31,13 +31,14 @@ pub fn no_crash_reports() {
 /// None: the sandbox or a limit on files or processes is missing, and nothing must be read. After those limits are set.
 #[cfg(target_os = "macos")]
 pub fn seal() -> Option<()> {
-    let null = std::fs::File::open("/dev/null").is_ok(); // (the sandbox lets this one be read, the limit does not)
-    // SAFETY: plain system calls with a valid path; a child, if there is one after all, ends at once
-    let (readable, socket, child) = unsafe { (libc::access(c"/etc/passwd".as_ptr(), libc::R_OK) == 0, libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0), libc::fork()) };
+    let root = std::fs::File::open("/").is_ok(); // (the sandbox lets this one be read, the limit does not)
+    let seen = std::fs::metadata("/private/etc/passwd").is_ok(); // (everybody may; the sandbox only tells that it is there)
+    // SAFETY: plain system calls; a child, if there is one after all, ends at once
+    let (socket, child) = unsafe { (libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0), libc::fork()) };
     if child == 0 {
         unsafe { libc::_exit(0) }
     }
-    (!null && !readable && socket < 0 && child < 0).then_some(())
+    (!root && !seen && socket < 0 && child < 0).then_some(())
 }
 
 #[cfg(target_os = "linux")]

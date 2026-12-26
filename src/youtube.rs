@@ -95,10 +95,16 @@ pub(crate) fn addresses(text: &str) -> impl Iterator<Item = &str> {
 /// The videos a message shows cards for, in the order they appear, each once: those written in the text, then those in the server's
 /// link previews.
 pub fn find(text: &str, embeds: &[Embed]) -> Vec<Video> {
-    let mut out: Vec<Video> = vec![];
-    if text.contains("youtu") {
-        out.extend(addresses(text).filter_map(parse).fold(vec![], dedupe));
-    }
+    with_previews(in_text(text), embeds)
+}
+
+/// The first half of `find`: slow for a long text, so `Prepared` keeps the result.
+pub fn in_text(text: &str) -> Vec<Video> {
+    if text.contains("youtu") { addresses(text).filter_map(parse).fold(vec![], dedupe) } else { vec![] }
+}
+
+/// The second half: previews can come later than the text, so this is done every time.
+pub fn with_previews(mut out: Vec<Video>, embeds: &[Embed]) -> Vec<Video> {
     for e in embeds {
         if let Embed::Card { url: Some(u), .. } = e
             && let Some(v) = parse(u)
@@ -652,5 +658,42 @@ mod tests {
     fn the_in_place_picture_follows_the_zoom() {
         // an interface zoom of 1.25: egui point 100 is logical window point 125
         assert_eq!(bounds((100.0, 40.0), (320.0, 180.0), 1.25), Some([125.0, 50.0, 400.0, 225.0]));
+    }
+
+    /// What is kept for a message (`Prepared::videos`) goes with its text, and a preview that comes later still counts.
+    #[test]
+    fn the_cards_follow_an_edit_and_a_late_preview() {
+        fn cards(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| cards(s, out)),
+                egui::Shape::Text(t) if t.galley.text().starts_with("Card") || t.galley.text() == "YouTube video" => out.push(t.galley.text().to_string()),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut shown = |edit: Option<(&str, Vec<Embed>)>| {
+            if let Some((message, embeds)) = edit {
+                let last = app.posts.last_mut().expect("demo posts");
+                (last.message, last.metadata.embeds) = (message.into(), embeds);
+            }
+            let mut out = vec![];
+            for _ in 0..6 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 2400.0))), ..Default::default() };
+                let mut frame = ctx.run_ui(input, |ui| app.main_ui(ui));
+                frame.textures_delta.clear();
+                out.clear();
+                frame.shapes.iter().for_each(|s| cards(&s.shape, &mut out));
+            }
+            out
+        };
+        let preview = |id: &str| Embed::Card { site: String::new(), title: format!("Card {id}"), text: String::new(), url: Some(format!("https://youtu.be/{id}")), image: None };
+        let before = shown(None).len();
+        let mut last = |message: &str, embeds| shown(Some((message, embeds))).split_off(before);
+        assert_eq!(last("see https://youtu.be/aaaaaaaaaaa", vec![]), ["YouTube video"]);
+        assert_eq!(last("see https://youtu.be/bbbbbbbbbbb", vec![preview("bbbbbbbbbbb")]), ["Card bbbbbbbbbbb"]);
+        assert_eq!(last("see https://youtu.be/bbbbbbbbbbb", vec![preview("bbbbbbbbbbb"), preview("ccccccccccc")]), ["Card bbbbbbbbbbb", "Card ccccccccccc"]);
+        assert!(last("nothing", vec![]).is_empty());
+        assert_eq!(last(&format!("{} https://youtu.be/aaaaaaaaaaa", "word ".repeat(2000)), vec![]), ["YouTube video"]); // too long to be prepared
     }
 }
