@@ -351,9 +351,9 @@ pub struct ChanDlg {
     kind: TypeFilter,
     show_archived: bool,
     hide_joined: bool,
-    /// My private channels as rows, and the (team, `chan_rev`) they were made from.
+    /// My private channels as rows, and the (team, number of channels) they were made from (as `DmDlg::key`; see `channels_changed`).
     mine: Vec<ChanRow>,
-    mine_of: Option<(String, u64)>,
+    mine_of: Option<(String, usize)>,
     /// Member counts by channel id, and the ids already asked for (a failed request is not repeated while the window is open).
     counts: HashMap<String, i64>,
     counted: HashSet<String>,
@@ -402,19 +402,51 @@ pub struct ChanConfirm {
     error: String,
 }
 
+/// The list of channels: its windows, and when it is read again.
+#[derive(Default)]
+pub struct State {
+    /// The browse / create channel / group message window (Ctrl/Cmd+Shift+L), and the leave / archive confirmation.
+    pub dlg: Option<ChanDlg>,
+    pub confirm: Option<ChanConfirm>,
+    /// Channel events owe a refetch of the list; at most one per second (`chan_refetch_tick`).
+    pub owed: bool,
+    /// Ids of the last channel list the server gave for this team (what `gone` is measured against).
+    pub server: HashSet<String>,
+    /// Group messages turned into channels in this session, see `on_channels`.
+    pub converting: std::collections::HashMap<String, bool>,
+    pub fetched_at: f64,
+    /// Channel ids seen in live posts that are not in our list, with how many more times to ask for one: we reload the list once per id,
+    /// not on every post, and again for a direct message the server has not listed yet (`on_channels`).
+    pub unknown: HashMap<String, u8>,
+    /// A post arrived for a channel we do not know; reload the channel list soon.
+    pub refresh: bool,
+    pub refreshed_at: f64,
+}
+
 impl App {
     pub fn chan_modal(&self) -> bool {
         // (the About window and the category name dialog count too: they are modal windows and every modal guard asks this)
-        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || matches!(self.jump, Some(permalink::Jump::Confirm(_) | permalink::Jump::Elsewhere(_))) || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.as_ref().is_some_and(massmention::Mass::open) || self.interact.open.as_ref().is_some_and(|d| d.typing.is_none())
+        self.chan.dlg.is_some() || self.dm.is_some() || self.chan.confirm.is_some() || matches!(self.jump, Some(permalink::Jump::Confirm(_) | permalink::Jump::Elsewhere(_))) || self.about || self.details.is_some() || self.cats_modal() || self.team_state.browse.is_some() || self.team_state.confirm.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.open.as_ref().is_some_and(massmention::Mass::open) || self.interact.open.as_ref().is_some_and(|d| d.typing.is_none())
+    }
+
+    /// A channel was renamed or changed its kind, or the server sent the list anew: the open windows make their rows again. (A channel more or
+    /// less they see by the count; a new message changes neither.)
+    pub(crate) fn channels_changed(&mut self) {
+        if let Some(d) = &mut self.dm {
+            d.stale();
+        }
+        if let Some(d) = &mut self.chan.dlg {
+            d.mine_of = None;
+        }
     }
 
     pub fn open_chans(&mut self) {
-        self.chans = Some(ChanDlg { focus: true, win: next_seq(), ..Default::default() });
+        self.chan.dlg = Some(ChanDlg { focus: true, win: next_seq(), ..Default::default() });
     }
 
     /// The window on its Create New Channel form (the sidebar's "+" menu and the Add Channels row).
     pub fn open_chans_create(&mut self) {
-        self.chans = Some(ChanDlg { focus: true, mode: Mode::Create, win: next_seq(), ..Default::default() });
+        self.chan.dlg = Some(ChanDlg { focus: true, mode: Mode::Create, win: next_seq(), ..Default::default() });
     }
 
     /// A line of the sidebar "+" menu or the "Add Channels" menu was chosen.
@@ -474,7 +506,7 @@ impl App {
     #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_chans(&mut self, scene: &str) {
         self.open_chans();
-        if let Some(d) = self.chans.as_mut() {
+        if let Some(d) = self.chan.dlg.as_mut() {
             (d.mode, d.kind) = if scene == "archived" { (Mode::Browse, TypeFilter::Archived) } else { (Mode::Create, TypeFilter::All) };
             d.arch_asked = crate::demo::team_id().into();
             d.arch = Some(Ok(vec![ChanRow { id: "c-old".into(), title: "launch-2025".into(), key: "launch-2025".into(), name: "launch-2025".into(), purpose: String::new(), private: false, archived: true }]));
@@ -488,12 +520,12 @@ impl App {
     }
 
     pub fn ask_leave(&mut self, id: String, name: String, private: bool, archive: bool) {
-        self.confirm_chan = Some(ChanConfirm { id, name, private, archive, typed: String::new(), busy: false, error: String::new() });
+        self.chan.confirm = Some(ChanConfirm { id, name, private, archive, typed: String::new(), busy: false, error: String::new() });
     }
 
     /// The answer to one page of a browse request (dropped unless it is the page the window asked for now).
     pub fn on_browse(&mut self, team: String, term: String, page: u32, seq: u64, result: Result<Vec<Channel>, String>) {
-        let Some(d) = self.chans.as_mut().filter(|d| d.seq == seq && d.page == page && d.asked == (team, term)) else { return };
+        let Some(d) = self.chan.dlg.as_mut().filter(|d| d.seq == seq && d.page == page && d.asked == (team, term)) else { return };
         d.loading = false;
         match result {
             Err(e) if page == 0 => d.list = Some(Err(clean_to(&e, 200))),
@@ -523,7 +555,7 @@ impl App {
 
     /// Member counts for rows of the window that asked (dropped if it is gone).
     pub fn on_chan_counts(&mut self, win: u64, counts: Vec<(String, i64)>) {
-        if let Some(d) = self.chans.as_mut().filter(|d| d.win == win) {
+        if let Some(d) = self.chan.dlg.as_mut().filter(|d| d.win == win) {
             d.counts.extend(counts);
         }
     }
@@ -533,18 +565,18 @@ impl App {
         if !self.logged_in {
             return;
         }
-        let shown = self.chans.as_ref().is_some_and(|d| d.win == win);
+        let shown = self.chan.dlg.as_ref().is_some_and(|d| d.win == win);
         match result {
             Err(e) => {
                 let e = clean_to(&format!("Could not restore the channel: {e}"), 240);
-                match self.chans.as_mut().filter(|_| shown) {
+                match self.chan.dlg.as_mut().filter(|_| shown) {
                     Some(d) => (d.busy, d.error) = (false, e),
                     None => self.status = e,
                 }
             }
             Ok(c) => {
                 let name = clean_to(if c.display_name.is_empty() { &c.name } else { &c.display_name }, 64);
-                if let Some(d) = self.chans.as_mut().filter(|_| shown) {
+                if let Some(d) = self.chan.dlg.as_mut().filter(|_| shown) {
                     d.busy = false;
                     d.confirm_restore = None;
                     if let Some(Ok(rows)) = d.arch.as_mut() {
@@ -554,7 +586,7 @@ impl App {
                 }
                 self.notice(format!("Restored # {name}. It is back in the sidebar if you are a member."));
                 if self.team_id() == Some(team.as_str()) {
-                    self.chan_owed = true;
+                    self.chan.owed = true;
                 }
             }
         }
@@ -562,14 +594,14 @@ impl App {
 
     /// At most one channel-list refetch a second, however many channel events arrive.
     pub fn chan_refetch_tick(&mut self, ctx: &egui::Context) {
-        if !self.chan_owed {
+        if !self.chan.owed {
             return;
         }
         if !self.logged_in {
-            self.chan_owed = false;
-        } else if self.now - self.chan_fetched_at >= 1.0 {
-            self.chan_owed = false;
-            self.chan_fetched_at = self.now;
+            self.chan.owed = false;
+        } else if self.now - self.chan.fetched_at >= 1.0 {
+            self.chan.owed = false;
+            self.chan.fetched_at = self.now;
             if let Some(t) = self.team_id().map(String::from) {
                 self.cmd(Cmd::Channels(t));
             }
@@ -580,7 +612,7 @@ impl App {
 
     /// The answer to an archived-channels request (dropped unless the window is still asking for that team).
     pub fn on_archived(&mut self, team: String, seq: u64, result: Result<(Vec<Channel>, Option<String>), String>) {
-        if let Some(d) = self.chans.as_mut().filter(|d| d.arch_asked == team && d.arch_seq == seq) {
+        if let Some(d) = self.chan.dlg.as_mut().filter(|d| d.arch_asked == team && d.arch_seq == seq) {
             d.arch_note.clear();
             let rows = result.map(|(list, note)| {
                 d.arch_note = clean_to(&note.unwrap_or_default(), 200);
@@ -596,15 +628,15 @@ impl App {
     /// Everything kept for a channel I am no longer in: unread marks (the badge sums them), drafts, attachments, dialogs.
     pub(crate) fn forget_channel(&mut self, id: &str) {
         self.unread.remove(id);
-        self.drafts.remove(id);
+        self.drafts.others.remove(id);
         self.dsync.base.remove(&draftsync::BoxKey::Channel(id.to_string())); // dropped, not deleted: the server hides it
         self.forget_kept_in(id);
         self.send.kept.remove(id);
-        self.attach_stash.remove(id);
+        self.attach.stash.remove(id);
         self.send.unsent.retain(|u| u.channel != id);
         self.visits.forget(id);
-        if self.confirm_chan.as_ref().is_some_and(|c| c.id == id) {
-            self.confirm_chan = None;
+        if self.chan.confirm.as_ref().is_some_and(|c| c.id == id) {
+            self.chan.confirm = None;
         }
         self.close_notif_dialog_for(Some(id));
     }
@@ -612,15 +644,15 @@ impl App {
     /// The open channel is gone from `self.channels`: its unsent text is dropped (returns whether there was any), then the next
     /// channel opens, or the view is emptied when there is none. The one cleanup for leaving, archiving and losing a channel.
     pub(crate) fn leave_current(&mut self) -> bool {
-        let had = !self.draft.trim().is_empty() || !self.attachments.is_empty();
-        (self.draft, self.attachments) = Default::default();
+        let had = !self.draft.trim().is_empty() || !self.attach.open.is_empty();
+        (self.draft, self.attach.open) = Default::default();
         self.send.opts = Default::default(); // the dropped text's settings are not kept for a return
         match next_after_leave(&self.channels, "") {
             Some(n) => self.open_channel(n),
             None => {
                 self.drop_editor();
                 self.close_thread();
-                (self.current, self.comp) = (None, None);
+                (self.current, self.comp.open) = (None, None);
                 (self.details, self.jump) = (None, None);
                 self.fl.close();
                 self.unread_state.reset(false);
@@ -646,12 +678,12 @@ impl App {
                 let mut shown = false;
                 match act {
                     ChanAct::Join | ChanAct::Create | ChanAct::Restore => {
-                        if let Some(d) = self.chans.as_mut() {
+                        if let Some(d) = self.chan.dlg.as_mut() {
                             (d.busy, d.error, shown) = (false, e.clone(), true);
                         }
                     }
                     ChanAct::Leave | ChanAct::Archive => {
-                        if let Some(c) = self.confirm_chan.as_mut().filter(|c| c.id == id) {
+                        if let Some(c) = self.chan.confirm.as_mut().filter(|c| c.id == id) {
                             (c.busy, c.error, shown) = (false, e.clone(), true);
                         }
                     }
@@ -670,10 +702,9 @@ impl App {
                 }
                 if !self.channels.iter().any(|x| x.id == c.id) {
                     self.channels.push(c.clone());
-                    self.chan_rev = self.chan_rev.wrapping_add(1);
                 }
                 // Only a window that is still open wants the channel opened (it was closed with Esc: do not pull the user away).
-                if let Some(d) = self.chans.take() {
+                if let Some(d) = self.chan.dlg.take() {
                     if act == ChanAct::Create && let Some(cat) = d.cat {
                         self.cats_move(&c.id, &cat); // shortcut: silent if a category write is in flight or the category is gone: the channel stays in Channels
                     }
@@ -683,16 +714,15 @@ impl App {
                     self.cmd(Cmd::Channels(t)); // the server's list decides what the sidebar shows
                 }
             }
-            Ok(Some(_)) => self.chans = None, // the team was switched meanwhile: the new team's list is loaded by the switch
+            Ok(Some(_)) => self.chan.dlg = None, // the team was switched meanwhile: the new team's list is loaded by the switch
             Ok(None) => {
-                if self.confirm_chan.as_ref().is_some_and(|c| c.id == id) {
-                    self.confirm_chan = None;
+                if self.chan.confirm.as_ref().is_some_and(|c| c.id == id) {
+                    self.chan.confirm = None;
                 }
                 if !here {
                     return;
                 }
                 self.channels.retain(|c| c.id != id);
-                self.chan_rev = self.chan_rev.wrapping_add(1);
                 if self.current.as_deref() == Some(id.as_str()) {
                     self.leave_current();
                 }
@@ -704,7 +734,7 @@ impl App {
 
     /// Ctrl/Cmd+Shift+L: browse and join public channels, create one, or start a group message.
     pub fn chans_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(mut d) = self.chans.take() else { return };
+        let Some(mut d) = self.chan.dlg.take() else { return };
         let Some(team) = self.team_id().map(str::to_string) else { return };
         let now = self.now;
         self.browse_requests(ui, &mut d, &team);
@@ -771,8 +801,8 @@ impl App {
                 d.arch_seq = next_seq();
                 self.cmd(Cmd::ArchivedChannels { team: team.to_string(), seq: d.arch_seq });
             }
-            if d.mine_of.as_ref() != Some(&(team.to_string(), self.chan_rev)) {
-                d.mine_of = Some((team.to_string(), self.chan_rev));
+            if d.mine_of.as_ref() != Some(&(team.to_string(), self.channels.len())) {
+                d.mine_of = Some((team.to_string(), self.channels.len()));
                 d.mine = self.channels.iter().filter(|c| c.kind == "P" && safe_id(&c.id).is_ok()).cloned().map(chan_row).collect();
                 d.mine.sort_by(|a, b| a.key.cmp(&b.key));
                 let mine = std::mem::take(&mut d.mine);
@@ -814,13 +844,13 @@ impl App {
         } else if let Some(id) = a.open {
             self.open_channel(id);
         } else if !close {
-            self.chans = Some(d);
+            self.chan.dlg = Some(d);
         }
     }
 
     /// Confirm leaving or archiving the open channel.
     pub fn chan_confirm_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(mut c) = self.confirm_chan.take() else { return };
+        let Some(mut c) = self.chan.confirm.take() else { return };
         let team = self.team_id().map(str::to_string);
         let title = if c.archive { format!("Archive # {} for everyone?", c.name) } else { format!("Leave {} channel # {}?", if c.private { "private" } else { "public" }, c.name) };
         let label = if c.archive { "Archive channel" } else { "Leave channel" };
@@ -845,7 +875,7 @@ impl App {
             self.cmd(if c.archive { Cmd::Archive { team, id: c.id.clone() } } else { Cmd::Leave { team, id: c.id.clone() } });
         }
         if answer != Some(false) {
-            self.confirm_chan = Some(c);
+            self.chan.confirm = Some(c);
         }
     }
 }

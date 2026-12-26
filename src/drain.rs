@@ -125,8 +125,8 @@ impl App {
                 Evt::DialogExecuted(seq, result) => self.on_dialog_executed(seq, result),
                 Evt::Posts(ch, p) if self.current.as_deref() == Some(&ch) => self.on_posts(p),
                 // Only the answer to the request we are waiting for: a late page from before a channel switch would leave a hole.
-                Evt::Older(ch, before, p) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => self.on_older(p),
-                Evt::OlderFailed(ch, before, error) if self.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => self.on_older_failed(error),
+                Evt::Older(ch, before, p) if self.list.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => self.on_older(p),
+                Evt::OlderFailed(ch, before, error) if self.list.loading_older.as_deref() == Some(before.as_str()) && self.current.as_deref() == Some(&ch) => self.on_older_failed(error),
                 Evt::Around { channel, post, result } => self.on_around(&channel, &post, result),
                 Evt::Newer { channel, after, result } => self.on_newer(&channel, &after, result),
                 Evt::ThreadPage { root, from, result } => self.on_thread_page(&root, from, result),
@@ -157,11 +157,11 @@ impl App {
         self.sched_sync();
         self.flush_remembered(false);
         self.flush_prefs(false);
-        if self.recent_dirty && self.recent_loaded && self.now - self.recent_saved_at > 2.0 {
-            self.recent_dirty = false;
-            self.recent_saved_at = self.now;
+        if self.recent.dirty && self.recent.loaded && self.now - self.recent.saved_at > 2.0 {
+            self.recent.dirty = false;
+            self.recent.saved_at = self.now;
             let me = self.my_id().to_string();
-            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent)));
+            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent.list)));
         }
         self.flush_lookups();
     }

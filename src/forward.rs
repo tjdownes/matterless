@@ -255,10 +255,10 @@ impl App {
             }
             PostDlg::Forward { post, source, dest: Some(dest), comment, error, .. } => {
                 // the answer of the @all question, asked on an earlier press
-                let confirmed = massmention::take_confirmed(&mut self.mass, dest, MASS_ROOT);
+                let confirmed = massmention::take_confirmed(&mut self.mass.open, dest, MASS_ROOT);
                 if go || confirmed.is_some() {
                     let on = self.mass_channel(dest); // never a command here, so a leading "/" is no exemption
-                    if !massmention::hold(&mut self.mass, on, confirmed.as_deref(), dest, MASS_ROOT, comment) {
+                    if !massmention::hold(&mut self.mass.open, on, confirmed.as_deref(), dest, MASS_ROOT, comment) {
                         match self.forward(post, source, dest, comment) {
                             Ok(()) => return,
                             Err(why) => *error = Some(why),
@@ -338,12 +338,12 @@ mod tests {
         };
         // what a press of Forward does when the rule applies
         let on = app.mass_channel(&a);
-        assert!(massmention::hold(&mut app.mass, on, None, &a, MASS_ROOT, "/x @all"));
+        assert!(massmention::hold(&mut app.mass.open, on, None, &a, MASS_ROOT, "/x @all"));
         frame(&mut app, vec![]);
-        assert!(app.mass.as_ref().is_some_and(massmention::Mass::open) && app.send.unsent.is_empty());
+        assert!(app.mass.open.as_ref().is_some_and(massmention::Mass::open) && app.send.unsent.is_empty());
         app.mass_members(&a, 3); // a small channel needs no question: it goes on the next frame
         frame(&mut app, vec![]);
-        assert!(app.post_dlg.is_none() && app.mass.is_none());
+        assert!(app.post_dlg.is_none() && app.mass.open.is_none());
         assert_eq!(app.send.unsent.len(), 1);
     }
 

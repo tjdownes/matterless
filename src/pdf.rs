@@ -292,7 +292,7 @@ mod tests {
             crate::demo::frame(app, vec![]);
             sent.try_iter().filter_map(|c| if let Cmd::Pdf(j) = c { Some(j) } else { None }).collect::<Vec<_>>()
         };
-        let open = |app: &mut App| app.viewer = Some(file("a", "x.pdf", 9));
+        let open = |app: &mut App| app.media.viewer = Some(file("a", "x.pdf", 9));
         frame(&mut app); // the demo's sign-in
         open(&mut app);
         for _ in 0..3 {
@@ -303,7 +303,7 @@ mod tests {
         let job = frame(&mut app).pop().unwrap().unwrap();
         assert!(job.id == "a" && matches!(job.ask, Ask::Draw { page: 0, at: (0, 0), .. }) && !job.closed.is_on());
         assert!(frame(&mut app).is_empty());
-        app.viewer = None;
+        app.media.viewer = None;
         assert!(matches!(frame(&mut app)[..], [None]) && job.closed.is_on());
         // burned while the window is hidden: gone before any other frame
         open(&mut app);
@@ -444,7 +444,7 @@ mod tests {
             text += &format!("{i} 0 obj <</Type/XObject/Subtype/Form/BBox[0 0 500 500]/Resources<</XObject<</F {} 0 R>>>>/Length 60>>\nstream\n{}\nendstream endobj\n", i + 1, "/F Do ".repeat(10));
         }
         text += "15 0 obj <</Type/XObject/Subtype/Form/BBox[0 0 500 500]/Length 12>>\nstream\n0 0 9 9 re f\nendstream endobj\ntrailer <</Root 1 0 R>>\n";
-        app.viewer = Some(file("a", "x.pdf", 1));
+        app.media.viewer = Some(file("a", "x.pdf", 1));
         app.fl.pdf = Some(wanting("a").0);
         let start = std::time::Instant::now();
         let work = std::thread::spawn(move || answer(&mut helper_for(FIRST).unwrap(), Arc::new(text.into_bytes()), FIRST, &|| false));

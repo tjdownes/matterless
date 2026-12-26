@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The team menu's windows (spec 069 rows `.10` `.11` `.12`, mtl-wbm): Create a team, Invite people, Team settings (Info and Access) and Manage
-//! members. One dialog at a time (`App::team_dlg`), one request type (`TeamReq`) and one answer event; every answer carries the dialog's number
+//! members. One dialog at a time (`teams::State::dlg`), one request type (`TeamReq`) and one answer event; every answer carries the dialog's number
 //! (`seq`) and team, so a late one for a dialog that was closed or replaced is dropped. The pure rules (slugs, addresses, request bodies,
 //! permissions) are at the top, with tests.
 
@@ -773,9 +773,9 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
 
 impl App {
     fn open_team_dlg(&mut self, team: String, name: String, kind: Kind, req: Option<TeamReq>) {
-        self.team_seq += 1;
-        let seq = self.team_seq;
-        self.team_dlg = Some(TeamDlg { seq, team: team.clone(), name, kind });
+        self.team_state.seq += 1;
+        let seq = self.team_state.seq;
+        self.team_state.dlg = Some(TeamDlg { seq, team: team.clone(), name, kind });
         if let Some(r) = req {
             self.cmd(Cmd::TeamReq { seq, team, req: r });
         }
@@ -800,7 +800,7 @@ impl App {
             A::Leave => self.ask_leave_team(i),
             A::Invite => {
                 self.open_team_dlg(id.clone(), name, Kind::Invite(Invite::default()), Some(TeamReq::Info));
-                self.cmd(Cmd::TeamReq { seq: self.team_seq, team: id, req: TeamReq::MayAdd });
+                self.cmd(Cmd::TeamReq { seq: self.team_state.seq, team: id, req: TeamReq::MayAdd });
             }
             A::Settings => {
                 let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, ask_icon: None, error: String::new(), note: String::new() };
@@ -822,8 +822,8 @@ impl App {
 
     /// A team the open window is about is gone from my list: close the window.
     pub fn team_dlg_check(&mut self) {
-        if self.team_dlg.as_ref().is_some_and(|d| !d.team.is_empty() && !self.teams.iter().any(|t| t.id == d.team)) {
-            self.team_dlg = None;
+        if self.team_state.dlg.as_ref().is_some_and(|d| !d.team.is_empty() && !self.teams.iter().any(|t| t.id == d.team)) {
+            self.team_state.dlg = None;
         }
     }
 
@@ -849,14 +849,14 @@ impl App {
             // no window asked, so `seq` says nothing. A failed read hides the entries.
             if self.teams.iter().any(|t| t.id == team) {
                 match result {
-                    Ok(v) => drop(self.team_admin.insert(team, v["admin"] == true)),
-                    Err(_) => drop(self.team_admin.remove(&team)),
+                    Ok(v) => drop(self.team_state.admin.insert(team, v["admin"] == true)),
+                    Err(_) => drop(self.team_state.admin.remove(&team)),
                 }
             }
             return;
         }
         if let (TeamReq::Create(_), Ok(v)) = (&req, &result)
-            && !self.team_dlg.as_ref().is_some_and(|t| t.seq == seq)
+            && !self.team_state.dlg.as_ref().is_some_and(|t| t.seq == seq)
             && v["id"].as_str().is_some_and(|i| safe_id(i).is_ok())
         {
             // the window was closed while the request ran: the team exists all the same
@@ -864,7 +864,7 @@ impl App {
             self.cmd(Cmd::TeamsRefresh);
             return;
         }
-        let Some(t) = self.team_dlg.as_mut().filter(|t| t.seq == seq && t.team == team) else {
+        let Some(t) = self.team_state.dlg.as_mut().filter(|t| t.seq == seq && t.team == team) else {
             return self.team_ans_late(&team, &req, result);
         };
         let result = result.map_err(|e| clean_to(&e, 240));
@@ -965,13 +965,13 @@ impl App {
             _ => {}
         }
         if let Some(id) = open_new {
-            self.team_admin.insert(id.clone(), true); // the server makes the creator its admin
-            self.open_team_after = Some((id, self.now + crate::teams::OPEN_AFTER_SECS));
+            self.team_state.admin.insert(id.clone(), true); // the server makes the creator its admin
+            self.team_state.open_after = Some((id, self.now + crate::teams::OPEN_AFTER_SECS));
             close = true;
             refresh = true;
         }
         if close {
-            self.team_dlg = None;
+            self.team_state.dlg = None;
         }
         if let Some(req) = follow {
             self.cmd(Cmd::TeamReq { seq, team, req });
@@ -984,7 +984,7 @@ impl App {
     /// The file picker's answer, if that team's settings are still open: a first icon is uploaded, another one asks first.
     pub(crate) fn team_icon_picked(&mut self, team: &str, path: std::path::PathBuf) {
         let has_icon = self.teams.iter().any(|t| t.id == team && t.last_team_icon_update > 0);
-        let Some(TeamDlg { seq, kind: Kind::Settings(d), .. }) = self.team_dlg.as_mut().filter(|t| t.team == team) else { return };
+        let Some(TeamDlg { seq, kind: Kind::Settings(d), .. }) = self.team_state.dlg.as_mut().filter(|t| t.team == team) else { return };
         if d.busy {
             return;
         }
@@ -999,7 +999,7 @@ impl App {
 
     /// Draws the open team window and sends what it asks for.
     pub fn team_dlg_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(mut t) = self.team_dlg.take() else { return };
+        let Some(mut t) = self.team_state.dlg.take() else { return };
         let (mut send, mut close) = (None, false);
         let name = t.name.clone();
         match &mut t.kind {
@@ -1032,14 +1032,14 @@ impl App {
                 }
             }
             Kind::Settings(d) => {
-                let icon = match self.team_icons.get(&t.team) {
+                let icon = match self.pics.team_icons.get(&t.team) {
                     Some((_, PicState::Ready(tex))) => Some(tex),
                     _ => None,
                 };
                 let has_icon = self.teams.iter().any(|x| x.id == t.team && x.last_team_icon_update > 0);
                 let o = settings_ui(ui, d, &name, has_icon, icon);
-                if o.pick_icon && self.pickers == 0 {
-                    self.pickers += 1;
+                if o.pick_icon && self.attach.pickers == 0 {
+                    self.attach.pickers += 1;
                     attach::pick(ui.ctx(), &self.attach_tx, attach::Dest::TeamIcon(t.team.clone()));
                 }
                 if let Some(req) = o.icon.filter(|_| !d.busy) {
@@ -1083,7 +1083,7 @@ impl App {
             self.cmd(Cmd::TeamReq { seq: t.seq, team: t.team.clone(), req });
         }
         if !close {
-            self.team_dlg = Some(t);
+            self.team_state.dlg = Some(t);
         }
     }
 
@@ -1096,13 +1096,13 @@ impl App {
             match scene {
                 "createteam" => {
                     self.open_create_team();
-                    if let Some(TeamDlg { kind: Kind::Create(d), .. }) = self.team_dlg.as_mut() {
+                    if let Some(TeamDlg { kind: Kind::Create(d), .. }) = self.team_state.dlg.as_mut() {
                         (d.name, d.slug, d.open) = ("Research Lab".into(), "research-lab".into(), true);
                     }
                 }
                 "inviteteam" | "addpeople" => {
                     self.team_act(self.team, crate::teams::MenuAct::Invite);
-                    if let Some(TeamDlg { kind: Kind::Invite(d), .. }) = self.team_dlg.as_mut() {
+                    if let Some(TeamDlg { kind: Kind::Invite(d), .. }) = self.team_state.dlg.as_mut() {
                         if scene == "addpeople" {
                             d.add = crate::teamadd::Add::demo();
                             return;
@@ -1116,12 +1116,12 @@ impl App {
             }
             return;
         }
-        let seq = self.team_seq;
+        let seq = self.team_state.seq;
         let info = json!({"display_name": "Team America", "description": "Everything we build", "allow_open_invite": true, "allowed_domains": "example.com, example.org", "invite_id": "demoinvite"});
         match scene {
             "inviteteam" | "addpeople" | "teamsettings" | "teamaccess" => {
                 self.on_team_ans(seq, team, TeamReq::Info, Ok(info));
-                if let Some(TeamDlg { kind: Kind::Settings(d), .. }) = self.team_dlg.as_mut().filter(|_| scene == "teamaccess") {
+                if let Some(TeamDlg { kind: Kind::Settings(d), .. }) = self.team_state.dlg.as_mut().filter(|_| scene == "teamaccess") {
                     d.tab = Tab::Access;
                 }
             }
@@ -1136,7 +1136,7 @@ impl App {
 
     /// Whether a team window is open (keys and clicks belong to it).
     pub fn team_modal(&self) -> bool {
-        self.team_dlg.is_some()
+        self.team_state.dlg.is_some()
     }
 }
 
@@ -1342,7 +1342,7 @@ mod tests {
     }
 
     fn members(a: &App) -> &Members {
-        match &a.team_dlg.as_ref().expect("window").kind {
+        match &a.team_state.dlg.as_ref().expect("window").kind {
             Kind::Members(m) => m,
             _ => panic!("not the members window"),
         }
@@ -1356,7 +1356,7 @@ mod tests {
     fn answers_for_another_window_team_or_page_are_dropped() {
         let mut a = app();
         members_dlg(&mut a, vec![row("u1", false)]);
-        let seq = a.team_seq;
+        let seq = a.team_state.seq;
         let ask = |p, t: &str| TeamReq::Members { page: p, term: t.into() };
         a.on_team_ans(seq + 1, "t1".into(), ask(0, ""), Ok(page(&["x"])));
         a.on_team_ans(seq, "t2".into(), ask(0, ""), Ok(page(&["x"])));
@@ -1365,7 +1365,7 @@ mod tests {
         assert_eq!(members(&a).rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["u1"], "none of the four stale answers changed the list");
         a.on_team_ans(seq, "t1".into(), ask(0, ""), Ok(page(&["x", "y"])));
         assert_eq!(members(&a).rows.len(), 2);
-        a.team_dlg = None;
+        a.team_state.dlg = None;
         a.on_team_ans(seq, "t1".into(), ask(0, ""), Ok(page(&["x"]))); // no window: nothing to do, no panic
     }
 
@@ -1373,7 +1373,7 @@ mod tests {
     fn removing_a_member_drops_the_row_and_reads_the_first_page_again() {
         let mut a = app();
         members_dlg(&mut a, vec![row("u1", false), row("u2", false)]);
-        let seq = a.team_seq;
+        let seq = a.team_state.seq;
         a.on_team_ans(seq, "t1".into(), TeamReq::Remove { user: "u1".into() }, Ok(Value::Null));
         let m = members(&a);
         assert_eq!(m.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["u2"]);
@@ -1386,8 +1386,8 @@ mod tests {
     fn a_search_asked_while_busy_is_sent_when_the_answer_arrives() {
         let mut a = app();
         members_dlg(&mut a, vec![]);
-        let seq = a.team_seq;
-        if let Some(TeamDlg { kind: Kind::Members(m), .. }) = a.team_dlg.as_mut() {
+        let seq = a.team_state.seq;
+        if let Some(TeamDlg { kind: Kind::Members(m), .. }) = a.team_state.dlg.as_mut() {
             (m.busy, m.queued) = (true, Some((0, "ann".into())));
         }
         a.on_team_ans(seq, "t1".into(), TeamReq::Members { page: 0, term: String::new() }, Ok(page(&["x"])));
@@ -1399,8 +1399,8 @@ mod tests {
     fn the_member_list_is_capped() {
         let mut a = app();
         members_dlg(&mut a, (0..MEMBERS_MAX - 10).map(|i| row(&format!("r{i}"), false)).collect());
-        let seq = a.team_seq;
-        if let Some(TeamDlg { kind: Kind::Members(m), .. }) = a.team_dlg.as_mut() {
+        let seq = a.team_state.seq;
+        if let Some(TeamDlg { kind: Kind::Members(m), .. }) = a.team_state.dlg.as_mut() {
             m.want = (5, String::new());
         }
         let ids: Vec<String> = (0..50).map(|i| format!("u{i}")).collect();
@@ -1414,11 +1414,11 @@ mod tests {
         let mut a = app();
         let role = |me: &str| TeamReq::MyRole { me: me.into() };
         a.on_team_ans(0, "t1".into(), role("m"), Ok(json!({"admin": true})));
-        assert_eq!(a.team_admin.get("t1"), Some(&true));
+        assert_eq!(a.team_state.admin.get("t1"), Some(&true));
         a.on_team_ans(0, "gone".into(), role("m"), Ok(json!({"admin": true})));
-        assert!(!a.team_admin.contains_key("gone"), "only my teams are remembered");
+        assert!(!a.team_state.admin.contains_key("gone"), "only my teams are remembered");
         a.on_team_ans(0, "t1".into(), role("m"), Err("500".into()));
-        assert!(!a.team_admin.contains_key("t1"), "a failed read clears a stale yes");
+        assert!(!a.team_state.admin.contains_key("t1"), "a failed read clears a stale yes");
     }
 
     #[test]
@@ -1436,9 +1436,9 @@ mod tests {
         let mut a = app();
         let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, ask_icon: None, error: String::new(), note: String::new() };
         a.open_team_dlg("t1".into(), "One".into(), Kind::Settings(s), None);
-        let seq = a.team_seq;
+        let seq = a.team_state.seq;
         a.on_team_ans(seq, "t1".into(), TeamReq::Info, Ok(json!({"display_name": "L\u{202e}ab", "description": "d\u{202e}x\n".to_string() + &"y".repeat(100), "allowed_domains": "A.com, evil\u{202e}.com,<b>", "allow_open_invite": true})));
-        let Kind::Settings(d) = &a.team_dlg.as_ref().unwrap().kind else { panic!() };
+        let Kind::Settings(d) = &a.team_state.dlg.as_ref().unwrap().kind else { panic!() };
         assert!(!d.cur.name.contains('\u{202e}') && !d.cur.desc.contains('\u{202e}') && d.cur.desc.chars().count() == DESC_MAX);
         assert_eq!(d.cur.domains, "", "a list with a bad entry is not shown (and so not rewritten)");
         assert!(d.cur.open && d.loaded);
@@ -1448,13 +1448,13 @@ mod tests {
     fn a_picked_icon_goes_to_its_team_once_and_a_refusal_is_shown() {
         let mut a = app();
         a.open_team_dlg("t1".into(), "One".into(), Kind::Settings(Settings { loaded: true, ..access_settings() }), None);
-        let (seq, busy) = (a.team_seq, |a: &App| matches!(&a.team_dlg.as_ref().unwrap().kind, Kind::Settings(d) if d.busy));
+        let (seq, busy) = (a.team_state.seq, |a: &App| matches!(&a.team_state.dlg.as_ref().unwrap().kind, Kind::Settings(d) if d.busy));
         a.team_icon_picked("t2", "x.png".into());
         assert!(!busy(&a), "picked for another team");
         a.team_icon_picked("t1", "x.png".into());
         assert!(busy(&a));
         a.on_team_ans(seq, "t1".into(), TeamReq::SetIcon("x.png".into()), Err("403 no".into()));
-        let Kind::Settings(d) = &a.team_dlg.as_ref().unwrap().kind else { panic!() };
+        let Kind::Settings(d) = &a.team_state.dlg.as_ref().unwrap().kind else { panic!() };
         assert!(!d.busy && d.note.is_empty() && d.error == "Could not change the icon: 403 no");
     }
 
@@ -1465,7 +1465,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         a.tx = tx;
         a.open_team_dlg("t1".into(), "One".into(), Kind::Settings(Settings { loaded: true, ..access_settings() }), None);
-        let asks = |a: &App| match &a.team_dlg.as_ref().unwrap().kind {
+        let asks = |a: &App| match &a.team_state.dlg.as_ref().unwrap().kind {
             Kind::Settings(d) => d.ask_icon.is_some(),
             _ => panic!(),
         };

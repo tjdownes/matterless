@@ -28,7 +28,7 @@ impl Device {
         crate::theme(&ctx);
         let mut app = App::with_config(ctx, Default::default(), cfg, true);
         // (the number of the newest sign-in is the process's: this one is never the older one)
-        (app.stay, app.logged_in) = (true, true);
+        (app.login.stay, app.logged_in) = (true, true);
         app.cmd(Cmd::Resume { url: url.into(), token: c.token().into(), pat: false, attempt: u64::MAX });
         let mut d = Device { app, start: Instant::now(), skip: 0.0 };
         while d.app.teams.is_empty() {
@@ -70,13 +70,13 @@ impl Device {
 
     pub(crate) fn open(&mut self, channel: &str) {
         self.app.open_channel(channel.into());
-        until(std::slice::from_mut(self), "messages", |d| d[0].app.history_known);
+        until(std::slice::from_mut(self), "messages", |d| d[0].app.list.known);
     }
 
     /// Enter in the message box (`thread`: the reply box).
     pub(crate) fn enter(&mut self, thread: bool) {
         (0..3).for_each(|_| drop(self.frame(vec![])));
-        let id = self.app.box_ids[usize::from(thread)].expect("the box");
+        let id = self.app.boxes.ids[usize::from(thread)].expect("the box");
         self.app.ctx.memory_mut(|m| m.request_focus(id));
         self.frame(vec![]);
         for pressed in [true, false] {

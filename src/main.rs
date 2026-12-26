@@ -8,6 +8,7 @@ mod about;
 mod admin;
 mod around;
 mod attach;
+mod autocomplete;
 mod away;
 mod boot;
 mod bookmarks;
@@ -94,6 +95,7 @@ mod pdf;
 mod pdf_proto;
 mod pdf_text;
 mod pdf_view;
+mod pics;
 mod pins;
 mod savedlist;
 mod scheduled;
@@ -150,13 +152,14 @@ mod rowcache;
 mod youtube;
 use api::*;
 use attach::{Att, Dest};
-use channels::{ChanConfirm, ChanDlg};
+use autocomplete::{Remote, Word, comp_keys, comp_list};
 use custom_status::State as CStatState;
 use details::Details;
 use categories::{CatState, SideActs};
 use favorites::FavState;
 use files::State as FileState;
 use notifprefs::NotifState;
+use pics::{Anim, NEW_AVATARS, PicState, Want};
 use pins::PinState;
 use proto::{Cmd, Evt, Key};
 use search::{PostSearch, SearchRow};
@@ -175,7 +178,6 @@ use sidebar::{Glyph, Presence, RowArt, RowFlags, SIDEBAR_FOOT, SIDEBAR_HEAD, sec
 use widgets::{avatar, avatar_at, avatar_color, avatar_texture, day_divider, field, initials, new_messages_line};
 use store::Config;
 use switcher::Switcher;
-use teams::{TeamConfirm, TeamsDlg};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
 use std::{
     collections::{HashMap, HashSet},
@@ -347,71 +349,12 @@ struct Thread {
     filling: Option<Vec<Post>>,
 }
 
-/// Which of the decoded pictures to drop: only `Ready` ones count against `max` (a picture that is loading or failed costs nothing and
-/// is kept, so it is never requested again and again), the least recently drawn go first, and nothing drawn in the last few frames or
-/// being viewed is dropped (otherwise a screen with more pictures than the limit would refetch them in a loop).
-fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: Option<&str>) -> Vec<String> {
-    if ready.len() <= max {
-        return vec![];
-    }
-    let mut candidates: Vec<&(String, u64)> = ready.iter().filter(|(id, last)| Some(id.as_str()) != viewing && last + 3 < frame).collect();
-    candidates.sort_by_key(|(_, last)| *last);
-    candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
-}
-
-/// Animated pictures kept decoded at once (each can hold up to 32 MB of textures).
-const MAX_ANIMATED: usize = 4;
-
 const MAX_POSTS: usize = 500;
 /// "Load earlier messages" stops offering more once this many are held (10 000 posts cost about 240 MB); reopening the channel starts from the latest again.
 const HISTORY_MAX: usize = 3000;
-/// Avatars decoded at once, and most new avatar requests in one frame.
-const MAX_AVATARS: usize = 300;
-const NEW_AVATARS: usize = 20;
-/// Attached pictures kept as textures (about 4 MB each at most).
-const MAX_PICTURES: usize = 16;
-/// Video posters kept as textures, apart from the pictures (at most 1.6 MB each): a dropped one costs a download of up to 16 MB.
-const MAX_POSTERS: usize = 64;
-/// Webhook pictures kept as textures, apart from the attached ones: decoded at 96 px (36 KB each, about 9 MB in all).
-const MAX_ICONS: usize = 256;
-
 /// A time (ms) in the time zone times are shown in.
 fn when(ms: i64) -> Option<jiff::ZonedDateTime> {
     Some(jiff::Timestamp::from_millisecond(ms).ok()?.to_zoned_datetime(dates::here()))
-}
-
-/// What to fetch for a file that is shown.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Want {
-    Picture,
-    Video,
-    Gif,
-}
-
-/// A decoded animation: one texture per frame, how long each shows, and when it started (egui time) so it plays in a loop.
-struct Anim {
-    frames: Vec<egui::TextureHandle>,
-    delays: Vec<u32>,
-    born: f64,
-}
-
-impl Anim {
-    /// The frame to show at `now` and when to draw again (None in reduced-motion mode: the first frame, no timer).
-    fn at(&self, now: f64) -> (&egui::TextureHandle, Option<std::time::Duration>) {
-        if settings::still() {
-            return (&self.frames[0], None);
-        }
-        let (i, wait) = media::frame_at(&self.delays, now - self.born);
-        (&self.frames[i.min(self.frames.len() - 1)], Some(std::time::Duration::from_secs_f64(wait.clamp(0.01, 10.0))))
-    }
-}
-
-/// Where a picture stands (avatars: initials are drawn until, and unless, it is `Ready`).
-enum PicState {
-    Loading,
-    Ready(egui::TextureHandle),
-    Animated(Anim),
-    Missing,
 }
 
 /// By channel id: the message total as last known and the mentions waiting.
@@ -420,21 +363,17 @@ type UnreadCounts = HashMap<String, (i64, i64)>;
 struct App {
     tx: Sender<Cmd>,
     rx: Receiver<Evt>,
-    url: String,
-    user: String,
-    pass: String,
-    mfa: String,
+    /// The sign-in form: what is typed in it, and an attempt on its way.
+    login: ui_login::Form,
     logged_in: bool,
     /// Start-up phase: the splash instead of the login form while a saved sign-in is restored (spec 068).
     boot: boot::Boot,
     /// Number of the newest sign-in attempt, and of the one whose events the worker is delivering now (`Evt::Attempt`).
     gate: boot::Gate,
-    /// `mattermost://` links from outside the app (macOS Apple event), and the latest one that waits for a signed-in app.
-    ext_inbox: extlink::Inbox,
-    ext_pending: extlink::Pending,
+    /// Links from outside the app.
+    ext: extlink::State,
     /// Something typed would be lost by quitting: read by the macOS quit hook, outside any frame.
     quit_hold: Arc<AtomicBool>,
-    ext_focus: Option<std::time::Instant>,
     me: Option<Me>,
     teams: Vec<Team>,
     team: usize,
@@ -444,7 +383,8 @@ struct App {
     names: sidebar::Tracked<HashMap<String, String>>,
     /// People whose account is deactivated, as far as their record was read (`dm.rs`).
     deactivated: HashSet<String>,
-    asked: HashSet<String>,
+    /// User names to ask the server for.
+    lookups: drain_misc::Lookups,
     draft: String,
     status: String,
     /// The last status line that reports a success (`notice`), so it is not drawn as an error.
@@ -454,34 +394,17 @@ struct App {
     unread_only: bool,
     /// channel id -> (unread messages, mentions)
     unread: sidebar::Tracked<HashMap<String, (i64, i64)>>,
-    stay: bool,
-    /// A login or resume is in flight; the button is disabled so it cannot be sent twice.
-    busy: bool,
-    /// The login screen shows the personal-access-token form; `token_login` is how the current/last session signed in.
-    use_token: bool,
-    /// A browser sign-in in progress (`sso`); any other sign-in attempt ends it (`next_gen`).
-    sso: Option<sso::Step>,
-    pat: String,
     token_login: bool,
     ctx: egui::Context,
     /// Demo mode (`MATTERLESS_DEMO`): offline, fixture data, nothing stored (see `demo`).
     demo: Option<demo::Run>,
     thread: Option<Thread>,
-    /// Earlier history may exist (the last page was full) / a page is being fetched / the first page has been seen.
-    more_history: bool,
-    /// The `before` post id of the page being fetched (the answer is matched to it, not to whatever is oldest by then).
-    loading_older: Option<String>,
-    history_known: bool,
-    /// The list shows the messages around a linked one, not the latest (see `around`).
-    window: Option<around::Window>,
-    /// How many posts to keep in memory for the open channel; grows when the user loads earlier messages.
-    post_cap: usize,
-    /// Unsent thread replies by root id, kept when the panel is closed.
-    thread_drafts: drafts::DraftMap,
+    /// What the message list holds of the open channel, and how it is laid out.
+    list: around::List,
+    /// The thread panel, beside the open thread itself (`App::thread`).
+    panel: ui_thread::Panel,
     /// Messages I sent, for Ctrl+Up / Ctrl+Down (memory only).
     recall: recall::Recall,
-    /// Ids of replies already counted in a root post's `reply_count`.
-    counted_replies: HashSet<String>,
     /// Desktop notifications on/off (saved in the config).
     alerts: bool,
     settings: Settings,
@@ -492,16 +415,10 @@ struct App {
     applied_theme: Option<([settings::Look; 2], [settings::Scheme; 2])>,
     /// The locale as the environment gives it, read once.
     lang: String,
-    /// Where I was when the app was last used (see `Config`), and whether the next channel list should reopen it.
-    last_team: String,
-    last_channels: HashMap<String, String>,
-    /// The last searches (bounded, see `searchq`), kept in the config file.
-    recent_searches: Vec<String>,
-    recent_owner: String,
-    restore: bool,
-    remember_dirty: bool,
-    remember_saved_at: f64,
-    remember_warned: bool,
+    /// Where I was when the app was last used, and when that is saved.
+    last: store::Last,
+    /// The message search, and the last searches.
+    find: search::State,
     last_notified: HashMap<String, f64>,
     window_focused: bool,
     /// The badge label last sent to the title and the app icon, and whether the window was focused then (see `desktop::badge_due`).
@@ -510,86 +427,37 @@ struct App {
     tray: tray::State,
     md: std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     prepared: std::cell::RefCell<HashMap<String, post_view::Prepared>>,
-    /// The names that messages are styled with, what they were built from, and a number that changes when they do (see `refresh_known`).
-    known: markdown::Known,
-    known_key: (u64, u64, usize, usize, usize),
-    /// The same with the stamps of the lists instead of hashes of their names.
-    known_at: (u64, u64, usize, usize, usize),
-    known_gen: u64,
-    /// Links whose text shows another address than their destination (destination -> text), and the one being asked about (text, destination).
-    guard: std::cell::RefCell<HashMap<String, String>>,
-    link_ask: Option<(String, String)>,
-    /// The destination the user just confirmed: it passes the guard once.
-    link_ok: Option<String>,
-    /// Unsent text that is kept between runs (see `drafts`).
-    draft_store: store::Drafts,
+    /// How messages name people and channels, and the question before a link that hides where it goes.
+    links: linkguard::Links,
+    /// Unsent text, beside what is in the open box (`App::draft`).
+    drafts: drafts::State,
     /// What the server holds of my drafts (see `draftsync`).
     dsync: draftsync::SyncState,
     /// When the connection came back, and the unread counts from when it dropped, to tell what arrived while it was down (`missed_starts`).
     missed: Option<(f64, UnreadCounts)>,
-    avatars: HashMap<String, PicState>,
-    /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
-    team_icons: HashMap<String, (i64, PicState)>,
-    /// Attached pictures by file id; at most `MAX_PICTURES` kept (posters: `MAX_POSTERS`, webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
-    files: HashMap<String, PicState>,
-    /// Pictures that failed for a passing reason: tries so far and when the next is due (`drain_media.rs`).
-    picture_retry: HashMap<Key, (usize, f64)>,
-    /// GIFs whose animation failed: from then on only their still preview is asked for.
-    still_only: std::collections::HashSet<String>,
-    file_last_drawn: HashMap<String, u64>,
-    /// Frame each sidebar avatar was last drawn at (for dropping the least recent textures).
-    avatar_drawn: std::cell::RefCell<HashMap<String, u64>>,
-    want_files: std::cell::RefCell<Vec<(String, Want)>>,
-    video_len: HashMap<String, i64>,
-    video_ok: bool,
-    seen_files: std::cell::RefCell<Vec<String>>,
-    preview_ok: std::cell::RefCell<HashSet<String>>,
-    /// The picture shown larger, if any.
-    viewer: Option<FileInfo>,
-    /// The video player over the window, if open (one video at a time), and the volume it keeps between videos.
-    player: Option<player::Player>,
-    video_prefs: player::VideoPrefs,
-    /// The YouTube player window, if open, and its native web view (spec 039; the view exists only while the window is drawn).
-    yt: Option<youtube::Open>,
-    web: webplayer::WebPlayer,
-    /// The video playing in place in the message list (spec 042), and where its card was drawn this frame.
-    inline: Option<youtube::Inline>,
-    placed: Option<youtube::Placed>,
-    /// The message being edited: post id, text so far, and whether the box still has to take the focus.
-    editing: std::cell::RefCell<Option<(String, String, bool)>>,
-    /// The message a confirmation is open about: with a text, "save this over someone's message?"; without, "delete it?".
-    confirm_post: Option<(String, Option<String>)>,
+    /// The pictures held, and what this frame asks for.
+    pics: pics::Pics,
+    /// What plays or is shown larger: the picture viewer, the video player and the YouTube one.
+    media: viewers::State,
+    /// Editing messages: the open editor, and what is kept of others.
+    edit: history::Edit,
     /// The Forward or custom reminder window.
     post_dlg: Option<forward::PostDlg>,
     sched: scheduled::State,
     history: history::HistoryState,
-    /// A post that was sent as burn-on-read but came back as a normal one: the banner above the box offers to delete it.
-    unburned: Option<(String, String)>,
-    /// Ids of files that belong to a burn-on-read post I have seen (recorded before the post is sealed, so a Files-window row for one is
-    /// still view only). At most `BURN_FILES_MAX`; cleared at sign-out. shortcut: at the cap new ids are not added, which is only a risk after 5,000 such files.
-    burn_files: std::cell::RefCell<HashSet<String>>,
     /// The emoji picker for a reaction: (post id, search text, needs focus).
     picker: Option<(PickFor, String, bool)>,
-    /// The message search window (Ctrl/Cmd+Shift+F).
-    search: Option<PostSearch>,
     /// The About window is open, and the logo picture it and the login screen show.
     about: bool,
     logo: Option<egui::TextureHandle>,
-    /// The browse / create channel / group message window (Ctrl/Cmd+Shift+L), and the leave / archive confirmation.
-    chans: Option<ChanDlg>,
+    /// The list of channels: its windows, and when it is read again.
+    chan: channels::State,
     dm: Option<dm::DmDlg>,
     /// The channel details window, and the number of the last load asked for.
     details: Option<Details>,
     details_seq: u64,
-    /// Channel events owe a refetch of the list; at most one per second (`chan_refetch_tick`).
-    chan_owed: bool,
     /// A changed "collapsed reply threads" choice, waiting until no window or editor would be closed by applying it.
     crt_owed: Option<bool>,
-    /// Ids of the last channel list the server gave for this team (what `gone` is measured against).
-    server_chans: HashSet<String>,
-    /// Group messages turned into channels in this session, see `on_channels`.
-    converting: std::collections::HashMap<String, bool>,
-    chan_fetched_at: f64,
     /// Pinned and saved messages: saved ids, the two list windows, requests in flight.
     pins: PinState,
     /// Channel bookmarks: the lists kept, the dialog.
@@ -604,8 +472,6 @@ struct App {
     rows: rowmenu::RowState,
     sp: serverprefs::PrefsState,
     cats: CatState,
-    /// Bumped wherever `channels` changes (the categories compare the channel set only then).
-    chan_rev: u64,
     /// The sidebar's sorted rows (`sidebar.rs`).
     row_cache: std::cell::RefCell<sidebar::RowCache>,
     /// Notification settings: mine, per channel, and the dialog (spec 043).
@@ -614,86 +480,27 @@ struct App {
     unread_state: UnreadState,
     /// A jump to a message in progress (link, search result, pinned or saved message).
     jump: Option<permalink::Jump>,
-    /// my own reply just landed in the open thread: scroll its list to the bottom once
-    thread_jump: bool,
-    /// The thread closed last, (channel, root), so Cmd+. can reopen it.
-    last_thread: Option<(String, String)>,
     visits: navkeys::Visits,
-    /// Give the reply box the keyboard the next time it is drawn (Shift+Up, Cmd+.).
-    focus_reply: bool,
-    confirm_chan: Option<ChanConfirm>,
-    /// Teams (spec 053): the "Join a team" window, the leave confirmation, other teams' (unread, mentions), when they were asked, whether a post in
-    /// an unknown channel wants them sooner, and the team to open once the list that holds it arrives (after a join).
-    teams_dlg: Option<TeamsDlg>,
-    confirm_team: Option<TeamConfirm>,
-    /// The open team window (Create, Invite, Settings, Manage members), its counter, and which teams I manage (by id).
-    team_dlg: Option<teamdlg::TeamDlg>,
-    team_seq: u64,
-    team_admin: HashMap<String, bool>,
-    team_unread: HashMap<String, (i64, i64)>,
-    team_unread_asked: f64,
-    /// Read the counts again within 5 seconds (else 60): something happened that this app cannot count itself.
-    team_unread_soon: bool,
-    /// A message was counted here while (or since) the counts were asked for: that answer may lack it.
-    team_unread_moved: bool,
-    /// The muted channels of the other teams, once read; `None`: asked for.
-    team_muted: HashMap<String, Option<HashSet<String>>>,
-    /// The team order the server is known to have (None: not read, so a move must not overwrite it), and how many saves are in flight.
-    team_order: Option<String>,
-    order_pending: u32,
-    open_team_after: Option<(String, f64)>,
-    /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
-    attachments: Vec<Att>,
-    /// Attachments of other channels (like drafts), and how many file sends are still uploading.
-    attach_stash: HashMap<String, Vec<Att>>,
-    /// Attachments of thread replies that are not open now (like `thread_drafts`), by root id.
-    thread_attach: HashMap<String, Vec<Att>>,
-    /// Answers of the file picker and of picture pastes (spec 058), and the pickers still open (each is a modal).
+    /// The windows of teams, and what is known of the teams that are not open.
+    team_state: teams::State,
+    /// The files waiting to go with messages (those of the open thread are in `Thread`).
+    attach: attach::State,
+    /// Answers of the file picker and of picture pastes (spec 058).
     attach_tx: std::sync::mpsc::Sender<attach::Done>,
     attach_rx: Receiver<attach::Done>,
-    pickers: usize,
-    /// When I last chose a status myself (an answer that was already on its way must not undo it).
-    my_status_set: Option<std::time::Instant>,
+    /// Who is there, and who is typing.
+    who: drain_misc::Who,
     /// Custom status and timed Do Not Disturb (spec 051).
     cstat: CStatState,
-    /// My recently used emoji (name, count) and the three the quick bar shows.
-    recent: Vec<(String, u32)>,
-    recent_top: Vec<String>,
-    /// The server's list has been read (only then do we write ours: never overwrite what we have not seen), and a save is waiting.
-    recent_loaded: bool,
-    recent_dirty: bool,
-    /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
-    drafts_fp: Option<(u64, u64)>,
-    /// The sidebar's Drafts entry is unfolded (this session only).
-    drafts_open: bool,
-    recent_saved_at: f64,
+    /// My recently used emoji.
+    recent: recent::State,
     /// Settings changed by a live preference event and not yet written, and when the last such write went (see `flush_prefs`).
     prefs_dirty: bool,
     prefs_saved_at: f64,
-    /// Presence of the people I have direct messages with (and anyone the server tells us about, bounded), and when I last asked.
-    presence: HashMap<String, Presence>,
-    presence_asked: f64,
-    /// Who is typing where: `typing_scope` -> (user id, time it was last seen); and where and when I last told the server I am typing.
-    typing: HashMap<String, Vec<(String, f64)>>,
-    typing_sent: (String, f64),
-    /// A message with @all, @channel or @here waiting to be confirmed.
-    mass: Option<massmention::Mass>,
-    /// The box (0 channel, 1 reply) that gets the focus back once that dialog is gone.
-    mass_focus: Option<usize>,
-    /// Channel sizes lately seen (and when), so a small channel is not even asked about.
-    mass_counts: HashMap<String, (i64, std::time::Instant)>,
-    /// Autocomplete in the message box: the open suggestion list, and a word the user dismissed with Esc.
-    comp: Option<Comp>,
-    comp_dismissed: Option<complete::Token>,
-    /// Server answers for the list: the last one that came, the request in flight (number, what for), and a request waiting out the pause in typing.
-    comp_remote: Option<Remote>,
-    comp_sent: Option<(u64, RemoteKey)>,
-    comp_due: Option<(RemoteKey, f64)>,
-    comp_seq: u64,
-    /// A row clicked in the floating list (thread box?, row), taken by its box on the next frame.
-    comp_click: Option<(bool, usize)>,
-    /// Where the suggestion list was drawn last (see `pointer_on_list`).
-    comp_rect: Option<egui::Rect>,
+    /// The question before a message to everybody.
+    mass: massmention::State,
+    /// The suggestion list of the message boxes.
+    comp: autocomplete::State,
     /// The server's custom emoji and their pictures (spec 037).
     custom: custom_emoji::State,
     /// The "Custom emoji" window, while open.
@@ -703,44 +510,16 @@ struct App {
     /// Slash commands of this team and the answer of the last one (spec 033).
     cmdst: commands::State,
     interact: interact::State,
-    /// Preview instead of editor in the channel box and the thread box, and the ids of their text boxes (the emoji picker and the
-    /// formatting bar edit them from outside).
-    preview: [bool; 2],
-    box_ids: [Option<egui::Id>; 2],
-    /// The box that had the keyboard last (0 message, 1 reply), and how many frames are left to hand it back after a window: see `refocus_box`.
-    last_box: usize,
-    refocus: u8,
+    /// The two message boxes (0 the channel's, 1 the reply's) beside their text.
+    boxes: composer::Boxes,
     reactions_in_flight: ReactionTracker,
     /// What the server offers for priority and burn-on-read.
     caps: priority::Caps,
     send: priority::SendState,
     burn: priority::BurnState,
-    /// The text of messages with an edit in flight, to put back if the server refuses.
-    edit_backup: HashMap<String, String>,
-    /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
-    edit_stash: HashMap<String, String>,
-    /// The `edit_at` of a message when its edit began, to tell on return that somebody changed it meanwhile.
-    edit_seen: HashMap<String, i64>,
-    /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
-    deleted: std::collections::HashSet<String>,
-    /// Every delete in the open channel up to this server time is known: the newest post of its first page, or heard live since.
-    deletes_known: i64,
-    /// How often the live connection dropped, and up to which drop the missed deletes are known. While these differ, what is heard live
-    /// says nothing about what was missed.
-    drops: u32,
-    drops_healed: u32,
+    /// What is known of deleted messages in the open channel.
+    dels: drain_posts::Deletes,
     frame: u64,
-    want_avatars: std::cell::RefCell<Vec<String>>,
-    /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
-    row_heights: rowcache::Heights,
-    /// The same for the thread panel's replies.
-    thread_heights: rowcache::Heights,
-    /// Keeps the first visible message in place when rows above it are re-measured.
-    anchor: rowcache::Anchor,
-    /// The channel list ended last frame at its bottom (a cold list then lays out its newest rows first).
-    list_at_bottom: bool,
-    /// The one post that just arrived at the bottom, for its fade-in (`motion::Fresh`).
-    fresh: motion::Fresh,
     /// Live connection attempts in a row that failed; the banner shows from `desktop::FAILS_BEFORE_BANNER` on.
     ws_fails: u32,
     /// Last new message in the open channel, read out by screen readers (`a11y::announce`).
@@ -754,96 +533,12 @@ struct App {
     events: Out,
     /// The update check: the offer on screen, the schedule, the saved time and skipped version (`update.rs`, `update_ui.rs`).
     update: update::State,
-    /// Channel ids seen in live posts that are not in our list, with how many more times to ask for one: we reload the list once per id,
-    /// not on every post, and again for a direct message the server has not listed yet (`on_channels`).
-    unknown_channels: HashMap<String, u8>,
-    /// Unsent text per channel, so a failed send or a channel switch never moves text to another channel.
-    drafts: drafts::DraftMap,
     /// Seconds since start, refreshed each frame (egui clock).
     now: f64,
-    /// Do not retry name lookups before this time.
-    lookups_blocked_until: f64,
-    /// A post arrived for a channel we do not know; reload the channel list soon.
-    refresh_channels: bool,
-    refreshed_at: f64,
-    /// User ids to look up, sent as one request per frame.
-    pending: Vec<String>,
     /// Normalized server URL of the signed-in session (keychain key).
     server: String,
     /// The other servers (spec 077).
     servers: servers::State,
-}
-
-/// The open autocomplete list: the word, the cursor (characters), what to insert for each choice with its label, and the highlighted one.
-struct Comp {
-    token: complete::Token,
-    /// In the thread reply box (else the channel box).
-    thread: bool,
-    /// Built with the server's answer.
-    remote: bool,
-    cursor: usize,
-    items: Vec<(String, String)>,
-    sel: usize,
-}
-
-/// The word at the cursor and the cursor (characters).
-type Word = (complete::Token, usize);
-
-/// What a server answer is for: kind, prefix (lower case) and channel id.
-type RemoteKey = (complete::Kind, String, String);
-
-struct Remote {
-    key: RemoteKey,
-    first: Vec<(String, String)>,
-    second: Vec<(String, String)>,
-}
-
-/// Draw the rows of an open list as a floating box just above `anchor` (the text box's frame), so the layout never moves when rows come or go;
-/// returns the one clicked. Screen readers hear the count and the highlighted row.
-fn comp_list(ui: &mut egui::Ui, c: &Comp, anchor: egui::Rect) -> (Option<usize>, egui::Rect) {
-    let mut hit = None;
-    let area = egui::Area::new(ui.make_persistent_id(("comp_list", c.thread))).order(egui::Order::Foreground).fixed_pos(anchor.left_top() - vec2(0.0, 4.0)).pivot(Align2::LEFT_BOTTOM).show(ui.ctx(), |ui| {
-        egui::Frame::new().fill(pal().raised).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::same(6)).show(ui, |ui| {
-            ui.set_min_width((anchor.width() - 14.0).max(100.0));
-            ui.set_max_width((anchor.width() - 14.0).max(100.0));
-            for (n, (_, label)) in c.items.iter().enumerate() {
-                if ui.selectable_label(n == c.sel, label).clicked() {
-                    hit = Some(n);
-                }
-            }
-            a11y::announce(ui, &format!("{} suggestions, {}", c.items.len(), c.items.get(c.sel).map_or("", |i| i.1.as_str())));
-        });
-    });
-    (hit, area.response.rect)
-}
-
-/// True while the pointer is pressed on, or was just released over, the open suggestion list. Pressing a row takes the focus from the
-/// text box; that must not close the list before the click on the row is complete.
-fn pointer_on_list(ctx: &egui::Context, list: Option<egui::Rect>) -> bool {
-    list.is_some_and(|r| ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| r.contains(p)) && (i.pointer.any_down() || i.pointer.any_released())))
-}
-
-/// The keys of an open list (call before the text box sees them): arrows move, and returns (accept, close).
-fn comp_keys(ui: &mut egui::Ui, c: &mut Comp) -> (bool, bool) {
-    // Shift+Enter stays a new line; (Tab and Esc are ours while the list is open: see the event filter on the text box)
-    let (down, up, tab, esc, ent) = ui.input_mut(|i| {
-        let plain = !i.modifiers.shift && !i.modifiers.alt;
-        (
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-            plain && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-            plain && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-        )
-    });
-    let n = c.items.len().max(1);
-    if down {
-        c.sel = (c.sel + 1) % n;
-    }
-    if up {
-        c.sel = (c.sel + n - 1) % n;
-    }
-    (tab || ent, esc)
 }
 
 /// The `PostView` of the message list and of the thread panel. A macro and not a method: the thread panel holds `&mut self.thread` while
@@ -852,14 +547,14 @@ fn comp_keys(ui: &mut egui::Ui, c: &mut Comp) -> (bool, bool) {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.thread_drafts }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.links.known, known_gen: $app.links.known_gen, guard: &$app.links.guard, avatars: &$app.pics.avatars, want_avatars: &$app.pics.want_avatars, files: &$app.pics.files, want_files: &$app.pics.want_files, now: $app.now, video_len: &$app.pics.video_len, video_ok: $app.pics.video_ok, seen_files: &$app.pics.seen_files, previews: &$app.pics.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.edit.open, flags: &$app.pins.flags, recent: &$app.recent.top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.panel.drafts }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
 
 /// Most ids sent in one name lookup, most waiting for the next one, and most remembered as already asked (a hostile server can invent
 /// user ids in live events: none of these may grow without bound).
-/// Most file ids kept in `App::burn_files`.
+/// Most file ids kept in `BurnState::files`.
 const BURN_FILES_MAX: usize = 5000;
 /// Most burn-on-read messages in `BurnState::opened` before no more of my own are added (500 opened ones always fit).
 const OWN_BURNS_MAX: usize = 1000;
@@ -897,6 +592,7 @@ impl App {
     }
 
     /// A fresh app for the server `cfg` names: at start-up, and on every switch of server (`servers`). `live`: not in demo mode.
+    /// (Over 100 lines because it names every field of `App`, one a line.)
     fn with_config(ctx: egui::Context, ext_inbox: extlink::Inbox, cfg: Config, live: bool) -> Self {
         let (ctx_tx, rx) = std::sync::mpsc::sync_channel(worker::EVT_QUEUE);
         let (tx, cmd_rx) = channel();
@@ -918,17 +614,13 @@ impl App {
         let mut app = Self {
             tx,
             rx,
-            url: cfg.server.clone(),
-            user: cfg.username,
-            pass: String::new(),
-            mfa: String::new(),
+            // never record a "stay signed in" that nothing will honour (`stay`)
+            login: ui_login::Form { url: cfg.server.clone(), user: cfg.username, stay: cfg.stay_signed_in && store::storage() != store::Storage::Off, use_token: cfg.token_login, ..Default::default() },
             logged_in: false,
             gate: Default::default(),
             boot: boot::Boot::new(cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off),
-            ext_inbox,
-            ext_pending: Default::default(),
+            ext: extlink::State { inbox: ext_inbox, ..Default::default() },
             quit_hold: Default::default(),
-            ext_focus: None,
             me: None,
             teams: vec![],
             team: 0,
@@ -937,81 +629,41 @@ impl App {
             posts: vec![],
             names: Default::default(),
             deactivated: Default::default(),
-            asked: HashSet::new(),
+            lookups: Default::default(),
             draft: String::new(),
             status: String::new(),
             switcher: None,
             unread_only: false,
             unread: Default::default(),
-            stay: cfg.stay_signed_in && store::storage() != store::Storage::Off, // never record a "stay signed in" that nothing will honour
-            busy: false,
-            use_token: cfg.token_login,
-            sso: None,
-            pat: String::new(),
             token_login: cfg.token_login,
             ctx,
             demo: None,
             thread: None,
-            more_history: false,
-            loading_older: None,
-            history_known: false,
-            window: None,
-            post_cap: MAX_POSTS,
-            thread_drafts: Default::default(),
+            list: around::List { cap: MAX_POSTS, at_bottom: true, ..Default::default() },
+            panel: Default::default(),
             recall: Default::default(),
-            counted_replies: HashSet::new(),
             md: Default::default(),
             prepared: Default::default(),
-            known: Default::default(),
-            known_key: (0, 0, 0, 0, 0),
-            known_at: (0, 0, 0, 0, 0),
-            known_gen: 0,
-            guard: Default::default(),
-            link_ask: None,
-            link_ok: None,
-            draft_store: cfg.drafts,
+            links: Default::default(),
+            drafts: drafts::State { store: cfg.drafts, ..Default::default() },
             dsync: Default::default(),
             missed: None,
-            avatars: HashMap::new(),
-            team_icons: HashMap::new(),
-            files: HashMap::new(),
-            picture_retry: HashMap::new(),
-            still_only: Default::default(),
-            file_last_drawn: HashMap::new(),
-            avatar_drawn: Default::default(),
-            want_files: Default::default(),
-            video_len: Default::default(),
-            video_ok: video::helper_path().is_some(),
-            seen_files: Default::default(),
-            preview_ok: Default::default(),
-            viewer: None,
-            player: None,
-            video_prefs: Default::default(),
-            yt: None,
-            inline: None,
-            placed: None,
-            web: Default::default(),
-            editing: Default::default(),
-            confirm_post: None,
+            pics: pics::Pics { video_ok: video::helper_path().is_some(), ..Default::default() },
+            media: Default::default(),
+            edit: Default::default(),
             post_dlg: None,
             sched: Default::default(),
             history: Default::default(),
-            unburned: None,
             ok_status: String::new(),
-            burn_files: Default::default(),
             picker: None,
-            search: None,
+            find: search::State { recent: searchq::clean_recent(cfg.recent_searches), owner: cfg.recent_owner, ..Default::default() },
             about: false,
             logo,
-            chans: None,
+            chan: channels::State { fetched_at: -1000.0, refreshed_at: -100.0, ..Default::default() },
             dm: None,
             details: None,
             details_seq: 0,
-            chan_owed: false,
             crt_owed: None,
-            server_chans: HashSet::new(),
-            converting: Default::default(),
-            chan_fetched_at: -1000.0,
             pins: PinState::default(),
             bm: Default::default(),
             fl: FileState::default(),
@@ -1022,88 +674,34 @@ impl App {
             rows: Default::default(),
             sp: Default::default(),
             cats: CatState::default(),
-            chan_rev: 0,
             row_cache: Default::default(),
             notif: NotifState::default(),
             unread_state: UnreadState::default(),
             jump: None,
-            thread_jump: false,
-            last_thread: None,
             visits: Default::default(),
-            focus_reply: false,
-            confirm_chan: None,
-            teams_dlg: None,
-            confirm_team: None,
-            team_dlg: None,
-            team_seq: 0,
-            team_admin: HashMap::new(),
-            team_unread: HashMap::new(),
-            team_unread_asked: -1000.0,
-            team_unread_soon: false,
-            team_unread_moved: false,
-            team_muted: HashMap::new(),
-            team_order: None,
-            order_pending: 0,
-            open_team_after: None,
-            attachments: Vec::new(),
-            attach_stash: HashMap::new(),
-            thread_attach: HashMap::new(),
+            team_state: teams::State { unread_asked: -1000.0, ..Default::default() },
+            attach: Default::default(),
             attach_tx,
             attach_rx,
-            pickers: 0,
-            recent: Vec::new(),
-            recent_top: recent::top(&[], 3),
-            recent_loaded: false,
-            recent_dirty: false,
-            drafts_fp: None,
-            drafts_open: false,
-            recent_saved_at: -100.0,
+            recent: recent::State { top: recent::top(&[], 3), saved_at: -100.0, ..Default::default() },
             prefs_dirty: false,
             prefs_saved_at: -100.0,
-            my_status_set: None,
+            who: drain_misc::Who { presence_asked: -1000.0, typing_sent: (String::new(), -100.0), ..Default::default() },
             cstat: CStatState::default(),
-            presence: HashMap::new(),
-            presence_asked: -1000.0,
-            typing: HashMap::new(),
-            typing_sent: (String::new(), -100.0),
-            mass: None,
-            mass_focus: None,
-            mass_counts: HashMap::new(),
-            comp: None,
-            comp_dismissed: None,
-            comp_remote: None,
-            comp_sent: None,
-            comp_due: None,
-            comp_seq: 0,
-            comp_click: None,
-            comp_rect: None,
+            mass: Default::default(),
+            comp: Default::default(),
             custom: Default::default(),
             emoji_mgr: None,
             emoji_busy: false,
             cmdst: Default::default(),
             interact: Default::default(),
-            preview: [false; 2],
-            box_ids: [None; 2],
-            last_box: 0,
-            refocus: 0,
+            boxes: Default::default(),
             reactions_in_flight: ReactionTracker::default(),
             caps: Default::default(),
             send: Default::default(),
             burn: Default::default(),
-            edit_backup: HashMap::new(),
-            edit_stash: HashMap::new(),
-            edit_seen: HashMap::new(),
-            deleted: Default::default(),
-            deletes_known: 0,
-            drops: 0,
-            drops_healed: 0,
+            dels: Default::default(),
             frame: 0,
-            want_avatars: Default::default(),
-            row_heights: Default::default(),
-            thread_heights: Default::default(),
-            anchor: Default::default(),
-            list_at_bottom: true,
-            fresh: motion::Fresh::default(),
             ws_fails: 0,
             announce: Default::default(),
             announce_flip: false,
@@ -1117,26 +715,13 @@ impl App {
             admin: Default::default(),
             applied_theme: None,
             lang: settings::system_lang(),
-            last_team: remembered_id(&cfg.last_team),
-            recent_searches: searchq::clean_recent(cfg.recent_searches),
-            recent_owner: cfg.recent_owner,
-            last_channels: cfg.last_channels.iter().filter(|(t, c)| api::safe_id(t).is_ok() && api::safe_id(c).is_ok()).take(50).map(|(t, c)| (t.clone(), c.clone())).collect(),
-            restore: true,
-            remember_dirty: false,
-            remember_saved_at: -100.0,
-            remember_warned: false,
+            last: store::Last { team: remembered_id(&cfg.last_team), channels: cfg.last_channels.iter().filter(|(t, c)| api::safe_id(t).is_ok() && api::safe_id(c).is_ok()).take(50).map(|(t, c)| (t.clone(), c.clone())).collect(), restore: true, saved_at: -100.0, ..Default::default() },
             last_notified: HashMap::new(),
             window_focused: true,
             badge: String::new(), // the window opens as plain "matterless"
             badge_focused: false,
             tray: Default::default(),
-            unknown_channels: HashMap::new(),
-            drafts: Default::default(),
             now: 0.0,
-            lookups_blocked_until: 0.0,
-            refresh_channels: false,
-            refreshed_at: -100.0,
-            pending: vec![],
             server: String::new(),
             servers: servers::State::new(cfg.name, cfg.others),
         };
@@ -1148,8 +733,8 @@ impl App {
 
     fn sign_out(&mut self) {
         // an explicit sign-out forgets the search history too (before the save inside `wipe_drafts`, so the file loses it as well)
-        self.recent_searches.clear();
-        self.recent_owner.clear();
+        self.find.recent.clear();
+        self.find.owner.clear();
         let failed = self.wipe_drafts(); // signing out on purpose leaves no unsent text on the disk (a session that the server ended keeps it)
         self.sign_out_keeping(false, Cmd::Logout);
         if let Some(e) = failed {
@@ -1173,9 +758,9 @@ impl App {
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         // (`stay_signed_in` would sign in again at once, with the saved token)
         let cfg = Config { stay_signed_in: false, ..self.config(&server) };
-        let (url, stay) = (self.url.clone(), self.stay);
+        let (url, stay) = (self.login.url.clone(), self.login.stay);
         self.start_over(cfg);
-        (self.url, self.stay) = (url, stay); // the form as it was filled in
+        (self.login.url, self.login.stay) = (url, stay); // the form as it was filled in
         if !keep_saved {
             self.forget_saved(&server);
         }
@@ -1197,8 +782,8 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        let recents = searchq::persisted(self.keeps_searches(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
+        let recents = searchq::persisted(self.keeps_searches(), &self.find.recent, &self.find.owner);
+        Config { server: server.to_string(), username: self.login.user.clone(), stay_signed_in: self.login.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last.team.clone(), last_channels: self.last.channels.clone(), drafts: if self.keeps_drafts() { self.drafts.store.clone() } else if self.login.stay { self.drafts.store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1207,7 +792,7 @@ impl App {
             return;
         }
         let owner = format!("{}|{}", self.server, self.my_id());
-        if searchq::claim_recent(&mut self.recent_searches, &mut self.recent_owner, &owner) {
+        if searchq::claim_recent(&mut self.find.recent, &mut self.find.owner, &owner) {
             let _ = self.config(&self.server).save();
         }
     }
@@ -1220,7 +805,7 @@ impl App {
 
     /// Whether a modal window is open: keys and clicks belong to it, not to the message boxes and lists behind it.
     pub(crate) fn any_modal(&self) -> bool {
-        self.other_windows() || self.yt.is_some()
+        self.other_windows() || self.media.yt.is_some()
     }
 
     fn my_id(&self) -> &str {
@@ -1228,8 +813,8 @@ impl App {
     }
 
     fn lookup(&mut self, id: &str) {
-        if self.now >= self.lookups_blocked_until && !self.names.contains_key(id) {
-            admit_lookup(&mut self.asked, &mut self.pending, id);
+        if self.now >= self.lookups.blocked_until && !self.names.contains_key(id) {
+            admit_lookup(&mut self.lookups.asked, &mut self.lookups.pending, id);
         }
     }
 
@@ -1242,51 +827,6 @@ impl App {
         }
     }
 
-    /// Keep at most MAX_AVATARS decoded avatars: the sidebar's least recently drawn go first (see `pictures_to_evict`; pictures only the
-    /// message list draws carry no stamp and count as drawn now).
-    fn evict_avatars(&mut self) {
-        let drawn = self.avatar_drawn.borrow();
-        let ready: Vec<(String, u64)> = self.avatars.iter().filter(|(_, st)| matches!(st, PicState::Ready(_))).map(|(id, _)| (id.clone(), drawn.get(id).copied().unwrap_or(self.frame))).collect();
-        let drop_ids = pictures_to_evict(&ready, MAX_AVATARS, self.frame, Some(self.my_id()));
-        drop(drawn);
-        for id in drop_ids {
-            self.avatars.remove(&id);
-            self.avatar_drawn.borrow_mut().remove(&id);
-        }
-    }
-
-    /// Ask once for the icon of each team that has one (`last_team_icon_update` > 0), and again when it changes; forget the pictures of
-    /// teams that are gone. One entry per team, so the cache is as small as the list of teams.
-    fn ask_team_icons(&mut self) {
-        let ask = teams::icons_to_ask(&self.teams, |id| self.team_icons.get(id).map(|e| e.0));
-        self.team_icons.retain(|id, _| self.teams.iter().any(|t| t.id == *id && t.last_team_icon_update > 0));
-        for (id, stamp) in ask {
-            // a changed icon keeps showing the old picture until the new one arrives (no flicker back to the initials)
-            let state = match self.team_icons.remove(&id) {
-                Some((_, PicState::Ready(old))) => PicState::Ready(old),
-                _ => PicState::Loading,
-            };
-            self.team_icons.insert(id.clone(), (stamp, state));
-            self.cmd(Cmd::Media(Key::TeamIcon(id, stamp)));
-        }
-    }
-
-    /// Keep at most `MAX_PICTURES` attached pictures, `MAX_POSTERS` video posters and `MAX_ICONS` webhook pictures decoded in memory (see
-    /// `pictures_to_evict`).
-    fn evict_pictures(&mut self) {
-        let ready = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0)));
-        let (icons, files): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
-        let (posters, pictures): (Vec<_>, Vec<_>) = files.into_iter().partition(|(id, _)| self.video_len.contains_key(id)); // (known since the poster was made)
-        let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
-        let mut gone = pictures_to_evict(&pictures, MAX_PICTURES, self.frame, viewing);
-        gone.extend(pictures_to_evict(&posters, MAX_POSTERS, self.frame, None));
-        gone.extend(pictures_to_evict(&icons, MAX_ICONS, self.frame, None));
-        for id in gone {
-            self.files.remove(&id);
-            self.file_last_drawn.remove(&id);
-        }
-    }
-
     /// The Save of the editor: send the edit if it changed, close it if it did not, refuse an empty one (that is what Delete is for).
     /// The new text is shown at once (the old text is kept to put back if the server refuses), so the message cannot be edited again
     /// from stale text while the request is in flight.
@@ -1295,12 +835,12 @@ impl App {
         if text.trim().is_empty() {
             self.status = "A message cannot be empty. Use Delete to remove it.".into();
         } else if original.as_deref() == Some(text.as_str()) {
-            *self.editing.borrow_mut() = None;
+            *self.edit.open.borrow_mut() = None;
         } else {
-            *self.editing.borrow_mut() = None;
+            *self.edit.open.borrow_mut() = None;
             self.status.clear();
             if let Some(o) = original {
-                self.edit_backup.entry(id.clone()).or_insert(o); // keep the text from before the first of several quick edits
+                self.edit.backup.entry(id.clone()).or_insert(o); // keep the text from before the first of several quick edits
             }
             set_message(&mut self.posts, &id, &text);
             if let Some(t) = self.thread.as_mut() {
@@ -1316,9 +856,9 @@ impl App {
         let mine = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == post).is_some_and(|p| p.metadata.reactions.iter().any(|r| r.user_id == me && r.emoji_name == emoji));
         let reaction = Reaction { user_id: me.clone(), post_id: post, emoji_name: emoji };
         if !mine {
-            recent::bump(&mut self.recent, &reaction.emoji_name);
-            self.recent_top = recent::top(&self.recent, 3);
-            self.recent_dirty = true; // saved a moment later, once, if the server's list was read
+            recent::bump(&mut self.recent.list, &reaction.emoji_name);
+            self.recent.top = recent::top(&self.recent.list, 3);
+            self.recent.dirty = true; // saved a moment later, once, if the server's list was read
         }
         self.apply_reaction_everywhere(&reaction, !mine);
         self.reactions_in_flight.begin(&reaction);
@@ -1329,22 +869,22 @@ impl App {
         let in_channel = apply_reaction(&mut self.posts, r, add);
         let in_thread = self.thread.as_mut().is_some_and(|t| apply_reaction(&mut t.posts, r, add));
         if in_channel || in_thread {
-            self.row_heights.remove(&r.post_id); // chips change the row's height
+            self.list.heights.remove(&r.post_id); // chips change the row's height
         }
     }
 
     /// Any window or picker over the message list (not the YouTube player window itself).
     fn other_windows(&self) -> bool {
-        self.switcher.is_some() || self.search.is_some() || self.pins_modal() || self.windows_over_lists()
+        self.switcher.is_some() || self.find.open.is_some() || self.pins_modal() || self.windows_over_lists()
     }
 
     /// The one list of windows: all but the switcher, search and the pinned and saved lists, which some keys treat differently.
     fn windows_over_lists(&self) -> bool {
-        self.pickers > 0 || self.link_ask.is_some() || self.viewer.is_some() || self.confirm_post.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
+        self.attach.pickers > 0 || self.links.ask.is_some() || self.media.viewer.is_some() || self.edit.confirm.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.media.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
     }
 
     fn flush_lookups(&mut self) {
-        for ids in std::mem::take(&mut self.pending).chunks(LOOKUP_BATCH) {
+        for ids in std::mem::take(&mut self.lookups.pending).chunks(LOOKUP_BATCH) {
             self.cmd(Cmd::Users(ids.to_vec()));
         }
     }
@@ -1393,21 +933,49 @@ impl App {
 
     /// Start editing one of my messages (shared by the Edit button and the Up key in an empty message box).
     fn begin_edit(&mut self, id: String, text: String) {
-        let busy_with_other = self.editing.borrow().as_ref().is_some_and(|(open, ..)| *open != id);
+        let busy_with_other = self.edit.open.borrow().as_ref().is_some_and(|(open, ..)| *open != id);
         if busy_with_other {
             self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
         } else {
             let edit_at = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map_or(0, |p| p.edit_at);
             // unsaved text from before a channel switch comes back
-            let old = self.edit_stash.remove(&id);
+            let old = self.edit.stash.remove(&id);
             // (what waited keeps the start it had: the warning comes at every return)
-            if old.is_some() && self.edit_seen.get(&id).is_some_and(|seen| *seen != edit_at) {
+            if old.is_some() && self.edit.seen.get(&id).is_some_and(|seen| *seen != edit_at) {
                 self.status = "This message was changed after you began this edit: saving replaces the newer text.".into();
             }
-            self.edit_seen.retain(|k, _| self.edit_stash.contains_key(k) || (old.is_some() && *k == id));
-            self.edit_seen.entry(id.clone()).or_insert(edit_at);
+            self.edit.seen.retain(|k, _| self.edit.stash.contains_key(k) || (old.is_some() && *k == id));
+            self.edit.seen.entry(id.clone()).or_insert(edit_at);
             let text = old.unwrap_or(text);
-            *self.editing.borrow_mut() = Some((id, text, true));
+            *self.edit.open.borrow_mut() = Some((id, text, true));
+        }
+    }
+
+    /// The open channel is left, for another one or another team: its windows close, and its unsent text and files are kept for its return.
+    fn close_channel(&mut self) {
+        self.drop_editor();
+        self.close_thread();
+        self.edit.confirm = None;
+        self.post_dlg = None;
+        self.history.open = None;
+        self.media.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
+        self.media.player = None; // another channel: the video stops
+        self.close_youtube();
+        self.picker = None;
+        self.details = None;
+        self.pins.close_lists();
+        self.fl.close();
+        self.fl.note = None;
+        self.comp.open = None;
+        (self.comp.remote, self.comp.sent, self.comp.due) = (None, None, None);
+        self.boxes.preview = [false; 2];
+        if let Some(cur) = self.current.take() {
+            if !self.draft.is_empty() {
+                self.drafts.others.insert(cur.clone(), std::mem::take(&mut self.draft));
+            }
+            if !self.attach.open.is_empty() {
+                self.attach.stash.insert(cur, std::mem::take(&mut self.attach.open));
+            }
         }
     }
 
@@ -1416,45 +984,21 @@ impl App {
     fn drop_team_view(&mut self) {
         self.away_leaves();
         self.drafts_stale(); // back in this team, its list is read again and every draft looked at
-        self.comp = None;
-        self.preview = [false; 2];
-        (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
-        if let Some(cur) = self.current.take() {
-            if !self.draft.is_empty() {
-                self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
-            }
-            if !self.attachments.is_empty() {
-                self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
-            }
-        }
-        self.unknown_channels.clear();
+        self.close_channel();
+        self.chan.unknown.clear();
         (self.missed, self.notif.at_drop) = (None, None);
         self.close_notif_dialog_for(None); // its channel belongs to the team that is being left
         self.unread.clear(); // counted for the old team's channels; the new team's member list rebuilds it (other teams' counts are on the rail)
-        self.drop_editor();
-        self.close_thread();
-        self.confirm_post = None;
-        self.post_dlg = None;
-        self.history.open = None;
-        self.picker = None;
-        self.search = None;
-        self.chans = None;
+        self.find.open = None;
+        self.chan.dlg = None;
         self.profile.close(); // an upload on its way stays counted
-        self.details = None;
-        self.pins.close_lists();
-        self.fl.close();
-        self.fl.note = None;
         if self.jump.take().is_some() && self.status.ends_with('…') {
             self.status.clear();
         }
-        self.confirm_chan = None;
-        self.viewer = None;
-        self.player = None;
-        self.close_youtube();
+        self.chan.confirm = None;
         self.cats.reset(); // another team has its own categories; answers for this one are dropped by team id
         self.channels.clear();
-        self.server_chans.clear();
-        self.current = None;
+        self.chan.server.clear();
         self.forget_history();
         self.unread_state.reset(false);
     }
@@ -1462,10 +1006,10 @@ impl App {
     fn select_team(&mut self, i: usize) {
         self.drop_team_view();
         self.team = i;
-        self.team_unread.remove(&self.teams[i].id); // the open team shows no count
-        self.team_unread_soon = true; // the team I left shows its count now
+        self.team_state.unread.remove(&self.teams[i].id); // the open team shows no count
+        self.team_state.unread_soon = true; // the team I left shows its count now
         self.remember(Some(self.teams[i].id.clone()), None);
-        self.restore = true; // this team's list will reopen the channel I last had here
+        self.last.restore = true; // this team's list will reopen the channel I last had here
         self.cmd(Cmd::Channels(self.teams[i].id.clone()));
         self.cats_request();
         self.load_commands();
@@ -1476,124 +1020,40 @@ impl App {
         let Some(channel) = self.current.clone() else { return };
         let seed: Vec<Post> = self.posts.iter().filter(|p| p.id == root).cloned().collect();
         self.close_thread();
-        self.thread_heights.clear(); // heights of the last thread are of no use (and must not pile up)
-        let draft = self.thread_drafts.remove(&root).unwrap_or_default();
-        self.preview[1] = false;
+        self.panel.heights.clear(); // heights of the last thread are of no use (and must not pile up)
+        let draft = self.panel.drafts.remove(&root).unwrap_or_default();
+        self.boxes.preview[1] = false;
         self.forget_undo(1);
-        let attachments = self.thread_attach.remove(&root).unwrap_or_default();
+        let attachments = self.attach.threads.remove(&root).unwrap_or_default();
         self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false, filling: None });
         self.cmd(Cmd::Thread(root.clone(), THREAD_CAP));
         self.thread_opened(&root);
     }
 
-    /// Put the choice `n` of the open list into the box (`thread`: the reply box) and give it the focus with the cursor after it.
-    fn comp_accept(&mut self, ctx: &egui::Context, id: egui::Id, n: usize, thread: bool) {
-        let Some(c) = self.comp.take() else { return };
-        let Some((insert, _)) = c.items.get(n) else { return };
-        let draft = if thread { self.thread.as_mut().map(|t| &mut t.draft) } else { Some(&mut self.draft) };
-        let Some(draft) = draft else { return };
-        let (text, pos) = complete::apply(draft, &c.token, c.cursor, insert);
-        *draft = text;
-        let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(pos))));
-        st.store(ctx, id);
-        ctx.memory_mut(|m| m.request_focus(id));
-        ctx.request_repaint();
-    }
-
-    /// Update the open list for the word at the cursor (None: no word). The list is rebuilt only when the word changed or the server's answer came;
-    /// people and channels are asked from the server once typing has paused.
-    fn comp_refresh(&mut self, ctx: &egui::Context, token: Option<Word>, thread: bool) {
-        let Some((t, c)) = token else {
-            if self.comp.is_some() && pointer_on_list(ctx, self.comp_rect) {
-                return; // a row is being clicked: the box lost the focus, the list stays until the click has landed
-            }
-            self.comp_dismissed = None;
-            self.comp = None;
-            self.comp_due = None;
-            return;
-        };
-        if self.comp_dismissed.as_ref() == Some(&t) {
-            self.comp = None;
-            return;
-        }
-        let channel = if thread { self.thread.as_ref().map(|t| t.channel.clone()) } else { self.current.clone() };
-        let key: RemoteKey = (t.kind, t.prefix.to_lowercase(), channel.clone().unwrap_or_default());
-        let have = self.comp_remote.as_ref().is_some_and(|r| r.key == key);
-        let team = self.team_id().map(String::from);
-        if let (true, false, Some(channel), Some(team)) = (matches!(t.kind, complete::Kind::Mention | complete::Kind::Channel) && t.prefix.chars().count() <= 32, have, channel.as_ref(), team)
-            && self.comp_sent.as_ref().map(|s| &s.1) != Some(&key)
-        {
-            match self.comp_due.take() {
-                Some((k, at)) if k == key && self.now >= at => {
-                    self.comp_seq += 1;
-                    self.comp_sent = Some((self.comp_seq, key.clone()));
-                    self.cmd(Cmd::Complete { seq: self.comp_seq, kind: t.kind, team, channel: channel.clone(), prefix: t.prefix.clone() });
-                }
-                Some((k, at)) if k == key => {
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - self.now).max(0.05)));
-                    self.comp_due = Some((k, at));
-                }
-                _ => {
-                    self.comp_due = Some((key.clone(), self.now + 0.15));
-                    ctx.request_repaint_after(std::time::Duration::from_millis(160));
-                }
-            }
-        }
-        let mut keep: Option<(Vec<(String, String)>, usize)> = None;
-        if let Some(mut o) = self.comp.take()
-            && o.token == t
-            && o.thread == thread
-        {
-            if o.remote == have {
-                o.cursor = c;
-                self.comp = Some(o);
-                return;
-            }
-            keep = Some((o.items, o.sel)); // the server's answer came: same word, new rows, the highlight stays on the same row
-        }
-        let people: Vec<&str> = self.names.values().map(String::as_str).collect();
-        let specials = channel.as_deref().and_then(|id| self.channels.iter().find(|c| c.id == id)).is_some_and(|c| matches!(c.kind.as_str(), "O" | "P"));
-        let (first, second) = self.comp_remote.as_ref().filter(|r| have && r.key == key).map_or((&[][..], &[][..]), |r| (&r.first[..], &r.second[..]));
-        let max = complete::MAX_ROWS;
-        let items = match t.kind {
-            complete::Kind::Command => self.cmdst.suggest(&t.prefix),
-            complete::Kind::Channel => complete::append_new(self.channel_items(&t.prefix), first, max),
-            complete::Kind::Emoji => {
-                let std = complete::suggest(t.kind, &t.prefix, &people, specials, max);
-                let custom = self.custom.suggest(&t.prefix, max);
-                if custom.is_empty() { std } else { complete::merge_emoji(std, custom, &t.prefix, max) } // the standard ranking is kept when there is nothing to merge
-            }
-            complete::Kind::Mention => complete::mention_items(&t.prefix, specials, &people, first, second, max),
-        };
-        let sel = keep.map_or(0, |(old, sel)| complete::keep_selection(&old, sel, &items));
-        self.comp = (!items.is_empty()).then_some(Comp { sel, token: t, thread, remote: have, cursor: c, items });
-    }
-
     /// Close the thread panel, keeping any unsent reply.
     fn close_thread(&mut self) {
-        if self.comp.as_ref().is_some_and(|c| c.thread) {
-            self.comp = None;
+        if self.comp.open.as_ref().is_some_and(|c| c.thread) {
+            self.comp.open = None;
         }
-        self.preview[1] = false;
+        self.boxes.preview[1] = false;
         if let Some(th) = self.thread.take() {
-            self.last_thread = Some((th.channel.clone(), th.root.clone()));
+            self.panel.last = Some((th.channel.clone(), th.root.clone()));
             motion::reset(&self.ctx, egui::Id::NULL.with("m_thread"));
             if !th.attachments.is_empty() {
-                self.thread_attach.insert(th.root.clone(), th.attachments);
+                self.attach.threads.insert(th.root.clone(), th.attachments);
             }
             if !th.draft.is_empty() {
-                self.thread_drafts.insert(th.root, th.draft);
+                self.panel.drafts.insert(th.root, th.draft);
             }
         }
     }
 
     /// Close the editor; unsaved changes are kept for the next time that message is edited.
     fn drop_editor(&mut self) {
-        if let Some((id, text, _)) = self.editing.borrow_mut().take() {
+        if let Some((id, text, _)) = self.edit.open.borrow_mut().take() {
             let changed = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).is_some_and(|p| p.message != text);
-            if changed && self.edit_stash.len() < 50 {
-                self.edit_stash.insert(id, text);
+            if changed && self.edit.stash.len() < 50 {
+                self.edit.stash.insert(id, text);
             }
         }
     }
@@ -1601,31 +1061,31 @@ impl App {
     /// Remember the open team and channel for the next launch (ids only, in the settings file).
     fn remember(&mut self, team: Option<String>, channel: Option<String>) {
         if let Some(t) = team {
-            self.last_team = t;
+            self.last.team = t;
         }
         if let (Some(c), Some(t)) = (channel, self.team_id().map(String::from)) {
-            self.last_channels.insert(t, c);
-            if self.last_channels.len() > 50 {
-                let keep = self.last_team.clone();
-                self.last_channels.retain(|k, _| *k == keep);
+            self.last.channels.insert(t, c);
+            if self.last.channels.len() > 50 {
+                let keep = self.last.team.clone();
+                self.last.channels.retain(|k, _| *k == keep);
             }
         }
-        self.remember_dirty = true; // written a moment later (see `flush_remembered`), not on every key repeat
+        self.last.dirty = true; // written a moment later (see `flush_remembered`), not on every key repeat
     }
 
     /// Write the remembered team and channel if they changed and the last write was at least 2 seconds ago (or `force`).
     fn flush_remembered(&mut self, force: bool) {
-        if !self.remember_dirty || self.server.is_empty() {
+        if !self.last.dirty || self.server.is_empty() {
             return;
         }
-        if !force && self.now - self.remember_saved_at < 5.0 {
+        if !force && self.now - self.last.saved_at < 5.0 {
             self.ctx.request_repaint_after(std::time::Duration::from_millis(5100)); // the last change must not wait for the next key press
             return;
         }
-        self.remember_dirty = false;
-        self.remember_saved_at = self.now;
+        self.last.dirty = false;
+        self.last.saved_at = self.now;
         if let Err(e) = self.config(&self.server).save()
-            && !std::mem::replace(&mut self.remember_warned, true)
+            && !std::mem::replace(&mut self.last.warned, true)
         {
             self.status = e; // once: a read-only settings folder must not hide every other message
         }
@@ -1633,7 +1093,7 @@ impl App {
 
     /// A box's undo history goes with its text (`b`: 0 the channel box, 1 the reply box): Cmd+Z must not bring it into another draft.
     pub(crate) fn forget_undo(&self, b: usize) {
-        if let Some(id) = self.box_ids[b] {
+        if let Some(id) = self.boxes.ids[b] {
             self.ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));
         }
     }
@@ -1650,36 +1110,13 @@ impl App {
         if let Some(t) = self.teams.get(self.team) {
             self.visits.visit(&t.id, &id);
         }
-        self.drop_editor();
-        self.close_thread();
-        self.confirm_post = None;
-        self.post_dlg = None;
-        self.history.open = None;
-        self.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
+        self.close_channel();
         self.fl.preview = None;
-        self.player = None; // another channel: the video stops
-        self.close_youtube();
-        self.edit_backup.clear();
-        self.deleted.clear();
-        self.picker = None;
-        self.details = None;
-        self.pins.close_lists();
-        self.fl.close();
-        self.fl.note = None;
-        self.counted_replies.clear();
-        self.comp = None;
-        (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
-        if let Some(cur) = self.current.take() {
-            if !self.draft.is_empty() {
-                self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
-            }
-            if !self.attachments.is_empty() {
-                self.attach_stash.insert(cur, std::mem::take(&mut self.attachments));
-            }
-        }
-        self.attachments = self.attach_stash.remove(&id).unwrap_or_default();
-        self.preview = [false; 2];
-        self.draft = self.drafts.remove(&id).unwrap_or_default();
+        self.edit.backup.clear();
+        self.dels.ids.clear();
+        self.list.counted.clear();
+        self.attach.open = self.attach.stash.remove(&id).unwrap_or_default();
+        self.draft = self.drafts.others.remove(&id).unwrap_or_default();
         self.forget_undo(0);
         self.send.switch_box(&id); // its priority and burn-on-read come back with the text
         self.current = Some(id.clone());
@@ -1687,7 +1124,7 @@ impl App {
         self.load_bookmarks(&id);
         self.forget_history();
         self.prepared.borrow_mut().clear();
-        self.guard.borrow_mut().clear();
+        self.links.guard.borrow_mut().clear();
         // not seen behind the Admin console (a link, or the open channel was archived): read on the way out
         let seen = latest && !self.chat_hidden();
         if seen {
@@ -1703,8 +1140,8 @@ impl App {
     /// Raise the window for a link from outside, at most every 5 s: a flood of links must not keep stealing focus.
     fn focus_for_link(&mut self, ctx: &egui::Context, now: std::time::Instant) {
         // (a hidden window is always brought up: the link would otherwise be opened where nobody sees it)
-        if self.tray.hidden || self.ext_focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
-            self.ext_focus = Some(now);
+        if self.tray.hidden || self.ext.focus.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(5)) {
+            self.ext.focus = Some(now);
             self.show_window(ctx);
         }
     }
@@ -1712,13 +1149,13 @@ impl App {
     /// Links opened from outside the app: remember the latest, and open it once signed in with the channel list loaded (same path as a
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
-        if let Some(raw) = extlink::take_inbox(&self.ext_inbox) {
+        if let Some(raw) = extlink::take_inbox(&self.ext.inbox) {
             if sso::is_answer(&raw) {
                 if sso::IN_APP {
                     return; // the answer comes from our own window: a link from outside is never one of ours
                 }
                 // any page can send such a link: it raises the window only when the browser is expected back
-                if matches!(self.sso, Some(sso::Step::Waiting(_))) {
+                if matches!(self.login.sso, Some(sso::Step::Waiting(_))) {
                     self.focus_for_link(ctx, std::time::Instant::now());
                 }
                 self.on_sso_answer(&raw);
@@ -1726,7 +1163,7 @@ impl App {
                 return;
             }
             let now = std::time::Instant::now();
-            let ok = self.ext_pending.push(&raw, now);
+            let ok = self.ext.pending.push(&raw, now);
             store::debug(|| format!("external link {}", if ok { "queued" } else { "rejected" }));
             if !ok {
                 self.status = "That mattermost:// link is too long or not valid.".into();
@@ -1738,10 +1175,10 @@ impl App {
         let asking = self.jump.as_ref().is_some_and(permalink::Jump::asking);
         // nor under a question of the Admin console's (or another window over it), where it could only be dropped
         let held = self.chat_hidden() && self.over_admin();
-        if self.ext_pending.expired(std::time::Instant::now()) {
+        if self.ext.pending.expired(std::time::Instant::now()) {
             self.status = "A mattermost:// link waited too long to be opened and was dropped. Click it again.".into();
         }
-        if let Some(url) = self.ext_pending.take(self.logged_in && self.current.is_some() && !asking && !held, std::time::Instant::now()) {
+        if let Some(url) = self.ext.pending.take(self.logged_in && self.current.is_some() && !asking && !held, std::time::Instant::now()) {
             match permalink::parse(&self.server, &url) {
                 // the Admin console is left for it. shortcut: if that would drop something typed it asks and the link must be clicked again
                 Some(l) => {
@@ -1830,10 +1267,10 @@ impl App {
     fn on_edited(&mut self, p: Post) {
         // confirmed: only by an event that carries the text we hold (a pin echo of the old text, while my edit is in flight, is not)
         if self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|x| x.id == p.id).is_none_or(|x| x.message == p.message) {
-            self.edit_backup.remove(&p.id);
+            self.edit.backup.remove(&p.id);
         }
         // someone else changed the message that is open in the editor: say so, the user's text is kept
-        let others_edit = self.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id) && self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id && x.edit_at != p.edit_at && x.message != p.message);
+        let others_edit = self.edit.open.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id) && self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|x| x.id == p.id && x.edit_at != p.edit_at && x.message != p.message);
         if others_edit {
             self.status = "This message was changed by someone else while you were editing it; saving will replace their change.".into();
         }
@@ -1846,7 +1283,7 @@ impl App {
             apply_edit(&mut t.posts, &p, locked)
         });
         if in_channel || in_thread {
-            self.row_heights.remove(&p.id);
+            self.list.heights.remove(&p.id);
         }
         self.pins.live_edit(&p);
         self.cmdst.edited(&p);
@@ -1895,15 +1332,15 @@ impl App {
                     files.push(f);
                 }
             }
-            self.edit_stash.remove(&id);
-            self.edit_backup.remove(&id);
-            self.row_heights.remove(&id);
+            self.edit.stash.remove(&id);
+            self.edit.backup.remove(&id);
+            self.list.heights.remove(&id);
             self.prepared.borrow_mut().remove(&id);
             // a deleted reply lowers its root's reply count (the event carries the root even when the reply is not loaded)
             let root = if event_root.is_empty() { known_root } else { event_root };
             // Our own delete and its live echo both arrive: the second one must change nothing (not lower the reply count again).
-            if self.deleted.insert(id.clone()) && !root.is_empty() {
-                self.counted_replies.remove(&id);
+            if self.dels.ids.insert(id.clone()) && !root.is_empty() {
+                self.list.counted.remove(&id);
                 *fewer.entry(root).or_default() += 1;
             }
         }
@@ -1914,8 +1351,8 @@ impl App {
         if !files.is_empty() {
             self.cmd(Cmd::ForgetVideos(files));
         }
-        if self.deleted.len() > 5000 {
-            self.deleted.clone_from(&ids); // events cover every channel; the set only needs to outlive a refetch in flight
+        if self.dels.ids.len() > 5000 {
+            self.dels.ids.clone_from(&ids); // events cover every channel; the set only needs to outlive a refetch in flight
         }
         if !fewer.is_empty() {
             for p in &mut self.posts {
@@ -1938,12 +1375,12 @@ impl App {
         }
         self.pins.live_delete(&ids);
         latex::scrub(&self.ctx);
-        if self.editing.borrow().as_ref().is_some_and(|(e, ..)| ids.contains(e)) {
-            *self.editing.borrow_mut() = None;
+        if self.edit.open.borrow().as_ref().is_some_and(|(e, ..)| ids.contains(e)) {
+            *self.edit.open.borrow_mut() = None;
             self.status = "The message you were editing was deleted.".into();
         }
-        if self.confirm_post.as_ref().is_some_and(|(c, _)| ids.contains(c)) {
-            self.confirm_post = None;
+        if self.edit.confirm.as_ref().is_some_and(|(c, _)| ids.contains(c)) {
+            self.edit.confirm = None;
         }
         if self.post_dlg.as_ref().is_some_and(|d| ids.contains(d.post())) {
             self.post_dlg = None;
@@ -1951,8 +1388,8 @@ impl App {
         if self.history.open.as_ref().is_some_and(|h| ids.contains(&h.post)) {
             self.history.open = None;
         }
-        if self.unburned.as_ref().is_some_and(|(_, u)| ids.contains(u)) {
-            self.unburned = None;
+        if self.burn.unburned.as_ref().is_some_and(|(_, u)| ids.contains(u)) {
+            self.burn.unburned = None;
         }
     }
 
@@ -2028,13 +1465,13 @@ impl App {
     fn scrub_burn(&mut self, p: &Post) {
         *self.md.borrow_mut() = Default::default();
         // an open question about a link may quote this message (which one it came from is not known); an integration's page is not a message's
-        if self.link_ask.as_ref().is_some_and(|(shown, _)| shown != linkguard::COMMAND_ASK) {
-            self.link_ask = None;
+        if self.links.ask.as_ref().is_some_and(|(shown, _)| shown != linkguard::COMMAND_ASK) {
+            self.links.ask = None;
         }
         if matches!(self.jump, Some(permalink::Jump::Elsewhere(_))) {
             self.jump = None;
         }
-        let mut guard = self.guard.borrow_mut();
+        let mut guard = self.links.guard.borrow_mut();
         if !guard.is_empty() {
             // the guard does not know whose links it holds: it goes, and the prepared messages with it, so that theirs are watched again
             guard.clear();
@@ -2054,10 +1491,10 @@ impl App {
                 embeds::Embed::Quote { .. } => vec![],
             };
             for u in urls {
-                embeds::forget(u, &mut self.files, &mut self.preview_ok.borrow_mut());
+                embeds::forget(u, &mut self.pics.files, &mut self.pics.preview_ok.borrow_mut());
             }
         }
-        self.row_heights.remove(&p.id);
+        self.list.heights.remove(&p.id);
     }
 
     /// A file of a burned message: its row, pictures and windows go, and it is not asked for again.
@@ -2068,17 +1505,17 @@ impl App {
         }
         self.burn.gone_files.insert(id.to_string());
         self.fl.drop_row(id);
-        self.files.remove(id);
-        self.file_last_drawn.remove(id);
-        self.video_len.remove(id);
-        self.seen_files.borrow_mut().retain(|x| x != id);
-        self.want_files.borrow_mut().retain(|(x, _)| x != id);
-        if self.viewer.as_ref().is_some_and(|v| v.id == id) {
-            self.viewer = None;
+        self.pics.files.remove(id);
+        self.pics.files_drawn.remove(id);
+        self.pics.video_len.remove(id);
+        self.pics.seen_files.borrow_mut().retain(|x| x != id);
+        self.pics.want_files.borrow_mut().retain(|(x, _)| x != id);
+        if self.media.viewer.as_ref().is_some_and(|v| v.id == id) {
+            self.media.viewer = None;
             self.close_pdf(); // not at the next frame: a hidden window may not draw one for a long time
         }
-        if self.player.as_ref().is_some_and(|pl| pl.file_id() == id) {
-            self.player = None;
+        if self.media.player.as_ref().is_some_and(|pl| pl.file_id() == id) {
+            self.media.player = None;
         }
     }
 
@@ -2109,12 +1546,12 @@ impl App {
         }
     }
 
-    /// Remember the files of a burn-on-read post before they are sealed away (see `burn_files`), and my own post, which I never open
+    /// Remember the files of a burn-on-read post before they are sealed away (see `BurnState::files`), and my own post, which I never open
     /// (`BurnState::opened`). shortcut: at most OWN_BURNS_MAX; one past that is cleaned up only if it burns while it is loaded.
     /// Nor is one that burns while the connection is down and its channel is not open: the reconnect asks for the deletions of the open channel only.
     fn note_burn_files(&self, p: &Post) {
         if priority::is_burn(p) {
-            let mut set = self.burn_files.borrow_mut();
+            let mut set = self.burn.files.borrow_mut();
             let room = BURN_FILES_MAX.saturating_sub(set.len());
             set.extend(p.metadata.files.iter().map(|f| f.id.clone()).take(room));
             let mut opened = self.burn.opened.borrow_mut();
@@ -2136,23 +1573,45 @@ impl App {
         }
     }
 
+    /// A reply arrived: show it in its open thread, and bump the chip on its root once.
+    fn posted_reply(&mut self, p: &Post, mine: bool, threaded: bool) {
+        if let Some(th) = self.thread.as_mut().filter(|t| t.root == p.root_id)
+            && !th.posts.iter().any(|x| x.id == p.id)
+        {
+            let at = th.posts.partition_point(|x| x.create_at <= p.create_at);
+            th.posts.insert(at, p.clone());
+            self.panel.jump |= mine; // sending jumps to the bottom, even from further up
+        }
+        if threaded && !mine && self.thread.as_ref().is_some_and(|t| t.root == p.root_id) {
+            self.thread_seen(&p.root_id);
+        }
+        apply_reply(&mut self.posts, &mut self.list.counted, p);
+        if threaded && mine {
+            // I am part of this thread now ("notify me of replies to threads I took part in")
+            self.threads.joined(&p.root_id);
+            if let Some(r) = self.posts.iter_mut().find(|r| r.id == p.root_id && !r.participants.contains(&p.user_id)) {
+                r.participants.push(p.user_id.clone());
+            }
+        }
+    }
+
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
         let sent_here = self.delivered(&p) || channel_type.is_none();
         if p.user_id == self.my_id() && !p.is_system() {
             self.note_sent(&p);
         }
-        if channel_type.is_some() && self.drops == self.drops_healed && self.current.as_deref() == Some(&p.channel_id) {
-            self.deletes_known = self.deletes_known.max(p.create_at);
+        if channel_type.is_some() && self.dels.drops == self.dels.healed && self.current.as_deref() == Some(&p.channel_id) {
+            self.dels.known = self.dels.known.max(p.create_at);
         }
         if p.user_id == self.my_id() && priority::is_burn(&p) {
             self.want_burn_info(&p.channel_id.clone());
         }
         let scope = typing_scope(&p.channel_id, &p.root_id);
-        if let Some(list) = self.typing.get_mut(&scope) {
+        if let Some(list) = self.who.typing.get_mut(&scope) {
             list.retain(|(u, _)| *u != p.user_id); // a message ends "is typing" (a reply: in its thread)
             if list.is_empty() {
-                self.typing.remove(&scope);
+                self.who.typing.remove(&scope);
             }
         }
         let Some(channel) = self.channels.iter().find(|c| c.id == p.channel_id).cloned() else {
@@ -2161,8 +1620,8 @@ impl App {
             self.posted_away(&p, channel_type.as_deref().unwrap_or_default());
             // a direct message is in every team's list, so one still missing after a reload is worth asking for again
             let again = if matches!(channel_type.as_deref(), Some("D" | "G")) { drain_posts::UNKNOWN_RETRIES } else { 0 };
-            self.unknown_channels.entry(p.channel_id).or_insert_with(|| {
-                self.refresh_channels = true;
+            self.chan.unknown.entry(p.channel_id).or_insert_with(|| {
+                self.chan.refresh = true;
                 again
             });
             return;
@@ -2175,7 +1634,7 @@ impl App {
             if self.current.as_deref() == Some(&p.channel_id) && !self.in_past() && !self.posts.iter().any(|x| x.id == p.id) {
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
-                if self.posts.len() > self.post_cap {
+                if self.posts.len() > self.list.cap {
                     self.posts.remove(0);
                 }
             }
@@ -2198,25 +1657,7 @@ impl App {
         // with collapsed reply threads a reply is no channel message: not listed there, not counted, not a reason to mark the channel read
         let threaded = self.caps.crt && !p.root_id.is_empty();
         if !p.root_id.is_empty() {
-            // A reply: show it in its open thread, and bump the chip on its root once.
-            if let Some(th) = self.thread.as_mut().filter(|t| t.root == p.root_id)
-                && !th.posts.iter().any(|x| x.id == p.id)
-            {
-                let at = th.posts.partition_point(|x| x.create_at <= p.create_at);
-                th.posts.insert(at, p.clone());
-                self.thread_jump |= mine; // sending jumps to the bottom, even from further up
-            }
-            if threaded && !mine && self.thread.as_ref().is_some_and(|t| t.root == p.root_id) {
-                self.thread_seen(&p.root_id);
-            }
-            apply_reply(&mut self.posts, &mut self.counted_replies, &p);
-            if threaded && mine {
-                // I am part of this thread now ("notify me of replies to threads I took part in")
-                self.threads.joined(&p.root_id);
-                if let Some(r) = self.posts.iter_mut().find(|r| r.id == p.root_id && !r.participants.contains(&p.user_id)) {
-                    r.participants.push(p.user_id.clone());
-                }
-            }
+            self.posted_reply(&p, mine, threaded);
         }
         if self.current.as_deref() == Some(&p.channel_id) {
             if !mine && !threaded {
@@ -2237,7 +1678,7 @@ impl App {
                     // the zero-width mark makes two identical messages in a row different text, so both are read
                     self.announce = (p.channel_id.clone(), format!("{who}: {}{}", priority::alert_text(&p).map_or_else(|| clean_to(p.preview_text(), 200), String::from), if self.announce_flip { "\u{200b}" } else { "" }));
                 }
-                if let Some(w) = self.window.as_mut().filter(|w| !w.seeking) {
+                if let Some(w) = self.list.window.as_mut().filter(|w| !w.seeking) {
                     // it belongs after messages that are not loaded; one I sent here leads back to the latest (not one from my phone)
                     w.missed += usize::from(!mine);
                     if mine && sent_here {
@@ -2248,9 +1689,9 @@ impl App {
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
                 self.unread_state.jump |= mine; // sending jumps to the bottom, even from further up (others' posts only stick when already there)
-                if self.posts.len() > self.post_cap {
+                if self.posts.len() > self.list.cap {
                     self.posts.remove(0);
-                    self.more_history = true; // the channel's beginning is no longer loaded
+                    self.list.more = true; // the channel's beginning is no longer loaded
                 }
             }
         } else if !mine && !threaded && v.unread {
@@ -2264,7 +1705,7 @@ impl App {
     fn drain_attach(&mut self) {
         while let Ok(d) = self.attach_rx.try_recv() {
             if d.picker {
-                self.pickers = self.pickers.saturating_sub(1);
+                self.attach.pickers = self.attach.pickers.saturating_sub(1);
             }
             let paths = match d.result {
                 Ok(p) => p,
@@ -2313,10 +1754,10 @@ impl App {
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::TeamIcon(_) | Dest::Bookmark(_) | Dest::Form { .. } => (None, String::new()), // handled above
-                Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
-                Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
+                Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attach.open), c.clone()),
+                Dest::Channel(c) => (Some(self.attach.stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
-                Dest::Thread(r, ch) => (Some(self.thread_attach.entry(r.clone()).or_default()), ch.clone()),
+                Dest::Thread(r, ch) => (Some(self.attach.threads.entry(r.clone()).or_default()), ch.clone()),
             };
             let mut note = None;
             if let Some(list) = list {
@@ -2346,11 +1787,11 @@ impl App {
 
     /// Every attached file, wherever its box is (open, or kept with another channel's or thread's draft).
     fn all_atts(&self) -> impl Iterator<Item = &Att> {
-        self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter())).chain(self.interact.files())
+        self.attach.open.iter().chain(self.attach.stash.values().flatten()).chain(self.attach.threads.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter())).chain(self.interact.files())
     }
 
     fn all_atts_mut(&mut self) -> impl Iterator<Item = &mut Att> {
-        self.attachments.iter_mut().chain(self.attach_stash.values_mut().flatten()).chain(self.thread_attach.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut())).chain(self.interact.files_mut())
+        self.attach.open.iter_mut().chain(self.attach.stash.values_mut().flatten()).chain(self.attach.threads.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut())).chain(self.interact.files_mut())
     }
 
     fn find_att(&mut self, uid: u64) -> Option<&mut Att> {
@@ -2377,7 +1818,7 @@ impl App {
 
     /// Put `:name:` into the channel box or the thread box, at the cursor.
     fn emoji_into_box(&mut self, ctx: &egui::Context, thread: bool, name: &str) {
-        let Some(id) = self.box_ids[usize::from(thread)] else { return };
+        let Some(id) = self.boxes.ids[usize::from(thread)] else { return };
         let piece = format!(":{name}: ");
         match (thread, self.thread.as_mut()) {
             (true, Some(th)) => composer::insert_at(ctx, id, &mut th.draft, &piece),
@@ -2400,7 +1841,7 @@ impl App {
     }
 
     fn next_gen(&mut self) -> u64 {
-        self.sso = None;
+        self.login.sso = None;
         self.servers.new_sign_in();
         let n = self.gate.next();
         worker::set_gen(n);
@@ -2410,14 +1851,14 @@ impl App {
     /// A restore the user left or that took too long: its late answers are dropped, a session it started is stopped (the saved token is kept).
     fn give_up_restore(&mut self, status: String) {
         self.next_gen();
-        self.busy = false;
+        self.login.busy = false;
         self.status = status;
         self.cmd(Cmd::Abandon);
     }
 
     /// Shown instead of the login form while a saved sign-in is restored, and until the first channel list arrives.
     fn splash_screen(&mut self, ui: &mut egui::Ui) {
-        let host = boot_host(&self.url);
+        let host = boot_host(&self.login.url);
         let mut cancel = false;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
@@ -2471,8 +1912,8 @@ impl eframe::App for App {
             self.status = note;
         }
         // a command's answer pointed at a web page (https, checked): the user is asked first, like for a link that hides its address
-        if self.cmdst.open.is_some() && self.link_ask.is_none() && let Some(u) = self.cmdst.open.take() {
-            self.link_ask = Some((linkguard::COMMAND_ASK.into(), u));
+        if self.cmdst.open.is_some() && self.links.ask.is_none() && let Some(u) = self.cmdst.open.take() {
+            self.links.ask = Some((linkguard::COMMAND_ASK.into(), u));
             ui.ctx().request_repaint(); // the modal must show now, not at the next input
         }
         markdown::filter_open_url(ui.ctx()); // message links may only open web pages
@@ -2508,10 +1949,10 @@ impl eframe::App for App {
         self.give_up_pending();
         self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
-        if self.recent_dirty && self.recent_loaded {
-            self.recent_dirty = false;
+        if self.recent.dirty && self.recent.loaded {
+            self.recent.dirty = false;
             let me = self.my_id().to_string();
-            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent))); // best effort: the worker may not finish before the process ends
+            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent.list))); // best effort: the worker may not finish before the process ends
         }
         self.finish_servers(std::time::Duration::from_secs(10));
     }
@@ -2606,17 +2047,17 @@ impl App {
     /// closed window's layer still counts as modal for egui on the first ones.
     fn refocus_box(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
-        let at = self.box_ids.iter().position(|b| b.is_some() && *b == focused);
-        if self.inline.is_some() {
-            self.refocus = 0; // a video playing in place keeps the keys
+        let at = self.boxes.ids.iter().position(|b| b.is_some() && *b == focused);
+        if self.media.inline.is_some() {
+            self.boxes.refocus = 0; // a video playing in place keeps the keys
         } else if self.any_modal() || self.admin_open() {
-            self.refocus = REFOCUS_FRAMES;
+            self.boxes.refocus = REFOCUS_FRAMES;
         } else if let Some(at) = at {
-            (self.last_box, self.refocus) = (at, 0);
-        } else if self.refocus > 0 {
-            self.refocus -= 1;
-            let b = if self.thread.is_some() { self.last_box } else { 0 };
-            if let Some(id) = self.box_ids[b].filter(|_| self.editing.borrow().is_none()) {
+            (self.boxes.last, self.boxes.refocus) = (at, 0);
+        } else if self.boxes.refocus > 0 {
+            self.boxes.refocus -= 1;
+            let b = if self.thread.is_some() { self.boxes.last } else { 0 };
+            if let Some(id) = self.boxes.ids[b].filter(|_| self.edit.open.borrow().is_none()) {
                 ctx.memory_mut(|m| m.request_focus(id));
                 ctx.request_repaint();
             }
@@ -2734,26 +2175,6 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn webhook_pictures_and_video_posters_do_not_crowd_out_attached_ones() {
-        let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), None);
-        let t = ctx.load_texture("t", egui::ColorImage::new([1, 1], vec![Color32::BLACK]), Default::default());
-        for i in 0..30 {
-            app.files.insert(format!("icon:https://x.example/{i}"), PicState::Ready(t.clone()));
-            app.files.insert(format!("file{i}"), PicState::Ready(t.clone()));
-        }
-        for i in 0..MAX_POSTERS + 5 {
-            app.files.insert(format!("video{i}"), PicState::Ready(t.clone()));
-            app.video_len.insert(format!("video{i}"), 1000);
-        }
-        app.frame = 100;
-        app.evict_pictures();
-        let icons = app.files.keys().filter(|k| embeds::is_icon_key(k)).count();
-        let posters = app.files.keys().filter(|k| k.starts_with("video")).count();
-        assert_eq!((icons, posters, app.files.len() - icons - posters), (30, MAX_POSTERS, MAX_PICTURES));
-    }
-
-    #[test]
     fn name_lookups_are_bounded() {
         let (mut asked, mut pending) = (HashSet::new(), Vec::new());
         assert!(admit_lookup(&mut asked, &mut pending, "a"));
@@ -2798,22 +2219,6 @@ mod tests {
         assert_eq!(filter(&l, "DES", 10), [1, 2]);
         assert_eq!(filter(&l, "o", 2), [0, 3]); // prefixes (off-topic, ops) before substrings
         assert!(filter(&l, "zzz", 10).is_empty());
-    }
-
-    #[test]
-    fn pictures_are_evicted_only_when_ready_unseen_and_over_the_limit() {
-        let ready = |v: &[(&str, u64)]| v.iter().map(|(i, l)| (i.to_string(), *l)).collect::<Vec<_>>();
-        // under the limit: nothing
-        assert!(pictures_to_evict(&ready(&[("a", 1), ("b", 2)]), 2, 100, None).is_empty());
-        // over the limit: the least recently drawn go first, just enough of them
-        let all = ready(&[("a", 10), ("b", 5), ("c", 20), ("d", 1)]);
-        assert_eq!(pictures_to_evict(&all, 2, 100, None), ["d", "b"]);
-        // anything drawn in the last 3 frames is protected, even if that leaves us over the limit (no refetch loop)
-        let busy = ready(&[("a", 99), ("b", 98), ("c", 97), ("d", 96)]);
-        assert_eq!(pictures_to_evict(&busy, 2, 100, None), ["d"]);
-        assert!(pictures_to_evict(&ready(&[("a", 100), ("b", 99), ("c", 98)]), 1, 100, None).is_empty());
-        // the picture in the viewer is never dropped
-        assert_eq!(pictures_to_evict(&all, 2, 100, Some("d")), ["b", "a"]);
     }
 
     #[test]
@@ -2985,21 +2390,21 @@ mod tests {
         app.burn.burns.insert("a".into(), priority::Deadline::after_ms(60_000));
         app.posts = vec![burn_post("a", "u-ann", "secret")];
         let file = app.posts[0].metadata.files[0].clone();
-        app.viewer = Some(file.clone());
-        app.player = Some(player::Player::new(&file));
-        app.files.insert("f-1".into(), PicState::Missing);
+        app.media.viewer = Some(file.clone());
+        app.media.player = Some(player::Player::new(&file));
+        app.pics.files.insert("f-1".into(), PicState::Missing);
         app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
         let ctx = app.ctx.clone();
-        app.link_ask = Some(("secret.example".into(), "https://b.example/".into()));
+        app.links.ask = Some(("secret.example".into(), "https://b.example/".into()));
         assert!(latex::scrubbed_by(&ctx, || app.drop_post("a".into(), String::new())));
-        assert!(app.link_ask.is_none(), "the question quotes the message");
-        app.link_ask = Some((linkguard::COMMAND_ASK.into(), "https://b.example/".into()));
+        assert!(app.links.ask.is_none(), "the question quotes the message");
+        app.links.ask = Some((linkguard::COMMAND_ASK.into(), "https://b.example/".into()));
         app.jump = permalink::elsewhere(&[store::Profile { server: "https://b.test".into(), ..Default::default() }], "https://b.test/t/pl/abc").map(permalink::Jump::Elsewhere);
         assert!(app.jump.is_some());
         app.scrub_burn(&burn_post("a", "u-ann", "secret"));
-        assert!(app.link_ask.take().is_some() && app.jump.is_none());
-        assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
-        assert!(!app.files.contains_key("f-1") && app.prepared.borrow().is_empty());
+        assert!(app.links.ask.take().is_some() && app.jump.is_none());
+        assert!(app.posts.is_empty() && app.media.viewer.is_none() && app.media.player.is_none());
+        assert!(!app.pics.files.contains_key("f-1") && app.prepared.borrow().is_empty());
         assert!(app.burn.burned.contains("a") && !app.burn.burns.contains_key("a"));
         assert!(app.announce.1.starts_with("Message burned"));
         // the formulas also go for any other message that is deleted or changed, and with the switch
@@ -3041,12 +2446,12 @@ mod tests {
                 app.on_animation("gif".into(), Ok(media::Animation { frames: vec![(rgba(), 50), (rgba(), 50)] }));
                 app.on_video_length("video".into(), 9);
                 app.on_picture(Key::Video("video".into()), Ok(rgba()));
-                ["still", "gif", "video"].iter().filter(|id| app.files.contains_key(**id)).count() + app.video_len.len()
+                ["still", "gif", "video"].iter().filter(|id| app.pics.files.contains_key(**id)).count() + app.pics.video_len.len()
             };
-            let ask = |app: &mut App| ["still", "gif", "video"].iter().for_each(|id| drop(app.files.insert(id.to_string(), PicState::Loading)));
+            let ask = |app: &mut App| ["still", "gif", "video"].iter().for_each(|id| drop(app.pics.files.insert(id.to_string(), PicState::Loading)));
             ask(&mut app);
             assert_eq!(arrive(&mut app), 4);
-            assert!(matches!((&app.files["still"], &app.files["gif"]), (PicState::Ready(_), PicState::Animated(_))));
+            assert!(matches!((&app.pics.files["still"], &app.pics.files["gif"]), (PicState::Ready(_), PicState::Animated(_))));
             ask(&mut app);
             if !here {
                 app.posts.clear();
@@ -3087,13 +2492,13 @@ mod tests {
         let Evt::Posts(_, page) = e else { unreachable!() };
         assert_eq!(page[0].message, "secret");
         app.posts = page;
-        app.files.insert("f-1".into(), PicState::Loading);
+        app.pics.files.insert("f-1".into(), PicState::Loading);
         app.forget_history(); // another channel is opened
         let note = format!("{:?}", app.burn.opened.borrow()["a"]);
         assert!(!note.contains("secret") && note.contains("f-1") && note.contains("https://a.example/"), "{note}");
         app.drop_post("a".into(), String::new());
         app.on_picture(Key::Picture("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
-        assert!(!app.files.contains_key("f-1") && app.burn.burned.contains("a") && app.burn.opened.borrow().is_empty());
+        assert!(!app.pics.files.contains_key("f-1") && app.burn.burned.contains("a") && app.burn.opened.borrow().is_empty());
         assert!(sent.try_iter().any(|c| matches!(c, Cmd::ForgetVideos(ids) if ids == ["f-1"])));
         // a late event about it notes nothing, and the notes are bounded
         app.note_burn_files(&burn_post("a", &me, "secret"));
@@ -3127,10 +2532,10 @@ mod tests {
             };
             assert!(frame(&mut app));
             let coloured = |ctx: &egui::Context| ctx.memory(|m| format!("{:?}", m.caches));
-            assert_eq!((app.prepared.borrow().len(), app.guard.borrow().len()), (2, usize::from(disguised)));
+            assert_eq!((app.prepared.borrow().len(), app.links.guard.borrow().len()), (2, usize::from(disguised)));
             assert_ne!(coloured(&ctx), format!("{:?}", egui::cache::CacheStorage::default()), "the code block is cached");
             app.drop_post("a".into(), String::new());
-            assert!(app.posts.iter().all(|p| p.id == "b") && app.guard.borrow().is_empty());
+            assert!(app.posts.iter().all(|p| p.id == "b") && app.links.guard.borrow().is_empty());
             assert!(app.prepared.borrow().iter().all(|(k, p)| k != "a" && !p.text.contains("sesame") && !p.out.contains("sesame")));
             assert_eq!(app.prepared.borrow().contains_key("b"), !disguised);
             assert_eq!(coloured(&ctx), format!("{:?}", egui::cache::CacheStorage::default()));
@@ -3183,7 +2588,7 @@ mod tests {
         app.fl.note = None;
         app.file_action("f-1", "a.png", false);
         assert!(app.fl.note.is_some(), "Save is refused for an unknown post's burn file");
-        app.burn_files.borrow_mut().clear();
+        app.burn.files.borrow_mut().clear();
         assert!(!app.is_burn_file("f-1"));
     }
 
@@ -3213,24 +2618,24 @@ mod tests {
         app.events.send(Evt::Posted(plain, 7));
         app.drain();
         assert!(app.status.contains("did not apply burn-on-read"));
-        assert_eq!(app.unburned.as_ref().map(|(c, i)| (c.as_str(), i.as_str())), Some(("c-engineering", "n1")));
+        assert_eq!(app.burn.unburned.as_ref().map(|(c, i)| (c.as_str(), i.as_str())), Some(("c-engineering", "n1")));
         // a later warning that is not about burning keeps the offer
         let urgent = priority::SendOpts { channel: "c-engineering".into(), prio: priority::Prio { level: priority::Level::Urgent, ..Default::default() }, ..Default::default() };
         app.send.in_flight.insert(9, urgent);
         app.events.send(Evt::Posted(serde_json::from_value(serde_json::json!({"id": "n3", "user_id": "u-tj", "channel_id": "c-engineering", "message": "x"})).unwrap(), 9));
         app.drain();
-        assert!(app.status.contains("urgent") && app.unburned.as_ref().is_some_and(|(_, i)| i == "n1"));
+        assert!(app.status.contains("urgent") && app.burn.unburned.as_ref().is_some_and(|(_, i)| i == "n1"));
         // an honoured send says nothing
         app.status.clear();
-        app.unburned = None;
+        app.burn.unburned = None;
         app.send.in_flight.insert(8, burn);
         app.events.send(Evt::Posted(burn_post("n2", "u-tj", "x"), 8));
         app.drain();
-        assert!(app.status.is_empty() && app.unburned.is_none());
+        assert!(app.status.is_empty() && app.burn.unburned.is_none());
         // deleting the post clears the banner
-        app.unburned = Some(("c-engineering".into(), "n1".into()));
+        app.burn.unburned = Some(("c-engineering".into(), "n1".into()));
         app.drop_post("n1".into(), String::new());
-        assert!(app.unburned.is_none());
+        assert!(app.burn.unburned.is_none());
     }
 
     /// Row and section menus stay shut under any window; a closed conversation leaves the categories' rows too, and a message opens it again.
@@ -3325,7 +2730,7 @@ mod tests {
         ctx.output_mut(|o| o.commands.push(egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("ml-tag:release"))));
         app.guard_links(&ctx);
         ctx.end_pass().textures_delta.clear();
-        assert_eq!(app.search.as_ref().map(|s| (s.query.as_str(), s.quiet)), Some(("#release", true)));
+        assert_eq!(app.find.open.as_ref().map(|s| (s.query.as_str(), s.quiet)), Some(("#release", true)));
     }
 
     #[test]
@@ -3434,22 +2839,22 @@ mod tests {
             assert!(shown, "no full date when the pointer rests at {pos:?}");
         }
         // join and leave messages off: the notice goes, and the row after it (grouped now) is measured again
-        let tall = app.row_heights.height("after", || (0, 0.0));
+        let tall = app.list.heights.height("after", || (0, 0.0));
         app.settings.hide_join_leave = true;
         for _ in 0..4 {
             secs += 0.1;
             demo_texts(&ctx, &mut app, secs, Some(egui::pos2(1.0, 1.0)));
         }
         assert!(!demo_texts(&ctx, &mut app, secs, None).iter().any(|t| t.0.contains("zed left")));
-        let short = app.row_heights.height("after", || (0, 0.0));
+        let short = app.list.heights.height("after", || (0, 0.0));
         assert!(short < tall, "the row after the notice kept its old height: {tall} then {short}");
         // another zone: a day begins at another row, so every row is measured again
-        app.row_heights.insert("out of view", 77.0);
+        app.list.heights.insert("out of view", 77.0);
         demo_texts(&ctx, &mut app, secs, None);
-        assert_eq!(app.row_heights.get("out of view"), Some(77.0));
+        assert_eq!(app.list.heights.get("out of view"), Some(77.0));
         app.me.as_mut().unwrap().timezone = serde_json::from_value(serde_json::json!({"useAutomaticTimezone": "false", "manualTimezone": "Pacific/Kiritimati"})).unwrap();
         demo_texts(&ctx, &mut app, secs, None);
-        assert_eq!(app.row_heights.get("out of view"), None, "an old height was kept");
+        assert_eq!(app.list.heights.get("out of view"), None, "an old height was kept");
     }
 
     /// The whole window, as `MATTERLESS_DEMO` shows it, drawn headlessly: the sidebar's top row must clear the header's divider. A toy `Ui`
@@ -3524,13 +2929,13 @@ mod tests {
         let id = last.id.clone();
         frames(&mut app);
         assert_eq!(app.prepared.borrow()[&id].images, [url]);
-        let asked = |app: &App| app.files.keys().any(|k| k.ends_with(url));
+        let asked = |app: &App| app.pics.files.keys().any(|k| k.ends_with(url));
         assert!(!asked(&app), "fetched without a click");
-        app.preview_ok.borrow_mut().insert(url.into()); // what the button does
+        app.pics.preview_ok.borrow_mut().insert(url.into()); // what the button does
         frames(&mut app);
         assert!(asked(&app), "the click did not load it (is the post on screen?)");
         // edited to plain text: the old picture is not offered (or fetched) any more
-        app.files.clear();
+        app.pics.files.clear();
         app.posts.last_mut().expect("demo posts").message = "no picture now".into();
         frames(&mut app);
         assert!(!asked(&app), "a picture of the text before the edit");

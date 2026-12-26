@@ -11,6 +11,18 @@ use egui::text::{CCursor, CCursorRange};
 use format::{Kind, Sel};
 use icons::Icon;
 
+/// The two message boxes (0 the channel's, 1 the reply's) beside their text.
+#[derive(Default)]
+pub struct Boxes {
+    /// Preview instead of editor in the channel box and the thread box, and the ids of their text boxes (the emoji picker and the
+    /// formatting bar edit them from outside).
+    pub preview: [bool; 2],
+    pub ids: [Option<egui::Id>; 2],
+    /// The box that had the keyboard last (0 message, 1 reply), and how many frames are left to hand it back after a window: see `refocus_box`.
+    pub last: usize,
+    pub refocus: u8,
+}
+
 /// What a click on a file card asks for.
 pub enum CardAct {
     Remove(u64),

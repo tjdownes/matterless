@@ -255,7 +255,7 @@ impl App {
             return false;
         }
         self.ask_away();
-        self.refresh_channels = true;
+        self.chan.refresh = true;
         true
     }
 
@@ -268,7 +268,7 @@ impl App {
 
     /// My settings for a channel changed (live). A change of mine still in flight wins: its answer settles it.
     pub(crate) fn on_member_props(&mut self, id: &str, user: &str, p: ChannelProps) {
-        self.team_muted.clear(); // the event does not name the team: read again when it matters
+        self.team_state.muted.clear(); // the event does not name the team: read again when it matters
         if user != self.my_id() {
             return;
         }
@@ -871,13 +871,13 @@ mod tests {
             app.notif_apply_members(&[]); // the other team's list
             assert!(app.props_of(&c.id).muted() && !told(&mut app, said(&c.id, "@tj", for_me.clone())), "echo: {echo}");
             let (tx, rx) = std::sync::mpsc::channel();
-            (app.tx, app.refresh_channels) = (tx, false);
+            (app.tx, app.chan.refresh) = (tx, false);
             app.status.clear();
             // refused, or the answer got lost after the server had taken it: then the echo says so
             app.on_mute_result(c.id.clone(), true, Some("timed out".into()));
             assert_eq!(app.props_of(&c.id).muted(), echo);
             assert_eq!(told(&mut app, said(&c.id, "@tj", for_me)), !echo);
-            assert_eq!((app.status.is_empty(), app.refresh_channels, rx.try_iter().any(|c| matches!(c, Cmd::Away(_)))), (echo, !echo, !echo), "the server settles it");
+            assert_eq!((app.status.is_empty(), app.chan.refresh, rx.try_iter().any(|c| matches!(c, Cmd::Away(_)))), (echo, !echo, !echo), "the server settles it");
         }
     }
 
@@ -1029,7 +1029,7 @@ mod tests {
         let m: Member = serde_json::from_value(json!({"channel_id": id, "msg_count": 0, "mention_count": 3})).unwrap();
         (app.current, app.window_focused) = (Some(id), true);
         for (window, n) in [(None, 0), (Some(Default::default()), 1)] {
-            (app.window, app.missed) = (window, Some((app.now, HashMap::new())));
+            (app.list.window, app.missed) = (window, Some((app.now, HashMap::new())));
             app.last_notified.clear();
             app.notif.found.clear();
             app.notify_missed(std::slice::from_ref(&m));

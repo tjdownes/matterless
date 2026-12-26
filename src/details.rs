@@ -375,10 +375,6 @@ impl App {
                     (d.display, d.name) = (dn.clone(), l.channel.name.clone());
                 }
                 (d.orig_display, d.orig_name) = (dn, l.channel.name.clone());
-                if let Some(c) = self.channels.iter_mut().find(|c| c.id == id) {
-                    (c.header, c.purpose, c.display_name, c.name, c.kind) = (l.channel.header, l.channel.purpose, l.channel.display_name, l.channel.name, l.channel.kind);
-                    self.chan_rev = self.chan_rev.wrapping_add(1);
-                }
                 if let Some(teams) = l.teams {
                     // only teams I can switch to
                     d.group.teams = Some(teams.map(|t| t.into_iter().filter(|(id, _)| self.teams.iter().any(|m| &m.id == id)).collect()));
@@ -388,6 +384,7 @@ impl App {
                 let ids: Vec<String> = l.roster.rows.iter().filter(|p| !had.contains(p.id.as_str())).map(|p| p.id.clone()).collect();
                 let count = l.roster.count;
                 d.roster = Some(Ok(l.roster));
+                self.apply_channel(&l.channel);
                 self.on_burn_info(id, count, None); // the header's member count follows
                 if !ids.is_empty() {
                     self.cmd(Cmd::MemberStatuses(ids));
@@ -439,7 +436,7 @@ impl App {
     fn apply_channel(&mut self, ch: &Channel) {
         if let Some(c) = self.channels.iter_mut().find(|c| c.id == ch.id) {
             (c.header, c.purpose, c.display_name, c.name, c.kind) = (ch.header.clone(), ch.purpose.clone(), ch.display_name.clone(), ch.name.clone(), ch.kind.clone());
-            self.chan_rev = self.chan_rev.wrapping_add(1);
+            self.channels_changed();
         }
     }
 
@@ -467,7 +464,7 @@ impl App {
                     }
                     None => self.notice(note),
                 }
-                self.chan_owed = true; // the sidebar's grouping may change; the refetch is coalesced with the server's event
+                self.chan.owed = true; // the sidebar's grouping may change; the refetch is coalesced with the server's event
             }
         }
     }
@@ -480,18 +477,18 @@ impl App {
         let shown = self.details.as_ref().is_some_and(|d| d.id == id && d.win == win);
         let ch = match result {
             Err(e) => {
-                self.converting.remove(&id);
+                self.chan.converting.remove(&id);
                 let e = clean_to(&format!("Could not convert the group message: {e}"), 240);
                 match self.details.as_mut().filter(|_| shown) {
                     Some(d) => (d.saving, d.manage_note) = (false, Err(e)),
                     None => self.status = e,
                 }
-                self.chan_owed = true; // it was taken out of the server's list while the request ran
+                self.chan.owed = true; // it was taken out of the server's list while the request ran
                 return;
             }
             Ok(ch) => ch,
         };
-        self.converting.insert(id.clone(), true);
+        self.chan.converting.insert(id.clone(), true);
         self.apply_channel(&ch);
         self.history.rights.remove(&id); // they were asked for a group message, without a team
         if shown {
@@ -499,7 +496,7 @@ impl App {
         }
         self.notice(format!("The group message is now the private channel {}.", ch_name(&ch)));
         if self.team_id() == Some(team.as_str()) {
-            self.chan_owed = true;
+            self.chan.owed = true;
             if self.current.as_deref() == Some(id.as_str()) {
                 self.load_rights_for(&id);
             }
@@ -507,13 +504,12 @@ impl App {
             && let Some(i) = self.teams.iter().position(|t| t.id == team)
         {
             // follow it: the team switch keeps the unsent text and reopens this channel
-            self.last_channels.insert(team, id);
+            self.last.channels.insert(team, id);
             self.select_team(i);
         } else {
             // it left this team: forget the row, but not the unsent text
             self.channels.retain(|c| c.id != id);
             self.unread.remove(&id);
-            self.chan_rev = self.chan_rev.wrapping_add(1);
         }
     }
 
@@ -576,7 +572,7 @@ impl App {
         let may_group = ch.kind == "G" && self.may_create_channel(true);
         let title = format!("{} {}", if ch.kind == "D" { "@" } else { "#" }, clean_name(&self.label(&ch)));
         self.search_people(ui, &mut d);
-        let v = View { ch: &ch, me: &me, now, presence: &self.presence, editable, may_rename, may_convert, member_roles: rights.member_roles };
+        let v = View { ch: &ch, me: &me, now, presence: &self.who.presence, editable, may_rename, may_convert, member_roles: rights.member_roles };
         let mut a = Acts::default();
         let count = match &d.roster {
             Some(Ok(r)) => format!(" · {} members", r.count),
@@ -652,7 +648,7 @@ impl App {
                 }
                 Manage::Convert(private) => self.cmd(Cmd::Privacy { id: d.id.clone(), win: d.win, private }),
                 Manage::Group { team, name, display, .. } => {
-                    self.converting.insert(d.id.clone(), false);
+                    self.chan.converting.insert(d.id.clone(), false);
                     self.cmd(Cmd::ConvertGroup { id: d.id.clone(), win: d.win, team, name, display });
                 }
             }
@@ -1004,10 +1000,10 @@ mod tests {
         (app.me, *app.channels, app.logged_in) = (Some(crate::demo::me()), crate::demo::channels(), true);
         let group: Channel = serde_json::from_value(serde_json::json!({"id": "g1", "display_name": "a, b", "name": "x", "type": "G"})).unwrap();
         app.channels.push(group.clone());
-        app.drafts.insert("g1".into(), "unsent".into());
+        app.drafts.others.insert("g1".into(), "unsent".into());
         app.on_group_converted("g1".into(), 1, "other-team".into(), Ok(Channel { kind: "P".into(), ..group }));
         assert!(!app.channels.iter().any(|c| c.id == "g1"));
-        assert_eq!(app.drafts.get("g1").map(String::as_str), Some("unsent"));
+        assert_eq!(app.drafts.others.get("g1").map(String::as_str), Some("unsent"));
     }
 
     #[test]
@@ -1058,8 +1054,8 @@ mod tests {
         let group: Channel = serde_json::from_value(serde_json::json!({"id": "g1", "display_name": "a, b", "name": "x", "type": "G"})).unwrap();
         let rest = app.channels.clone();
         let with: Vec<Channel> = rest.iter().cloned().chain([group.clone()]).collect();
-        app.drafts.insert("g1".into(), "unsent".into());
-        app.converting.insert("g1".into(), false);
+        app.drafts.others.insert("g1".into(), "unsent".into());
+        app.chan.converting.insert("g1".into(), false);
         app.on_channels(with.clone()); // an older answer
         app.on_channels(rest.clone()); // the server has moved it
         assert!(app.channels.iter().any(|c| c.id == "g1"), "kept while the request runs");
@@ -1067,9 +1063,9 @@ mod tests {
         app.on_channels(with); // a late answer from before the conversion
         app.on_channels(rest);
         assert!(!app.channels.iter().any(|c| c.id == "g1"));
-        assert_eq!(app.drafts.get("g1").map(String::as_str), Some("unsent"));
+        assert_eq!(app.drafts.others.get("g1").map(String::as_str), Some("unsent"));
         app.on_channels(vec![Channel { kind: "P".into(), ..group }]); // its new team lists it
-        assert!(app.converting.is_empty());
+        assert!(app.chan.converting.is_empty());
     }
 
     #[test]

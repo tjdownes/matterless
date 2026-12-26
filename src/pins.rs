@@ -166,6 +166,67 @@ impl PinState {
     }
 }
 
+/// The keys of the list: Up and Down choose, Enter jumps, Delete takes a message out of Saved.
+fn list_keys(ui: &mut egui::Ui, d: &mut ListDlg, rows: &[usize], nothing_focused: bool, out: &mut Out) {
+    let (dn, up, go, del) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), nothing_focused && d.list_focus && i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)));
+    let pos = d.sel.as_ref().and_then(|s| rows.iter().position(|&i| d.posts[i].id == *s));
+    let step = dn as i32 - up as i32;
+    if step != 0 {
+        let to = pos.map_or(0, |p| (p as i32 + step).clamp(0, rows.len() as i32 - 1) as usize);
+        if pos != Some(to) {
+            d.sel = Some(d.posts[rows[to]].id.clone());
+            d.scroll_to = true;
+            d.list_focus = true;
+        }
+    }
+    if let Some(id) = pos.map(|p| d.posts[rows[p]].id.clone()) {
+        if go {
+            out.act = Some(Act::Jump(id));
+        } else if del && d.saved {
+            out.act = Some(Act::Unsave(id));
+        }
+    }
+}
+
+/// The filters of a window: channel, person, what the message holds, age, and the order.
+fn filters(ui: &mut egui::Ui, d: &mut ListDlg, cache: &Cache) {
+    ui.horizontal_wrapped(|ui| {
+        let pick = |ui: &mut egui::Ui, name: &str, any: &str, cur: &mut String, opts: &[(String, String)]| {
+            let shown = opts.iter().find(|o| o.0 == *cur).map_or(any, |o| o.1.as_str());
+            let r = egui::ComboBox::from_id_salt(name).selected_text(format!("{name}: {}", clean_to(shown, 24))).show_ui(ui, |ui| {
+                ui.selectable_value(cur, String::new(), any);
+                for (id, label) in opts {
+                    ui.selectable_value(cur, id.clone(), clean_to(label, 40));
+                }
+            });
+            crate::a11y::name(&r.response, name);
+        };
+        if d.saved {
+            pick(ui, "Channel", "Any channel", &mut d.f.channel, &cache.channels);
+        }
+        pick(ui, "From", "Anyone", &mut d.f.author, &cache.people);
+        for (name, flag) in [("Files", &mut d.f.file), ("Pictures", &mut d.f.image), ("Videos", &mut d.f.video), ("Links", &mut d.f.link)] {
+            if ui.selectable_label(*flag, name).on_hover_text(format!("Only messages with {}", name.to_lowercase())).clicked() {
+                *flag = !*flag;
+            }
+        }
+        let date = egui::ComboBox::from_id_salt("Date").selected_text(Age::ALL.iter().find(|a| a.0 == d.f.age).map_or("", |a| a.1)).show_ui(ui, |ui| {
+            for (age, name) in Age::ALL {
+                ui.selectable_value(&mut d.f.age, age, name);
+            }
+        });
+        crate::a11y::name(&date.response, "Date");
+        let sort = egui::ComboBox::from_id_salt("Sort").selected_text(if d.f.sort == Sort::Newest { "Newest first" } else { "Oldest first" }).show_ui(ui, |ui| {
+            ui.selectable_value(&mut d.f.sort, Sort::Newest, "Newest first");
+            ui.selectable_value(&mut d.f.sort, Sort::Oldest, "Oldest first");
+        });
+        crate::a11y::name(&sort.response, "Order");
+        if d.f.active() && ui.button("Clear filters").clicked() {
+            d.f.clear();
+        }
+    });
+}
+
 impl App {
     pub fn pins_modal(&self) -> bool {
         self.pins.pinned.is_some() || self.pins.saved.is_some()
@@ -201,7 +262,7 @@ impl App {
         }
         let changed = if on { self.pins.flags.len() < FLAGS_MAX && self.pins.flags.insert(id.to_string()) } else { self.pins.flags.remove(id) };
         if changed {
-            self.row_heights.remove(id);
+            self.list.heights.remove(id);
             self.pins.rev += 1;
         }
         changed && on && self.pins.saved.as_ref().is_some_and(|d| d.posts.iter().all(|p| p.id != id))
@@ -223,7 +284,7 @@ impl App {
         let in_channel = apply_pinned(&mut self.posts, id, pinned);
         let in_thread = self.thread.as_mut().is_some_and(|t| apply_pinned(&mut t.posts, id, pinned));
         if in_channel || in_thread {
-            self.row_heights.remove(id);
+            self.list.heights.remove(id);
         }
     }
 
@@ -274,7 +335,7 @@ impl App {
         } else {
             self.pins.flags.remove(&id);
         }
-        self.row_heights.remove(&id);
+        self.list.heights.remove(&id);
         self.pins.rev += 1;
         self.cmd(Cmd::Flag { me, id, on });
         true
@@ -284,7 +345,7 @@ impl App {
         if !self.pins.busy.remove(&format!("save:{id}")) {
             return;
         }
-        self.row_heights.remove(&id);
+        self.list.heights.remove(&id);
         self.pins.rev += 1;
         if let Some(e) = error {
             if on {
@@ -307,7 +368,7 @@ impl App {
             if flags != self.pins.flags {
                 self.pins.flags = flags;
                 self.pins.rev += 1;
-                self.row_heights.clear(); // markers may have changed
+                self.list.heights.clear(); // markers may have changed
             }
         }
     }
@@ -420,7 +481,7 @@ impl App {
     pub fn pins_ui(&mut self, ui: &mut egui::Ui) -> (Option<FileInfo>, Option<FileInfo>) {
         let mut media = (None, None);
         // the keys belong to this window only while nothing that is drawn above it is open
-        let top = !(self.windows_over_lists() || self.yt.is_some() || self.switcher.is_some() || self.search.is_some());
+        let top = !(self.windows_over_lists() || self.media.yt.is_some() || self.switcher.is_some() || self.find.open.is_some());
         let both = self.pins.pinned.is_some() && self.pins.saved.is_some();
         for saved in [false, true] {
             let Some(mut d) = (if saved { self.pins.saved.take() } else { self.pins.pinned.take() }) else { continue };
@@ -514,26 +575,8 @@ impl App {
         let Some(cache) = d.cache.take() else { return };
         let rows = cache.rows.clone();
         let ready = matches!(d.load, Load::Ready);
-        // keys: Up and Down choose, Enter jumps, Delete takes a message out of Saved
         if ready && keys_free && !rows.is_empty() {
-            let (dn, up, go, del) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), nothing_focused && d.list_focus && i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)));
-            let pos = d.sel.as_ref().and_then(|s| rows.iter().position(|&i| d.posts[i].id == *s));
-            let step = dn as i32 - up as i32;
-            if step != 0 {
-                let to = pos.map_or(0, |p| (p as i32 + step).clamp(0, rows.len() as i32 - 1) as usize);
-                if pos != Some(to) {
-                    d.sel = Some(d.posts[rows[to]].id.clone());
-                    d.scroll_to = true;
-                    d.list_focus = true;
-                }
-            }
-            if let Some(id) = pos.map(|p| d.posts[rows[p]].id.clone()) {
-                if go {
-                    out.act = Some(Act::Jump(id));
-                } else if del && d.saved {
-                    out.act = Some(Act::Unsave(id));
-                }
-            }
+            list_keys(ui, d, &rows, nothing_focused, out);
         }
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
@@ -550,41 +593,7 @@ impl App {
                 }
                 ui.label(RichText::new(count).color(pal().faint));
             });
-            ui.horizontal_wrapped(|ui| {
-                let pick = |ui: &mut egui::Ui, name: &str, any: &str, cur: &mut String, opts: &[(String, String)]| {
-                    let shown = opts.iter().find(|o| o.0 == *cur).map_or(any, |o| o.1.as_str());
-                    let r = egui::ComboBox::from_id_salt(name).selected_text(format!("{name}: {}", clean_to(shown, 24))).show_ui(ui, |ui| {
-                        ui.selectable_value(cur, String::new(), any);
-                        for (id, label) in opts {
-                            ui.selectable_value(cur, id.clone(), clean_to(label, 40));
-                        }
-                    });
-                    crate::a11y::name(&r.response, name);
-                };
-                if d.saved {
-                    pick(ui, "Channel", "Any channel", &mut d.f.channel, &cache.channels);
-                }
-                pick(ui, "From", "Anyone", &mut d.f.author, &cache.people);
-                for (name, flag) in [("Files", &mut d.f.file), ("Pictures", &mut d.f.image), ("Videos", &mut d.f.video), ("Links", &mut d.f.link)] {
-                    if ui.selectable_label(*flag, name).on_hover_text(format!("Only messages with {}", name.to_lowercase())).clicked() {
-                        *flag = !*flag;
-                    }
-                }
-                let date = egui::ComboBox::from_id_salt("Date").selected_text(Age::ALL.iter().find(|a| a.0 == d.f.age).map_or("", |a| a.1)).show_ui(ui, |ui| {
-                    for (age, name) in Age::ALL {
-                        ui.selectable_value(&mut d.f.age, age, name);
-                    }
-                });
-                crate::a11y::name(&date.response, "Date");
-                let sort = egui::ComboBox::from_id_salt("Sort").selected_text(if d.f.sort == Sort::Newest { "Newest first" } else { "Oldest first" }).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut d.f.sort, Sort::Newest, "Newest first");
-                    ui.selectable_value(&mut d.f.sort, Sort::Oldest, "Oldest first");
-                });
-                crate::a11y::name(&sort.response, "Order");
-                if d.f.active() && ui.button("Clear filters").clicked() {
-                    d.f.clear();
-                }
-            });
+            filters(ui, d, &cache);
             ui.separator();
             let list_h = (ui.available_height() - 26.0).max(60.0);
             match &d.load {

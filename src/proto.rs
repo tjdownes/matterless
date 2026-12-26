@@ -308,7 +308,7 @@ pub(crate) enum Evt {
     Ephemeral(Post),
     /// (post id, thread root id or "" when not known)
     PostDeleted(String, String),
-    /// The posts deleted while the live connection was down (id, thread root), and the `App::drops` they were asked at.
+    /// The posts deleted while the live connection was down (id, thread root), and the `Deletes::drops` they were asked at.
     Deleted(u32, Vec<(String, String)>),
     EditFailed { id: String, message: String, error: String },
     /// Someone (maybe me) added (`true`) or removed a reaction.

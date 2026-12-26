@@ -227,36 +227,36 @@ fn browse_pages_load_on_demand_and_stale_answers_are_dropped() {
     run(&mut app, &ctx, 1280.0, 3);
     app.open_chans();
     let team = app.team_id().unwrap().to_string();
-    let ask = |app: &App| { let d = app.chans.as_ref().unwrap(); (d.seq, d.page, d.asked.1.clone()) };
-    app.chans.as_mut().unwrap().asked = (team.clone(), String::new());
+    let ask = |app: &App| { let d = app.chan.dlg.as_ref().unwrap(); (d.seq, d.page, d.asked.1.clone()) };
+    app.chan.dlg.as_mut().unwrap().asked = (team.clone(), String::new());
     let seq = next_seq();
-    let d = app.chans.as_mut().unwrap();
+    let d = app.chan.dlg.as_mut().unwrap();
     (d.seq, d.loading) = (seq, true);
     app.on_browse(team.clone(), String::new(), 0, seq, Ok(page_of(0, BROWSE_PAGE)));
-    let d = app.chans.as_ref().unwrap();
+    let d = app.chan.dlg.as_ref().unwrap();
     assert!(d.more && !d.loading && d.page == 1);
     // the same page again, a page of another request and a page out of turn change nothing
     app.on_browse(team.clone(), String::new(), 0, seq, Ok(page_of(1000, 5)));
     app.on_browse(team.clone(), String::new(), 1, seq + 1, Ok(page_of(1000, 5)));
     app.on_browse(team.clone(), String::new(), 2, seq, Ok(page_of(1000, 5)));
-    assert_eq!(app.chans.as_ref().unwrap().list.as_ref().unwrap().as_ref().unwrap().len(), BROWSE_PAGE);
+    assert_eq!(app.chan.dlg.as_ref().unwrap().list.as_ref().unwrap().as_ref().unwrap().len(), BROWSE_PAGE);
     // a failed later page keeps the rows and can be asked again; a short page ends the list
     app.on_browse(team.clone(), String::new(), 1, seq, Err("boom".into()));
-    let d = app.chans.as_ref().unwrap();
+    let d = app.chan.dlg.as_ref().unwrap();
     assert!(d.more && d.more_err == "boom" && d.page == 1 && d.list.as_ref().unwrap().is_ok());
     app.on_browse(team.clone(), String::new(), 1, seq, Ok(page_of(BROWSE_PAGE, 7)));
-    let d = app.chans.as_ref().unwrap();
+    let d = app.chan.dlg.as_ref().unwrap();
     assert!(!d.more && d.page == 2 && d.list.as_ref().unwrap().as_ref().unwrap().len() == BROWSE_PAGE + 7);
     // a new filter is a new request: the old answers no longer fit
-    app.chans.as_mut().unwrap().query = "ab".into();
-    app.chans.as_mut().unwrap().changed_at = -10.0;
+    app.chan.dlg.as_mut().unwrap().query = "ab".into();
+    app.chan.dlg.as_mut().unwrap().changed_at = -10.0;
     run(&mut app, &ctx, 1280.0, 3);
     let (seq2, page, term) = ask(&app);
     assert!(seq2 != seq && page == 0 && term == "ab");
     app.on_browse(team.clone(), String::new(), 2, seq, Ok(page_of(0, 3)));
-    assert!(app.chans.as_ref().unwrap().list.is_none());
+    assert!(app.chan.dlg.as_ref().unwrap().list.is_none());
     app.on_browse(team, "ab".into(), 0, seq2, Ok(vec![chan("z1", "Zed", "O"), chan("a1", "alpha", "O")]));
-    let d = app.chans.as_ref().unwrap();
+    let d = app.chan.dlg.as_ref().unwrap();
     assert!(!d.more, "a search has no more pages");
     assert_eq!(d.list.as_ref().unwrap().as_ref().unwrap().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a1", "z1"]);
 }
@@ -276,12 +276,12 @@ fn a_page_that_adds_nothing_ends_the_list() {
     app.open_chans();
     let team = app.team_id().unwrap().to_string();
     let seq = next_seq();
-    let d = app.chans.as_mut().unwrap();
+    let d = app.chan.dlg.as_mut().unwrap();
     (d.asked, d.seq, d.loading) = ((team.clone(), String::new()), seq, true);
     app.on_browse(team.clone(), String::new(), 0, seq, Ok(page_of(0, BROWSE_PAGE)));
-    assert!(app.chans.as_ref().unwrap().more);
+    assert!(app.chan.dlg.as_ref().unwrap().more);
     app.on_browse(team, String::new(), 1, seq, Ok(page_of(0, BROWSE_PAGE))); // a full page of repeats (a proxy that ignores `page`)
-    let d = app.chans.as_ref().unwrap();
+    let d = app.chan.dlg.as_ref().unwrap();
     assert!(!d.more && d.list.as_ref().unwrap().as_ref().unwrap().len() == BROWSE_PAGE);
 }
 
@@ -337,16 +337,16 @@ fn the_create_window_keeps_its_size_whatever_it_shows() {
     app.open_chans_create();
     let empty = close(run(&mut app, &ctx, 1280.0, 12));
     {
-        let d = app.chans.as_mut().unwrap();
+        let d = app.chan.dlg.as_mut().unwrap();
         d.name = "x".into(); // too short: an error line appears
         d.url_edit = true;
     }
     let with_error = close(run(&mut app, &ctx, 1280.0, 12));
-    app.chans.as_mut().unwrap().name = "Design review".into();
-    app.chans.as_mut().unwrap().error = TAKEN.into();
+    app.chan.dlg.as_mut().unwrap().name = "Design review".into();
+    app.chan.dlg.as_mut().unwrap().error = TAKEN.into();
     let taken = close(run(&mut app, &ctx, 1280.0, 12));
-    app.chans.as_mut().unwrap().mode = Mode::Browse;
-    app.chans.as_mut().unwrap().show_archived = true;
+    app.chan.dlg.as_mut().unwrap().mode = Mode::Browse;
+    app.chan.dlg.as_mut().unwrap().show_archived = true;
     let browse = close(run(&mut app, &ctx, 1280.0, 12));
     assert!(empty == with_error && empty == taken && empty == browse, "the window moved: {empty:?} {with_error:?} {taken:?} {browse:?}");
 }
@@ -363,9 +363,9 @@ fn enter_in_either_name_box_creates_the_channel() {
         };
         run(&mut app, &ctx, 1280.0, 3);
         app.open_chans_create();
-        app.chans.as_mut().unwrap().url_edit = web_name;
+        app.chan.dlg.as_mut().unwrap().url_edit = web_name;
         run(&mut app, &ctx, 1280.0, 3);
-        app.chans.as_mut().unwrap().name = "Design review".into();
+        app.chan.dlg.as_mut().unwrap().name = "Design review".into();
         let seen = run(&mut app, &ctx, 1280.0, 3);
         if web_name {
             let at = seen.iter().find(|(l, _)| l == "field Web name").unwrap().1.center();
@@ -382,8 +382,8 @@ fn enter_in_either_name_box_creates_the_channel() {
         assert!(rx.try_iter().any(|c| matches!(c, Cmd::CreateChannel { .. })), "web name box: {web_name}");
         if web_name {
             // Enter that cannot create yet leaves the keyboard where it was
-            app.chans.as_mut().unwrap().busy = false;
-            app.chans.as_mut().unwrap().name.clear();
+            app.chan.dlg.as_mut().unwrap().busy = false;
+            app.chan.dlg.as_mut().unwrap().name.clear();
             let before = ctx.memory(|m| m.focused());
             send(&mut app, &ctx, vec![key(true), key(false)]);
             send(&mut app, &ctx, vec![]);
@@ -398,11 +398,11 @@ fn choosing_a_plus_line_opens_its_window() {
     let mut app = crate::demo::app(&ctx, "main");
     run(&mut app, &ctx, 1280.0, 3);
     app.plus_apply(Plus::NewChannel);
-    assert!(app.chans.as_ref().is_some_and(|d| d.mode == Mode::Create && d.focus));
-    app.chans = None;
+    assert!(app.chan.dlg.as_ref().is_some_and(|d| d.mode == Mode::Create && d.focus));
+    app.chan.dlg = None;
     app.plus_apply(Plus::Browse);
-    assert!(app.chans.as_ref().is_some_and(|d| d.mode == Mode::Browse));
-    app.chans = None;
+    assert!(app.chan.dlg.as_ref().is_some_and(|d| d.mode == Mode::Browse));
+    app.chan.dlg = None;
     app.plus_apply(Plus::DirectMessage);
     assert!(app.dm.is_some());
     app.plus_apply(Plus::Invite);
@@ -412,7 +412,7 @@ fn choosing_a_plus_line_opens_its_window() {
 fn lost_app() -> (App, Vec<Channel>) {
     let mut app = crate::demo::app(&egui::Context::default(), "main");
     let all = vec![chan("A", "alpha", "O"), chan("B", "town-square", "O")];
-    app.server_chans = all.iter().map(|c| c.id.clone()).collect();
+    app.chan.server = all.iter().map(|c| c.id.clone()).collect();
     *app.channels = all.clone();
     app.current = Some("A".into());
     (app, all)
@@ -423,10 +423,10 @@ fn a_channel_that_vanishes_moves_me_on_and_is_forgotten() {
     let (mut app, all) = lost_app();
     app.draft = "half typed".into();
     app.unread.insert("A".into(), (3, 1));
-    app.drafts.insert("A".into(), "old".into());
+    app.drafts.others.insert("A".into(), "old".into());
     app.on_channels(vec![all[1].clone()]);
     assert_eq!(app.current.as_deref(), Some("B"));
-    assert!(!app.unread.contains_key("A") && !app.drafts.contains_key("A") && app.draft.is_empty());
+    assert!(!app.unread.contains_key("A") && !app.drafts.others.contains_key("A") && app.draft.is_empty());
     assert!(app.status.contains("removed, archived or deleted") && app.status.contains("dropped"), "{}", app.status);
 }
 
@@ -434,7 +434,7 @@ fn a_channel_that_vanishes_moves_me_on_and_is_forgotten() {
 fn losing_the_only_channel_empties_the_view() {
     let (mut app, all) = lost_app();
     app.channels.truncate(1);
-    app.server_chans = ["A".to_string()].into();
+    app.chan.server = ["A".to_string()].into();
     app.posts.push(serde_json::from_value(serde_json::json!({"id": "p1", "channel_id": "A", "user_id": "u", "message": "hi"})).unwrap());
     app.draft = "x".into();
     app.on_channels(vec![]);
@@ -462,4 +462,25 @@ fn channel_events_for_other_users_or_teams_do_not_refetch() {
     assert!(stale_for(Some("me"), Some("t1"), "me", Some("t1")));
     assert!(!stale_for(Some("other"), None, "me", Some("t1")));
     assert!(!stale_for(Some("me"), Some("t2"), "me", Some("t1")));
+}
+
+#[test]
+fn my_private_rows_are_made_again_for_a_new_list_not_for_a_message() {
+    let ctx = egui::Context::default();
+    let mut app = crate::demo::app(&ctx, "main");
+    *app.channels = vec![chan("p1", "old", "P")];
+    app.teams = crate::demo::teams();
+    app.open_chans();
+    let rows = |app: &mut App| {
+        ctx.run_ui(Default::default(), |ui| app.chans_ui(ui)).textures_delta.clear();
+        let d = app.chan.dlg.as_mut().unwrap();
+        let names: Vec<String> = d.mine.iter().map(|r| r.title.clone()).collect();
+        d.mine.clear(); // so the next frame shows whether it made them again
+        names
+    };
+    assert_eq!(rows(&mut app), ["old"]);
+    app.channels[0].last_post_at = 3; // a message
+    assert!(rows(&mut app).is_empty(), "made again for a message");
+    app.on_channels(vec![chan("p1", "new", "P")]);
+    assert_eq!(rows(&mut app), ["new"]);
 }

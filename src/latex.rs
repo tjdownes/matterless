@@ -692,7 +692,7 @@ mod tests {
     fn switched_off_nothing_here_runs() {
         for show in [false, true] {
             let (ctx, mut app, mut draw) = app(show);
-            (app.draft, app.preview) = ("so $z^2$ is\n\n```latex\n\\frac{1}{2}\n```\n".into(), [true; 2]);
+            (app.draft, app.boxes.preview) = ("so $z^2$ is\n\n```latex\n\\frac{1}{2}\n```\n".into(), [true; 2]);
             let before = CALLS.get();
             for _ in 0..40 {
                 draw(&mut app, vec![]);

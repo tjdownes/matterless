@@ -16,15 +16,15 @@ pub(crate) fn typing_row(ui: &mut egui::Ui, text: &str) {
 impl App {
     /// "x is typing…" for a `typing_scope` ("" when nobody is).
     pub(crate) fn typing_text(&self, scope: Option<&str>) -> String {
-        let who: Vec<String> = scope.and_then(|s| self.typing.get(s)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
+        let who: Vec<String> = scope.and_then(|s| self.who.typing.get(s)).map_or_else(Vec::new, |list| list.iter().filter(|(_, t)| self.now - t < TYPING_SHOWN).map(|(u, _)| self.names.get(u).map_or_else(|| "Someone".to_string(), |n| clean_name(n))).collect());
         typing_line(&who.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     /// Tell the others I am typing, at most every 4 seconds per box.
     pub(crate) fn say_typing(&mut self, channel: String, root: String) {
         let scope = typing_scope(&channel, &root);
-        if self.typing_sent.0 != scope || self.now - self.typing_sent.1 > 4.0 {
-            self.typing_sent = (scope, self.now);
+        if self.who.typing_sent.0 != scope || self.now - self.who.typing_sent.1 > 4.0 {
+            self.who.typing_sent = (scope, self.now);
             self.cmd(Cmd::Typing(channel, root));
         }
     }
@@ -50,7 +50,7 @@ impl App {
             }
             let ch = self.current.clone().unwrap_or_default();
             let room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
-            if let Err(e) = attach::add(&mut self.attachments, &path, &ch, room) {
+            if let Err(e) = attach::add(&mut self.attach.open, &path, &ch, room) {
                 self.status = e;
             }
         }
@@ -61,14 +61,14 @@ impl App {
             if !self.status.is_empty() {
                 ui.colored_label(crate::forward::status_color(&self.status, &self.ok_status), &self.status);
             }
-            if let Some((_, id)) = self.unburned.clone().filter(|(c, _)| self.current.as_deref() == Some(c.as_str())) {
+            if let Some((_, id)) = self.burn.unburned.clone().filter(|(c, _)| self.current.as_deref() == Some(c.as_str())) {
                 ui.horizontal(|ui| {
                     ui.colored_label(pal().error, "The server did not apply burn-on-read: your last message is a normal message.");
                     if kit::danger(ui, "Delete message", true) {
-                        self.confirm_post = Some((id, None));
+                        self.edit.confirm = Some((id, None));
                     }
                     if kit::secondary(ui, "Dismiss", true) {
-                        self.unburned = None;
+                        self.burn.unburned = None;
                     }
                 });
             }
@@ -79,31 +79,31 @@ impl App {
             if let Some(c) = &self.current {
                 draftsync::note_ui(ui, &self.dsync, &draftsync::BoxKey::Channel(c.clone()), &mut fa.draft_note);
             }
-            let mut accept: Option<usize> = self.comp_click.take_if(|c| !c.0).map(|c| c.1);
+            let mut accept: Option<usize> = self.comp.click.take_if(|c| !c.0).map(|c| c.1);
             let composer = egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.add_enabled_ui(self.current.is_some(), |ui| {
                     let hint = format!("Message {}", fa.title.as_deref().unwrap_or(""));
                     // Enter sends, Shift+Enter is a newline.
                     let id = ui.make_persistent_id("composer");
-                    self.box_ids[0] = Some(id);
+                    self.boxes.ids[0] = Some(id);
                     let focused = ui.memory(|m| m.has_focus(id));
                     fa.composer_focus = focused;
                     // While suggestions are open, the arrows, Tab and Enter belong to them and Esc closes them.
-                    if !any_modal && focused && let Some(c) = self.comp.as_mut().filter(|c| !c.thread) {
+                    if !any_modal && focused && let Some(c) = self.comp.open.as_mut().filter(|c| !c.thread) {
                         let (take, esc) = comp_keys(ui, c);
                         if take {
                             accept = Some(c.sel);
                         }
                         if esc {
-                            self.comp_dismissed = Some(c.token.clone());
-                            self.comp = None;
+                            self.comp.dismissed = Some(c.token.clone());
+                            self.comp.open = None;
                         }
                     }
                     if let Some(n) = accept.take() {
                         self.comp_accept(ui.ctx(), id, n, false);
                     }
                     // Shift+Up in an empty box opens the thread of the newest message (before the Up below: egui matches that with Shift too)
-                    if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && ui.input_mut(|i| i.modifiers.shift && !i.modifiers.alt && i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp))
+                    if !any_modal && focused && self.comp.open.is_none() && self.draft.is_empty() && self.attach.open.is_empty() && ui.input_mut(|i| i.modifiers.shift && !i.modifiers.alt && i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp))
                         && let Some(p) = channel_posts(&self.posts, None).into_iter().rev().find(|p| !p.is_system() && !priority::is_burn(p))
                     {
                         let root = if p.root_id.is_empty() { &p.id } else { &p.root_id };
@@ -111,11 +111,11 @@ impl App {
                             if self.thread.as_ref().is_none_or(|t| t.root != *root) {
                                 fa.open_thread = Some(root.clone());
                             }
-                            self.focus_reply = true;
+                            self.panel.focus = true;
                             ui.ctx().request_repaint();
                         }
                     }
-                    if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                    if !any_modal && focused && self.comp.open.is_none() && self.draft.is_empty() && self.attach.open.is_empty() && self.edit.open.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
                         // my newest message among the ones the list really shows (not join notices, not replies hidden under a loaded root)
                         let me = self.my_id();
                         if let Some(p) = channel_posts(&self.posts, None).into_iter().rev().find(|p| !p.is_system() && !me.is_empty() && p.user_id == me && !p.id.is_empty() && !priority::is_burn(p)) {
@@ -131,12 +131,12 @@ impl App {
                         self.recall.keys(ui, id, &typing_scope(ch, ""), &mut self.draft);
                     }
                     let enter = !any_modal && focused && ui.input_mut(|i| settings::send_pressed(i, self.settings.send_mode, &self.draft));
-                    let keep_keys = self.comp.as_ref().is_some_and(|c| !c.thread);
-                    let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard, custom: &self.custom };
+                    let keep_keys = self.comp.open.as_ref().is_some_and(|c| !c.thread);
+                    let env = composer::Env { known: &self.links.known, md: &self.md, guard: &self.links.guard, custom: &self.custom };
                     if let Some(ch) = &self.current {
                         self.send.switch_box(ch);
                     }
-                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attachments, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused, compact: false, locked, env, schedule: self.caps.scheduled, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
+                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attach.open, hint: &hint, preview: self.boxes.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.attach.pickers > 0, focused, compact: false, locked, env, schedule: self.caps.scheduled, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
                     let shown = composer::show(ui, &mut core);
                     fa.retry.extend(shown.retry);
                     let bar = shown.bar;
@@ -153,16 +153,16 @@ impl App {
                         let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
                         let recalled = self.current.as_ref().is_some_and(|ch| self.recall.holds(&typing_scope(ch, ""), &self.draft));
                         let token = if !any_modal && !locked && !selecting && !recalled && r.has_focus() { cursor.and_then(|c| complete::token_at(&self.draft, c).map(|t| (t, c))) } else { None };
-                        if r.has_focus() || self.comp.as_ref().is_some_and(|c| !c.thread) {
+                        if r.has_focus() || self.comp.open.as_ref().is_some_and(|c| !c.thread) {
                             self.comp_refresh(ui.ctx(), token, false);
                         }
                     }
                     fa.toggle_format |= bar.toggle_format;
                     if bar.toggle_preview {
-                        self.preview[0] = !self.preview[0];
+                        self.boxes.preview[0] = !self.boxes.preview[0];
                     }
                     if bar.attach && let Some(ch) = self.current.clone() {
-                        self.pickers += 1;
+                        self.attach.pickers += 1;
                         attach::pick(ui.ctx(), &self.attach_tx, Dest::Channel(ch));
                     }
                     if bar.emoji {
@@ -179,11 +179,11 @@ impl App {
                     }
                 });
             }).response.rect;
-            if !any_modal && let Some(c) = self.comp.as_ref().filter(|c| !c.thread) {
+            if !any_modal && let Some(c) = self.comp.open.as_ref().filter(|c| !c.thread) {
                 let (hit, rect) = comp_list(ui, c, composer);
-                self.comp_rect = Some(rect);
+                self.comp.rect = Some(rect);
                 if let Some(n) = hit {
-                    self.comp_click = Some((false, n));
+                    self.comp.click = Some((false, n));
                     ui.ctx().request_repaint();
                 }
             }
@@ -202,7 +202,7 @@ impl App {
         if let Some(img) = pasted && !any_modal && self.current.is_some() && (fa.thread_focus || fa.composer_focus || ui.memory(|m| m.focused()).is_none()) {
             let (dest, full) = match (&self.thread, fa.thread_focus) {
                 (Some(th), true) => (Dest::Thread(th.root.clone(), th.channel.clone()), th.attachments.len() >= MAX_ATTACH),
-                _ => (Dest::Channel(self.current.clone().unwrap_or_default()), self.attachments.len() >= MAX_ATTACH),
+                _ => (Dest::Channel(self.current.clone().unwrap_or_default()), self.attach.open.len() >= MAX_ATTACH),
             };
             if full {
                 self.status = format!("At most {MAX_ATTACH} files go with one message.");
@@ -212,7 +212,7 @@ impl App {
         }
         if fa.toggle_format {
             self.settings.format_bar = !self.settings.format_bar;
-            self.preview = [false; 2]; // the preview is part of the formatting bar
+            self.boxes.preview = [false; 2]; // the preview is part of the formatting bar
             self.save_settings();
         }
         if let Some(thread) = fa.emoji_into {
@@ -221,28 +221,28 @@ impl App {
         for uid in std::mem::take(&mut fa.retry) {
             self.retry_upload(uid);
         }
-        let confirmed = self.current.as_ref().and_then(|ch| massmention::take_confirmed(&mut self.mass, ch, ""));
+        let confirmed = self.current.as_ref().and_then(|ch| massmention::take_confirmed(&mut self.mass.open, ch, ""));
         let send = send || confirmed.is_some();
         if confirmed.is_some() {
-            self.mass_focus = Some(0); // the dialog had the focus
+            self.mass.focus = Some(0); // the dialog had the focus
             ui.ctx().request_repaint();
         }
-        if send && let Some(why) = outbox::refusal(&self.sched, &self.cmdst, self.current.as_deref().unwrap_or_default(), "", &self.draft, &self.attachments) {
+        if send && let Some(why) = outbox::refusal(&self.sched, &self.cmdst, self.current.as_deref().unwrap_or_default(), "", &self.draft, &self.attach.open) {
             self.status = why.into();
         } else if send && self.send.opts.is_set() && self.cmdst.is_command(&self.draft) {
             // the server would run it and post its text as an ordinary, permanent message
             self.status = "A command cannot use priority or burn-on-read. Turn them off to run it.".into();
         } else if send && let Some(why) = self.send.opts.missing(&self.caps) {
             self.status = why.into(); // nothing is sent, the text and the chips stay
-        } else if send && (!self.draft.trim().is_empty() || !self.attachments.is_empty())
+        } else if send && (!self.draft.trim().is_empty() || !self.attach.open.is_empty())
             && let Some(ch) = self.current.clone() {
                 let on = self.mass_applies(&ch, &self.draft);
-                if massmention::hold(&mut self.mass, on, confirmed.as_deref(), &ch, "", &self.draft) {
+                if massmention::hold(&mut self.mass.open, on, confirmed.as_deref(), &ch, "", &self.draft) {
                     return; // asked first: the text stays in the box
                 }
                 let msg = std::mem::take(&mut self.draft);
-                self.preview[0] = false;
-                let (files, opts) = (std::mem::take(&mut self.attachments), std::mem::take(&mut self.send.opts));
+                self.boxes.preview[0] = false;
+                let (files, opts) = (std::mem::take(&mut self.attach.open), std::mem::take(&mut self.send.opts));
                 self.send_post(ch, String::new(), msg, files, opts);
             }
     }

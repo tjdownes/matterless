@@ -194,7 +194,9 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 
 | Path | What it is |
 |---|---|
-| `src/main.rs` | The window: the `App` state, start-up and sign-out, the shared helpers, `main_ui` (a short orchestrator of one frame) and the tests |
+| `src/main.rs` | The window: the `App` state (most of it in one struct per topic, kept in the topic's file: `App::comp`, `App::pics`, `App::drafts`…), start-up and sign-out, the shared helpers, `main_ui` (a short orchestrator of one frame) and the tests |
+| `src/autocomplete.rs` | The suggestion list over a message box (`App::comp`): its keys, its answers from the server, and putting a choice into the text |
+| `src/pics.rs` | The pictures the app holds (`App::pics`): textures and animations with their memory caps, what is asked for, team icons |
 | `src/navkeys.rs` | The keys for moving around (team, history, message box, react, details) and the list of visited channels |
 | `src/ui_frame.rs` | The start of a frame, the window-wide shortcuts, and `FrameActs`: what the panels ask for and pass to each other during a frame |
 | `src/ui_login.rs` | The sign-in page and its single sign-on part, with the answers to it |

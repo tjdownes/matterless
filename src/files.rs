@@ -693,10 +693,10 @@ impl App {
         }
     }
 
-    /// Is this file attached to a burn-on-read post that is seen by this session (`burn_files`, which also covers the Files window, search and the lists) or on screen? Such files are view only: no Save, no
+    /// Is this file attached to a burn-on-read post that is seen by this session (`BurnState::files`, which also covers the Files window, search and the lists) or on screen? Such files are view only: no Save, no
     /// Open, so no copy of one is ever written to Downloads or to the open folder.
     pub fn is_burn_file(&self, id: &str) -> bool {
-        self.burn_files.borrow().contains(id) || self.burn_files_shown().any(|f| f == id)
+        self.burn.files.borrow().contains(id) || self.burn_files_shown().any(|f| f == id)
     }
 
     /// Ids of the files of the burn-on-read posts loaded now.
@@ -825,7 +825,7 @@ impl App {
             Ok(p) => {
                 d.error = None;
                 for r in p.rows {
-                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.deleted.contains(&r.post) && !d.rows.iter().any(|x| x.id == r.id) {
+                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.dels.ids.contains(&r.post) && !d.rows.iter().any(|x| x.id == r.id) {
                         d.rows.push(r);
                     }
                 }
@@ -869,7 +869,7 @@ impl App {
                 crate::kit::scroll_top(egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
                     for r in &dlg.rows {
                         crate::kit::list_row(ui, &r.name, 56.0, false, |ui, row| {
-                            let burn = burning.contains(r.id.as_str()) || self.burn_files.borrow().contains(&r.id);
+                            let burn = burning.contains(r.id.as_str()) || self.burn.files.borrow().contains(&r.id);
                             row.actions(ui, |ui| {
                                 if burn {
                                     ui.label(RichText::new("view only").size(11.0).color(pal().faint));
@@ -878,7 +878,7 @@ impl App {
                                 let info = preview::row_info(r);
                                 if preview::can_view(&info) && crate::kit::secondary_tip(ui, "Preview", true, "See it here") {
                                     view = Some(info);
-                                } else if self.video_ok && preview::can_play(&info, false) && crate::kit::secondary_tip(ui, "Play", true, "Play it here") {
+                                } else if self.pics.video_ok && preview::can_play(&info, false) && crate::kit::secondary_tip(ui, "Play", true, "Play it here") {
                                     play = Some(info);
                                 }
                                 if public_link && crate::kit::secondary_tip(ui, "Copy public link", true, preview::LINK_HINT) {
@@ -902,15 +902,15 @@ impl App {
                             let (rect, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
                             ui.painter().rect_filled(rect, CornerRadius::same(6), pal().ground);
                             if r.thumb && ui.is_rect_visible(rect) {
-                                self.seen_files.borrow_mut().push(r.id.clone());
-                                match self.files.get(&r.id) {
+                                self.pics.seen_files.borrow_mut().push(r.id.clone());
+                                match self.pics.files.get(&r.id) {
                                     Some(PicState::Ready(t)) => {
                                         let nat = t.resolution_vec2();
                                         let k = (44.0 / nat.x.max(1.0)).min(44.0 / nat.y.max(1.0));
                                         let shown = egui::Rect::from_center_size(rect.center(), nat * k);
                                         ui.painter().image(t.id(), shown, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                                     }
-                                    None => self.want_files.borrow_mut().push((r.id.clone(), Want::Picture)),
+                                    None => self.pics.want_files.borrow_mut().push((r.id.clone(), Want::Picture)),
                                     _ => {}
                                 }
                             } else {
@@ -950,7 +950,7 @@ impl App {
         }
         if let Some(f) = view {
             self.drop_still(&f);
-            self.viewer = Some(f);
+            self.media.viewer = Some(f);
             ui.ctx().request_repaint();
         }
         if let Some(f) = play {
