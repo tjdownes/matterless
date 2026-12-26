@@ -6,6 +6,7 @@
 mod a11y;
 mod about;
 mod admin;
+mod around;
 mod attach;
 mod away;
 mod boot;
@@ -27,6 +28,8 @@ mod signin_window;
 mod sso;
 mod custom_emoji;
 mod custom_theme;
+mod dates;
+#[cfg_attr(not(any(test, feature = "demo")), path = "demo_off.rs")]
 mod demo;
 mod autostart;
 mod desktop;
@@ -55,10 +58,12 @@ mod forward;
 mod markdown;
 mod massmention;
 mod media;
+mod merge3;
 mod motion;
 mod mediathreads;
 mod navkeys;
 mod notify;
+mod osprefs;
 mod outbox;
 mod settings;
 mod sidebar;
@@ -70,6 +75,7 @@ mod player;
 mod priority;
 mod recall;
 mod recent;
+mod search;
 mod searchq;
 mod permalink;
 mod picker;
@@ -78,11 +84,16 @@ mod preview;
 mod posts;
 mod proto;
 mod format;
+mod forms;
+mod forms_ui;
 mod icons;
 mod jumbo;
 mod kit;
 mod composer;
 mod pdf;
+mod pdf_proto;
+mod pdf_text;
+mod pdf_view;
 mod pins;
 mod savedlist;
 mod scheduled;
@@ -91,6 +102,7 @@ mod security;
 mod unread;
 mod store;
 mod teams;
+mod teamadd;
 mod teamdlg;
 mod text;
 mod linkguard;
@@ -98,7 +110,7 @@ mod drafts;
 mod draftsync;
 mod threads;
 mod video;
-#[path = "video_proto.rs"]
+#[allow(dead_code)] // one half is for the helper
 mod video_proto;
 mod widgets;
 mod webplayer;
@@ -144,6 +156,7 @@ use files::State as FileState;
 use notifprefs::NotifState;
 use pins::PinState;
 use proto::{Cmd, Evt, Key};
+use search::{PostSearch, SearchRow};
 use post_view::{PostAction, PostView, clean_name, clean_to, draw_notice, draw_post, row_id, skip_row};
 use posts::{ReactionTracker, apply_delete, apply_edit, apply_reaction, apply_reply, channel_posts, edit_failure_message, gap_survivors, merge_posts, oldest_id, reconcile, set_message};
 use threads::ThreadsState;
@@ -159,7 +172,6 @@ use sidebar::{Glyph, Presence, RowArt, RowFlags, SIDEBAR_FOOT, SIDEBAR_HEAD, sec
 use widgets::{avatar, avatar_at, avatar_color, avatar_texture, day_divider, field, initials, new_messages_line};
 use store::Config;
 use teams::{TeamConfirm, TeamsDlg};
-use chrono::{Local, TimeZone};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Sense, Stroke, StrokeKind, vec2};
 use std::{
     collections::{HashMap, HashSet},
@@ -177,6 +189,8 @@ const MAX_UPLOAD: u64 = 50 << 20;
 const MAX_ATTACH: usize = 5;
 /// What the emoji picker was opened for.
 enum PickFor {
+    /// The icon of the bookmark in the open dialog (`bookmarks.rs`).
+    Bookmark,
     /// A reaction on this post.
     Reaction(String),
     /// The custom status window's emoji.
@@ -207,6 +221,7 @@ fn theme(ctx: &egui::Context) {
     ctx.add_texture_loader(std::sync::Arc::new(custom_emoji::Loader)); // server emoji in message text
     let _ = egui_commonmark_backend::misc::HIGHLIGHT.set(highlight::job); // (only the first call counts)
     let _ = egui_commonmark_backend::misc::BLOCK.set(latex::block);
+    let _ = egui_commonmark_backend::misc::HANG.set(latex::hang_of);
     let _ = egui_commonmark_backend::misc::LINK_STYLE.set(markdown::mention_style);
     ctx.options_mut(|o| o.zoom_with_keyboard = false); // Settings > Text size is the zoom
     set_visuals(ctx, &Settings::default());
@@ -320,6 +335,8 @@ struct Thread {
     cut: bool,
     /// The fetch hit its page limit: the newest replies are not loaded.
     newest_missing: bool,
+    /// The thread from its start, while it is read page by page (`permalink::fetch_thread`).
+    filling: Option<Vec<Post>>,
 }
 
 /// Which of the decoded pictures to drop: only `Ready` ones count against `max` (a picture that is loading or failed costs nothing and
@@ -334,28 +351,6 @@ fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: O
     candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
 }
 
-/// Search result text with the matching ranges (byte ranges on character boundaries, from `searchq::highlight`) drawn highlighted.
-fn marked_text(text: &str, marks: &[std::ops::Range<usize>], width: f32) -> egui::text::LayoutJob {
-    use egui::text::TextFormat;
-    let font = egui::FontId::proportional(13.5);
-    let plain = TextFormat { font_id: font.clone(), color: pal().text, ..Default::default() };
-    let hit = TextFormat { font_id: font, color: pal().on_accent, background: pal().accent, ..Default::default() };
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = width;
-    let mut at = 0;
-    for m in marks {
-        // ranges are checked again so a bad one can never slice inside a character
-        if m.start < at || m.end > text.len() || !text.is_char_boundary(m.start) || !text.is_char_boundary(m.end) {
-            continue;
-        }
-        job.append(&text[at..m.start], 0.0, plain.clone());
-        job.append(&text[m.clone()], 0.0, hit.clone());
-        at = m.end;
-    }
-    job.append(&text[at..], 0.0, plain);
-    job
-}
-
 /// Animated pictures kept decoded at once (each can hold up to 32 MB of textures).
 const MAX_ANIMATED: usize = 4;
 
@@ -367,11 +362,14 @@ const MAX_AVATARS: usize = 300;
 const NEW_AVATARS: usize = 20;
 /// Attached pictures kept as textures (about 4 MB each at most).
 const MAX_PICTURES: usize = 16;
+/// Video posters kept as textures, apart from the pictures (at most 1.6 MB each): a dropped one costs a download of up to 16 MB.
+const MAX_POSTERS: usize = 64;
 /// Webhook pictures kept as textures, apart from the attached ones: decoded at 96 px (36 KB each, about 9 MB in all).
 const MAX_ICONS: usize = 256;
 
-fn when(ms: i64) -> Option<chrono::DateTime<Local>> {
-    Local.timestamp_millis_opt(ms).single()
+/// A time (ms) in the time zone of this computer.
+fn when(ms: i64) -> Option<jiff::ZonedDateTime> {
+    Some(jiff::Timestamp::from_millisecond(ms).ok()?.to_zoned_datetime(jiff::tz::TimeZone::system()))
 }
 
 /// What to fetch for a file that is shown.
@@ -436,6 +434,8 @@ struct App {
     current: Option<String>,
     posts: Vec<Post>,
     names: sidebar::Tracked<HashMap<String, String>>,
+    /// People whose account is deactivated, as far as their record was read (`dm.rs`).
+    deactivated: HashSet<String>,
     asked: HashSet<String>,
     draft: String,
     status: String,
@@ -464,6 +464,8 @@ struct App {
     /// The `before` post id of the page being fetched (the answer is matched to it, not to whatever is oldest by then).
     loading_older: Option<String>,
     history_known: bool,
+    /// The list shows the messages around a linked one, not the latest (see `around`).
+    window: Option<around::Window>,
     /// How many posts to keep in memory for the open channel; grows when the user loads earlier messages.
     post_cap: usize,
     /// Unsent thread replies by root id, kept when the panel is closed.
@@ -520,7 +522,7 @@ struct App {
     avatars: HashMap<String, PicState>,
     /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
     team_icons: HashMap<String, (i64, PicState)>,
-    /// Attached pictures by file id; at most `MAX_PICTURES` kept (webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
+    /// Attached pictures by file id; at most `MAX_PICTURES` kept (posters: `MAX_POSTERS`, webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
     files: HashMap<String, PicState>,
     /// Pictures that failed for a passing reason: tries so far and when the next is due (`drain_media.rs`).
     picture_retry: HashMap<Key, (usize, f64)>,
@@ -624,7 +626,12 @@ struct App {
     team_admin: HashMap<String, bool>,
     team_unread: HashMap<String, (i64, i64)>,
     team_unread_asked: f64,
+    /// Read the counts again within 5 seconds (else 60): something happened that this app cannot count itself.
     team_unread_soon: bool,
+    /// A message was counted here while (or since) the counts were asked for: that answer may lack it.
+    team_unread_moved: bool,
+    /// The muted channels of the other teams, once read; `None`: asked for.
+    team_muted: HashMap<String, Option<HashSet<String>>>,
     /// The team order the server is known to have (None: not read, so a move must not overwrite it), and how many saves are in flight.
     team_order: Option<String>,
     order_pending: u32,
@@ -651,7 +658,7 @@ struct App {
     recent_loaded: bool,
     recent_dirty: bool,
     /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
-    drafts_fp: Option<u64>,
+    drafts_fp: Option<(u64, u64)>,
     /// The sidebar's Drafts entry is unfolded (this session only).
     drafts_open: bool,
     recent_saved_at: f64,
@@ -707,6 +714,8 @@ struct App {
     edit_backup: HashMap<String, String>,
     /// Unsaved editor text kept when the channel or team is switched, by post id, offered again when that message is edited.
     edit_stash: HashMap<String, String>,
+    /// The `edit_at` of a message when its edit began, to tell on return that somebody changed it meanwhile.
+    edit_seen: HashMap<String, i64>,
     /// Ids deleted in this channel since it was opened: a refetch that started before the delete must not bring them back.
     deleted: std::collections::HashSet<String>,
     /// Every delete in the open channel up to this server time is known: the newest post of its first page, or heard live since.
@@ -831,46 +840,6 @@ fn comp_keys(ui: &mut egui::Ui, c: &mut Comp) -> (bool, bool) {
 }
 
 #[derive(Default)]
-struct PostSearch {
-    /// Started by the app (Recent mentions): not added to the recent searches.
-    quiet: bool,
-    query: String,
-    /// The team, terms and scope of the request in flight or answered: an answer for anything else is dropped.
-    asked: (String, String, bool),
-    /// The page asked last (from 0); only its answer is taken.
-    page: u32,
-    /// The last page was full, so another may exist.
-    more: bool,
-    /// Search all teams and archived channels.
-    all: bool,
-    /// A "Load more" is in flight.
-    loading_more: bool,
-    /// A failed "Load more" (the results so far stay).
-    note: Option<String>,
-    /// The highlight terms of the search that was asked.
-    marks: Vec<(String, bool)>,
-    /// What `from:`/`in:` suggestions were last asked from the server (prefix), and the people it answered.
-    people_asked: String,
-    /// A people request is in flight (at most one).
-    people_busy: bool,
-    people: Vec<Me>,
-    /// None while loading or before the first search.
-    results: Option<Result<Vec<SearchRow>, String>>,
-}
-
-/// One result, prepared once when the answer arrives (cleaned text, channel name) so drawing it is cheap.
-struct SearchRow {
-    post_id: String,
-    bot: botpost::BotProps,
-    channel: Option<String>,
-    user_id: String,
-    when: String,
-    text: String,
-    /// Byte ranges of `text` that match the search (on character boundaries).
-    marks: Vec<std::ops::Range<usize>>,
-}
-
-#[derive(Default)]
 struct Switcher {
     query: String,
     sel: usize,
@@ -989,6 +958,7 @@ impl App {
             current: None,
             posts: vec![],
             names: Default::default(),
+            deactivated: Default::default(),
             asked: HashSet::new(),
             draft: String::new(),
             status: String::new(),
@@ -1007,6 +977,7 @@ impl App {
             more_history: false,
             loading_older: None,
             history_known: false,
+            window: None,
             post_cap: MAX_POSTS,
             thread_drafts: Default::default(),
             recall: Default::default(),
@@ -1092,6 +1063,8 @@ impl App {
             team_unread: HashMap::new(),
             team_unread_asked: -1000.0,
             team_unread_soon: false,
+            team_unread_moved: false,
+            team_muted: HashMap::new(),
             team_order: None,
             order_pending: 0,
             open_team_after: None,
@@ -1143,6 +1116,7 @@ impl App {
             burn: Default::default(),
             edit_backup: HashMap::new(),
             edit_stash: HashMap::new(),
+            edit_seen: HashMap::new(),
             deleted: Default::default(),
             deletes_known: 0,
             drops: 0,
@@ -1159,7 +1133,7 @@ impl App {
             announce_flip: false,
             last_tick: std::time::Instant::now(),
             events: out2,
-            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
+            update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, seen: cfg.update_seen, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
             alerts: cfg.notifications,
             settings: cfg.settings,
             settings_open: None,
@@ -1215,6 +1189,7 @@ impl App {
         self.sync_drafts(); // what is typed now is saved before the boxes are emptied below
         self.flush_remembered(true);
         self.cmd(end);
+        self.gate.next(); // an error of a request queued before this must not show on the login form
         // `server` is empty if we are signed out before the session was fully established; fall back to the saved one.
         let server = if self.server.is_empty() { Config::load().server } else { self.server.clone() };
         self.logged_in = false;
@@ -1228,10 +1203,11 @@ impl App {
         self.channels.clear();
         self.server_chans.clear();
         self.current = None;
-        self.posts.clear();
+        self.forget_history();
         self.unread.clear();
         self.unread_state.reset(false);
         self.names.clear();
+        self.deactivated.clear();
         self.asked.clear();
         self.switcher = None;
         self.drafts.clear();
@@ -1299,7 +1275,7 @@ impl App {
         self.announce = Default::default();
         self.caps = Default::default();
         self.sched = Default::default();
-        (self.send.opts, self.send.kept, self.send.in_flight, self.send.unsent) = Default::default(); // (`next_id` goes on counting)
+        (self.send.opts, self.send.kept, self.send.in_flight, self.send.echo_warn, self.send.unsent) = Default::default(); // (`next_id` goes on counting)
         self.burn = Default::default();
         (self.unburned, self.burn_files) = Default::default();
         self.typing_sent = (String::new(), -100.0);
@@ -1313,6 +1289,7 @@ impl App {
         self.team_admin.clear();
         self.team_epoch += 1;
         self.team_unread.clear();
+        self.team_muted.clear();
         self.team_unread_asked = -1000.0;
         self.open_team_after = None;
         self.attachments.clear();
@@ -1346,6 +1323,7 @@ impl App {
         self.anchor.reset();
         self.edit_backup.clear();
         self.edit_stash.clear();
+        self.edit_seen.clear();
         self.deleted.clear();
         self.want_avatars.borrow_mut().clear();
         *self.md.borrow_mut() = Default::default(); // the previous user's message text must not linger in memory
@@ -1377,8 +1355,8 @@ impl App {
     }
 
     fn config(&self, server: &str) -> Config {
-        let recents = searchq::persisted(self.keeps_drafts(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), name: self.servers.name.clone(), others: self.servers.others.clone() }
+        let recents = searchq::persisted(self.keeps_searches(), &self.recent_searches, &self.recent_owner);
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1451,12 +1429,15 @@ impl App {
         }
     }
 
-    /// Keep at most `MAX_PICTURES` attached and `MAX_ICONS` webhook pictures decoded in memory (see `pictures_to_evict`).
+    /// Keep at most `MAX_PICTURES` attached pictures, `MAX_POSTERS` video posters and `MAX_ICONS` webhook pictures decoded in memory (see
+    /// `pictures_to_evict`).
     fn evict_pictures(&mut self) {
         let ready = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0)));
-        let (icons, pictures): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
+        let (icons, files): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
+        let (posters, pictures): (Vec<_>, Vec<_>) = files.into_iter().partition(|(id, _)| self.video_len.contains_key(id)); // (known since the poster was made)
         let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
         let mut gone = pictures_to_evict(&pictures, MAX_PICTURES, self.frame, viewing);
+        gone.extend(pictures_to_evict(&posters, MAX_POSTERS, self.frame, None));
         gone.extend(pictures_to_evict(&icons, MAX_ICONS, self.frame, None));
         for id in gone {
             self.files.remove(&id);
@@ -1512,7 +1493,6 @@ impl App {
     /// The question before a message is deleted, or before my edit is saved over someone else's message.
     fn show_post_confirm(&mut self, ui: &mut egui::Ui) {
         let Some((id, save)) = self.confirm_post.clone() else { return };
-        let mut decision = None;
         let me = self.my_id().to_string();
         let post = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id);
         let burn = post.is_some_and(priority::is_burn);
@@ -1522,52 +1502,45 @@ impl App {
             Some(text) => Some(notify::preview(text, 80)),
             None => post.map(|p| if burn { String::from("Burn-on-read message") } else { notify::preview(p.preview_text(), 80) }),
         };
+        // the server deletes a thread with its first message
+        let replies = post.filter(|p| save.is_none() && p.root_id.is_empty()).map_or(0, |p| p.reply_count);
         let title = match (&save, burn) {
             (Some(_), _) => "Change someone else's message?",
             (None, true) => "Delete for everyone?",
             (None, false) => "Delete this message?",
         };
-        let mut d = dialog::Dialog::new("confirm_delete", title).actions();
+        let mut d = dialog::Dialog::new("confirm_delete", title);
         if save.is_some() {
             d = d.no_default(); // asked by the Enter that saved the edit: a second one must not answer
         }
-        let out = d.show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                if let Some(who) = &author {
-                    ui.label(kit::muted(&format!("Written by {who}.")));
-                }
-                if let Some(text) = &preview {
-                    ui.label(RichText::new(format!("“{text}”")).color(pal().body));
-                }
-                ui.label(kit::muted(match (&save, burn) {
-                    (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
-                    (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
-                    (None, false) => "It is removed for everyone and cannot be undone.",
-                }));
-            });
-            dlg.footer(ui, |ui| {
-                if if save.is_some() { kit::primary(ui, "Save", true) } else { kit::danger(ui, "Delete", true) } {
-                    decision = Some(true);
-                }
-                if kit::secondary(ui, "Cancel", true) {
-                    decision = Some(false);
-                }
-            });
-        });
-        match decision {
-            Some(true) => {
-                if let Some(text) = save {
-                    self.finish_edit(id, text);
-                } else if !burn {
-                    self.cmd(Cmd::DeletePost(id));
-                } else if mine && self.begin_act(&id, "burn") {
-                    self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
-                }
-                self.confirm_post = None;
+        let answer = kit::confirm(ui, d, if save.is_some() { "Save" } else { "Delete" }, save.is_none(), |ui| {
+            if let Some(who) = &author {
+                ui.label(kit::muted(&format!("Written by {who}.")));
             }
-            Some(false) => self.confirm_post = None,
-            None if out.close => self.confirm_post = None,
-            None => {}
+            if let Some(text) = &preview {
+                ui.label(RichText::new(format!("“{text}”")).color(pal().body));
+            }
+            ui.label(kit::muted(match (&save, burn) {
+                (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
+                (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
+                (None, false) => "It is removed for everyone and cannot be undone.",
+            }));
+            if replies > 0 {
+                ui.label(kit::muted(&if replies == 1 { "Its reply is deleted too.".to_string() } else { format!("Its {replies} replies are deleted too.") }));
+            }
+            true
+        });
+        if answer == Some(true) {
+            if let Some(text) = save {
+                self.finish_edit(id, text);
+            } else if !burn {
+                self.cmd(Cmd::DeletePost(id));
+            } else if mine && self.begin_act(&id, "burn") {
+                self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
+            }
+        }
+        if answer.is_some() {
+            self.confirm_post = None;
         }
     }
 
@@ -1781,7 +1754,16 @@ impl App {
         if busy_with_other {
             self.status = "Save or cancel the message you are editing first.".into(); // never throw away what the user typed
         } else {
-            let text = self.edit_stash.remove(&id).unwrap_or(text); // unsaved text from before a channel switch comes back
+            let edit_at = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map_or(0, |p| p.edit_at);
+            // unsaved text from before a channel switch comes back
+            let old = self.edit_stash.remove(&id);
+            // (what waited keeps the start it had: the warning comes at every return)
+            if old.is_some() && self.edit_seen.get(&id).is_some_and(|seen| *seen != edit_at) {
+                self.status = "This message was changed after you began this edit: saving replaces the newer text.".into();
+            }
+            self.edit_seen.retain(|k, _| self.edit_stash.contains_key(k) || (old.is_some() && *k == id));
+            self.edit_seen.entry(id.clone()).or_insert(edit_at);
+            let text = old.unwrap_or(text);
             *self.editing.borrow_mut() = Some((id, text, true));
         }
     }
@@ -1789,6 +1771,7 @@ impl App {
     /// Drop everything that belongs to the open team (before another team opens, or when none is left). Unsent text and attachments of the
     /// open channel are kept per channel, like on a channel switch.
     fn drop_team_view(&mut self) {
+        self.away_leaves();
         self.drafts_stale(); // back in this team, its list is read again and every draft looked at
         self.comp = None;
         self.preview = [false; 2];
@@ -1829,7 +1812,7 @@ impl App {
         self.channels.clear();
         self.server_chans.clear();
         self.current = None;
-        self.posts.clear();
+        self.forget_history();
         self.unread_state.reset(false);
     }
 
@@ -1855,7 +1838,7 @@ impl App {
         self.preview[1] = false;
         self.forget_undo(1);
         let attachments = self.thread_attach.remove(&root).unwrap_or_default();
-        self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false });
+        self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false, filling: None });
         self.cmd(Cmd::Thread(root.clone(), THREAD_CAP));
         self.thread_opened(&root);
     }
@@ -1905,8 +1888,8 @@ impl App {
                     self.cmd(Cmd::Complete { seq: self.comp_seq, kind: t.kind, team, channel: channel.clone(), prefix: t.prefix.clone() });
                 }
                 Some((k, at)) if k == key => {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - self.now).max(0.05)));
                     self.comp_due = Some((k, at));
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }
                 _ => {
                     self.comp_due = Some((key.clone(), self.now + 0.15));
@@ -2013,6 +1996,12 @@ impl App {
     }
 
     fn open_channel(&mut self, id: String) {
+        self.open_channel_at(id, true);
+    }
+
+    /// `latest`: its newest messages will be shown, so it is read. If not (a link to a message, see `around::Window::seeking`), it is read
+    /// when they are.
+    fn open_channel_at(&mut self, id: String, latest: bool) {
         self.reopen_conversation(&id);
         self.remember(None, Some(id.clone()));
         if let Some(t) = self.teams.get(self.team) {
@@ -2053,18 +2042,11 @@ impl App {
         self.current = Some(id.clone());
         self.load_rights_for(&id);
         self.load_bookmarks(&id);
-        self.posts.clear();
-        self.row_heights.clear();
-        self.anchor.reset();
-        self.list_at_bottom = true;
+        self.forget_history();
         self.prepared.borrow_mut().clear();
         self.guard.borrow_mut().clear();
-        self.more_history = false;
-        self.loading_older = None;
-        self.history_known = false;
-        self.post_cap = MAX_POSTS;
         // not seen behind the Admin console (a link, or the open channel was archived): read on the way out
-        let seen = !self.chat_hidden();
+        let seen = latest && !self.chat_hidden();
         if seen {
             self.unread.remove(&id);
         }
@@ -2073,199 +2055,6 @@ impl App {
             self.cmd(Cmd::Read(id.clone()));
         }
         self.cmd(Cmd::Posts(id));
-    }
-
-    /// Start (page 0) or continue (a later page) a search with the window's text and scope.
-    fn run_search(&mut self, s: &mut PostSearch, page: u32) {
-        let Some(team) = self.team_id().map(str::to_string) else { return };
-        // a later page continues the search that produced the results, not whatever is in the box now
-        let (team, terms, all) = if page > 0 {
-            s.asked.clone()
-        } else {
-            let terms = searchq::normalize(&s.query);
-            if terms.is_empty() {
-                return;
-            }
-            (team, terms, s.all)
-        };
-        s.asked = (team.clone(), terms.clone(), all);
-        s.page = page;
-        s.note = None;
-        if page == 0 {
-            s.results = None;
-            s.more = false;
-            s.loading_more = false;
-            s.marks = searchq::terms(&terms);
-            if !s.quiet && searchq::push_recent(&mut self.recent_searches, &terms) {
-                let _ = self.config(&self.server).save(); // best effort: a recent-searches list is not worth an error
-            }
-        } else {
-            s.loading_more = true;
-        }
-        self.cmd(Cmd::SearchPosts { team, terms, all, page });
-    }
-
-    /// `from:` and `in:` suggestions for the word being typed: (value to insert, label). People come from the server's answer
-    /// (asked in `search_ui`), channels from the ones I am in. Values are checked so a hostile name cannot add words to the query.
-    fn search_suggestions(&self, s: &PostSearch) -> Vec<(String, String)> {
-        let safe = |v: &str| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-        let Some((op, prefix)) = searchq::completing(&s.query) else { return Vec::new() };
-        let p = prefix.to_lowercase();
-        match op {
-            searchq::Op::From => s.people.iter().filter(|u| safe(&u.username) && u.username.to_lowercase().starts_with(&p)).take(6).map(|u| (u.username.clone(), format!("{}  @{}", clean_name(format!("{} {}", u.first_name, u.last_name).trim()), u.username))).collect(),
-            _ => self
-                .channels
-                .iter()
-                .filter(|c| matches!(c.kind.as_str(), "O" | "P") && safe(&c.name) && (c.name.to_lowercase().starts_with(&p) || c.display_name.to_lowercase().contains(&p)))
-                .take(6)
-                .map(|c| (c.name.clone(), format!("{}  ~{}", clean_name(&c.display_name), c.name)))
-                .collect(),
-        }
-    }
-
-    /// Ctrl/Cmd+Shift+F: search messages on the server (it understands `from:`, `in:`, `on:`, `before:`, `after:`, "quotes", `-word`,
-    /// `word*` and `#tag`; see `searchq` for what is read locally).
-    fn search_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(mut s) = self.search.take() else { return };
-        let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let terms = searchq::normalize(&s.query);
-        let team = self.team_id().map(str::to_string);
-        // Enter searches again unless this very search is still in flight (so an error can be retried)
-        let busy = s.results.is_none() && team.as_ref().is_some_and(|t| s.asked == (t.clone(), terms.clone(), s.all));
-        if enter && !terms.is_empty() && !busy {
-            s.quiet = false; // the user's own search now: remembered like any other
-            self.run_search(&mut s, 0);
-        }
-        // people for `from:`: ask the server once per typed prefix
-        if let Some((searchq::Op::From, prefix)) = searchq::completing(&s.query)
-            && !prefix.is_empty()
-            && prefix.len() <= 32
-            && prefix != s.people_asked
-            && !s.people_busy
-        {
-            s.people_asked = prefix.to_string();
-            s.people_busy = true;
-            self.cmd(Cmd::SuggestPeople(prefix.to_string()));
-        }
-        let sugg = self.search_suggestions(&s);
-        // what the suggestions were built for: picking one edits that text, not whatever was typed since
-        let ctx = searchq::completing(&s.query).map(|(op, _)| (op, s.query.clone()));
-        let tab = !sugg.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
-        let edit_id = ui.make_persistent_id("post-search-text");
-        let mut open: Option<String> = None;
-        let mut accept: Option<String> = tab.then(|| sugg[0].0.clone());
-        let mut rerun = false;
-        let mut chip_pick: Option<String> = None;
-        let mut clear_recent = false;
-        let mut more = false;
-        let resp = crate::dialog::Dialog::new("post-search", "Search messages").size(crate::dialog::Size::Large).show(ui, |ui, dlg| {
-            let first = dlg.first_frame;
-            dlg.body(ui, |ui, _| {
-                let r = crate::kit::search_field(ui, edit_id, &mut s.query, "Search messages", 512);
-                crate::kit::focus_open(ui, &r, first);
-                ui.label(crate::kit::caption("from:user  in:channel  on: before: after: (YYYY-MM-DD)  -exclude  \"phrase\"  word*  #tag"));
-                if let Some(p) = searchq::problem(&s.query) {
-                    crate::kit::banner(ui, crate::kit::Tone::Warn, &p);
-                }
-                if !sugg.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        for (value, label) in &sugg {
-                            if ui.small_button(label).clicked() {
-                                accept = Some(value.clone());
-                            }
-                        }
-                        ui.label(crate::kit::caption("Tab picks the first"));
-                    });
-                }
-                if crate::kit::switch_row(ui, "Include other teams and archived channels", "", &mut s.all).changed() && !s.asked.1.is_empty() {
-                    rerun = true;
-                }
-                if s.query.trim().is_empty() {
-                    if self.recent_searches.is_empty() {
-                        crate::kit::empty_state(ui, icons::Icon::Search, "Type your words and press Enter");
-                    } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(crate::kit::caption("Recent"));
-                            for q in &self.recent_searches {
-                                if ui.small_button(clean_name(&searchq::chip(q))).on_hover_text(clean_name(q)).clicked() {
-                                    chip_pick = Some(q.clone());
-                                }
-                            }
-                            if ui.small_button("Clear").clicked() {
-                                clear_recent = true;
-                            }
-                        });
-                    }
-                } else {
-                    match &s.results {
-                        None if s.asked.1.is_empty() => crate::kit::empty_state(ui, icons::Icon::Search, "Press Enter to search"),
-                        None => drop(ui.label(crate::kit::muted("Searching…"))),
-                        Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("The search failed: {e}")),
-                        Some(Ok(posts)) if posts.is_empty() => crate::kit::empty_state(ui, icons::Icon::Search, "No messages found"),
-                        Some(Ok(posts)) => {
-                            crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(ui.available_height().max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
-                                for p in posts {
-                                    let who = p.bot.name(&self.caps).map(str::to_string).unwrap_or_else(|| self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)));
-                                    let who = if p.bot.bot { format!("[BOT] {who}") } else { who };
-                                    let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
-                                    let r = ui.scope(|ui| {
-                                        ui.label(RichText::new(&head).size(11.5).color(pal().faint));
-                                        ui.label(marked_text(&p.text, &p.marks, ui.available_width()));
-                                    });
-                                    let r = ui.interact(r.response.rect, ui.make_persistent_id(("search-hit", &p.post_id)), Sense::click());
-                                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {}", clean_to(&head, 120), clean_to(&p.text, 160))));
-                                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
-                                        open = Some(p.post_id.clone());
-                                    }
-                                    ui.separator();
-                                }
-                                if s.loading_more {
-                                    ui.label(RichText::new("Loading…").color(pal().faint));
-                                } else if s.more && posts.len() < searchq::MAX_RESULTS {
-                                    if ui.button("Load more").clicked() {
-                                        more = true;
-                                    }
-                                } else if s.more {
-                                    ui.label(RichText::new(format!("Showing the first {} results: narrow the search to see others.", searchq::MAX_RESULTS)).size(12.0).color(pal().faint));
-                                }
-                                if let Some(n) = &s.note {
-                                    ui.label(RichText::new(format!("Could not load more: {n}")).size(12.0).color(pal().error_soft));
-                                }
-                            });
-                        }
-                    }
-                }
-            });
-        });
-        if let Some(v) = accept && let Some((op, base)) = ctx {
-            s.query = searchq::apply(&base, op, &v);
-            s.people.clear();
-            s.people_asked.clear();
-            // the cursor goes to the end of the completed text
-            let n = s.query.chars().count();
-            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
-                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(n))));
-                st.store(ui.ctx(), edit_id);
-            }
-        }
-        if let Some(q) = chip_pick {
-            s.query = q;
-            self.run_search(&mut s, 0);
-        } else if rerun {
-            self.run_search(&mut s, 0);
-        } else if more && !s.loading_more {
-            let page = s.page + 1;
-            self.run_search(&mut s, page);
-        }
-        if clear_recent {
-            self.recent_searches.clear();
-            let _ = self.config(&self.server).save();
-        }
-        match open {
-            Some(id) => self.jump_to(id), // the window is closed: it was taken out above
-            None if !resp.close => self.search = Some(s),
-            None => {}
-        }
     }
 
     /// Bring `sw.found` up to date with the text, the channels, the names and the people found.
@@ -2408,7 +2197,6 @@ impl App {
     /// Links opened from outside the app: remember the latest, and open it once signed in with the channel list loaded (same path as a
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
-        let debug = std::env::var_os("MATTERLESS_DEBUG").is_some();
         if let Some(raw) = extlink::take_inbox(&self.ext_inbox) {
             if sso::is_answer(&raw) {
                 if sso::IN_APP {
@@ -2424,17 +2212,15 @@ impl App {
             }
             let now = std::time::Instant::now();
             let ok = self.ext_pending.push(&raw, now);
-            if debug {
-                eprintln!("[matterless] external link {}", if ok { "queued" } else { "rejected" });
-            }
+            store::debug(|| format!("external link {}", if ok { "queued" } else { "rejected" }));
             if !ok {
                 self.status = "That mattermost:// link is too long or not valid.".into();
             } else {
                 self.focus_for_link(ctx, now);
             }
         }
-        // while a join is being asked about, a link from outside waits: the question must not change under the pointer
-        let asking = matches!(self.jump, Some(permalink::Jump::Confirm(_)));
+        // while a join or a switch is being asked about, a link from outside waits: the question must not change under the pointer
+        let asking = self.jump.as_ref().is_some_and(permalink::Jump::asking);
         // nor under a question of the Admin console's (or another window over it), where it could only be dropped
         let held = self.chat_hidden() && self.over_admin();
         if self.ext_pending.expired(std::time::Instant::now()) {
@@ -2453,11 +2239,13 @@ impl App {
                         }
                     }
                 }
-                None => self.status = permalink::foreign_note(&self.server, &url),
+                None => match permalink::elsewhere(&self.servers.others, &url) {
+                    Some(e) if self.leave_admin(false) => self.ask_elsewhere(e),
+                    Some(_) => {} // (the console asks first)
+                    None => self.status = permalink::foreign_note(&self.server, &url),
+                },
             }
-            if debug {
-                eprintln!("[matterless] external link handled");
-            }
+            store::debug(|| "external link handled".into());
             ctx.request_repaint();
         }
     }
@@ -2488,15 +2276,26 @@ impl App {
     }
 
     /// Raise a desktop notification for `p` if the rules say so (see `notify::decide`), at most once per channel every 3 s.
-    fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, v: notify::Verdict) {
+    fn maybe_notify(&mut self, p: &Post, kind: &str, v: notify::Verdict) {
         // collapsed reply threads: a reply is only on screen if its thread is
-        let hidden = self.caps.crt && !p.root_id.is_empty() && self.thread.as_ref().is_none_or(|t| t.root != p.root_id);
-        let open = !hidden && self.on_screen(&p.channel_id);
-        if !notify::should_show(v, self.alerts, open, self.window_focused, self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
+        let open = if self.caps.crt && !p.root_id.is_empty() {
+            !self.chat_hidden() && self.current.as_deref() == Some(&p.channel_id) && self.thread.as_ref().is_some_and(|t| t.root == p.root_id)
+        } else {
+            self.on_screen(&p.channel_id)
+        };
+        if !notify::should_show(v, self.alerts, open, self.window_focused, self.notif.status_known && self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }
         self.last_notified.insert(p.channel_id.clone(), self.now);
         self.threads_told(&p.root_id, v.mention);
+        if self.notif.status_known {
+            self.show_post(p, kind);
+        } else {
+            self.hold_post(p, kind); // the connection just came back: Do Not Disturb may have been switched on meanwhile
+        }
+    }
+
+    fn show_post(&mut self, p: &Post, kind: &str) {
         let who = match self.names.get(&p.user_id) {
             Some(n) => n.clone(),
             None => {
@@ -2504,9 +2303,9 @@ impl App {
                 "Someone".to_string()
             }
         };
-        let title = match channel {
-            Some(c) if !is_dm => format!("{who} in # {}", self.label(c)),
-            _ => who,
+        let title = match self.channels.iter().find(|c| c.id == p.channel_id) {
+            Some(c) if !matches!(kind, "D" | "G") => format!("{who} in # {}", self.label(c)),
+            _ => self.away_title(&p.channel_id).map_or(who.clone(), |place| format!("{who} in # {place}")),
         };
         let (out, channel, user, root) = (self.events.clone(), p.channel_id.clone(), self.my_id().to_string(), p.root_id.clone());
         notify::show(title, priority::alert_text(p).map_or_else(|| notify::preview(p.preview_text(), 120), String::from), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel, root }));
@@ -2525,7 +2324,12 @@ impl App {
         }
         let locked = self.pin_busy(&p.id);
         let in_channel = apply_edit(&mut self.posts, &p, locked);
-        let in_thread = self.thread.as_mut().is_some_and(|t| apply_edit(&mut t.posts, &p, locked));
+        let in_thread = self.thread.as_mut().is_some_and(|t| {
+            if let Some(pages) = &mut t.filling {
+                apply_edit(pages, &p, locked);
+            }
+            apply_edit(&mut t.posts, &p, locked)
+        });
         if in_channel || in_thread {
             self.row_heights.remove(&p.id);
         }
@@ -2589,6 +2393,13 @@ impl App {
             self.close_thread();
         } else if let Some(t) = self.thread.as_mut() {
             apply_delete(&mut t.posts, &ids);
+            // a page asked for after a post that is gone now would not be recognised: read it from the start again
+            if t.filling.as_mut().is_some_and(|pages| apply_delete(pages, &ids)) {
+                self.fetch_thread();
+            }
+        }
+        for id in &ids {
+            self.forget_kept(&format!("t:{id}")); // that thread cannot be opened any more
         }
         self.pins.live_delete(&ids);
         latex::scrub(&self.ctx);
@@ -2710,9 +2521,14 @@ impl App {
             v.iter_mut().for_each(seal);
         };
         match e {
-            Evt::Posts(_, v) | Evt::Older(_, _, v) => list(v),
+            Evt::Posts(_, v) | Evt::Older(_, _, v) | Evt::Around { result: Ok((v, _)), .. } | Evt::Newer { result: Ok(v), .. } | Evt::ThreadPage { result: Ok(v), .. } => list(v),
             Evt::ThreadPosts(_, _, f) => list(&mut f.posts),
-            Evt::Posted(p, _) | Evt::PostedLive(p, _) | Evt::PostEdited(p) => seal(p),
+            Evt::PostedLive(p, _) => {
+                p.names = if p.names.contains(&me) { vec![me.clone()] } else { vec![] };
+                p.followers = if p.followers.contains(&me) { vec![me.clone()] } else { vec![] };
+                seal(p);
+            }
+            Evt::Posted(p, _) | Evt::PostEdited(p) => seal(p),
             Evt::Resolved { result: Ok(p), .. } => seal(p),
             Evt::SearchResults { result: Ok((v, _)), .. } | Evt::PinnedList { result: Ok(v), .. } | Evt::SavedList { result: Ok(v), .. } => list(v),
             _ => {}
@@ -2740,7 +2556,10 @@ impl App {
 
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
-        self.delivered(&p);
+        let sent_here = self.delivered(&p) || channel_type.is_none();
+        if p.user_id == self.my_id() && !p.is_system() {
+            self.note_sent(&p);
+        }
         if channel_type.is_some() && self.drops == self.drops_healed && self.current.as_deref() == Some(&p.channel_id) {
             self.deletes_known = self.deletes_known.max(p.create_at);
         }
@@ -2757,11 +2576,7 @@ impl App {
         let Some(channel) = self.channels.iter().find(|c| c.id == p.channel_id).cloned() else {
             // Another team's channel, or a new DM/channel we have not loaded: reload the list soon (see ui()).
             // The server tells us a post's channel type even for channels we do not know, so a first DM still notifies.
-            if matches!(channel_type.as_deref(), Some("D" | "G")) && !p.is_system() {
-                let v = self.verdict(&p, true);
-                self.maybe_notify(&p, None, true, v);
-            }
-            self.team_unread_soon |= !matches!(channel_type.as_deref(), Some("D" | "G")) && p.user_id != self.my_id(); // maybe another team's post
+            self.posted_away(&p, channel_type.as_deref().unwrap_or_default());
             // a direct message is in every team's list, so one still missing after a reload is worth asking for again
             let again = if matches!(channel_type.as_deref(), Some("D" | "G")) { drain_posts::UNKNOWN_RETRIES } else { 0 };
             self.unknown_channels.entry(p.channel_id).or_insert_with(|| {
@@ -2775,7 +2590,7 @@ impl App {
             if !p.is_join_leave() && self.on_screen(&p.channel_id) {
                 self.read_open_channel(&p.channel_id); // the server counts these as unread (join and leave notices it does not)
             }
-            if self.current.as_deref() == Some(&p.channel_id) && !self.posts.iter().any(|x| x.id == p.id) {
+            if self.current.as_deref() == Some(&p.channel_id) && !self.in_past() && !self.posts.iter().any(|x| x.id == p.id) {
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
                 if self.posts.len() > self.post_cap {
@@ -2794,8 +2609,8 @@ impl App {
         if is_dm {
             self.reopen_conversation(&p.channel_id); // a message shows a closed conversation again, as on the web (the write happens once)
         }
-        let v = self.verdict(&p, is_dm); // the channel's settings, then mine (spec 043)
-        self.maybe_notify(&p, Some(&channel), is_dm, v);
+        let v = self.verdict(&p, &channel.kind); // the channel's settings, then mine (spec 043)
+        self.maybe_notify(&p, &channel.kind, v);
         // with collapsed reply threads a reply is no channel message: not listed there, not counted, not a reason to mark the channel read
         let threaded = self.caps.crt && !p.root_id.is_empty();
         if !p.root_id.is_empty() {
@@ -2824,7 +2639,7 @@ impl App {
                 if self.on_screen(&p.channel_id) {
                     self.read_open_channel(&p.channel_id);
                 } else if v.unread {
-                    // the Admin console covers it: counted like any other channel, and read on return
+                    // the Admin console covers it, or the list shows the past: counted like any other channel, and read on return
                     let e = self.unread.entry(p.channel_id.clone()).or_default();
                     e.0 = e.0.saturating_add(1);
                     e.1 += i64::from(v.mention);
@@ -2837,6 +2652,14 @@ impl App {
                     self.announce_flip = !self.announce_flip;
                     // the zero-width mark makes two identical messages in a row different text, so both are read
                     self.announce = (p.channel_id.clone(), format!("{who}: {}{}", priority::alert_text(&p).map_or_else(|| clean_to(p.preview_text(), 200), String::from), if self.announce_flip { "\u{200b}" } else { "" }));
+                }
+                if let Some(w) = self.window.as_mut().filter(|w| !w.seeking) {
+                    // it belongs after messages that are not loaded; one I sent here leads back to the latest (not one from my phone)
+                    w.missed += usize::from(!mine);
+                    if mine && sent_here {
+                        self.show_latest();
+                    }
+                    return;
                 }
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
@@ -2872,9 +2695,21 @@ impl App {
                 }
                 continue;
             }
+            if let Dest::TeamIcon(team) = &d.dest {
+                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                    self.team_icon_picked(team, p);
+                }
+                continue;
+            }
             if d.dest == Dest::Emoji {
                 if d.epoch == self.attach_gen && let Some(m) = &mut self.emoji_mgr {
                     m.file = paths.into_iter().next().or_else(|| m.file.take()); // cancelled: the earlier choice stays
+                }
+                continue;
+            }
+            if d.dest == Dest::Brand {
+                if d.epoch == self.attach_gen && let Some(p) = paths.into_iter().next() {
+                    self.brand_picked(p);
                 }
                 continue;
             }
@@ -2884,12 +2719,19 @@ impl App {
                 }
                 continue;
             }
+            if let Dest::Form { form, field, .. } = &d.dest {
+                if d.epoch == self.attach_gen {
+                    let room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
+                    self.interact.add_files(*form, field, &paths, room);
+                }
+                continue;
+            }
             // Where it belongs now: the composer it was started for, whichever is open at this moment. An answer of an older sign-in is dropped.
             let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
-                Dest::Avatar | Dest::Emoji | Dest::Bookmark(_) => (None, String::new()), // handled above
+                Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::TeamIcon(_) | Dest::Bookmark(_) | Dest::Form { .. } => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
@@ -2923,11 +2765,11 @@ impl App {
 
     /// Every attached file, wherever its box is (open, or kept with another channel's or thread's draft).
     fn all_atts(&self) -> impl Iterator<Item = &Att> {
-        self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter()))
+        self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter())).chain(self.interact.files())
     }
 
     fn all_atts_mut(&mut self) -> impl Iterator<Item = &mut Att> {
-        self.attachments.iter_mut().chain(self.attach_stash.values_mut().flatten()).chain(self.thread_attach.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut()))
+        self.attachments.iter_mut().chain(self.attach_stash.values_mut().flatten()).chain(self.thread_attach.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut())).chain(self.interact.files_mut())
     }
 
     fn find_att(&mut self, uid: u64) -> Option<&mut Att> {
@@ -3004,7 +2846,9 @@ impl App {
                 }
                 ui.label(RichText::new("matterless").size(26.0).strong());
                 ui.add_space(14.0);
-                ui.add(egui::Spinner::new().size(18.0).color(pal().muted));
+                if !motion::reduced() {
+                    ui.add(egui::Spinner::new().size(18.0).color(pal().muted));
+                }
                 ui.add_space(8.0);
                 let r = ui.label(RichText::new(format!("Signing in to {host}…")).color(pal().muted));
                 a11y::live(&r, ui.ctx(), egui::accesskit::Live::Polite);
@@ -3055,8 +2899,8 @@ impl App {
                                 if pw.lost_focus() { pw } else { mf }
                             };
                             match store::storage() {
-                                store::Storage::Keychain => drop(ui.checkbox(&mut self.stay, "Stay signed in on this computer")),
-                                store::Storage::File => drop(ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)")),
+                                store::Storage::Keychain => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in on this computer"))),
+                                store::Storage::File => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)"))),
                                 store::Storage::Off => {
                                     let mut unavailable = false; // a disabled box must not look ticked
                                     ui.add_enabled(false, egui::Checkbox::new(&mut unavailable, "Stay signed in (unavailable: keychain off)"));
@@ -3179,6 +3023,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         notify::set_repaint(ui.ctx());
         away::note_input(ui.ctx());
+        if self.demo.is_none() {
+            osprefs::follow(ui.ctx());
+        }
         self.main_ui(ui);
         self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed);
         self.demo_tick(ui.ctx());
@@ -3207,6 +3054,7 @@ impl eframe::App for App {
         desktop::remember_window(frame);
         self.servers_tick();
         self.server_click(ctx);
+        self.leave_for_link();
         // The one place every status text passes before it is drawn: whatever its source (a server's words included), it is a clean, short line.
         if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
             self.status = clean_to(&self.status, STATUS_MAX);
@@ -3244,12 +3092,15 @@ impl eframe::App for App {
         self.finish_servers(std::time::Duration::from_secs(10));
     }
 
-    /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says, every frame (the real pointer is ignored). Not in release builds.
+    /// Demo screenshots: the pointer is put where `MATTERLESS_SCREENSHOT_HOVER` says (the real pointer is ignored). Not in release builds.
     #[cfg(any(test, feature = "demo"))]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if let Some((x, y)) = self.demo.as_ref().and_then(|d| d.shot.as_ref()).and_then(|s| s.hover) {
             raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
-            raw.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+            let at = egui::pos2(x, y);
+            if ctx.input(|i| i.pointer.latest_pos()) != Some(at) {
+                raw.events.push(egui::Event::PointerMoved(at)); // once: a tooltip waits until the pointer rests
+            }
         }
     }
 
@@ -3358,8 +3209,8 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let demo = demo::Run::from_env();
-    let size = demo.as_ref().and_then(|d| d.shot.as_ref()).map_or([1280.0, 800.0], |s| [s.size.0, s.size.1]);
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([900.0f32.min(size[0]), 500.0f32.min(size[1])]);
+    let size = demo.as_ref().and_then(demo::Run::window_size).map_or([1280.0, 800.0], <[f32; 2]>::from);
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size(osprefs::MIN_WINDOW.min(size.into()));
     if let Some(icon) = about::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
@@ -3409,9 +3260,7 @@ fn main() -> eframe::Result {
         let (inbox, wake2) = (ext_inbox.clone(), wake.clone());
         #[allow(clippy::disallowed_methods)] // the one place (this process only: the system-wide handler is what the installed app's Info.plist says)
         url_handler::install(move |u| {
-            if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-                eprintln!("[matterless] open-URL event received ({} bytes)", u.len());
-            }
+            store::debug(|| format!("open-URL event received ({} bytes)", u.len()));
             extlink::offer(&inbox, u);
             if let Some(ctx) = wake2.get() {
                 ctx.request_repaint(); // wakes an idle (or hidden) app so `logic` runs
@@ -3460,7 +3309,7 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn webhook_pictures_do_not_crowd_out_attached_ones() {
+    fn webhook_pictures_and_video_posters_do_not_crowd_out_attached_ones() {
         let ctx = egui::Context::default();
         let mut app = App::new(ctx.clone(), Default::default(), None);
         let t = ctx.load_texture("t", egui::ColorImage::new([1, 1], vec![Color32::BLACK]), Default::default());
@@ -3468,10 +3317,15 @@ mod tests {
             app.files.insert(format!("icon:https://x.example/{i}"), PicState::Ready(t.clone()));
             app.files.insert(format!("file{i}"), PicState::Ready(t.clone()));
         }
+        for i in 0..MAX_POSTERS + 5 {
+            app.files.insert(format!("video{i}"), PicState::Ready(t.clone()));
+            app.video_len.insert(format!("video{i}"), 1000);
+        }
         app.frame = 100;
         app.evict_pictures();
         let icons = app.files.keys().filter(|k| embeds::is_icon_key(k)).count();
-        assert_eq!((icons, app.files.len() - icons), (30, MAX_PICTURES));
+        let posters = app.files.keys().filter(|k| k.starts_with("video")).count();
+        assert_eq!((icons, posters, app.files.len() - icons - posters), (30, MAX_POSTERS, MAX_PICTURES));
     }
 
     #[test]
@@ -3638,7 +3492,7 @@ mod tests {
         assert_eq!(pick_team("t2", &teams), 1);
         assert_eq!(pick_team("gone", &teams), 0);
         assert_eq!(pick_team("", &teams), 0);
-        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: 0 };
+        let chan = |id: &str, name: &str, kind: &str| Channel { id: id.into(), display_name: name.into(), name: name.into(), kind: kind.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: 0, team_id: String::new() };
         let list = [chan("c1", "general", "O"), chan("c2", "town-square", "O"), chan("c3", "secret", "P")];
         assert_eq!(pick_channel(Some("c3"), &list).as_deref(), Some("c3"));
         assert_eq!(pick_channel(Some("gone"), &list).as_deref(), Some("c2")); // the default channel
@@ -3697,6 +3551,9 @@ mod tests {
         let mut evs = vec![
             Evt::Posts("c".into(), vec![burn_post("a", "u-ann", "secret")]),
             Evt::Older("c".into(), "b".into(), vec![burn_post("a", "u-ann", "secret")]),
+            Evt::Around { channel: "c".into(), post: "a".into(), result: Ok((vec![burn_post("a", "u-ann", "secret")], false)) },
+            Evt::Newer { channel: "c".into(), after: "b".into(), result: Ok(vec![burn_post("a", "u-ann", "secret")]) },
+            Evt::ThreadPage { root: "r".into(), from: None, result: Ok(vec![burn_post("a", "u-ann", "secret")]) },
             Evt::PostedLive(burn_post("a", "u-ann", "secret"), "O".into()),
             Evt::Posted(burn_post("a", "u-ann", "secret"), 1),
             Evt::Resolved { post: "a".into(), result: Ok(burn_post("a", "u-ann", "secret")) },
@@ -3707,7 +3564,7 @@ mod tests {
             Evt::ThreadPosts("r".into(), 1, crate::api::ThreadFetch { posts: vec![burn_post("a", "u-ann", "secret")], ..Default::default() }),
         ];
         let text = |e: &Evt| match e {
-            Evt::Posts(_, v) | Evt::Older(_, _, v) => (v[0].message.clone(), v[0].metadata.files.len()),
+            Evt::Posts(_, v) | Evt::Older(_, _, v) | Evt::Around { result: Ok((v, _)), .. } | Evt::Newer { result: Ok(v), .. } | Evt::ThreadPage { result: Ok(v), .. } => (v[0].message.clone(), v[0].metadata.files.len()),
             Evt::PostedLive(p, _) | Evt::PostEdited(p) | Evt::Posted(p, _) | Evt::Resolved { result: Ok(p), .. } => (p.message.clone(), p.metadata.files.len()),
             Evt::SearchResults { result: Ok((v, _)), .. } | Evt::PinnedList { result: Ok(v), .. } | Evt::SavedList { result: Ok(v), .. } => (v[0].message.clone(), v[0].metadata.files.len()),
             Evt::ThreadPosts(_, _, f) => (f.posts[0].message.clone(), f.posts[0].metadata.files.len()),
@@ -3737,7 +3594,7 @@ mod tests {
         app.viewer = Some(file.clone());
         app.player = Some(player::Player::new(&file));
         app.files.insert("f-1".into(), PicState::Missing);
-        app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
+        app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
         let ctx = app.ctx.clone();
         assert!(latex::scrubbed_by(&ctx, || app.drop_post("a".into(), String::new())));
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
@@ -3747,9 +3604,9 @@ mod tests {
         // the formulas also go for any other message that is deleted or changed, and with the switch
         assert!(latex::scrubbed_by(&ctx, || app.drop_post("another".into(), String::new())));
         assert!(latex::scrubbed_by(&ctx, || app.on_edited(burn_post("b", "u-ann", "x"))));
-        assert!(!latex::scrubbed_by(&ctx, || { let same = app.settings; app.latex_switched(&same) }));
-        app.prepared.borrow_mut().insert("c".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new() });
-        let before = app.settings;
+        assert!(!latex::scrubbed_by(&ctx, || { let same = app.settings.clone(); app.latex_switched(&same) }));
+        app.prepared.borrow_mut().insert("c".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
+        let before = app.settings.clone();
         app.settings.show_latex = !before.show_latex;
         assert!(latex::scrubbed_by(&ctx, || app.latex_switched(&before)) && app.prepared.borrow().is_empty());
         // a second drop (the live echo) announces nothing new
@@ -3775,7 +3632,7 @@ mod tests {
                     let posts = app.posts.clone();
                     let v = view_of!(app, false, true, None);
                     for p in &posts {
-                        post_view::markdown_body(ui, &p.id, &p.message, &v);
+                        post_view::markdown_body(ui, &p.id, &p.message, &[], &v);
                     }
                 });
                 out.textures_delta.clear();
@@ -3809,6 +3666,20 @@ mod tests {
             assert!(app.fl.note.is_some(), "no save dialog either");
         }
         assert_eq!(files::OPEN_COPY_MAX_AGE, std::time::Duration::from_secs(3600));
+    }
+
+    /// Whatever asks for it, the thread that downloads hears that this one must stay off the disk.
+    #[test]
+    fn a_file_of_a_burn_post_is_played_as_one() {
+        let mut app = burn_app();
+        let (tx, sent) = channel();
+        app.tx = tx;
+        app.posts.push(burn_post("b", "u-ann", "x"));
+        let ctx = app.ctx.clone();
+        for (id, is) in [("f-1", true), ("other", false)] {
+            app.play_media(&ctx, &api::FileInfo { id: id.into(), name: "a.mp4".into(), size: 1 << 25, ..Default::default() });
+            assert!(sent.try_iter().any(|c| matches!(c, Cmd::PlayVideo { id: i, burn, .. } if i == id && burn == is)), "{id}");
+        }
     }
 
     /// A file of a burn post that is not on screen (a Files-window row, a search hit) stays view only, because its id was recorded when the
@@ -4063,7 +3934,7 @@ mod tests {
         // the time of the notice, and the time in the header above the message after it: each shows the full date after the pointer rests
         let texts = demo_texts(&ctx, &mut app, secs, None);
         let y_of = |needle: &str| texts.iter().find(|t| t.0.contains(needle)).unwrap_or_else(|| panic!("{needle} is not drawn")).1.y;
-        let time = settings::format_time(&when(at).unwrap(), app.settings.is_12h(&app.lang));
+        let time = settings::format_time(when(at).unwrap().time(), app.settings.is_12h(&app.lang));
         for row in [y_of("zed left"), y_of("after the notice") - 20.0] {
             let pos = texts.iter().filter(|t| t.0 == time).min_by_key(|t| (t.1.y - row).abs() as i32).expect("a time is drawn").1 + vec2(4.0, 4.0);
             demo_texts(&ctx, &mut app, secs, Some(egui::pos2(1.0, 1.0)));
@@ -4285,13 +4156,13 @@ mod tests {
                     assert_eq!(btns.len(), 7, "{scene}: at full width every icon fits beside the menu");
                 }
                 let side = 64.0;
-                let account_bottom = 800.0 - SIDEBAR_FOOT + 47.0;
+                let account_right = side + 260.0 - 102.0;
                 let foot: Vec<(String, egui::Rect)> = seen.iter().filter(|(l, _)| ["Sign out", "Settings", "Desktop alerts"].contains(&l.as_str())).cloned().collect();
                 assert_eq!(foot.len(), 3, "{scene} {width}: footer buttons {foot:?}");
                 assert!(foot.windows(2).all(|w| w[0].1.left() < w[1].1.left()), "footer buttons are not created left to right (Tab order)");
                 for (i, (name, r)) in foot.iter().enumerate() {
                     assert_eq!((r.width(), r.height()), (28.0, 28.0), "{name}");
-                    assert!(r.top() >= account_bottom && r.bottom() <= 800.0, "{scene} {width}: {name} is not in the footer's second row: {r:?}");
+                    assert!(r.top() >= 800.0 - SIDEBAR_FOOT && r.bottom() <= 800.0 && r.left() >= account_right, "{scene} {width}: {name} is not in the footer, right of the account button: {r:?}");
                     assert!(r.left() >= side && r.right() <= side + 260.0 - 4.0, "{scene} {width}: {name} leaves the sidebar: {r:?}");
                     for (n2, r2) in &foot[..i] {
                         assert!(!r.intersects(*r2), "{name} overlaps {n2}");

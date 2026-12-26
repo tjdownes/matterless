@@ -17,10 +17,13 @@ fn channel_texts(ui: &mut egui::Ui, c: &Channel, view: &PostView) {
         if !text.trim().is_empty() {
             crate::kit::section_header(ui, name);
             // its own id scope: two Markdown texts in one place must not share widget ids
-            ui.push_id(name, |ui| markdown_body(ui, &format!("{name}:{}", c.id), capped(text.trim()), view));
+            ui.push_id(name, |ui| markdown_body(ui, &format!("{name}:{}", c.id), capped(text.trim()), &[], view));
         }
     }
 }
+
+/// The most the header and purpose take above the oldest message.
+const INTRO_TEXT_H: f32 = 260.0;
 
 // shortcut: laid out every frame even when scrolled out of view (the texts are capped), cull it like a row if it shows in a profile.
 /// What is above the oldest message of a channel: where it begins, its header and purpose, and "Add people". True when that was clicked.
@@ -33,7 +36,8 @@ fn channel_intro(ui: &mut egui::Ui, c: &Channel, name: &str, view: &PostView) ->
     ui.add_space(8.0);
     ui.add(egui::Label::new(RichText::new(title).size(20.0).strong().color(pal().text)).wrap());
     ui.add(egui::Label::new(RichText::new(about).color(pal().muted)).wrap());
-    channel_texts(ui, c, view);
+    // (1024 characters can be 1024 lines: they scroll in a box of their own instead of pushing the first message far down)
+    egui::ScrollArea::vertical().id_salt("intro").max_height(INTRO_TEXT_H).auto_shrink([false, true]).show(ui, |ui| channel_texts(ui, c, view));
     let add = (c.kind == "O" || c.kind == "P") && c.delete_at == 0 && {
         ui.add_space(8.0);
         crate::kit::secondary(ui, "Add people", true)
@@ -260,7 +264,7 @@ impl App {
             let my_name = self.me.as_ref().map_or("", |m| m.username.as_str()).to_string();
             let shown = channel_posts(&self.posts, self.settings.hide_join_leave.then_some(my_name.as_str()));
             self.row_heights.filter(self.settings.hide_join_leave);
-            let now = chrono::Local::now();
+            let now = jiff::ZonedDateTime::now();
             // "Today" and "Yesterday" change at midnight, also in a window nobody touches
             if !shown.is_empty() {
                 ui.ctx().request_repaint_after(settings::until_midnight(&now));
@@ -276,7 +280,7 @@ impl App {
             }
             // Switching channel fades the list in (opacity only: no layout moves, so the unread jump and stick-to-bottom are untouched).
             ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_chan"), motion::key(&(&self.current, !self.posts.is_empty())), motion::SWITCH));
-            let mut area = egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false);
+            let mut area = egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(!self.in_past()).auto_shrink(false);
             if line_at.is_none() && !shown.is_empty() {
                 self.unread_state.scroll = false; // no line to seek (it went away): the in-frame correction must not stay off
             }
@@ -356,11 +360,12 @@ impl App {
                         prev = Some(p);
                         continue;
                     }
-                    let (t, pt) = (when(p.create_at), prev.and_then(|q| when(q.create_at)));
-                    let new_day = t.map(|d| d.date_naive()) != pt.map(|d| d.date_naive());
+                    let day = |p: &Post| when(p.create_at).map(|d| d.date());
+                    let t = day(p);
+                    let new_day = t != prev.and_then(day);
                     if prev.is_none() || new_day {
                         ui.add_space(8.0);
-                        day_divider(ui, &t.map(|d| settings::day_label(d.date_naive(), now.date_naive())).unwrap_or_default());
+                        day_divider(ui, &t.map(|d| settings::day_label(d, now.date())).unwrap_or_default());
                         ui.add_space(8.0);
                     }
                     if line_at == Some(n) {
@@ -402,6 +407,16 @@ impl App {
                     }
                     prev = Some(p);
                 }
+                if let Some(w) = self.window.as_ref().filter(|w| !w.seeking && self.posts.len() < HISTORY_MAX) {
+                    ui.vertical_centered(|ui| {
+                        if w.asked.is_some() {
+                            ui.label(RichText::new("Loading…").color(pal().faint));
+                        } else {
+                            fa.load_newer |= ui.button("Load newer messages").clicked();
+                        }
+                        ui.add_space(40.0); // clear of the "Jump to latest" button
+                    });
+                }
                 // after the rows, so they never enter the height cache; a failed reply shows here too while its thread is closed
                 let open = self.thread.as_ref().map(|t| t.root.as_str());
                 let here = self.send.unsent.iter().filter(|u| self.current.as_ref() == Some(&u.channel) && (u.root.is_empty() || u.error.is_some() && open != Some(u.root.as_str())));
@@ -424,7 +439,8 @@ impl App {
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("t_list"), (scroll.inner_rect, scroll.state.unclamped_offset().y, scroll.content_size.y))); // the bounce test reads it
             // with a "New messages" line, a way back down once the list is not at the bottom
             let at_bottom = scroll.state.unclamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 8.0;
-            self.list_at_bottom = at_bottom;
+            let latest = !self.in_past();
+            self.list_at_bottom = at_bottom && latest;
             if let Some((y, origin)) = line_at_y {
                 // done when the line was drawn at the top (egui leaves it 4 points below), is too near the end of the list to get there, or after
                 // 30 tries
@@ -442,12 +458,13 @@ impl App {
                 self.anchor.fix = Some((scroll.state.unclamped_offset().y + shift).max(0.0));
                 ui.ctx().request_repaint();
             }
-            if line_at.is_some() && !at_bottom {
-                let size = vec2(120.0, 28.0);
+            if line_at.is_some() && !at_bottom || !latest {
+                let label = self.latest_label();
+                let size = vec2(if label.len() > 14 { 240.0 } else { 120.0 }, 28.0);
                 let rect = egui::Rect::from_min_size(egui::pos2(scroll.inner_rect.center().x - size.x / 2.0, scroll.inner_rect.bottom() - size.y - 10.0), size);
-                let btn = egui::Button::new(RichText::new("Jump to latest").color(pal().on_accent).strong().size(12.5)).fill(pal().accent).corner_radius(14);
+                let btn = egui::Button::new(RichText::new(label).color(pal().on_accent).strong().size(12.5)).fill(pal().accent).corner_radius(14);
                 if ui.put(rect, btn).clicked() {
-                    self.unread_state.jump = true;
+                    (self.unread_state.jump, fa.to_latest) = (latest, !latest);
                     ui.ctx().request_repaint();
                 }
             }
@@ -461,10 +478,69 @@ mod tests {
     use super::*;
     use crate::demo::frames;
 
+    fn press(at: egui::Pos2) -> Vec<egui::Event> {
+        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        vec![egui::Event::PointerMoved(at), click(true), click(false)]
+    }
+
+    #[test]
+    fn the_member_count_says_how_many_and_opens_the_details() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo::app(&ctx, "main");
+        let seen = frames(&mut app, vec![]);
+        let at = |name: &str| seen.iter().find(|(l, _)| l == name).map(|(_, r)| *r).unwrap_or_else(|| panic!("no {name}"));
+        assert!(at("title").right() < at("Members").left() && at("Members").right() < at("purpose").left(), "title, count, header text");
+        let nodes = ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).platform_output.accesskit_update.unwrap().nodes;
+        assert!(nodes.iter().any(|(_, n)| n.role() == egui::Role::Button && n.label() == Some("4 members")));
+        assert!(app.details.is_none());
+        frames(&mut app, press(at("Members").center()));
+        assert!(app.details.is_some());
+    }
+
+    /// Every icon button of the window's bars has a tooltip with its name.
+    #[test]
+    fn resting_on_an_icon_button_says_what_it_is() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        let seen = frames(&mut app, vec![]);
+        let mut t = 100.0;
+        for name in ["Notifications", "Mute", "Favorite", "Pinned messages", "Files", "Details", "More actions", "Members", "Settings", "Sign out", "Desktop alerts"] {
+            let at = seen.iter().find(|(l, _)| l == name).unwrap_or_else(|| panic!("no {name}")).1.center();
+            let mut top = None; // the text drawn last: a tooltip is above everything
+            for n in 0..8 {
+                t += 0.3;
+                let events = if n == 0 { vec![egui::Event::PointerMoved(at)] } else { vec![] };
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), time: Some(t), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+                out.textures_delta.clear();
+                top = out.shapes.iter().rev().find_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_lowercase()) } else { None });
+            }
+            assert!(top.as_ref().is_some_and(|t| t.contains(&name.to_lowercase())), "{name}: {top:?}");
+        }
+    }
+
     #[test]
     fn a_long_header_is_cut_before_it_is_laid_out() {
         assert_eq!(capped("short"), "short");
         assert_eq!(capped(&"é".repeat(5000)).chars().count(), details::HEADER_MAX);
+    }
+
+    #[test]
+    fn a_header_of_a_thousand_lines_leaves_the_first_message_near() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        frames(&mut app, vec![]);
+        app.posts.truncate(1);
+        let mut height = |header: String| {
+            let id = app.current.clone();
+            app.channels.iter_mut().find(|c| Some(&c.id) == id.as_ref()).unwrap().header = header;
+            frames(&mut app, vec![]);
+            let (_, _, h): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).unwrap();
+            h
+        };
+        let (short, long) = (height("one line".into()), height("x\n\n".repeat(340)));
+        assert!(long > short + 50.0 && long < short + INTRO_TEXT_H, "{short} {long}");
     }
 
     /// A click on the header text shows header and purpose as Markdown: images never, a disguised link is watched. The intro above the
@@ -478,12 +554,12 @@ mod tests {
         let id = app.current.clone().unwrap();
         let c = app.channels.iter_mut().find(|c| c.id == id).unwrap();
         (c.header, c.purpose) = ("![x](https://evil.example/p.png) [bank.com](https://evil.example/)".into(), "**bold**".into());
-        app.more_history = true; // no intro yet
+        app.more_history = true; // no intro any more
+        app.prepared.borrow_mut().clear();
         let seen = frames(&mut app, vec![]);
         assert!(!app.prepared.borrow().contains_key(&format!("Header:{id}")), "intro shown with older messages left");
         let at = seen.iter().find(|(l, _)| l == "purpose").map(|(_, r)| r.center()).expect("the header text is drawn");
-        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        frames(&mut app, vec![egui::Event::PointerMoved(at), click(true), click(false)]);
+        frames(&mut app, press(at));
         let prepared = app.prepared.borrow().get(&format!("Header:{id}")).map(|p| p.out.clone()).expect("the popup drew the header");
         assert!(!prepared.contains("!["), "{prepared}");
         assert!(app.guard.borrow().contains_key("https://evil.example/"));

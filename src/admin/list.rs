@@ -5,7 +5,6 @@
 //! table, pager and detail sheet, and the helpers that clean server values.
 use crate::post_view::clean_to;
 use crate::settings::{self, pal};
-use chrono::{Local, TimeZone};
 use eframe::egui::{self, RichText};
 use serde_json::{Value, json};
 
@@ -175,6 +174,7 @@ impl<Q: Paged, R: Item, D> Pager<Q, R, D> {
     }
 
     /// Fixture rows for the screenshot harness.
+    #[cfg(any(test, feature = "demo"))]
     pub(super) fn fill(&mut self, rows: Vec<R>) {
         self.rows = rows;
         self.started = true;
@@ -372,7 +372,7 @@ pub(super) fn title<'a>(display_name: &'a str, name: &'a str) -> &'a str {
 }
 
 pub(super) fn when(ms: i64, twelve: bool) -> String {
-    match Local.timestamp_millis_opt(ms).single() {
+    match crate::when(ms) {
         Some(t) if ms > 0 => settings::format_date_time(&t, twelve, true),
         _ => "-".into(),
     }
@@ -380,8 +380,8 @@ pub(super) fn when(ms: i64, twelve: bool) -> String {
 
 /// "2026-12-17", for a narrow column.
 pub(super) fn day(ms: i64) -> String {
-    match Local.timestamp_millis_opt(ms).single() {
-        Some(t) if ms > 0 => t.format("%Y-%m-%d").to_string(),
+    match crate::when(ms) {
+        Some(t) if ms > 0 => t.strftime("%Y-%m-%d").to_string(),
         _ => "-".into(),
     }
 }
@@ -417,15 +417,11 @@ pub(super) struct Line {
     pub label: String,
 }
 
-fn hashed(s: &str) -> u64 {
-    std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(), s)
-}
-
 /// What a table keeps between frames: the row to move the focus to, the row last opened (to return to it) and when it was last drawn.
 #[derive(Clone, Default)]
 struct TableMem {
     want: Option<usize>,
-    opened: Option<(usize, u64)>, // a hash of its label: names are not kept
+    opened: Option<(usize, egui::Id)>, // a hash of its label: names are not kept
     /// The row with the focus: it is drawn even out of view, or egui would drop the focus.
     focus: Option<usize>,
     frame: u64,
@@ -434,6 +430,13 @@ struct TableMem {
 
 /// A row shown in full under itself, and how to draw it.
 pub(super) type Open<'a> = Option<(usize, &'a dyn Fn(&mut egui::Ui))>;
+
+/// The row that Up, Down, Home or End asks for on row `n`, which has the focus.
+fn row_keys(ui: &egui::Ui, id: egui::Id, n: usize, last: usize) -> Option<usize> {
+    ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+    let to = [(egui::Key::ArrowDown, (n + 1).min(last)), (egui::Key::ArrowUp, n.saturating_sub(1)), (egui::Key::Home, 0), (egui::Key::End, last)];
+    to.into_iter().find(|(k, _)| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, *k))).map(|(_, to)| to)
+}
 
 /// A table of clickable rows in the page's own scroll area (only the rows in view are built), its header staying at the top of the view;
 /// returns the index of the row clicked. Up, Down, Home and End move between rows. `open` is a row shown in full, and how to draw it.
@@ -452,7 +455,7 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
     if frame > mem.frame + 1
         && ui.memory(|m| m.focused()).is_none()
         && let Some((n, label)) = mem.opened.take()
-        && rows.get(n).is_some_and(|r| hashed(&line(r).label) == label)
+        && rows.get(n).is_some_and(|r| egui::Id::NULL.with(&line(r).label) == label)
     {
         mem.want = Some(n);
     }
@@ -498,17 +501,7 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
                 }
                 if r.has_focus() {
                     mem.focus = Some(n);
-                    ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
-                    let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
-                    let to = if key(egui::Key::ArrowDown) {
-                        Some((n + 1).min(rows.len() - 1))
-                    } else if key(egui::Key::ArrowUp) {
-                        Some(n.saturating_sub(1))
-                    } else if key(egui::Key::Home) {
-                        Some(0)
-                    } else {
-                        key(egui::Key::End).then_some(rows.len() - 1)
-                    };
+                    let to = row_keys(ui, r.id, n, rows.len() - 1);
                     if to.is_some() {
                         mem.want = to;
                         ui.ctx().request_repaint();
@@ -527,7 +520,7 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
                 }
                 if r.on_hover_text(format!("{}{missing}", l.hover)).clicked() {
                     picked = Some(n);
-                    mem.opened = Some((n, hashed(&l.label)));
+                    mem.opened = Some((n, egui::Id::NULL.with(&l.label)));
                 }
             }
             ui.add_space((to - next) as f32 * ROW_H);

@@ -867,6 +867,7 @@ impl App {
         }
     }
 
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_cat(&mut self, delete: bool) {
         self.cats_dialog(if delete { DlgKind::Delete("c1".into()) } else { DlgKind::New }, "Projects".into(), if delete { String::new() } else { "Projects".into() });
     }
@@ -1027,7 +1028,7 @@ impl App {
                 }
                 crate::kit::menu_separator(ui);
                 for (s, text) in [(Sort::Alpha, "Sort alphabetically"), (Sort::Recent, "Sort by recent activity"), (Sort::Manual, "Sort manually")] {
-                    if ui.radio(cat.sort == s, text).clicked() {
+                    if crate::kit::outlined(ui, |ui| ui.radio(cat.sort == s, text)).clicked() {
                         acts.cat = Some(CatAct::Sort(cat.id.clone(), s));
                         ui.close();
                     }

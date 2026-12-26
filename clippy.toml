@@ -19,6 +19,7 @@ disallowed-methods = [
     { path = "keyring::Entry::new", reason = "the keychain: only store::entry, behind store::storage" },
     { path = "notify_rust::Notification::show", reason = "use notify::show" },
     # what shows them, not only `new`: `default()` cannot be named here
+    { path = "notify_rust::get_capabilities", reason = "asks the user's notification server: use notify::show", allow-invalid = true },
     { path = "rfd::FileDialog::new", reason = "a system dialog: only attach::pick and files::download_as" },
     { path = "rfd::FileDialog::pick_file", reason = "a system dialog: only attach::pick and files::download_as" },
     { path = "rfd::FileDialog::pick_files", reason = "a system dialog: only attach::pick and files::download_as" },

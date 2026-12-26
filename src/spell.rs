@@ -5,7 +5,7 @@
 //! `ISpellChecker`, Linux: the installed Hunspell dictionaries), so no text ever leaves the machine. Words are checked only when the
 //! box's layout changes, and each word once (bounded cache): a frame with nothing new costs one pointer comparison per box.
 
-use eframe::egui::{self, Color32, Stroke, text::CCursor, text::LayoutJob, text_edit::TextEditOutput};
+use eframe::egui::{self, Stroke, text::CCursor, text::LayoutJob, text_edit::TextEditOutput};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -264,7 +264,7 @@ pub fn mark(ui: &mut egui::Ui, out: &TextEditOutput, text: &mut String) {
         if t.suggestions.is_empty() {
             // A button, to hold the focus: Enter closes the menu and does not send the message. The first suggestion takes its place, its id
             // and so its focus.
-            let b = ui.button(egui::RichText::new(if t.waiting.is_some() { "Looking for suggestions…" } else { "No suggestions" }).color(Color32::GRAY));
+            let b = ui.button(egui::RichText::new(if t.waiting.is_some() { "Looking for suggestions…" } else { "No suggestions" }).color(ui.visuals().weak_text_color()));
             if key {
                 b.request_focus();
             }

@@ -8,7 +8,9 @@
 use super::*;
 use serde_json::json;
 use std::io::{self, Read, Write};
+use crate::api::{Cancel, Progress};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 /// A saved name is at most this many characters and `NAME_BYTES` bytes (file systems count bytes: 255 on most).
 const NAME_CHARS: usize = 120;
@@ -333,7 +335,7 @@ pub fn make_open_dir() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
+pub(crate) fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
     if cfg!(test) {
         return Err(io::Error::other("a test run starts no program"));
     }
@@ -402,25 +404,64 @@ pub fn reveal(path: &Path) -> io::Result<()> {
     run_detached(c)
 }
 
+/// One file on its way to the disk: the window shows it, the thread that saves it moves `seen` on.
+#[derive(Default)]
+pub struct Saving {
+    id: String,
+    /// Cleaned and cut for display.
+    name: String,
+    open: bool,
+    pub cancel: Cancel,
+    pub seen: Progress,
+}
+
+impl Saving {
+    #[cfg(test)]
+    pub fn of(id: &str) -> Self {
+        Self { id: id.into(), ..Default::default() }
+    }
+
+    /// The whole file into `f`. Cut short by Cancel it can look whole, so that is asked last: `f` then never gets its real name.
+    fn fill(&self, c: &Client, f: &mut std::fs::File) -> io::Result<()> {
+        let done = c.until(&self.cancel).download_seen(&self.id, MAX_SAVE, f, &self.seen);
+        if self.cancel.is_on() {
+            return Err(io::Error::other("cancelled"));
+        }
+        done.map(drop).map_err(|e| io::Error::other(e.to_string()))
+    }
+
+    /// What the window says, and the part that is there (None: the server did not say how much there is).
+    fn status(&self) -> (String, Option<f32>) {
+        let (done, total) = (self.seen.done.load(Ordering::Relaxed), self.seen.total.load(Ordering::Relaxed));
+        let size = |n: u64| media::human_size(n as i64);
+        let verb = if self.open { "Opening" } else { "Saving" };
+        match (done, total) {
+            _ if self.cancel.is_on() => (format!("Cancelling {}…", self.name), None),
+            (0, _) => (format!("{verb} {}…", self.name), None),
+            // (more than the server said: then what it said is worth nothing)
+            (_, total) if total < done => (format!("{verb} {}: {}", self.name, size(done)), None),
+            _ => (format!("{verb} {}: {} of {}", self.name, size(done), size(total)), Some(done as f32 / total as f32)),
+        }
+    }
+}
+
 /// Download a file into `dir` (`None`: the Downloads folder) under a safe name; the path it got.
-pub fn download(c: &Client, id: &str, raw_name: &str, dir: Option<&Path>, open: bool) -> Result<(PathBuf, bool), String> {
-    safe_id(id).map_err(|e| e.to_string())?;
+pub fn download(c: &Client, s: &Saving, raw_name: &str, dir: Option<&Path>) -> Result<(PathBuf, bool), String> {
     let make = dir.is_none();
     let dir = dir.map(Path::to_path_buf).or_else(downloads_dir).ok_or("there is no Downloads folder")?;
-    save_with(&dir, make, raw_name, open, |f| c.download_to(id, MAX_SAVE, f).map(|_| ()).map_err(|e| io::Error::other(e.to_string()))).map_err(|e| e.to_string())
+    save_with(&dir, make, raw_name, s.open, |f| s.fill(c, f)).map_err(|e| e.to_string())
 }
 
 /// "Save as…": ask where with the system's dialog (this blocks: call it on its own thread), then download there. A closed dialog is the
 /// error "" (nothing to report).
 #[allow(clippy::disallowed_methods)] // a test run opens no dialog: as if it was closed
-pub fn download_as(c: &Client, id: &str, raw_name: &str) -> Result<(PathBuf, bool), String> {
-    safe_id(id).map_err(|e| e.to_string())?;
+pub fn download_as(c: &Client, s: &Saving, raw_name: &str) -> Result<(PathBuf, bool), String> {
     if cfg!(test) {
         return Err(String::new());
     }
     let d = rfd::FileDialog::new().set_title("Save as").set_file_name(safe_name(raw_name));
     let dest = downloads_dir().map_or(d.clone(), |dir| d.set_directory(dir)).save_file().ok_or_else(String::new)?;
-    save_to(&dest, |f| c.download_to(id, MAX_SAVE, f).map(|_| ()).map_err(|e| io::Error::other(e.to_string()))).map_err(|e| e.to_string())
+    save_to(&dest, |f| s.fill(c, f)).map_err(|e| e.to_string())
 }
 
 /// One file of the channel list; every text is already bounded.
@@ -436,6 +477,9 @@ pub struct Row {
     pub create_at: i64,
     pub thumb: bool,
 }
+
+/// Without a search engine the server does not page: whatever is asked, it answers with up to this many files, and nothing after them.
+const UNPAGED: usize = 100;
 
 /// A page of the answer: the rows (newest first) and how many files the server sent (a full page means there may be more).
 #[derive(Debug, Default)]
@@ -506,6 +550,8 @@ struct Dlg {
     page: u32,
     loading: bool,
     more: bool,
+    /// The server lists no more than these, but there may be more.
+    cut: bool,
     error: Option<String>,
 }
 
@@ -513,8 +559,9 @@ struct Dlg {
 #[derive(Default)]
 pub struct State {
     dlg: Option<Dlg>,
-    /// File ids being saved (one request per file at a time, at most a few at once).
-    busy: HashSet<String>,
+    /// Files being saved, oldest first (one request per file at a time, at most a few at once). Their Cancel button
+    /// ends them, and a sign-out (`reset`): nothing of a session goes on without a line that tells of it.
+    busy: Vec<Arc<Saving>>,
     pub note: Option<Note>,
     open_dir: Option<PathBuf>,
     /// Moves on at every sign-out and sign-in reset: an answer carrying an older number is dropped (like `categories`).
@@ -524,7 +571,7 @@ pub struct State {
     /// The text shown in the viewer, and the number of the newest public link asked for.
     pub(crate) preview: Option<preview::Text>,
     /// The PDF in the viewer.
-    pub(crate) pdf: Option<crate::pdf::View>,
+    pub(crate) pdf: Option<crate::pdf_view::View>,
     pub(crate) link_seq: u64,
 }
 
@@ -534,22 +581,43 @@ impl State {
         self.seq += 1;
     }
 
+    pub fn saving(&self) -> bool {
+        !self.busy.is_empty()
+    }
+
     /// Forget everything (sign-out, a new session); the counters keep going up.
     pub fn reset(&mut self) {
+        self.busy.iter().for_each(|s| s.cancel.cancel());
         *self = State { life: self.life + 1, seq: self.seq + 1, ..Default::default() };
     }
 }
 
-/// Draw the result line; returns (show in folder clicked, dismissed).
-pub fn note_row(note: &Option<Note>, ui: &mut egui::Ui) -> (bool, bool) {
-    let Some(n) = note else { return (false, false) };
+/// Height of one line of `note_row`.
+const NOTE_H: f32 = 40.0;
+
+/// Draw a line for each file being saved, and the result line; returns (show in folder clicked, dismissed).
+pub fn note_row(fl: &State, ui: &mut egui::Ui) -> (bool, bool) {
+    for s in &fl.busy {
+        let (text, part) = s.status();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!s.cancel.is_on(), egui::Button::new("Cancel").small()).on_hover_text("Stop, and remove what was downloaded").clicked() {
+                s.cancel.cancel();
+            }
+            if let Some(p) = part {
+                ui.add(egui::ProgressBar::new(p).desired_width(120.0).desired_height(6.0).fill(pal().accent));
+            }
+            ui.add(egui::Label::new(RichText::new(text).size(12.5).color(pal().muted)).truncate());
+        });
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    let Some(n) = &fl.note else { return (false, false) };
     let (mut show, mut close) = (false, false);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(&n.text).size(12.5).color(pal().muted));
         if n.path.is_some() && ui.small_button(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" }).clicked() {
             show = true;
         }
-        close = ui.small_button("✕").on_hover_text("Dismiss").clicked();
+        close = ui.small_button("Dismiss").clicked();
     });
     (show, close)
 }
@@ -565,7 +633,7 @@ impl App {
 
     /// The result line above the message box.
     pub fn file_note_ui(&mut self, ui: &mut egui::Ui) {
-        let (show, close) = note_row(&self.fl.note, ui);
+        let (show, close) = note_row(&self.fl, ui);
         self.note_clicks(show, close);
     }
 
@@ -624,7 +692,7 @@ impl App {
             self.note(format!("{name} is in a burn-on-read message: it can only be viewed here."), None);
             return;
         }
-        if self.fl.busy.contains(id) {
+        if self.fl.busy.iter().any(|s| s.id == id) {
             self.note(format!("{name} is already being saved."), None);
             return;
         }
@@ -647,23 +715,22 @@ impl App {
         } else {
             None
         };
-        self.fl.busy.insert(id.to_string());
-        self.note(format!("{} {name}…", if open { "Opening" } else { "Saving" }), None);
-        self.cmd(Cmd::SaveFile { id: id.to_string(), name: raw_name.chars().take(300).collect(), dir, open, ask, life: self.fl.life });
+        let saving = Arc::new(Saving { id: id.to_string(), name, open, ..Default::default() });
+        self.fl.busy.push(saving.clone());
+        self.fl.note = None;
+        self.cmd(Cmd::SaveFile { saving, name: raw_name.chars().take(300).collect(), dir, ask, life: self.fl.life });
     }
 
-    pub fn on_saved(&mut self, id: String, life: u64, name: String, open: bool, result: Result<(PathBuf, bool), String>) {
-        if life != self.fl.life || !self.fl.busy.remove(&id) {
+    pub fn on_saved(&mut self, saving: &Arc<Saving>, life: u64, result: Result<(PathBuf, bool), String>) {
+        let Some(at) = self.fl.busy.iter().position(|s| Arc::ptr_eq(s, saving)).filter(|_| life == self.fl.life) else {
             return; // not ours (a session that ended)
-        }
-        let shown = clean_to(&name, NAME_CHARS);
+        };
+        self.fl.busy.remove(at);
+        let (shown, open) = (&saving.name, saving.open);
         match result {
-            // the save dialog was closed: take back our own line only
-            Err(e) if e.is_empty() => {
-                if self.fl.note.as_ref().is_some_and(|n| n.text == format!("Saving {shown}…")) {
-                    self.fl.note = None;
-                }
-            }
+            Err(e) if e.is_empty() => {} // the save dialog was closed
+            // (what was already there when Cancel came is not opened either)
+            _ if saving.cancel.is_on() && (open || result.is_err()) => self.note(format!("Cancelled: {shown} was not {}.", if open { "opened" } else { "saved" }), None),
             Err(e) => self.note(format!("Could not {} {shown}: {}", if open { "open" } else { "save" }, clean_to(&e, 200)), None),
             Ok((p, _)) if open => match open_with_system(&p) {
                 Ok(()) => self.note(format!("Opened {shown}"), None),
@@ -681,11 +748,12 @@ impl App {
         let (Some(channel), Some(team)) = (self.current.clone(), self.team_id().map(str::to_string)) else { return };
         let (title, name) = self.channels.iter().find(|c| c.id == channel).map_or_else(|| ("this channel".to_string(), String::new()), |c| (clean_name(&self.label(c)), c.name.clone()));
         self.fl.seq += 1;
-        self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), rows: Vec::new(), page: 0, loading: true, more: false, error: None });
+        self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), rows: Vec::new(), page: 0, loading: true, more: false, cut: false, error: None });
         self.cmd(Cmd::ChannelFiles { team, channel, name, page: 0, seq: self.fl.seq });
     }
 
     /// Screenshot scenes: the list as if the server had answered.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_files(&mut self, rows: Vec<Row>) {
         if let Some(c) = self.fl.dlg.as_ref().map(|d| d.channel.clone()) {
             let seq = self.fl.seq;
@@ -729,7 +797,9 @@ impl App {
                     }
                 }
                 d.rows.sort_by_key(|r| std::cmp::Reverse(r.create_at));
-                d.more = p.sent >= PER_PAGE && d.rows.len() < MAX_ROWS;
+                // more than was asked for: everything the server will ever list
+                d.more = p.sent == PER_PAGE && d.rows.len() < MAX_ROWS;
+                d.cut |= p.sent >= UNPAGED;
                 let who: Vec<String> = d.rows.iter().map(|r| r.user_id.clone()).filter(|u| !u.is_empty()).collect();
                 for u in who {
                     self.lookup(&u);
@@ -762,7 +832,7 @@ impl App {
                         crate::kit::empty_state(ui, crate::icons::Icon::File, "No files in this channel");
                     }
                 }
-                let note_room = if self.fl.note.is_some() { 40.0 } else { 0.0 };
+                let note_room = NOTE_H * (self.fl.busy.len() + usize::from(self.fl.note.is_some())) as f32;
                 crate::kit::scroll_top(egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
                     for r in &dlg.rows {
                         crate::kit::list_row(ui, &r.name, 56.0, false, |ui, row| {
@@ -775,7 +845,7 @@ impl App {
                                 let info = preview::row_info(r);
                                 if preview::can_view(&info) && crate::kit::secondary_tip(ui, "Preview", true, "See it here") {
                                     view = Some(info);
-                                } else if self.video_ok && preview::is_sound(&info) && crate::kit::secondary_tip(ui, "Play", true, "Listen to it here") {
+                                } else if self.video_ok && preview::can_play(&info, false) && crate::kit::secondary_tip(ui, "Play", true, "Play it here") {
                                     play = Some(info);
                                 }
                                 if public_link && crate::kit::secondary_tip(ui, "Copy public link", true, preview::LINK_HINT) {
@@ -810,9 +880,12 @@ impl App {
                                     None => self.want_files.borrow_mut().push((r.id.clone(), Want::Picture)),
                                     _ => {}
                                 }
+                            } else {
+                                icons::paint(ui.painter(), rect.shrink(12.0), Icon::File, pal().muted);
                             }
                             {
                                 ui.vertical(|ui| {
+                                    ui.add_space(8.0); // (a column starts at the top of the row: level with the picture)
                                     ui.add(egui::Label::new(RichText::new(&r.name).color(pal().text)).truncate());
                                     let who = if r.user_id.is_empty() { "someone".to_string() } else { self.names.get(&r.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)) };
                                     let date = when(r.create_at).map(|d| crate::settings::format_date_time(&d, twelve, true)).unwrap_or_default();
@@ -825,8 +898,11 @@ impl App {
                     if dlg.more && crate::kit::secondary(ui, if dlg.loading { "Loading…" } else { "Load more" }, !dlg.loading) {
                         more = true;
                     }
+                    if dlg.cut {
+                        ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files here. Older ones are at their messages.")));
+                    }
                 });
-                (show, close_note) = note_row(&self.fl.note, ui);
+                (show, close_note) = note_row(&self.fl, ui);
             });
         });
         if !resp.close {
@@ -1047,6 +1123,87 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    #[test]
+    fn cancel_ends_a_save_at_once_and_leaves_nothing() {
+        let d = tmp();
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("old.bin"), "old").unwrap();
+        for save_as in [false, true] {
+            let (url, there) = crate::api::tests::stuck(b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\nsome");
+            let (c, s) = (Client::from_token(&url, "t").unwrap(), Arc::new(Saving { id: "abc".into(), name: "a.bin".into(), ..Default::default() }));
+            let (dir, theirs) = (d.clone(), s.clone());
+            let work = thread::spawn(move || if save_as { save_to(&dir.join("old.bin"), |f| theirs.fill(&c, f)) } else { download_in(&c, &theirs, &dir) });
+            let _open = there.recv().unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while s.status().1.is_none() {
+                assert!(std::time::Instant::now() < until && !work.is_finished());
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(s.status(), ("Saving a.bin: 4 B of 999 B".into(), Some(4.0 / 999.0)));
+            let begun = std::time::Instant::now();
+            s.cancel.cancel();
+            assert_eq!(work.join().unwrap().unwrap_err().to_string(), "cancelled");
+            // far below the 60 s of a silent server; 5 s as in `api`, for a slow CI machine (Windows took over 1 s once)
+            assert!(begun.elapsed() < std::time::Duration::from_secs(5));
+        }
+        let names: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!((names, std::fs::read(d.join("old.bin")).unwrap()), (vec!["old.bin".into()], b"old".to_vec()));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn download_in(c: &Client, s: &Saving, dir: &Path) -> io::Result<(PathBuf, bool)> {
+        save_with(dir, false, "a.bin", s.open, |f| s.fill(c, f))
+    }
+
+    #[test]
+    fn the_size_a_server_claims_is_not_trusted() {
+        let said = |done: u64, total: u64| Saving { name: "x".into(), seen: Progress { done: done.into(), total: total.into() }, ..Default::default() }.status();
+        assert_eq!(said(0, 5000), ("Saving x…".into(), None)); // (also while the save dialog is open)
+        assert_eq!(said(2048, 0), ("Saving x: 2 KB".into(), None));
+        assert_eq!(said(2048, 1024), ("Saving x: 2 KB".into(), None));
+        assert_eq!(said(1024, 2048), ("Saving x: 1 KB of 2 KB".into(), Some(0.5)));
+        assert_eq!(said(u64::MAX, u64::MAX).1, Some(1.0));
+    }
+
+    #[test]
+    fn a_save_has_a_line_until_its_answer_and_its_cancel_button_reaches_the_thread() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo::app(&ctx, "main");
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.file_action("a1", "a.txt", false);
+        app.file_action("a1", "a.txt", false); // already on its way
+        let Some((saving, life)) = sent.try_iter().find_map(|c| if let Cmd::SaveFile { saving, life, .. } = c { Some((saving, life)) } else { None }) else { panic!("not asked for") };
+        assert!(app.fl.busy.len() == 1 && app.fl.note.as_ref().unwrap().text().contains("already"));
+        let frame = |app: &App, events| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                note_row(&app.fl, ui);
+            });
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            nodes.iter().find(|(_, n)| n.label() == Some("Cancel")).and_then(|(_, n)| n.bounds()).map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+        };
+        let pos = frame(&app, vec![]).unwrap();
+        let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&app, vec![egui::Event::PointerMoved(pos)]);
+        frame(&app, vec![click(true)]);
+        frame(&app, vec![click(false)]);
+        assert!(saving.cancel.is_on());
+        let other = Arc::new(Saving::default());
+        let mut fl = State { busy: vec![other.clone()], ..Default::default() };
+        fl.reset();
+        assert!(other.cancel.is_on() && fl.busy.is_empty(), "a sign-out ends it");
+        app.switch_server(crate::servers::Act::Add);
+        assert!(app.status.contains("being saved"), "{}", app.status);
+        app.on_saved(&Arc::default(), life, Err("not mine".into()));
+        app.on_saved(&saving, life + 1, Err("another session".into()));
+        assert_eq!(app.fl.busy.len(), 1);
+        app.on_saved(&saving, life, Err("cancelled".into()));
+        assert!(app.fl.busy.is_empty() && app.fl.note.as_ref().unwrap().text() == "Cancelled: a.txt was not saved.");
+        assert!(frame(&app, vec![]).is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_planted_link_is_not_followed() {
@@ -1109,6 +1266,17 @@ mod tests {
         let many: serde_json::Map<String, serde_json::Value> = (0..400).map(|i| (format!("f{i}"), json!({"name": "n", "create_at": i}))).collect();
         let order: Vec<String> = many.keys().cloned().collect();
         assert!(parse_page(&json!({"order": order, "file_infos": many}), "ch").rows.len() <= PER_PAGE * 2);
+    }
+
+    #[test]
+    fn a_server_that_does_not_page_is_not_asked_again_and_the_window_says_what_is_missing() {
+        let mut app = demo::app(&egui::Context::default(), "main");
+        for (sent, more, cut) in [(49, false, false), (50, true, false), (51, false, false), (100, false, true)] {
+            app.fl.dlg = Some(Dlg { channel: "ch".into(), title: String::new(), rows: Vec::new(), page: 0, loading: true, more: false, cut: false, error: None });
+            app.on_channel_files("ch".into(), 0, app.fl.seq, Ok(Page { rows: Vec::new(), sent }));
+            let d = app.fl.dlg.as_ref().unwrap();
+            assert_eq!((d.more, d.cut), (more, cut), "{sent}");
+        }
     }
 
     #[test]

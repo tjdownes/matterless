@@ -138,7 +138,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    fn of(seq: u64, rows: &[Row]) -> Snapshot {
+    pub(crate) fn of(seq: u64, rows: &[Row]) -> Snapshot {
         Snapshot { seq, newest: rows.iter().map(|r| r.last_reply_at).max().unwrap_or(0), rows: rows.iter().map(|r| (r.id.clone(), (r.unread, r.mentions))).collect() }
     }
 
@@ -190,7 +190,7 @@ pub struct ThreadsState {
     unread_only: bool,
     /// The thread I marked unread: nothing marks it read again until I open it anew.
     hold: Option<String>,
-    missed: Option<Snapshot>,
+    pub(crate) missed: Option<Snapshot>,
     /// The thread last opened and how many replies were unread then (opening reads them).
     fresh: Option<(String, i64)>,
 }
@@ -295,12 +295,13 @@ impl App {
     /// Read the open team again with the other kind of counts and posts, once no window or message editor with typed text would be
     /// closed by it.
     fn crt_apply(&mut self) {
-        if self.any_modal() || self.editing.borrow().is_some() {
+        if self.crt_owed.is_none() || self.any_modal() || self.editing.borrow().is_some() {
             return; // asked again every frame
         }
         let Some(on) = self.crt_owed.take() else { return };
         self.caps.crt = on;
         self.cmd(Cmd::SetCrt(on));
+        self.ask_away(); // its counts are of the other kind
         if !self.teams.is_empty() {
             self.select_team(self.team);
         }
@@ -327,6 +328,7 @@ impl App {
     }
 
     /// Screenshot scenes: the list as if the server had answered the request just made.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_threads(&mut self, page: Page) {
         let (team, seq) = (self.team_id().unwrap_or_default().to_string(), self.threads.seq);
         self.on_threads_list(team, seq, String::new(), Ok(page));
@@ -409,7 +411,7 @@ impl App {
     /// The read mark of a thread: now, or its newest reply held if the server's clock is ahead of mine.
     fn read_at(&self, root: &str) -> i64 {
         let newest = self.thread.iter().filter(|t| t.root == root).flat_map(|t| t.posts.iter().map(|p| p.create_at)).max();
-        chrono::Utc::now().timestamp_millis().max(newest.unwrap_or(0))
+        jiff::Timestamp::now().as_millisecond().max(newest.unwrap_or(0))
     }
 
     fn send_read(&mut self, root: String, at: i64) {
@@ -898,15 +900,13 @@ mod tests {
         app.demo_threads(Page { total_unread: 1, total_mentions: 3, ..Default::default() });
         assert_eq!(app.threads.waiting(), (3, true));
 
-        // a thread I follow is one I took part in, though no reply of mine is in the channel list
-        app.notif.prefs = notify::Prefs::of(&serde_json::from_value(json!({"id": "me", "username": "me", "notify_props": {"comments": "any"}})).unwrap());
+        // a reply notifies when the server lists me as a follower of its thread
         let reply: Post = serde_json::from_value(json!({"id": "r", "user_id": "other", "channel_id": app.current, "root_id": "old", "message": "hi"})).unwrap();
-        assert!(!app.verdict(&reply, false).mention);
+        assert!(!app.verdict(&reply, "O").desktop);
+        assert!(app.verdict(&Post { followers: vec!["me".into()], ..reply }, "O").desktop);
         app.threads.rows = vec![Row { unread: 4, ..row("unr", 1) }];
         app.thread_opened("unr");
         assert_eq!((app.threads.new_on_open("unr"), app.threads.new_on_open("old")), (Some(4), None));
-        app.threads.joined("old");
-        assert!(app.verdict(&reply, false).mention);
 
         // the first reply in the open thread is read at once, the next ones wait their turn, and a tick sends the held one
         app.now = 100.0;
@@ -919,7 +919,7 @@ mod tests {
 
         // a reply from a server ahead of my clock moves the mark past it
         app.open_thread("old".into());
-        let late = chrono::Utc::now().timestamp_millis() + 3_600_000;
+        let late = jiff::Timestamp::now().as_millisecond() + 3_600_000;
         app.thread.as_mut().unwrap().posts = vec![serde_json::from_value(json!({"id": "x", "user_id": "o", "channel_id": "c", "message": "m", "create_at": late})).unwrap()];
         assert_eq!(app.read_at("old"), late);
 

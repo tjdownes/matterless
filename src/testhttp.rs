@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Tests: the one HTTP server on this computer. (Those of `servers_live`, `wsproxy` and three tests in `api` are their own: they speak
-//! WebSocket or CONNECT, or check the raw bytes.)
+//! Tests: the one HTTP server on this computer. (Those of `servers_live`, `wsproxy` and a few tests in `api` are their own: they speak
+//! WebSocket, CONNECT or TLS, check the raw bytes, go silent, or answer several connections at once.)
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -40,7 +40,8 @@ pub fn answer(status: u16, body: &str) -> Vec<u8> {
     format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
 }
 
-fn read(c: &mut BufReader<TcpStream>) -> std::io::Result<Request> {
+/// One request.
+pub fn read(c: &mut BufReader<TcpStream>) -> std::io::Result<Request> {
     let line = |c: &mut BufReader<TcpStream>| {
         let mut s = String::new();
         c.read_line(&mut s).map(|_| s.trim_end().to_string())

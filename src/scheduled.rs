@@ -7,7 +7,7 @@
 use super::*;
 use crate::api::{safe_id, Client};
 use crate::forward::{reminder_time, when_field, PostDlg, MAX_POST};
-use chrono::TimeZone;
+use jiff::ZonedDateTime;
 use serde_json::{json, Value};
 
 /// shortcut: at most this many are listed (the soonest first); page the list if someone schedules more.
@@ -66,16 +66,14 @@ impl Item {
 }
 
 /// A time (ms) as the picker's field shows it, in `now`'s zone.
-fn stamp<Tz: TimeZone>(ms: i64, now: &chrono::DateTime<Tz>) -> String
-where Tz::Offset: std::fmt::Display {
-    now.timezone().timestamp_millis_opt(ms).single().map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+pub(crate) fn stamp(ms: i64, now: &ZonedDateTime) -> String {
+    jiff::Timestamp::from_millisecond(ms).map(|t| t.to_zoned_datetime(now.time_zone().clone()).strftime("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
 /// The time (ms) an edit asks for. An untouched field keeps the original to the millisecond: the field has neither seconds nor which
 /// of a repeated (daylight saving) hour was meant.
-fn edit_time<Tz: TimeZone>(field: &str, original: i64, now: &chrono::DateTime<Tz>) -> Option<i64>
-where Tz::Offset: std::fmt::Display {
-    if original > now.timestamp_millis() && field == stamp(original, now) {
+fn edit_time(field: &str, original: i64, now: &ZonedDateTime) -> Option<i64> {
+    if original > now.timestamp().as_millisecond() && field == stamp(original, now) {
         Some(original)
     } else {
         reminder_time(field, now).map(|s| s * 1000)
@@ -114,7 +112,7 @@ pub(crate) fn new_body(channel: &str, root: &str, msg: &str, file_ids: &[String]
 }
 
 /// The body of `POST /posts` for "send now".
-fn now_body(it: &Item, pending_id: &str) -> Value {
+pub(crate) fn now_body(it: &Item, pending_id: &str) -> Value {
     let mut body = json!({"channel_id": it.channel, "root_id": it.root, "message": it.message, "file_ids": it.raw["file_ids"].as_array().cloned().unwrap_or_default(), "pending_post_id": pending_id});
     let prio = if it.raw["priority"].is_object() { &it.raw["priority"] } else { &it.raw["metadata"]["priority"] };
     if prio.is_object() {
@@ -180,6 +178,7 @@ pub enum Ans {
 }
 
 /// Fixtures for the `scheduled` demo scene.
+#[cfg(any(test, feature = "demo"))]
 pub fn demo_list(team: &str) -> Ans {
     let at = store::unix_now() * 1000 + 86_400_000;
     let v = json!({"t": [
@@ -189,7 +188,8 @@ pub fn demo_list(team: &str) -> Ans {
     Ans::List { team: team.into(), result: Ok(parse(&v)) }
 }
 
-/// Runs on the ordered worker, so answers arrive in the order asked. Errors are answers: none may reach the general error path.
+/// Runs on the ordered worker, so answers arrive in the order asked; `Op::List` alone runs in the pool (a list read before a change that ends
+/// first is read again: every change makes it stale). Errors are answers: none may reach the general error path.
 pub fn run(c: &Client, op: Op) -> Ans {
     let text = |e: Box<dyn std::error::Error>| e.to_string();
     match op {
@@ -247,6 +247,7 @@ fn send_now(c: &Client, me: &str, team: &str, item: &Item) -> Result<Option<(Str
     let fresh = current(c, team, item).map_err(|r| format!("Not sent. {}", r.why))?;
     let body = now_body(&fresh, &format!("{me}:{}", fresh.id));
     let posted = c.post_raw(body.clone()).map_err(|e| post_failed(&e.to_string()))?;
+    let posted = priority::confirmed(posted, |p| lost(&body, p).is_some(), |p| c.get_value(&format!("/posts/{}", safe_id(p["id"].as_str()?).ok()?)).ok());
     let removed = c.unschedule(&fresh.id).map_err(|e| e.to_string());
     sent(&fresh.channel, &body, &posted, removed)
 }
@@ -276,6 +277,8 @@ pub struct State {
     team: String,
     /// The list must be asked for again.
     pub stale: bool,
+    /// The list of `team` is on its way: what goes stale meanwhile is asked for once it is here.
+    asking: bool,
     /// The sidebar entry is unfolded (this session only).
     open: bool,
     /// A change is on its way: the box it came from ("", "" for one made in the list).
@@ -339,7 +342,7 @@ impl App {
         // nothing is allocated on the frames where nothing changed
         let Some(id) = self.team_id() else { return };
         let switched = id != self.sched.team;
-        if !switched && !self.sched.stale {
+        if !switched && (self.sched.asking || !self.sched.stale) {
             return;
         }
         let team = id.to_string();
@@ -347,16 +350,19 @@ impl App {
             self.sched.list.clear();
             self.sched.team = team.clone();
         }
-        self.sched.stale = false;
+        (self.sched.stale, self.sched.asking) = (false, true);
         self.cmd(Cmd::Sched(Op::List { team }));
     }
 
     pub(crate) fn on_scheduled(&mut self, ans: Ans) {
         match ans {
-            Ans::List { team, result } if team == self.sched.team => match result {
-                Ok(list) => self.sched.list = list,
-                Err(e) => self.status = format!("Could not load your scheduled messages: {e}"),
-            },
+            Ans::List { team, result } if team == self.sched.team => {
+                self.sched.asking = false;
+                match result {
+                    Ok(list) => self.sched.list = list,
+                    Err(e) => self.status = format!("Could not load your scheduled messages: {e}"),
+                }
+            }
             Ans::List { .. } => {}
             Ans::Created { channel, root, msg, uids, at_ms, error, lost } => {
                 (self.sched.busy, self.sched.stale) = (None, true); // after an error too: the request may have arrived
@@ -385,7 +391,7 @@ impl App {
                 if let Some(Dlg::Edit { team, mut item, mut text, mut when, .. }) = edit {
                     let mut error = why;
                     if let Some(newer) = newer {
-                        let now = chrono::Local::now();
+                        let now = crate::dates::now();
                         if when == stamp(item.at, &now) {
                             when = stamp(newer.at, &now); // an untouched time follows the other device
                         }
@@ -417,6 +423,7 @@ impl App {
 
     /// The server has the message: it leaves its box. Text typed since stays.
     fn clear_scheduled_box(&mut self, channel: &str, root: &str, msg: &str, uids: &[u64]) {
+        self.draft_sent(channel, root, msg);
         let gone = |list: &mut Vec<Att>| list.retain(|a| !uids.contains(&a.uid));
         if let Some(th) = self.thread.as_mut().filter(|t| !root.is_empty() && t.root == root) {
             if th.draft == msg {
@@ -518,7 +525,7 @@ impl App {
         dialog::forget_discard(&self.ctx, "sched_edit");
         self.post_dlg = Some(PostDlg::Scheduled(match act {
             Side::Edit(_) => {
-                let when = stamp(item.at, &chrono::Local::now());
+                let when = stamp(item.at, &crate::dates::now());
                 Dlg::Edit { team: self.sched.team.clone(), text: item.message.clone(), item, when, error: None }
             }
             Side::Send(_) => Dlg::Confirm { item, send: true },
@@ -528,7 +535,7 @@ impl App {
 
     /// Draw one of the windows; `false`: it is done.
     pub(crate) fn sched_dlg(&mut self, ui: &mut egui::Ui, d: &mut Dlg) -> bool {
-        let now = chrono::Local::now();
+        let now = crate::dates::now();
         // milliseconds
         let at = match &*d {
             Dlg::New { when, .. } => reminder_time(when, &now).map(|s| s * 1000),
@@ -753,6 +760,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn one_list_request_is_on_its_way_and_a_change_meanwhile_asks_once_more() {
+        let mut app = app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let asked = || rx.try_iter().filter(|c| matches!(c, Cmd::Sched(Op::List { .. }))).count();
+        let team = app.team_id().unwrap().to_string();
+        app.sched_sync();
+        assert_eq!(asked(), 1);
+        for _ in 0..5 {
+            app.sched.stale = true; // what a live event does
+            app.sched_sync();
+        }
+        assert_eq!(asked(), 0);
+        app.on_scheduled(Ans::List { team: "another".into(), result: Ok(vec![]) });
+        app.sched_sync();
+        assert_eq!(asked(), 0, "not the answer it waits for");
+        for (n, answer) in [Err("offline".into()), Ok(vec![])].into_iter().enumerate() {
+            app.on_scheduled(Ans::List { team: team.clone(), result: answer });
+            app.sched_sync();
+            app.sched_sync();
+            assert_eq!(asked(), 1 - n, "the five changes ask once more");
+        }
+        app.sched.asking = true;
+        app.teams.push(serde_json::from_value(json!({"id": "t2", "name": "t2", "display_name": "T2"})).unwrap());
+        app.team = app.teams.len() - 1;
+        app.sched_sync();
+        assert_eq!(asked(), 1, "another team's list does not wait");
+    }
+
+    #[test]
     fn a_box_keeps_its_text_until_the_server_has_it() {
         let mut app = app();
         app.draft = "later".into();
@@ -868,10 +905,9 @@ pub(crate) mod tests {
 
     #[test]
     fn an_untouched_time_is_kept_exactly() {
-        let zone = chrono_tz::America::New_York;
-        let now = zone.with_ymd_and_hms(2027, 11, 1, 0, 0, 0).unwrap();
+        let now = "2027-11-01T00:00[America/New_York]".parse().unwrap();
         // 01:30 on 7 November 2027 happens twice: the first one, with seconds, must stay as it is
-        let first = zone.with_ymd_and_hms(2027, 11, 7, 1, 30, 42).earliest().unwrap().timestamp_millis() + 5;
+        let first = "2027-11-07T01:30:42-04:00".parse::<jiff::Timestamp>().unwrap().as_millisecond() + 5;
         assert_eq!(edit_time("2027-11-07 01:30", first, &now), Some(first));
         assert_ne!(edit_time("2027-11-07 01:31", first, &now), Some(first));
         assert_eq!(edit_time(&stamp(1_000, &now), 1_000, &now), None, "an overdue one needs a new time");

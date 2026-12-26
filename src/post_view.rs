@@ -4,6 +4,7 @@
 //! Drawing a message: the `PostView` the list and the thread panel build, `draw_post` with its reaction chips, attachments and quick bar,
 //! and the helpers that clean text from other people for display.
 
+use crate::icons::Icon;
 use crate::api::*;
 use crate::botpost;
 use crate::cards;
@@ -119,6 +120,8 @@ pub(crate) struct Prepared {
     pub(crate) spots: Vec<(std::ops::Range<usize>, String)>,
     /// Images written in the message, offered as click-to-load pictures under it (`markdown::image_urls`).
     pub(crate) images: Vec<String>,
+    /// `youtube::in_text`
+    pub(crate) videos: Vec<youtube::Video>,
 }
 
 /// Draw a message body, folded behind "Show more" when it is long (see `markdown::should_fold`). Whether a post is expanded is kept
@@ -144,8 +147,8 @@ fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut e
 }
 
 /// A message's text as Markdown (also the channel header and purpose): hostile characters and images removed, links that show another
-/// address than they go to watched. `key` names the cached result of `markdown::prepare`.
-pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostView) {
+/// address than they go to watched. `key` names the cached result of `markdown::prepare`; `named` is `PostProps::channels` of a message.
+pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, named: &[(String, String)], v: &PostView) {
     let plain = latex::is_plain(ui.ctx(), text);
     if plain && !text::dirty(text) {
         ui.add(egui::Label::new(RichText::new(text).color(pal().body)).wrap());
@@ -161,13 +164,15 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostVi
     // valid while the text and the known names are unchanged (an edit with the same length must still re-render)
     if cache.get(key).is_none_or(|p| p.text != text || p.known_gen != v.known_gen) {
         // a plain text that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
-        let (prepared, formulas) = if plain { (text::clean(text).into_owned(), Vec::new()) } else { latex::prepare(ui.ctx(), text, v.known) };
+        // shortcut: copies all known names, once per message that names a channel I am not in; share them if that shows in a profile
+        let known = named.iter().any(|(n, _)| !v.known.channels.contains(n)).then(|| markdown::Known { named: named.to_vec(), ..v.known.clone() });
+        let (prepared, formulas) = if plain { (text::clean(text).into_owned(), Vec::new()) } else { latex::prepare(ui.ctx(), text, known.as_ref().unwrap_or(v.known)) };
         guard.extend(markdown::disguised_links(&prepared));
         let mut spots = if plain { Vec::new() } else { markdown::emoji_spots(&prepared, |n| v.custom.id(n).is_some()) };
         spots.extend(formulas);
         spots.sort_by_key(|(r, _)| r.start);
-        let images = if plain { Vec::new() } else { markdown::image_urls(text) };
-        cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images });
+        let images = if plain { Vec::new() } else { markdown::image_urls(text, &v.known.server) };
+        cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images, videos: youtube::in_text(text) });
     }
     drop(guard);
     let p = &cache[key];
@@ -329,13 +334,7 @@ pub(crate) fn clean_name(name: &str) -> String {
     clean_to(name, 120)
 }
 
-/// `clean_name` with a chosen length cap (message text in search results).
-pub(crate) fn clean_to(name: &str, max: usize) -> String {
-    // Hidden and reordering characters are dropped (see `text::clean`, which keeps emoji joiners), then every control character and line
-    // break, and the text is cut to `max` characters so a huge one cannot slow the layout.
-    let clean: String = text::clean_name(name).chars().filter(|c| !c.is_control()).collect();
-    if clean.chars().count() > max { format!("{}…", clean.chars().take(max).collect::<String>()) } else { clean }
-}
+pub(crate) use text::flat as clean_to;
 
 /// Attachments under a message: pictures the server made a preview for are drawn (and open larger when clicked); everything else is a
 /// plain "name (size)" line, never a link.
@@ -445,13 +444,19 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
         }
         let kind = if f.mime_type.starts_with("video/") { "Video" } else { "File" };
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{kind}: {name} ({})", media::human_size(f.size))).size(12.5).color(pal().muted));
+            let text = format!("{name} ({})", media::human_size(f.size));
+            mark(ui, Icon::File, pal().muted);
+            let r = ui.label(RichText::new(&text).size(12.5).color(pal().muted));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{kind}: {text}")));
             // viewing is allowed for a burn-on-read file too; `image` opens the viewer, which shows text for a text file
             if crate::preview::can_view(f) && ui.small_button("Preview").on_hover_text("Read it here").clicked() {
                 action.image = Some(f.clone());
             }
-            if v.video_ok && crate::preview::is_sound(f) && ui.small_button("Play").on_hover_text("Listen to it here").clicked() {
+            if v.video_ok && crate::preview::can_play(f, burn) && ui.small_button("Play").on_hover_text("Play it here").clicked() {
                 action.video = Some(f.clone());
+            }
+            if let Some(why) = embeds::why(&f.id) {
+                ui.label(RichText::new(format!("No preview: {why}")).size(11.0).color(pal().away));
             }
             if burn {
                 ui.label(RichText::new("view only").size(11.0).color(pal().faint));
@@ -463,6 +468,13 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
             }
         });
     }
+}
+
+/// The small icon in front of a marker or a file name; the text beside it says the same to a screen reader.
+fn mark(ui: &mut egui::Ui, icon: Icon, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+    crate::icons::paint(ui.painter(), rect, icon, color);
+    ui.add_space(-4.0);
 }
 
 /// Save (and, for safe types, Open) buttons for an attachment; a program or script gets a warning and only Save.
@@ -582,8 +594,8 @@ pub(crate) fn skip_row(ui: &mut egui::Ui, p: &Post, h: f32, named: bool, v: &Pos
 }
 
 /// A message's time; hovering it shows the full date. With `gutter`, it is centered in that width (the avatar column).
-fn time_label(ui: &mut egui::Ui, t: Option<chrono::DateTime<chrono::Local>>, twelve: bool, size: f32, gutter: Option<f32>) {
-    let label = egui::Label::new(RichText::new(t.map(|d| settings::format_time(&d, twelve)).unwrap_or_default()).size(size).color(pal().faint));
+fn time_label(ui: &mut egui::Ui, t: Option<jiff::ZonedDateTime>, twelve: bool, size: f32, gutter: Option<f32>) {
+    let label = egui::Label::new(RichText::new(t.as_ref().map(|d| settings::format_time(d.time(), twelve)).unwrap_or_default()).size(size).color(pal().faint));
     let r = match gutter {
         Some(w) => ui.add_sized([w, 14.0], label.truncate()),
         None => ui.add(label),
@@ -670,7 +682,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             {
                 jumbo::draw(ui, &pieces, v.custom, v.now);
             } else if !p.message.is_empty() || p.props.cards.is_empty() {
-                folded(ui, &p.id, &p.message, |ui| markdown_body(ui, &p.id, &p.message, v));
+                folded(ui, &p.id, &p.message, |ui| markdown_body(ui, &p.id, &p.message, &p.props.channels, v));
             }
             if p.edit_at > 0 && !editing_this {
                 // the server shows the history to the author only
@@ -691,16 +703,18 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             if p.is_pinned || v.flags.contains(&p.id) {
                 ui.horizontal(|ui| {
                     if p.is_pinned {
+                        mark(ui, Icon::Pin, pal().accent);
                         ui.label(RichText::new("Pinned").size(11.0).color(pal().accent));
                     }
                     if v.flags.contains(&p.id) {
+                        mark(ui, Icon::Bookmark, pal().away);
                         ui.label(RichText::new("Saved").size(11.0).color(pal().away));
                     }
                 });
             }
             draw_files(ui, p, v, &mut action);
             action.card = cards::draw_post_cards(ui, p, v);
-            embeds::draw(ui, p, v);
+            embeds::draw(ui, p, v, ask);
             draw_reactions(ui, p, v, ask, &mut action);
             draw_acks(ui, p, v, ask, &mut action);
             let chip = match reply_chip(p) {
@@ -946,7 +960,8 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             ui.set_min_width(150.0);
             crate::kit::menu(ui);
             let may = v.rights.get(&p.channel_id).map_or_else(Default::default, |(_, r)| *r);
-            if !v.lean && !burn && (q.mine || may.edit) && ui.button("Edit").clicked() {
+            let (edit, delete) = may_change(q.mine, burn, may);
+            if !v.lean && edit && ui.button("Edit").clicked() {
                 action.edit_start = Some((p.id.clone(), p.message.clone()));
             }
             if !v.lean && !burn && ui.button(if p.is_pinned { "Unpin from channel" } else { "Pin to channel" }).clicked() {
@@ -963,7 +978,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
                     crate::kit::menu(ui);
                     for d in &crate::custom_status::DndFor::ALL[1..] {
                         if ui.button(d.label()).clicked() {
-                            action.remind = Some((p.id.clone(), d.end(&chrono::Local::now())));
+                            action.remind = Some((p.id.clone(), d.end(&crate::dates::now())));
                         }
                     }
                     if ui.button("Custom…").clicked() {
@@ -979,7 +994,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             {
                 ui.ctx().copy_text(url);
             }
-            if !v.lean && (q.mine || (may.delete && !burn)) && crate::kit::menu_danger(ui, "Delete") {
+            if !v.lean && delete && crate::kit::menu_danger(ui, "Delete") {
                 action.delete = Some(p.id.clone());
             }
         });
@@ -1025,10 +1040,58 @@ fn icon_dots(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
     }
 }
 
+/// Whether the menu of a message offers Edit and Delete. A burn-on-read message is never edited, and only its author deletes it.
+fn may_change(mine: bool, burn: bool, may: crate::history::Rights) -> (bool, bool) {
+    (!burn && (mine || may.edit), mine || (may.delete && !burn))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::theme;
+
+    #[test]
+    fn edit_and_delete_are_offered_for_my_messages_and_by_right_for_others() {
+        use crate::history::Rights;
+        let (none, edit, delete) = (Rights::default(), Rights { edit: true, ..Default::default() }, Rights { delete: true, ..Default::default() });
+        for (mine, burn, may, want) in [
+            (true, false, none, (true, true)),
+            (false, false, none, (false, false)),
+            (false, false, edit, (true, false)),
+            (false, false, delete, (false, true)),
+            (true, true, edit, (false, true)),
+            (false, true, Rights { edit: true, delete: true, ..Default::default() }, (false, false)),
+        ] {
+            assert_eq!(may_change(mine, burn, may), want, "mine {mine} burn {burn} {may:?}");
+        }
+    }
+
+    #[test]
+    fn a_mention_in_the_edit_box_is_plain_text_and_enter_saves() {
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "main");
+        let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        };
+        for _ in 0..8 {
+            frame(&mut app, vec![]);
+        }
+        let me = app.my_id().to_string();
+        let id = app.posts.iter().rev().find(|p| p.user_id == me && !p.is_system()).map(|p| p.id.clone()).expect("a post of mine");
+        let name = app.names.values().next().cloned().unwrap();
+        app.begin_edit(id.clone(), String::new());
+        for _ in 0..4 {
+            frame(&mut app, vec![]);
+        }
+        let typed = format!("ask @{} and @here", &name[..1]);
+        frame(&mut app, vec![egui::Event::Text(typed.clone())]);
+        frame(&mut app, vec![]);
+        assert!(app.comp.is_none(), "no list of names that could take the Enter");
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(app.editing.borrow().is_none());
+        assert_eq!(app.posts.iter().find(|p| p.id == id).unwrap().message, typed);
+    }
 
     #[test]
     fn esc_cancels_the_edit() {
@@ -1129,11 +1192,13 @@ mod tests {
         hover_check(true, true, true);
     }
 
-    /// The sender picks these addresses: opening a burn-on-read post must not tell them.
+    /// The sender picks these addresses: opening a burn-on-read post must not tell them, not even with their host in my list.
     #[test]
     fn a_burn_post_asks_for_no_picture_from_elsewhere() {
         let asked = |kind: &str, no_image_proxy: bool| {
-            let post: Post = serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "me", "channel_id": "c1", "message": "x", "type": kind, "create_at": 1,
+            // `w.png`, written in the text, was not clicked: its host is in the list
+            settings::set_view(&settings::Settings { picture_hosts: "evil.example".into(), ..Default::default() });
+            let post: Post = serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "me", "channel_id": "c1", "message": "![w](https://evil.example/w.png) ![n](https://other.example/n.png)", "type": kind, "create_at": 1,
                 "props": {"from_webhook": "true", "override_icon_url": "https://evil.example/i.png", "attachments": [{"text": "t", "image_url": "https://evil.example/c.png"}]},
                 "metadata": {"embeds": [{"type": "image", "url": "https://evil.example/e.png"}, {"type": "opengraph", "url": "https://evil.example/", "data": {"title": "T", "images": [{"secure_url": "https://evil.example/o.png"}]}}]}}))
             .unwrap();
@@ -1158,6 +1223,8 @@ mod tests {
             want_files.take().into_iter().map(|w| w.0).collect::<Vec<_>>()
         };
         let (plain, direct) = (asked("", false), asked("", true));
+        assert!(plain.contains(&"preview:https://evil.example/w.png".into()) && direct.contains(&"direct:https://evil.example/w.png".into()));
+        assert!(!plain.iter().chain(&direct).any(|k| k.contains("other.example")), "a host that is not listed waits for a click");
         assert!(plain.len() >= 4 && plain.iter().all(|k| embeds::direct_target(k).is_none()), "through this server's proxy: {plain:?}");
         assert!(!direct.is_empty() && direct.iter().all(|k| embeds::direct_target(k).is_some()), "this server has none: {direct:?}");
         assert!(asked("burn_on_read", false).is_empty() && asked("burn_on_read", true).is_empty());

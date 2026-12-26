@@ -3,19 +3,29 @@
 
 //! The wire format between the app and `video-helper` (the helper includes this file too).
 //!
-//! * App to helper (stdin): `u64` little-endian length, then that many bytes of media. The helper never gets a path or a URL.
+//! * App to helper (stdin): `u64` little-endian length, then that many bytes of media, or `FROM_FILE` and no bytes: the media is then the
+//!   file the helper got as its stderr, open for reading only. The helper never gets a path or a URL.
 //!   Playback then continues on the SAME stdin with commands `[u8 type][u32 LE length][payload]` (see `Command`).
-//! * Helper to app (stdout): messages `[u8 type][u32 LE length][payload]`.
+//! * Helper to app (stdout): messages `[u8 type][u32 LE length][payload]`. The first is `R_HELLO`, sent before anything is read.
 //!
 //! Everything the helper sends is untrusted: the app calls `validate_reply` before it touches a payload.
 
 use std::io::{self, Read, Write};
 
+/// App and helpers are built and installed together, so their versions must be equal. (Development builds of one version are not told apart.)
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Largest media file handed to the helper.
 pub const MAX_MEDIA: u64 = 64 << 20;
+/// In place of the length: the media is the open file.
+pub const FROM_FILE: u64 = u64::MAX;
+/// Largest such file, and so the largest limit in the settings.
+pub const MAX_FILE: u64 = 1 << 30;
 /// Largest reply payload the app will read (a 2048x2048 RGBA frame is 16 MiB).
 pub const MAX_PAYLOAD: usize = 17 << 20;
 pub const MAX_SIDE: u32 = 2048;
+/// Largest `R_TEXT` message.
+pub const MAX_TEXT: usize = 20_000 * 139;
 
 /// A helper that would need more memory than it may have ends with this exit code.
 pub const EXIT_TOO_LARGE: i32 = 3;
@@ -25,7 +35,9 @@ pub const R_FRAME: u8 = 2; // u32 w, u32 h, i64 pts_ms, then w*h*4 bytes RGBA
 pub const R_AUDIO: u8 = 3; // i64 pts_ms, then f32 little-endian interleaved stereo at the rate the app asked for
 pub const R_ERROR: u8 = 4; // utf8 text
 pub const R_EOF: u8 = 5; // the end of the media was reached (a seek starts it again)
-pub const R_DONE: u8 = 6; // empty: a command finished; `b'S'` + u32 seq: the seek with that number is done, everything before is stale
+pub const R_DONE: u8 = 6; // empty: a single-use helper is finished, or a playing one still works on the next picture or sound; `b'S'` + u32 seq: the seek with that number is done, everything before is stale
+pub const R_HELLO: u8 = 7; // `VERSION`, once, first (`read_hello`)
+pub const R_TEXT: u8 = 8; // the words of one PDF page (`pdf_proto::parse` checks them)
 
 /// Most stereo frames (one sample per channel) in one audio message.
 pub const MAX_AUDIO_FRAMES: usize = 16384;
@@ -40,7 +52,6 @@ const C_STOP: u8 = 7;
 
 /// What the app tells the helper to do once it has the media. The helper treats these as untrusted too (it clamps every number).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))] // the helper parses, the app encodes
 pub enum Command {
     /// Start decoding: frames fit `max_w` x `max_h`; `audio_rate` 0 means no sound, else resample to that rate.
     Play { max_w: u32, max_h: u32, start_ms: i64, audio_rate: u32 },
@@ -52,7 +63,6 @@ pub enum Command {
     Stop,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // the helper parses, the app encodes
 impl Command {
     pub fn encode(&self) -> (u8, Vec<u8>) {
         match *self {
@@ -92,7 +102,6 @@ impl Command {
 }
 
 /// The payload of the `R_DONE` that ends a seek.
-#[cfg_attr(not(test), allow(dead_code))] // the helper writes it, the app only reads it
 pub fn seek_marker(seq: u32) -> [u8; 5] {
     let s = seq.to_le_bytes();
     [b'S', s[0], s[1], s[2], s[3]]
@@ -103,7 +112,6 @@ pub fn parse_marker(p: &[u8]) -> Option<u32> {
     (p.len() == 5 && p[0] == b'S').then(|| u32::from_le_bytes([p[1], p[2], p[3], p[4]]))
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // the app only writes in tests (the helper writes for real)
 pub fn write_msg<W: Write>(w: &mut W, ty: u8, parts: &[&[u8]]) -> io::Result<()> {
     let len: usize = parts.iter().map(|p| p.len()).sum();
     let len = u32::try_from(len).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "message too long"))?;
@@ -125,6 +133,19 @@ pub fn read_msg<R: Read>(r: &mut R) -> io::Result<(u8, Vec<u8>)> {
     let mut v = vec![0u8; len];
     r.read_exact(&mut v)?;
     Ok((h[0], v))
+}
+
+/// Not the fault of the file: the helper ended before it said anything, so it never got one.
+pub const NOT_STARTED: &str = "the helper could not start in its sandbox: please report this, with your macOS version (or your Linux system)";
+
+/// The first message of a helper. An error means that it is not the one that belongs to this app: nothing else it says can be trusted to mean
+/// what this app takes it for.
+pub fn read_hello<R: Read>(r: &mut R) -> Result<(), String> {
+    match read_msg(r) {
+        Ok((R_HELLO, v)) if v == VERSION.as_bytes() => Ok(()),
+        Ok(_) => Err("the helper is from another version: restart matterless (an update replaced it); if that does not help, install it again".into()),
+        Err(_) => Err(NOT_STARTED.into()),
+    }
 }
 
 /// Check a reply before use. `Err` means the helper misbehaved: the caller must drop it. Frames may not be bigger than `max_w` x `max_h`
@@ -160,6 +181,7 @@ pub fn validate_reply(ty: u8, p: &[u8], max_w: u32, max_h: u32) -> Result<(), St
             Ok(())
         }
         R_META | R_ERROR => if p.len() <= 16 * 1024 { Ok(()) } else { Err("text is too long".into()) },
+        R_TEXT => if p.len() <= MAX_TEXT { Ok(()) } else { Err("text is too long".into()) },
         R_EOF => if p.is_empty() { Ok(()) } else { Err("bad end marker".into()) },
         R_DONE => if p.is_empty() || parse_marker(p).is_some() { Ok(()) } else { Err("bad end marker".into()) },
         _ => Err(format!("unknown reply type {ty}")),
@@ -243,7 +265,24 @@ mod tests {
     fn other_replies() {
         assert!(validate_reply(R_EOF, &[], 1, 1).is_ok() && validate_reply(R_EOF, &[0], 1, 1).is_err());
         assert!(validate_reply(R_META, &vec![b'a'; 16 * 1024], 1, 1).is_ok() && validate_reply(R_ERROR, &vec![b'a'; 16 * 1024 + 1], 1, 1).is_err());
+        let most = MAX_TEXT;
+        assert!(validate_reply(R_TEXT, &vec![0; most], 1, 1).is_ok() && validate_reply(R_TEXT, &vec![0; most + 1], 1, 1).is_err());
         assert!(validate_reply(0, &[], 1, 1).is_err() && validate_reply(99, &[], 1, 1).is_err() && validate_reply(7, &[], 1, 1).is_err());
+    }
+
+    #[test]
+    fn only_a_helper_of_this_version_is_listened_to() {
+        let hello = |ty, text: &[u8]| {
+            let mut v = vec![];
+            write_msg(&mut v, ty, &[text]).unwrap();
+            read_hello(&mut v.as_slice())
+        };
+        assert_eq!(hello(R_HELLO, VERSION.as_bytes()), Ok(()));
+        // another version, and what helpers up to 0.5.0 said first
+        for (ty, text) in [(R_HELLO, &b"0.4.9"[..]), (R_HELLO, b""), (R_META, b"pages=1\n"), (R_ERROR, b"nope")] {
+            assert!(hello(ty, text).unwrap_err().contains("another version"));
+        }
+        assert_eq!(read_hello(&mut [].as_slice()).unwrap_err(), NOT_STARTED);
     }
 
     #[test]

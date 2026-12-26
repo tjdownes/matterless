@@ -163,6 +163,7 @@ impl ChannelsState {
     }
 
     /// Screenshot scene: the third fixture channel, open.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo_open(&mut self) {
         let Some(row) = self.rows.get(2).cloned() else { return };
         let (seq, _) = self.ask_detail(row.clone());
@@ -170,6 +171,7 @@ impl ChannelsState {
     }
 
     /// Fixture rows for the screenshot harness (demo mode sends no requests).
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self) {
         let chans = [("Town Square", "town-square", "O", "Engineering", "Company-wide announcements", 0), ("Off-Topic", "off-topic", "O", "Engineering", "Water cooler chat", 0), ("Release planning", "release-planning", "P", "Engineering", "Dates and blockers", 0), ("Design reviews", "design-reviews", "P", "Design", "", 0), ("Hiring", "hiring", "P", "Leadership", "Open roles", 0), ("Old project", "old-project", "O", "Support", "Closed in 2025", 1_797_000_000_000i64)];
         self.fill(chans.iter().enumerate().filter_map(|(i, (d, n, t, team, p, off))| row(&json!({"id": format!("c{i}"), "display_name": d, "name": n, "type": t, "team_display_name": team, "purpose": p, "delete_at": off, "create_at": 1_700_000_000_000i64}))).collect());

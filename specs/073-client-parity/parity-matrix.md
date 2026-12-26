@@ -25,10 +25,10 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | User group mentions `@group` | out | | | | enterprise (user groups) |
 | Confirm before @all/@channel/@here in a big channel | have | `GET /channels/{c}/stats` | member | | help.md "Before notifying a whole channel"; `mtl-8x9x` |
 | Slash commands: list, autocomplete, run, ephemeral answer | have | `GET /teams/{t}/commands`, `POST /commands/execute` | | | spec 033; `src/commands.rs` |
-| Slash commands that open a dialog (integrations) | have (no date, file, grid or dynamic fields) | `POST /actions/dialogs/submit`, `WS open_dialog` | | P3 | `mtl-511m`; `src/interact.rs` |
+| Slash commands that open a dialog (integrations) | have (every field kind but text previews) | `POST /actions/dialogs/submit`, `lookup`, `execute`, `WS open_dialog` | | P3 | `mtl-511m`, `mtl-hqwa`; `src/interact.rs`, `src/forms.rs` |
 | Scheduled posts (schedule, list, edit, delete, send now) | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
 | Drafts kept locally (channel and thread), restored after restart | have | | | | spec 049; help.md "Drafts"; `src/drafts.rs` |
-| Drafts synced with the server (other devices) | partial | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts[/{root}]`, `WS draft_*` | `AllowSyncedDrafts` | P3 | spec 074; text and priority, no attachments, at most 4 MiB of draft text held; `src/draftsync.rs` |
+| Drafts synced with the server (other devices) | partial | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts[/{root}]`, `WS draft_*` | `AllowSyncedDrafts` | P3 | spec 074; text, priority and files (not files alone: the server keeps no draft without text), at most 4 MiB of draft text held; `src/draftsync.rs` |
 | File upload: picker, drop, upload at once, progress, retry, limits | have | `POST /files` | upload_file | | spec 016, 058; help.md "Sending files" |
 | Paste a picture from the clipboard | have | `POST /files` | upload_file | | spec 064; `src/attach.rs` |
 | Paste files copied in Finder (macOS) | have | | | | spec 064; help.md "Sending files" |
@@ -86,7 +86,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Pictures linked in message text (Markdown images) | have | `GET /image?url=` | | | link plus a click-to-load picture, never fetched by itself (`markdown::image_urls`) |
 | Animated GIF | have | | | | help.md "Animated pictures" |
 | Video poster and playback | have | | | | spec 014; macOS only (other systems `mtl-ff4v.1`) |
-| File attachments: Save, Open | have | `GET /files/{f}` | | | spec 054 |
+| File attachments: Save, Open | have | `GET /files/{f}` | | | spec 054; progress and Cancel `mtl-82r` |
 | Link previews (OpenGraph cards) | have | `metadata.embeds`, `GET /image` | | | spec 036; `src/embeds.rs` |
 | YouTube card and in-place player | have | | | | spec 039, 042 (macOS) |
 | Permalink quote preview | have | `metadata.embeds` (permalink) | | | spec 036 |
@@ -114,8 +114,8 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Mute a channel | have | same (`mark_unread` mention) | | | spec 029 |
 | Favorite a channel | have | `POST .../categories` (favorites) | | | spec 029, 050; changes elsewhere show live (`preferences_changed`) |
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
-| Files list of the channel | have | `POST /teams/{t}/files/search` | | | spec 054; `mtl-tmu` (unverified on a real server) |
-| Channel bookmarks bar | have: licensed servers; emoji cannot be chosen, a file cannot be swapped | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks`, `POST .../{id}/sort_order`, `POST /files?bookmark=true` | {add,edit,delete,order}_bookmark_{public,private}_channel; DM/GM: not a guest | P3 | `mtl-1y6` |
+| Files list of the channel | have | `POST /teams/{t}/files/search` | | | spec 054; docs/testing.md; without a search engine the server lists only the newest 100 |
+| Channel bookmarks bar | have: licensed servers; standard emoji only as icons | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks`, `POST .../{id}/sort_order`, `POST /files?bookmark=true` | {add,edit,delete,order}_bookmark_{public,private}_channel; DM/GM: not a guest | P3 | `mtl-1y6` |
 | Join and leave messages (show or hide) | have | preference `advanced_settings/join_leave` | | | Settings, Display; `src/serverprefs.rs` |
 | Channel banner | out | | | | enterprise |
 | Browse, create, join, leave channel | have | | | | see `specs/069-left-panel-parity` |
@@ -134,7 +134,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Saved messages window, filters, unsave, undo | have | `GET /users/{u}/posts/flagged` | | | spec 066, 025 |
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
 | Recent searches | have | | | | spec 047 |
-| Search and its operators | have | | | | `specs/047-search-parity` |
+| Search and its operators | have | | | | `specs/047-search-parity`; results of other teams and keyboard use `mtl-wdf` |
 
 ## 5. Presence and custom status
 
@@ -147,7 +147,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Custom status of others on their card | have | `GET /users/{u}` props | | | spec 051, 034 |
 | Custom status in sidebar rows and message headers | have | `POST /users/ids` props, `user_updated` | | | standard emoji only; `mtl-w2e` |
 | Custom status with a custom emoji or a date and time | partial | | | P3 | `mtl-w2e` |
-| Automatic Away after inactivity | partial (system idle on macOS; Windows and Linux see input in the app window only) | `WS user_update_active_status` | | P3 | help.md "Presence dots"; `src/away.rs`; `mtl-2ehs` |
+| Automatic Away after inactivity | partial (system idle on macOS, Windows, GNOME and KDE on X11; other Linux desktops see input in the app window only) | `WS user_update_active_status` | | P3 | help.md "Presence dots"; `src/away.rs`; `mtl-2ehs` |
 | Do-not-disturb schedule | out | | | | not in the web app (durations only); not tested |
 | Out of office auto-replies | out | | | | enterprise; settings part in `specs/059-settings-parity` |
 
@@ -159,10 +159,10 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Rules: keywords, first name, @channel, thread replies, levels | have | `PUT /users/{u}/patch` (notify_props) | | | spec 044, 059; help.md "Notifications" |
 | Per-channel notification level | have | `PUT /channels/{c}/members/{u}/notify_props` | | | spec 044 |
 | Sound | have | | | | `specs/059-settings-parity`; `src/notify.rs` |
-| Click opens the channel | partial | | | P4 | macOS only; `mtl-gty` |
+| Click opens the channel | have: on Windows while the banner is on the screen | | | | not tried on Windows or Linux; `src/notify.rs`; `mtl-gty` |
 | Dock, taskbar, launcher and title unread badge | have | | | | spec 072; `src/launcher.rs`, `src/desktop.rs` |
-| Messages that arrived while offline notify | partial | member counts after reconnect | | P3 | one summary, open team only, after a dropped connection; spec 074 |
-| Live update of notification settings from other devices | partial | `WS preferences_changed` | | P3 | re-read at each channel refresh; `mtl-ukk` |
+| Messages that arrived while offline notify | partial | member counts after reconnect | | P3 | one summary for all teams after a dropped connection; what waited before the app started shows as unread only; specs 044, 074 |
+| Live update of notification settings from other devices | have | `WS user_updated`, `channel_member_updated` | | | `src/notifprefs.rs`; `mtl-ukk` |
 | Detect blocked system notifications | partial | | | P3 | best effort hint only; `mtl-kel` |
 | Tray icon, start at login | have | spec 076 | not tried on Windows or Linux | P3 | `mtl-dm6` |
 | Mobile push, email notifications | out | | | | not a desktop feature (server sends them) |
@@ -224,7 +224,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Contrast AA in both themes (tested) | have | | | | spec 055; help.md |
 | Text size (four steps) | have | | | | spec 055 |
 | Reduce motion (setting) | have | | | | spec 070 |
-| Follow the OS reduced-motion and text-size settings | missing | | | P4 | `mtl-q0k` |
+| Follow the OS reduced-motion and text-size settings | have (text size: Windows and GNOME on Wayland; macOS offers apps none) | | | P4 | `src/osprefs.rs`; `mtl-q0k` |
 | Full accessibility review | partial | | | P2 | `mtl-3ax`: names, focus and contrast covered by tests (admin console not included); a reader and keyboard walkthrough by a person is `mtl-0w0` |
 
 ## 11. Themes
@@ -252,8 +252,8 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 |---|---|---|---|---|---|
 | `https://server/team/pl/{id}` and channel links open in the app | have | | | | spec 030; help.md "Links to messages" |
 | `mattermost://` links (macOS, Windows, Linux) | have | | | | spec 031, 072; `src/extlink.rs`, `src/instance.rs`; Windows and Linux written, not run |
-| `/team/messages/@user` direct-message links | missing | | | P4 | `mtl-j14` |
-| Link to another team or unjoined channel: switch or join | have | | | | `src/permalink.rs`; `~channel` chips of unjoined channels stay `mtl-bnf` |
+| `/team/messages/@user` direct-message links | have | `GET /users/username/{name}` | | | `src/permalink.rs`; no conversation yet: opens the card |
+| Link to another team or unjoined channel: switch or join | have | | | | `src/permalink.rs`; `~channel` links of unjoined public channels ask before joining |
 
 ## 14. File preview
 
@@ -261,7 +261,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 |---|---|---|---|---|---|
 | Picture viewer (larger view, Save) | have | | | | spec 010, 054; close button `mtl-i6wm.2` |
 | Next and previous picture in a post | have | `GET /files/{f}/preview` | | | help.md "Attachments and pictures"; `src/preview.rs` |
-| PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code (`src/preview.rs`); PDF pages (`src/pdf.rs`, `pdf-helper/`; no text selection, search or zoom), macOS and Linux (Windows: no sandbox yet); audio in the player, macOS only (other systems `mtl-ff4v.1`); `mtl-d0td` |
+| PDF, text, code and audio preview inside the app | partial | `GET /files/{f}` | | P3 | text and code (`src/preview.rs`); PDF pages (`src/pdf.rs`, `pdf-helper/`) with zoom, search and copying text (`mtl-8tmb`), macOS and Linux (Windows: no sandbox yet); audio in the player, macOS only (other systems `mtl-ff4v.1`); `mtl-d0td` |
 | Copy public link | have | `GET /files/{f}/link` | | | help.md "Saving and opening files"; server setting `EnablePublicLink` |
 | Native save-as dialog | have | | | P3 | `mtl-5tq` |
 | Files of a channel, search | have | `POST /teams/{t}/files/search` | | | spec 054 |
@@ -289,17 +289,17 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 3. Channel view | 16 | 0 | 0 | 2 | 16 | 100% |
 | 4. Threads view, mentions, saved, pinned, recent | 10 | 0 | 0 | 0 | 10 | 100% |
 | 5. Presence and custom status | 6 | 2 | 0 | 2 | 8 | 88% |
-| 6. Notifications | 6 | 4 | 0 | 1 | 10 | 80% |
+| 6. Notifications | 8 | 2 | 0 | 1 | 10 | 90% |
 | 7. Profile and account | 11 | 2 | 0 | 0 | 13 | 92% |
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
 | 9. Keyboard shortcuts | 12 | 0 | 0 | 1 | 12 | 100% |
-| 10. Accessibility | 7 | 2 | 1 | 0 | 10 | 80% |
+| 10. Accessibility | 8 | 2 | 0 | 0 | 10 | 90% |
 | 11. Themes | 3 | 0 | 1 | 0 | 4 | 75% |
 | 12. Teams and servers | 4 | 1 | 0 | 0 | 5 | 90% |
-| 13. Deep links | 3 | 0 | 1 | 0 | 4 | 75% |
+| 13. Deep links | 4 | 0 | 0 | 0 | 4 | 100% |
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
 | 15. Performance and offline behaviour | 6 | 1 | 0 | 0 | 7 | 93% |
 
-**Total: 162 have, 14 partial, 3 missing, 12 out. Score 94.4% of the 179 rows in scope.**
+**Total: 166 have, 12 partial, 1 missing, 12 out. Score 96.1% of the 179 rows in scope.**
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

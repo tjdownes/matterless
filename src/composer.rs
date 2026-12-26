@@ -93,7 +93,8 @@ pub fn cards(ui: &mut egui::Ui, list: &[Att], compact: bool) -> Option<CardAct> 
                 if a.up == Up::Uploading {
                     p.rect_filled(tr, 6, Color32::from_black_alpha(110));
                     // a spinning arc drawn by hand: egui::Spinner asks for a repaint every frame, this one every 66 ms (see below)
-                    let t = ui.input(|i| i.time) as f32;
+                    let moving = !crate::motion::reduced();
+                    let t = if moving { ui.input(|i| i.time) as f32 } else { 0.7 }; // still: the arc, and the bar in the middle
                     let (c, r_arc) = (tr.center(), th.min(18.0) / 2.0);
                     let arc = (0..=12).map(|k| { let a = t * 6.0 + k as f32 * 0.4; c + vec2(a.cos(), a.sin()) * r_arc }).collect();
                     ui.painter().add(egui::Shape::line(arc, Stroke::new(2.0, Color32::WHITE)));
@@ -102,7 +103,9 @@ pub fn cards(ui: &mut egui::Ui, list: &[Att], compact: bool) -> Option<CardAct> 
                     let seg = bar.width() * 0.3;
                     let x = bar.left() + (bar.width() + seg) * ((t * 0.9) % 1.0) - seg;
                     ui.painter().with_clip_rect(bar).rect_filled(egui::Rect::from_min_size(egui::pos2(x, bar.top()), vec2(seg, bar.height())), 1, pal().accent);
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
+                    if moving {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
+                    }
                 }
                 if let Up::Failed(e) = &a.up {
                     r.clone().on_hover_text(e);
@@ -146,6 +149,7 @@ pub struct Env<'a> {
     pub known: &'a markdown::Known,
     pub md: &'a std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     pub guard: &'a std::cell::RefCell<HashMap<String, String>>,
+    pub custom: &'a crate::custom_emoji::State,
 }
 
 /// One message box (the channel's or a thread's) for `show`.
@@ -302,17 +306,22 @@ fn preview(ui: &mut egui::Ui, c: &Core) {
     } else {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (c.draft.as_str(), latex::inline_on(ui.ctx())).hash(&mut h);
+        (c.draft.as_str(), latex::inline_on(ui.ctx()), c.env.custom.version()).hash(&mut h);
         let (key, slot) = (h.finish(), c.id.with("prepared"));
-        let (_, (prepared, formulas)) = ui.data(|d| d.get_temp::<(u64, latex::Prepared)>(slot)).filter(|(k, _)| *k == key).unwrap_or_else(|| {
-            let new = (key, latex::prepare(ui.ctx(), c.draft, c.env.known));
+        let (_, (prepared, spots)) = ui.data(|d| d.get_temp::<(u64, latex::Prepared)>(slot)).filter(|(k, _)| *k == key).unwrap_or_else(|| {
+            let (out, mut spots) = latex::prepare(ui.ctx(), c.draft, c.env.known);
+            spots.extend(markdown::emoji_spots(&out, |n| c.env.custom.id(n).is_some()));
+            spots.sort_by_key(|(r, _)| r.start);
+            let new = (key, (out, spots));
             ui.data_mut(|d| d.insert_temp(slot, new.clone()));
             new
         });
         // every frame, not only when the text was prepared: a link whose words name another site is checked like one in a posted
         // message before it opens, even if the guard was cleared meanwhile
         c.env.guard.borrow_mut().extend(markdown::disguised_links(&prepared));
-        egui_commonmark::CommonMarkViewer::new().show(ui, &mut c.env.md.borrow_mut(), &markdown::pictured(&prepared, &formulas, |n| latex::uri(ui, n)));
+        let now = ui.input(|i| i.time);
+        let shown = markdown::pictured(&prepared, &spots, |n| latex::uri(ui, n).or_else(|| c.env.custom.texture_at(n, now, true).map(crate::custom_emoji::uri)));
+        egui_commonmark::CommonMarkViewer::new().show(ui, &mut c.env.md.borrow_mut(), &shown);
     }
 }
 

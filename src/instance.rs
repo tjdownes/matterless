@@ -52,7 +52,7 @@ impl Drop for Guard {
 pub fn start(link: Option<&str>, handler: impl Fn(Option<String>) + Send + 'static) -> Start {
     let attempt = dir().ok_or_else(|| io::Error::other("no folder for the lock")).and_then(|d| start_in(&d, link, handler));
     attempt.unwrap_or_else(|e| {
-        eprintln!("matterless: single instance is off: {e}");
+        crate::store::debug(|| format!("single instance is off: {e}"));
         Start::Alone
     })
 }

@@ -38,6 +38,9 @@ pub struct Config {
     pub last_check: i64,
     #[serde(default, deserialize_with = "crate::settings::lenient")]
     pub skipped_version: String,
+    /// `update::State::seen`.
+    #[serde(default, deserialize_with = "crate::settings::lenient")]
+    pub update_seen: String,
     /// The current server's name in the server list ("": shown by address), and the other servers (spec 077). The fields above are the
     /// current server's (app-wide: `notifications`, `settings`, the update check).
     #[serde(default)]
@@ -107,7 +110,7 @@ pub struct Synced {
     pub deleted: bool,
 }
 
-/// The unsent messages of one user on one server, oldest first. At most `MAX_DRAFTS`, each at most `MAX_DRAFT_CHARS` characters (cut), none blank.
+/// The unsent messages of one user on one server, oldest first. At most `MAX_DRAFTS`, each at most `MAX_DRAFT_BYTES` (cut), none blank.
 /// They are only loaded for the same `owner` (server and user id) that wrote them. They live in the settings file, which is private to
 /// this user (folder 0700, file 0600, see `write_private`); never in the keychain.
 #[derive(Serialize, Deserialize, PartialEq, Clone, Default)]
@@ -116,20 +119,24 @@ pub struct Drafts {
     pub items: Vec<Draft>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub server: Vec<Synced>,
+    /// Texts typed here that a version from another device took words out of: one per draft, until it is restored or dismissed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Draft>,
+    /// Drafts not written to the server until their text changes (key, hash of the text), see `draftsync::SyncState::held`.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub held: std::collections::HashMap<String, u64>,
     /// Drafts that were pushed out by the limit and are still in a box: not saved again until their text changes (else the limit would churn).
     #[serde(skip)]
     pushed_out: std::collections::HashMap<String, String>,
 }
 
 pub const MAX_DRAFTS: usize = 50;
-pub const MAX_DRAFT_CHARS: usize = 16_000;
+/// As much as a box takes from another device (`draftsync::MAX_BYTES`), so a merged text comes back whole.
+pub const MAX_DRAFT_BYTES: usize = 65_536;
 
-/// `s` cut to `MAX_DRAFT_CHARS` characters (no copy).
+/// `s` cut to `MAX_DRAFT_BYTES`, between two code points (no copy).
 fn cut(s: &str) -> &str {
-    if s.len() <= MAX_DRAFT_CHARS {
-        return s; // no need to count characters
-    }
-    s.char_indices().nth(MAX_DRAFT_CHARS).map_or(s, |(i, _)| &s[..i])
+    &s[..s.floor_char_boundary(MAX_DRAFT_BYTES)]
 }
 
 impl Drafts {
@@ -143,6 +150,8 @@ impl Drafts {
             self.owner = owner.to_string();
             self.items.clear();
             self.server.clear();
+            self.kept.clear();
+            self.held.clear();
             self.pushed_out.clear();
         }
         let now: std::collections::HashMap<&str, &str> = live.iter().filter(|(_, t)| !t.trim().is_empty()).map(|(k, t)| (k.as_str(), cut(t))).collect();
@@ -150,28 +159,39 @@ impl Drafts {
         self.items.retain(|d| now.contains_key(d.key.as_str())); // a changed one is moved to the end below
         changed |= self.items.len() != before;
         for (k, _) in live {
-            let Some(text) = now.get(k.as_str()) else { continue };
-            if self.pushed_out.get(k.as_str()).is_some_and(|t| t == text) {
-                continue;
-            }
-            self.pushed_out.remove(k.as_str());
-            match self.items.iter().position(|d| d.key == *k) {
-                Some(i) if self.items[i].text == *text => {}
-                found => {
-                    if let Some(i) = found {
-                        self.items.remove(i);
-                    }
-                    self.items.push(Draft { key: k.clone(), text: text.to_string(), at: unix_now(), channel: String::new() });
-                    changed = true;
-                }
-            }
+            changed |= now.get(k.as_str()).is_some_and(|text| self.put(k, text));
         }
+        changed
+    }
+
+    /// One draft that is not blank; whether that changed anything.
+    pub fn put(&mut self, key: &str, text: &str) -> bool {
+        let text = cut(text);
+        if self.pushed_out.get(key).is_some_and(|t| t == text) {
+            return false;
+        }
+        self.pushed_out.remove(key);
+        let found = self.items.iter().position(|d| d.key == key);
+        if found.is_some_and(|i| self.items[i].text == text) {
+            return false;
+        }
+        let channel = found.map(|i| self.items.remove(i).channel).unwrap_or_default();
+        self.items.push(Draft { key: key.to_string(), text: text.to_string(), at: unix_now(), channel });
         while self.items.len() > MAX_DRAFTS {
             let old = self.items.remove(0);
             self.pushed_out.insert(old.key, old.text);
-            changed = true;
         }
-        changed
+        true
+    }
+
+    /// Note the recoverable texts (cut and bounded like the drafts, the newest stay). `(changed, some of them went)`.
+    pub fn set_kept(&mut self, mut kept: Vec<&Draft>) -> (bool, bool) {
+        kept.sort_by(|a, b| (a.at, &a.key).cmp(&(b.at, &b.key)));
+        let new: Vec<Draft> = kept.iter().skip(kept.len().saturating_sub(MAX_DRAFTS)).map(|d| Draft { text: cut(&d.text).to_string(), ..(*d).clone() }).collect();
+        let went = self.kept.iter().any(|d| !new.contains(d));
+        let changed = self.kept != new;
+        self.kept = new;
+        (changed, went)
     }
 
     /// Only the deletions still to be confirmed: what may be kept when drafts themselves may not.
@@ -193,7 +213,7 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default(), recent_searches: Vec::new(), recent_owner: String::new(), settings: Default::default(), drafts: Drafts::default(), last_check: 0, skipped_version: String::new(), name: String::new(), others: Vec::new() }
+        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default(), recent_searches: Vec::new(), recent_owner: String::new(), settings: Default::default(), drafts: Drafts::default(), last_check: 0, skipped_version: String::new(), update_seen: String::new(), name: String::new(), others: Vec::new() }
     }
 }
 
@@ -250,19 +270,30 @@ fn path() -> Option<PathBuf> {
     crate::userdirs::config().map(|d| d.join("matterless").join("config.json"))
 }
 
+/// A development aid: `MATTERLESS_DEBUG=1` prints these to the terminal. No secrets, no addresses or text of messages.
+pub fn debug(msg: impl FnOnce() -> String) {
+    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
+        eprintln!("matterless: {}", msg());
+    }
+}
+
+#[cfg(any(test, feature = "demo"))]
 thread_local! {
     static DEMO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Demo mode (`src/demo.rs`): the config is never read or written and nothing goes to the keychain. Per thread (the window's thread is the
 /// only one that matters: demo mode starts no worker), so a test that switches it on does not affect the others. One-way: no way to switch it off.
-/// shortcut: compiled into release builds too, but only `demo::Run::parse_env` calls it and that returns before it unless the `demo` feature is on.
+#[cfg(any(test, feature = "demo"))]
 pub fn set_demo() {
     DEMO.set(true);
 }
 
 pub fn demo() -> bool {
-    DEMO.get()
+    #[cfg(any(test, feature = "demo"))]
+    return DEMO.get();
+    #[cfg(not(any(test, feature = "demo")))]
+    false
 }
 
 impl Config {
@@ -547,7 +578,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000, channel: String::new() }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into(), name: "Work".into(), others: vec![Profile { server: "https://other.example.com".into(), ..Default::default() }] };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000, channel: String::new() }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into(), update_seen: "2026-12-21T10:00:00Z".into(), name: "Work".into(), others: vec![Profile { server: "https://other.example.com".into(), ..Default::default() }] };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
         // a config written before notifications existed still loads, with alerts on
@@ -596,11 +627,11 @@ mod tests {
         assert_eq!(d.items.last().unwrap().key, "c:59");
         assert!(!d.update("o1", &l), "a second look at the same boxes must change nothing");
         assert_eq!(d.items[0].key, "c:10");
-        // each at most 16000 characters, cut on a character boundary
-        let long = "é".repeat(MAX_DRAFT_CHARS + 500);
+        // each at most 64 KiB, cut on a character boundary
+        let long = format!("a{}", "é".repeat(MAX_DRAFT_BYTES));
         let mut d = Drafts::default();
         d.update("o", &[("c:x".to_string(), long.as_str())]);
-        assert_eq!(d.items[0].text.chars().count(), MAX_DRAFT_CHARS);
+        assert_eq!(d.items[0].text.len(), MAX_DRAFT_BYTES - 1);
         assert!(!d.update("o", &[("c:x".to_string(), long.as_str())])); // the same long text is not "changed" every frame
     }
 

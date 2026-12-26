@@ -174,7 +174,7 @@ impl App {
     /// settled, and only if the same channel is still there. A channel that was opened instead has been read by opening it.
     fn read_after_show(&mut self) {
         use permalink::Jump;
-        if matches!(self.jump, Some(Jump::Switching { .. } | Jump::Finding { .. } | Jump::Confirm(_) | Jump::Joining { .. } | Jump::Resolving { .. })) {
+        if self.jump.as_ref().is_some_and(Jump::asking) || matches!(self.jump, Some(Jump::Switching { .. } | Jump::Finding { .. } | Jump::Joining { .. } | Jump::Resolving { .. })) {
             return; // a link is still on its way
         }
         if self.tray.back.take().is_some_and(|was| was == self.current) && !self.chat_hidden() {

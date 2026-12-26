@@ -33,9 +33,14 @@ pub struct Rights {
     pub guest: bool,
 }
 
+/// Whether one of the roles (the answer of `POST /roles/names`) holds the permission.
+pub fn allows(roles: &Value, permission: &str) -> bool {
+    roles.as_array().into_iter().flatten().any(|r| r["permissions"].as_array().is_some_and(|p| p.iter().any(|x| x.as_str() == Some(permission))))
+}
+
 /// From the answer of `POST /roles/names`.
 fn rights_of(roles: &Value) -> Rights {
-    let has = |want: &str| roles.as_array().into_iter().flatten().any(|r| r["permissions"].as_array().is_some_and(|p| p.iter().any(|x| x.as_str() == Some(want))));
+    let has = |want: &str| allows(roles, want);
     let bm = |kind: &str| [("add", bookmarks::ADD), ("edit", bookmarks::EDIT), ("delete", bookmarks::DELETE), ("order", bookmarks::ORDER)].iter().filter(|(a, _)| has(&format!("{a}_bookmark_{kind}_channel"))).map(|(_, bit)| bit).sum();
     Rights {
         known: true,
@@ -55,27 +60,36 @@ fn rights_of(roles: &Value) -> Rights {
 /// My system, team and channel roles together, as the server adds them up. Runs on a worker thread.
 /// `team` is "" for a direct or group message.
 pub fn load_rights(c: &Client, team: &str, channel: &str) -> Result<Rights, String> {
-    let get = |path: String| c.get_value(&path).map_err(|e| e.to_string());
-    // (someone may look into a channel or team without being a member; any other failure must not pass for "no rights")
-    let member = |answer: Result<Value, String>| match answer {
+    let channel = safe_id(channel).map_err(|e| e.to_string())?;
+    let mine = member(c.get_value(&format!("/channels/{channel}/members/me")).map_err(|e| e.to_string()))?;
+    let (mine, roles) = my_permissions(c, team, &mine.map(|m| admin::role_names(m["roles"].as_str().unwrap_or(""))).unwrap_or_default())?;
+    if mine.is_empty() {
+        return Ok(Rights::default());
+    }
+    Ok(Rights { guest: mine.iter().any(|r| r == "system_guest"), ..rights_of(&roles) })
+}
+
+/// Someone may look into a channel or team without being a member; any other failure must not pass for "no rights".
+fn member(answer: Result<Value, String>) -> Result<Option<Value>, String> {
+    match answer {
         Err(e) if e.starts_with("403") || e.starts_with("404") => Ok(None),
         other => other.map(Some),
-    };
+    }
+}
+
+/// The names of my system and team roles and of `more` (channel roles), and what they allow: the answer of `POST /roles/names` (`allows`).
+/// `team` may be "". Runs on a worker thread.
+pub fn my_permissions(c: &Client, team: &str, more: &[String]) -> Result<(Vec<String>, Value), String> {
     let kept = |path: &str| c.roles_kept(path).map_err(|e| e.to_string());
-    let channel = safe_id(channel).map_err(|e| e.to_string())?;
     let mut answers = vec![kept("/users/me")?];
-    answers.extend(member(get(format!("/channels/{channel}/members/me")))?);
     if !team.is_empty() {
         answers.extend(member(kept(&format!("/teams/{}/members/me", safe_id(team).map_err(|e| e.to_string())?)))?);
     }
-    let mut roles: Vec<String> = answers.iter().flat_map(|a| admin::role_names(a["roles"].as_str().unwrap_or(""))).collect();
+    let mut roles: Vec<String> = answers.iter().flat_map(|a| admin::role_names(a["roles"].as_str().unwrap_or(""))).chain(more.iter().cloned()).collect();
     roles.sort();
     roles.dedup();
-    if roles.is_empty() {
-        return Ok(Rights::default());
-    }
-    let guest = roles.iter().any(|r| r == "system_guest");
-    Ok(Rights { guest, ..rights_of(&c.post_value("/roles/names", json!(roles)).map_err(|e| e.to_string())?) })
+    let known = if roles.is_empty() { Value::Null } else { c.post_value("/roles/names", json!(roles)).map_err(|e| e.to_string())? };
+    Ok((roles, known))
 }
 
 /// One earlier text of a message and when it was written.
@@ -259,6 +273,65 @@ mod tests {
         save(&mut app, "mine");
         assert!(app.confirm_post.is_none() && app.editing.borrow().is_none());
         assert_eq!(app.posts[0].message, "new");
+    }
+
+    #[test]
+    fn a_failed_question_for_my_rights_is_no_answer() {
+        // the first request gets this, the next one is refused
+        for status in ["500 Internal Server Error", "403 Forbidden", "200 OK"] {
+            let url = crate::api::tests::serve(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{{\"roles\":\"system_user\"}} ").into_bytes());
+            assert!(load_rights(&Client::from_token(&url, "t").unwrap(), "", "c1").is_err(), "{status}");
+        }
+        assert!(load_rights(&Client::from_token("http://127.0.0.1:9", "t").unwrap(), "", "../c").is_err());
+    }
+
+    #[test]
+    fn an_edit_that_waited_warns_when_the_message_is_newer() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        let post = |edit_at: i64, text: &str| serde_json::from_value::<Post>(json!({"id": "p1", "user_id": "u-ann", "channel_id": "c", "message": text, "edit_at": edit_at})).unwrap();
+        for (then, warns) in [(post(0, "old"), false), (post(7, "newer"), true)] {
+            app.posts = vec![post(0, "old")];
+            app.status.clear();
+            app.begin_edit("p1".into(), "old".into());
+            app.editing.borrow_mut().as_mut().unwrap().1 = "half done".into();
+            app.drop_editor(); // another channel, and back
+            app.posts = vec![then];
+            app.begin_edit("p1".into(), "newer".into());
+            assert_eq!(app.editing.borrow().as_ref().unwrap().1, "half done");
+            assert_eq!(app.status.contains("after you began this edit"), warns, "{}", app.status);
+            if warns {
+                // away and back once more: it is still based on the old text
+                app.drop_editor();
+                app.status.clear();
+                app.begin_edit("p1".into(), "newer".into());
+                assert!(app.status.contains("after you began this edit"));
+            }
+            *app.editing.borrow_mut() = None;
+        }
+        app.status.clear();
+        app.begin_edit("p1".into(), "newer".into());
+        assert!(app.status.is_empty(), "a fresh edit starts from the newer text");
+    }
+
+    #[test]
+    fn deleting_the_first_message_of_a_thread_mentions_its_replies() {
+        for (replies, root, want) in [(0, "", ""), (1, "", "Its reply is deleted too."), (4, "", "Its 4 replies are deleted too."), (4, "p0", "")] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = crate::demo::app(&ctx, "main");
+            app.posts = vec![serde_json::from_value(json!({"id": "p1", "root_id": root, "user_id": "u-ann", "channel_id": "c", "message": "hi", "reply_count": replies})).unwrap()];
+            app.confirm_post = Some(("p1".into(), None));
+            let mut shown = String::new();
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.show_post_confirm(ui));
+                out.textures_delta.clear();
+                shown = format!("{:?}", out.platform_output.accesskit_update);
+            }
+            assert!(shown.contains("cannot be undone"));
+            assert_eq!(shown.contains("deleted too"), !want.is_empty());
+            assert!(shown.contains(want), "{replies} {root}");
+        }
     }
 
     #[test]

@@ -37,10 +37,26 @@ fn toggle(chosen: &mut Vec<Me>, u: &Me) -> Result<(), String> {
     Ok(())
 }
 
-/// The server's people as rows: safe ids, not me, active accounts, each once, at most 50.
-fn people_rows(list: Vec<Me>, me: &str) -> Vec<Me> {
+/// The server's active people as rows, safe ids, each once, at most 50; then `gone`, the deactivated ones of my own conversations.
+fn people_rows(list: Vec<Me>, gone: Vec<Me>) -> Vec<Me> {
     let mut seen = HashSet::new();
-    list.into_iter().filter(|u| u.id != me && u.delete_at == 0 && safe_id(&u.id).is_ok() && seen.insert(u.id.clone())).take(RESULTS_MAX).collect()
+    let active = list.into_iter().filter(|u| u.delete_at == 0 && safe_id(&u.id).is_ok()).take(2 * RESULTS_MAX);
+    let mut rows: Vec<Me> = active.filter(|u| seen.insert(u.id.clone())).take(RESULTS_MAX).collect();
+    rows.extend(gone.into_iter().filter(|u| seen.insert(u.id.clone())).take(RECENT_MAX));
+    rows
+}
+
+/// The deactivated people I have a direct message with whose username contains `term`.
+/// shortcut: by username only, the app does not keep the full names of these people; ask for their records if that is missed.
+fn gone_partners(channels: &[Channel], me: &str, names: &HashMap<String, String>, gone: &HashSet<String>, term: &str) -> Vec<Me> {
+    let term = term.trim_start_matches('@').to_lowercase();
+    let ids = channels.iter().filter(|c| c.kind == "D" && c.delete_at == 0).filter_map(|c| dm_other(&c.name, me)).filter(|id| gone.contains(*id) && safe_id(id).is_ok());
+    ids.filter_map(|id| Some(Me { id: id.into(), username: names.get(id).filter(|n| n.to_lowercase().contains(&term))?.clone(), delete_at: 1, ..Default::default() })).collect()
+}
+
+/// Me (a conversation of my own) and deactivated people are never picked for a message with others: a click opens the conversation.
+fn opens_alone(u: &Me, me: &str) -> bool {
+    u.id == me || u.delete_at > 0
 }
 
 /// One recent conversation: a person (direct message) or a group message (opened as it is).
@@ -52,7 +68,7 @@ enum Recent {
 }
 
 /// My open direct and group messages, latest post first, at most 10. A direct message whose person's name is not known yet is left out.
-fn recent(channels: &[Channel], me: &str, names: &HashMap<String, String>, label: impl Fn(&Channel) -> String) -> Vec<Recent> {
+fn recent(channels: &[Channel], me: &str, names: &HashMap<String, String>, gone: &HashSet<String>, label: impl Fn(&Channel) -> String) -> Vec<Recent> {
     let mut list: Vec<&Channel> = channels.iter().filter(|c| (c.kind == "D" || c.kind == "G") && c.delete_at == 0).collect();
     list.sort_by_key(|c| std::cmp::Reverse(c.last_post_at));
     list.into_iter()
@@ -60,16 +76,16 @@ fn recent(channels: &[Channel], me: &str, names: &HashMap<String, String>, label
             if c.kind == "G" {
                 return Some(Recent::Group { id: c.id.clone(), label: clean_to(&label(c), 80) });
             }
-            let id = dm_other(&c.name, me).filter(|id| *id != me && safe_id(id).is_ok())?;
+            let id = dm_other(&c.name, me).filter(|id| safe_id(id).is_ok())?;
             let username = names.get(id)?.clone();
-            Some(Recent::Person(Me { id: id.to_string(), username, ..Default::default() }))
+            Some(Recent::Person(Me { id: id.to_string(), username, delete_at: gone.contains(id).into(), ..Default::default() }))
         })
         .take(RECENT_MAX)
         .collect()
 }
 
 /// Full name, else the username (the shown title of a person).
-fn title(u: &Me) -> String {
+pub(crate) fn title(u: &Me) -> String {
     let full = clean_to(&format!("{} {}", u.first_name, u.last_name), 129);
     let full = full.trim();
     if full.is_empty() { clean_name(&u.username).to_string() } else { full.to_string() }
@@ -101,12 +117,12 @@ pub struct DmDlg {
 
 impl DmDlg {
     /// Keep an answer only when it is the one asked for last.
-    fn take_people(&mut self, seq: u64, result: Result<Vec<Me>, String>, me: &str) -> bool {
+    fn take_people(&mut self, seq: u64, result: Result<Vec<Me>, String>, gone: impl FnOnce(&str) -> Vec<Me>) -> bool {
         if self.asked_seq != seq || self.asked.is_empty() {
             return false;
         }
         self.gen_ += 1;
-        self.results = Some(result.map(|l| people_rows(l, me)).map_err(|e| clean_to(&e, 200)));
+        self.results = Some(result.map(|l| people_rows(l, gone(&self.asked))).map_err(|e| clean_to(&e, 200)));
         true
     }
 }
@@ -125,6 +141,7 @@ impl App {
     }
 
     /// Demo scenes: `found` shows a search with two people picked, otherwise the empty box (recent conversations) with an error line.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_dm(&mut self, found: bool) {
         self.open_dm();
         let person = |id: &str, first: &str, last: &str| Me { id: format!("u-{id}"), username: id.into(), first_name: first.into(), last_name: last.into(), ..Default::default() };
@@ -143,10 +160,15 @@ impl App {
     pub fn on_dm_people(&mut self, seq: u64, result: Result<Vec<Me>, String>) {
         let me = self.my_id().to_string();
         let Some(d) = self.dm.as_mut() else { return };
-        if !d.take_people(seq, result, &me) {
+        if !d.take_people(seq, result, |term| gone_partners(&self.channels, &me, &self.names, &self.deactivated, term)) {
             return;
         }
         if let Some(Ok(rows)) = &d.results {
+            for u in rows {
+                if u.delete_at == 0 {
+                    self.deactivated.remove(&u.id);
+                }
+            }
             let ask: Vec<String> = rows.iter().filter(|u| !self.presence.contains_key(&u.id)).map(|u| u.id.clone()).collect();
             for u in rows {
                 self.names.entry(u.id.clone()).or_insert_with(|| u.username.clone());
@@ -207,7 +229,7 @@ impl App {
             d.has_dm = self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me)).map(String::from).collect();
             // the rows: recent conversations while the box is empty, the answer for the text otherwise
             d.base = if q.is_empty() {
-                recent(&self.channels, &me, &self.names, |c| self.label(c))
+                recent(&self.channels, &me, &self.names, &self.deactivated, |c| self.label(c))
             } else if fresh {
                 d.results.as_ref().and_then(|r| r.as_ref().ok()).map(|l| l.iter().cloned().map(Recent::Person).collect()).unwrap_or_default()
             } else {
@@ -216,7 +238,7 @@ impl App {
             d.key = Some(key);
         }
         let (base, has_dm) = (std::mem::take(&mut d.base), std::mem::take(&mut d.has_dm));
-        let rows: Vec<&Recent> = base.iter().filter(|r| !matches!(r, Recent::Person(u) if d.chosen.iter().any(|c| c.id == u.id))).collect();
+        let rows: Vec<&Recent> = base.iter().filter(|r| !matches!(r, Recent::Person(u) if d.chosen.iter().any(|c| c.id == u.id) || (!d.chosen.is_empty() && opens_alone(u, &me)))).collect();
         let (down, up, enter) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)));
         if down {
             d.sel += 1;
@@ -319,7 +341,8 @@ impl App {
                                     };
                                     ui.painter().circle(av.right_bottom() - vec2(2.0, 2.0), 5.0, col, Stroke::new(1.5, pal().panel));
                                 }
-                                (title(u), format!("@{}", clean_name(&u.username)), if has_dm.contains(u.id.as_str()) { "Conversation open" } else { "" })
+                                let hint = if u.delete_at > 0 { "Deactivated" } else if has_dm.contains(u.id.as_str()) { "Conversation open" } else { "" };
+                                (format!("{}{}", title(u), if u.id == me { " (you)" } else { "" }), format!("@{}", clean_name(&u.username)), hint)
                             }
                             Recent::Group { label, .. } => {
                                 ui.painter().circle_filled(av.center(), 14.0, pal().ground);
@@ -364,6 +387,16 @@ impl App {
                 Some(Recent::Group { id, .. }) => {
                     self.open_channel(id.clone());
                     return;
+                }
+                Some(Recent::Person(u)) if opens_alone(u, &me) => {
+                    if let Some(c) = self.channels.iter().find(|c| c.kind == "D" && dm_other(&c.name, &me) == Some(u.id.as_str())) {
+                        self.open_channel(c.id.clone());
+                        return;
+                    }
+                    if u.id == me && !d.frozen {
+                        (d.busy, d.error) = (true, String::new());
+                        self.cmd(Cmd::DmOpen { ids: vec![me.clone()], seq: d.win });
+                    }
                 }
                 Some(Recent::Person(u)) => match toggle(&mut d.chosen, u) {
                     Ok(()) => {
@@ -431,37 +464,93 @@ mod tests {
     }
 
     #[test]
-    fn answers_keep_active_safe_unique_people_without_me_at_most_50() {
-        let mut gone = user(A);
-        gone.delete_at = 5;
-        let mut list = vec![gone, user(ME), user("bad id"), user(B), user(B)];
+    fn answers_keep_safe_unique_active_people_and_add_my_deactivated_ones() {
+        let gone = |id| Me { delete_at: 5, ..user(id) };
+        let mut list = vec![gone(A), user(ME), user("bad id"), user(B), user(B)];
         list.extend((0..80).map(|i| user(&format!("{i:026}"))));
-        let rows = people_rows(list, ME);
-        assert_eq!(rows.len(), RESULTS_MAX);
-        assert_eq!(rows[0].id, B);
-        assert!(rows.iter().all(|u| u.id != A && u.id != ME && u.id != "bad id"));
+        let rows = people_rows(list, vec![gone(C), gone(B)]);
+        assert_eq!(rows.len(), RESULTS_MAX + 1, "a full list of active people does not push mine out, nor mine them");
+        assert_eq!(rows[..2].iter().map(|u| u.id.as_str()).collect::<Vec<_>>(), [ME, B]);
+        assert!(rows.last().is_some_and(|u| u.id == C) && !rows.iter().any(|u| u.id == A));
+        assert!(opens_alone(rows.last().unwrap(), ME) && opens_alone(&rows[0], ME) && !opens_alone(&rows[1], ME));
+    }
+
+    #[test]
+    fn deactivated_people_are_found_among_my_own_conversations_only() {
+        let names = HashMap::from([(A, "Anna"), (B, "bob"), (C, "hanna")].map(|(k, v)| (k.to_string(), v.to_string())));
+        let cs = [chan("c1", &format!("{A}__{ME}"), "D", 1), chan("c2", &format!("{ME}__{B}"), "D", 1), chan("c3", C, "O", 1)];
+        let gone = HashSet::from([A, B, C].map(String::from));
+        let found = |gone: &HashSet<String>, term: &str| gone_partners(&cs, ME, &names, gone, term).into_iter().map(|u| (u.username, u.delete_at > 0)).collect::<Vec<_>>();
+        assert_eq!(found(&gone, "@ANN"), [("Anna".to_string(), true)], "hanna is no partner of mine");
+        assert!(found(&HashSet::new(), "ann").is_empty(), "an active partner comes from the server");
+    }
+
+    #[test]
+    fn my_own_conversation_is_created_when_there_is_none() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        app.me = Some(user(ME));
+        app.teams = vec![Team { id: "t1".into(), name: "t1".into(), display_name: "One".into(), delete_at: 0, last_team_icon_update: 0 }];
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.open_dm_with("nm".into());
+        let d = app.dm.as_mut().unwrap();
+        (d.asked, d.asked_seq) = ("nm".into(), 5);
+        app.on_dm_people(5, Ok(vec![user(ME)]));
+        let win = app.dm.as_ref().unwrap().win;
+        let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let ctx = egui::Context::default();
+        for events in [vec![], vec![enter]] {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.dm_ui(ui)).textures_delta.clear();
+        }
+        let asked: Vec<_> = rx.try_iter().filter_map(|c| if let Cmd::DmOpen { ids, seq } = c { Some((ids, seq)) } else { None }).collect();
+        assert_eq!(asked, [(vec![ME.to_string()], win)]);
+        assert!(app.dm.as_ref().unwrap().busy);
+        app.on_dm_done(win, Ok(chan("mine", &format!("{ME}__{ME}"), "D", 0)));
+        assert!(app.dm.is_none() && app.current.as_deref() == Some("mine"));
     }
 
     #[test]
     fn recent_conversations_are_newest_first_open_only_and_at_most_10() {
         let names: HashMap<String, String> = [(A, "ann"), (B, "bob")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let mut cs = vec![chan("c1", &format!("{A}__{ME}"), "D", 10), chan("c2", &format!("{ME}__{B}"), "D", 30), chan("c3", "grp", "G", 20), chan("c4", "town", "O", 99), chan("c5", &format!("{ME}__{C}"), "D", 40)];
-        let r = recent(&cs, ME, &names, |c| c.name.clone());
+        let gone = HashSet::from([A.to_string()]);
+        let r = recent(&cs, ME, &names, &gone, |c| c.name.clone());
+        assert!(r.iter().all(|x| !matches!(x, Recent::Person(u) if (u.delete_at > 0) != (u.id == A))));
         // c5's person has no known name; the public channel is not a conversation
         assert_eq!(r.iter().map(|x| match x { Recent::Person(u) => u.username.clone(), Recent::Group { label, .. } => label.clone() }).collect::<Vec<_>>(), ["bob", "grp", "ann"]);
         cs.extend((0..20).map(|i| chan(&format!("g{i}"), "g", "G", 100 + i)));
-        assert_eq!(recent(&cs, ME, &names, |c| c.name.clone()).len(), RECENT_MAX);
+        assert_eq!(recent(&cs, ME, &names, &gone, |c| c.name.clone()).len(), RECENT_MAX);
+        let mine = [chan("me", &format!("{ME}__{ME}"), "D", 1)];
+        assert!(matches!(&recent(&mine, ME, &HashMap::from([(ME.into(), "tj".into())]), &gone, |c| c.name.clone())[..], [Recent::Person(u)] if u.id == ME), "my own conversation");
     }
 
     #[test]
     fn only_the_latest_request_number_is_answered() {
         let mut d = DmDlg { asked: "an".into(), asked_seq: 7, ..Default::default() };
-        assert!(!d.take_people(6, Ok(vec![user(A)]), ME));
+        assert!(!d.take_people(6, Ok(vec![user(A)]), |_| vec![]));
         assert!(d.results.is_none());
-        assert!(d.take_people(7, Ok(vec![user(A)]), ME));
+        assert!(d.take_people(7, Ok(vec![user(A)]), |_| vec![]));
         assert_eq!(d.results.as_ref().unwrap().as_ref().unwrap().len(), 1);
         d.asked.clear(); // the box was emptied meanwhile
-        assert!(!d.take_people(7, Ok(vec![]), ME));
+        assert!(!d.take_people(7, Ok(vec![]), |_| vec![]));
+    }
+
+    #[test]
+    fn a_deactivated_person_and_my_own_conversation_open_without_being_picked() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        app.me = Some(user(ME));
+        app.teams = vec![Team { id: "t1".into(), name: "t1".into(), display_name: "One".into(), delete_at: 0, last_team_icon_update: 0 }];
+        app.channels = vec![chan("c1", &format!("{A}__{ME}"), "D", 10)].into();
+        app.names.insert(A.into(), "ann".into());
+        app.deactivated.insert(A.into());
+        app.open_dm();
+        let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let ctx = egui::Context::default();
+        for events in [vec![], vec![enter]] {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.dm_ui(ui));
+            out.textures_delta.clear();
+        }
+        assert!(app.dm.is_none() && app.current.as_deref() == Some("c1"));
     }
 
     #[test]

@@ -117,23 +117,17 @@ impl App {
                 ui.memory_mut(|mem| mem.surrender_focus(id));
             }
         }
-        let (mut go, mut cancel) = (false, false);
         let title = format!("Notify everyone with @{}?", m.word);
-        let out = dialog::Dialog::new("confirm_mass", &title).keep_on_backdrop().no_default().actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                let who = match m.members {
-                    None => "Checking how many people are in this channel…".to_string(),
-                    Some(n) if n > 1 => format!("This message can notify up to {} people in this channel.", n - 1),
-                    Some(_) => "This message can notify everyone in this channel.".to_string(),
-                };
-                ui.label(kit::muted(&who));
-            });
-            dlg.footer(ui, |ui| {
-                go = kit::primary(ui, "Send", true);
-                cancel = kit::secondary(ui, "Cancel", true);
-            });
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_mass", &title).keep_on_backdrop().no_default(), "Send", false, |ui| {
+            let who = match m.members {
+                None => "Checking how many people are in this channel…".to_string(),
+                Some(n) if n > 1 => format!("This message can notify up to {} people in this channel.", n - 1),
+                Some(_) => "This message can notify everyone in this channel.".to_string(),
+            };
+            ui.label(kit::muted(&who));
+            true
         });
-        let cancel = cancel || out.close;
+        let (go, cancel) = (answer == Some(true), answer == Some(false));
         if cancel && !forward {
             self.mass_focus = Some(usize::from(!m.root.is_empty()));
         } else if !cancel {

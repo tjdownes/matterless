@@ -41,6 +41,7 @@ impl App {
             me: self.me.as_ref().map_or(String::new(), |m| m.username.to_ascii_lowercase()),
             channels: self.channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P")).map(|c| c.name.to_ascii_lowercase()).collect(),
             server: self.server.clone(),
+            named: vec![],
             team: self.teams.get(self.team).map(|t| t.name.clone()).unwrap_or_default(),
         };
     }
@@ -67,43 +68,43 @@ impl App {
         if self.link_ask.is_none() {
             self.link_ask = asked;
         }
+        if let Some(e) = permalink::take_elsewhere(ctx, &self.servers.others, confirmed.as_deref()) {
+            self.ask_elsewhere(e);
+        }
     }
 
     /// "This link goes somewhere else than it says": shows both and opens only on a click on Open.
     pub fn link_confirm_ui(&mut self, ui: &mut egui::Ui) {
         let Some((shown, dest)) = self.link_ask.clone() else { return };
-        let mut decision = None;
         let site = url::Url::parse(&dest).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
         let from_command = shown == COMMAND_ASK;
-        let out = crate::dialog::Dialog::new("confirm_link", if from_command { COMMAND_ASK } else { "This link goes somewhere else than it says" }).actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                if !from_command {
-                    ui.label(RichText::new("The link shows:").color(pal().muted));
-                    ui.label(RichText::new(clean_to(&shown, 120)).color(pal().body));
-                    ui.add_space(4.0);
-                }
-                ui.label(RichText::new(if from_command { "It would open this site in your browser:" } else { "But it opens this site:" }).color(pal().muted));
-                ui.label(RichText::new(crate::kit::middle(&clean_to(&site, 400), 60)).strong().color(pal().warn_text));
-                ui.add(egui::Label::new(RichText::new(clean_to(&dest, 400)).size(12.0).color(pal().faint)).wrap());
-            });
-            dlg.footer(ui, |ui| {
-                if crate::kit::danger(ui, "Open anyway", true) {
-                    decision = Some(true);
-                }
-                if crate::kit::secondary(ui, "Cancel", true) {
-                    decision = Some(false);
-                }
-            });
-        });
-        match decision {
-            Some(true) => {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(dest.clone())); // `guard_links` lets this one through, then the usual filter checks it
-                self.link_ok = Some(dest);
-                self.link_ask = None;
+        let imitates = markdown::imitates(&clean_to(&shown, usize::MAX));
+        let title = match (from_command, imitates) {
+            (true, _) => COMMAND_ASK,
+            (_, true) => "This link is written with look-alike letters",
+            _ => "This link goes somewhere else than it says",
+        };
+        let address = markdown::opener_url(&dest).unwrap_or_else(|| dest.clone()); // in the plain letters it is opened with (`xn--…`)
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_link", title), "Open anyway", true, |ui| {
+            if !from_command {
+                ui.label(RichText::new("The link shows:").color(pal().muted));
+                ui.label(RichText::new(clean_to(&shown, 120)).color(pal().body));
+                ui.add_space(4.0);
             }
-            Some(false) => self.link_ask = None,
-            None if out.close => self.link_ask = None,
-            None => {}
+            ui.label(RichText::new(if from_command { "It would open this site in your browser:" } else { "But it opens this site:" }).color(pal().muted));
+            ui.label(RichText::new(kit::middle(&clean_to(&site, 400), 60)).strong().color(pal().warn_text));
+            if imitates {
+                ui.add(egui::Label::new(RichText::new("Some letters in it belong to another alphabet and only look like the usual ones.").color(pal().muted)).wrap());
+            }
+            ui.add(egui::Label::new(RichText::new(clean_to(&address, 400)).size(12.0).color(pal().faint)).wrap());
+            true
+        });
+        if answer.is_some() {
+            self.link_ask = None;
+        }
+        if answer == Some(true) {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(dest.clone())); // `guard_links` lets this one through, then the usual filter checks it
+            self.link_ok = Some(dest);
         }
     }
 }

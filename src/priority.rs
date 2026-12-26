@@ -124,6 +124,13 @@ pub struct Caps {
     /// LaTeX is drawn as formulas: in `latex` code blocks, and (only with the first) also between `$` signs in text.
     pub latex: bool,
     pub inline_latex: bool,
+    /// The server says its own (custom) emoji are switched off: it refuses uploads.
+    pub no_custom_emoji: bool,
+    /// The server says it sends no push notifications / no email notifications to anyone.
+    pub no_push: bool,
+    pub no_email: bool,
+    /// The server shows nobody when people were last active.
+    pub last_active: bool,
 }
 
 impl Caps {
@@ -146,12 +153,16 @@ impl Caps {
             confirm_mentions: on("EnableConfirmNotificationsToChannel"),
             public_link: on("EnablePublicLink"),
             scheduled: on("ScheduledPosts"),
+            last_active: on("EnableLastActiveTime"),
             crt: false,
             crt_default: None,
             sync_drafts: on("AllowSyncedDrafts"),
             no_image_proxy: v["HasImageProxy"].as_str() == Some("false"),
             latex: on("EnableLatex"),
             inline_latex: on("EnableLatex") && on("EnableInlineLatex"),
+            no_custom_emoji: v["EnableCustomEmoji"].as_str() == Some("false"),
+            no_push: v["SendPushNotifications"].as_str() == Some("false"),
+            no_email: v["SendEmailNotifications"].as_str() == Some("false"),
         }
     }
 }
@@ -243,6 +254,8 @@ pub struct PostProps {
     pub expire_at: i64,
     pub read_ms: i64,
     pub about: Vec<String>,
+    /// The server leaves this post out of the unread counts and tells nobody (`silent_notification`, unless `force_notification`).
+    pub silent: bool,
     /// The old and new value of a header or purpose change.
     pub old: String,
     pub new: String,
@@ -250,7 +263,12 @@ pub struct PostProps {
     pub bot: crate::botpost::BotProps,
     /// Bot cards (`props.attachments`).
     pub cards: Vec<crate::cards::Card>,
+    /// The channels its text names with `~` that the server says I may know of (`props.channel_mentions`): (URL name, its team's).
+    pub channels: Vec<(String, String)>,
 }
+
+/// Most channels taken from `props.channel_mentions` of one post.
+const MAX_CHANNELS: usize = 50;
 
 impl PostProps {
     pub fn from_json(props: &Value) -> PostProps {
@@ -258,7 +276,10 @@ impl PostProps {
         let about = ["username", "addedUsername", "removedUsername"].iter().filter_map(|k| props[*k].as_str()).filter(username).map(String::from).collect();
         let text = |a: &str, b: &str| props[a].as_str().or_else(|| props[b].as_str()).unwrap_or("").chars().take(600).collect();
         let (old, new) = (text("old_header", "old_purpose"), text("new_header", "new_purpose"));
-        PostProps { old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about, bot: crate::botpost::BotProps::from_json(props), cards: crate::cards::parse(&props["attachments"]) }
+        let channels = props["channel_mentions"].as_object().into_iter().flatten().filter_map(|(name, c)| Some((name.clone(), c["team_name"].as_str()?.to_string()))).take(MAX_CHANNELS).collect();
+        let force = &props["force_notification"];
+        let silent = props["silent_notification"] == true && force != &Value::Bool(true) && force.as_str().is_none_or(str::is_empty);
+        PostProps { silent, channels, old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about, bot: crate::botpost::BotProps::from_json(props), cards: crate::cards::parse(&props["attachments"]) }
     }
 }
 
@@ -386,6 +407,12 @@ pub fn unapplied_to(o: &SendOpts, burns: bool, got: Prio) -> Option<String> {
     }
 }
 
+/// The answer to a create, read once more when it lacks what was asked for: the server answers a second try of the same message with the
+/// post it already made, without its priority (seen on 12.2.1).
+pub fn confirmed<P>(posted: P, lost: impl Fn(&P) -> bool, read: impl FnOnce(&P) -> Option<P>) -> P {
+    if lost(&posted) { read(&posted).unwrap_or(posted) } else { posted }
+}
+
 /// `left_ms`: what is left of the time I have to read it, from the local monotonic deadline made when I opened it here (never from
 /// the server's `expire_at` against this computer's clock: a wrong clock could keep a message readable). No deadline: not opened here, so
 /// sealed (opening an already opened one again is harmless on the server).
@@ -438,9 +465,9 @@ impl Deadline {
 /// The time of an HTTP `Date` header in milliseconds: the three forms HTTP allows (IMF-fixdate, RFC 850, asctime); `None` for anything else.
 pub fn parse_http_date(d: &str) -> Option<i64> {
     let d = d.trim();
-    chrono::DateTime::parse_from_rfc2822(d).ok().map(|t| t.timestamp_millis()).or_else(|| {
-        ["%A, %d-%b-%y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"].iter().find_map(|f| chrono::NaiveDateTime::parse_from_str(d, f).ok()).map(|t| t.and_utc().timestamp_millis())
-    })
+    let utc = |f| jiff::civil::DateTime::strptime(f, d).and_then(|t| jiff::tz::TimeZone::UTC.to_timestamp(t));
+    let at = jiff::fmt::rfc2822::parse(d).map(|t| t.timestamp()).or_else(|_| utc("%A, %d-%b-%y %H:%M:%S GMT")).or_else(|_| utc("%a %b %e %H:%M:%S %Y"));
+    at.ok().map(|t| t.as_millisecond())
 }
 
 /// Take the text and files out of a burn-on-read post written by someone else unless I have it open here (a live deadline): the one place
@@ -555,12 +582,12 @@ fn popover(ui: &mut egui::Ui, caps: &Caps, p: &mut Prio) {
     }
     ui.separator();
     if caps.ack {
-        ui.checkbox(&mut p.ack, "Request acknowledgement");
+        crate::kit::outlined(ui, |ui| ui.checkbox(&mut p.ack, "Request acknowledgement"));
         ui.label(egui::RichText::new("An acknowledgement button will appear with your message").size(11.5).color(pal().muted));
     }
     if p.level == Level::Urgent && caps.persistent {
         ui.add_space(4.0);
-        ui.checkbox(&mut p.persistent, "Send persistent notifications");
+        crate::kit::outlined(ui, |ui| ui.checkbox(&mut p.persistent, "Send persistent notifications"));
         ui.label(egui::RichText::new(format!("Recipients will be notified every {} minutes until they acknowledge or reply", caps.interval_min)).size(11.5).color(pal().muted));
     }
 }
@@ -604,6 +631,8 @@ pub struct SendState {
     pub kept: std::collections::HashMap<String, SendOpts>,
     /// The settings of sends not yet answered, by send number: the answer is checked against them.
     pub in_flight: std::collections::HashMap<u64, SendOpts>,
+    /// The live event of a send still on its way showed it without its priority: the warning, for when its answer never comes.
+    pub echo_warn: std::collections::HashMap<u64, String>,
     /// Messages the server has not confirmed (see `outbox`).
     pub unsent: Vec<crate::outbox::Unsent>,
     pub next_id: u64,
@@ -648,14 +677,19 @@ pub struct BurnState {
 
 /// Channels whose size is remembered for the author's view.
 const MEMBERS_MAX: usize = 200;
-/// A channel's size is asked again after this long.
+/// A channel's size is asked again after this long, and one that never came (the request failed) after `MEMBERS_RETRY`.
 const MEMBERS_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+const MEMBERS_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl BurnState {
-    /// True when the member count of `channel` should be asked now (once per `MEMBERS_TTL`); marks it asked.
+    /// True when the member count of `channel` should be asked now (see `MEMBERS_TTL`); marks it asked.
     pub fn ask_members(&mut self, channel: &str) -> bool {
-        let now = std::time::Instant::now();
-        if self.asked.get(channel).is_some_and(|t| now.duration_since(*t) < MEMBERS_TTL) {
+        self.ask_members_at(channel, std::time::Instant::now())
+    }
+
+    fn ask_members_at(&mut self, channel: &str, now: std::time::Instant) -> bool {
+        let wait = if self.members.contains_key(channel) { MEMBERS_TTL } else { MEMBERS_RETRY };
+        if self.asked.get(channel).is_some_and(|t| now.duration_since(*t) < wait) {
             return false;
         }
         if self.asked.len() >= MEMBERS_MAX {
@@ -687,11 +721,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_answer_without_its_priority_is_read_once_more_before_it_counts_as_lost() {
+        let lost = |p: &&str| p.is_empty();
+        assert_eq!(confirmed("urgent", lost, |_| panic!("complete: no second request")), "urgent");
+        assert_eq!(confirmed("", lost, |_| Some("urgent")), "urgent");
+        assert_eq!(confirmed("", lost, |_| None), "", "still lost when it cannot be read");
+    }
+
+    #[test]
     fn server_capabilities_are_read_from_the_string_switches() {
         let v = json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "false", "PersistentNotificationIntervalMinutes": "5",
             "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600"});
         assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() });
         assert_eq!(Caps::parse(&json!({})), Caps { interval_min: 1, ..Default::default() }); // nothing offered
+        assert!(Caps::parse(&json!({"EnableCustomEmoji": "false"})).no_custom_emoji && !Caps::parse(&json!({"EnableCustomEmoji": "true"})).no_custom_emoji && !Caps::parse(&json!({})).no_custom_emoji);
+        let mail = Caps::parse(&json!({"SendPushNotifications": "true", "SendEmailNotifications": "false"}));
+        assert!(!mail.no_push && mail.no_email);
+        let seen = |v: &str| Caps::parse(&json!({"EnableLastActiveTime": v})).last_active;
+        assert!(seen("true") && !seen("false") && !seen("") && !Caps::default().last_active, "hidden unless the server says otherwise");
         let latex = |a: &str, b: &str| { let c = Caps::parse(&json!({"EnableLatex": a, "EnableInlineLatex": b})); (c.latex, c.inline_latex) };
         assert_eq!([latex("true", "true"), latex("true", "false"), latex("false", "true")], [(true, true), (true, false), (false, false)]); // inline needs both
         assert!(Caps::parse(&json!({"HasImageProxy": "false"})).no_image_proxy && !Caps::parse(&json!({"HasImageProxy": "true"})).no_image_proxy);
@@ -958,6 +1005,18 @@ mod tests {
             st.ask_members(&format!("c{i}"));
         }
         assert!(st.asked.len() <= MEMBERS_MAX);
+    }
+
+    #[test]
+    fn a_member_count_that_failed_is_asked_again_sooner_than_one_that_came() {
+        let (mut st, start) = (BurnState::default(), std::time::Instant::now());
+        assert!(st.ask_members_at("c", start));
+        st.set_info("c".into(), 0, None); // failed
+        assert!(!st.ask_members_at("c", start + MEMBERS_RETRY / 2));
+        assert!(st.ask_members_at("c", start + MEMBERS_RETRY));
+        st.set_info("c".into(), 7, None);
+        assert!(!st.ask_members_at("c", start + MEMBERS_RETRY * 3));
+        assert!(st.ask_members_at("c", start + MEMBERS_RETRY + MEMBERS_TTL));
     }
 
     #[test]

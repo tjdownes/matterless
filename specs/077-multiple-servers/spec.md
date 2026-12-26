@@ -4,7 +4,7 @@ Add, switch, rename and remove Mattermost servers, and see which of the others h
 
 ## What the user sees
 - A server button under the teams on the rail: the list of servers (current one ticked), **Add server…**, **Rename this server…**, **Remove** for each other one (asks first). Its badge sums the other servers: a count of mentions, else a dot. The app badge (Dock, taskbar, tray, title) adds them to the current server's.
-- A direct message or mention on another server raises a notification that starts with the server's name; a click (macOS) goes there.
+- A direct message or mention on another server raises a notification that starts with the server's name; a click goes there.
 - The login form lists the other servers, so you can leave a server you are not signed in to (or cancel **Add server**).
 
 ## Design: one session on screen at a time
@@ -40,7 +40,7 @@ Failures: a busy server (429) is left alone for as long as it asks; a channel wh
 
 A click is kept in one slot that outlives the switch: the app switches (or says why not) and opens the message as a `mattermost://` link, which waits for the sign-in and channel list and changes team if needed.
 
-Not done (beads): a summary of what arrived while a server was unreachable, opening a `mattermost://` link that belongs to another listed server.
+A server that was unreachable gives one summary after the reconnect (`Live::sum_up`): the rise of the mention count, muted channels left out.
 
 ## Tests
 `src/servers.rs`: the config moves (park, switch, adopt, remove), a single-server file loads unchanged, the backup has no drafts; a switch leaves no posts, drafts, pictures, names, undo history or pending link behind, a late event from the old worker's channel is not seen, drafts come back on return; refused switches; the app badge; which notifications show; a click's switch and message.

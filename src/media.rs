@@ -4,7 +4,7 @@
 //! Decoding of pictures that come from the network. Everything here treats the bytes as hostile: strict size limits, only PNG and
 //! JPEG, and a hard cap on the decoded dimensions and memory so a tiny file cannot claim a gigantic image.
 
-use std::io::Cursor;
+use std::{io::Cursor, sync::{Mutex, MutexGuard, PoisonError}};
 
 /// A decoded picture: RGBA, 8 bits per channel.
 pub struct Rgba {
@@ -49,10 +49,19 @@ pub fn decode_picture(bytes: &[u8]) -> Result<Rgba, String> {
     decode(bytes, &PICTURE)
 }
 
+/// Held while a picture that may take up to `PICTURE.max_alloc` or more is decoded: several threads fetch such pictures, and a message full of
+/// huge ones must not take that much memory on each of them.
+static BIG: Mutex<()> = Mutex::new(());
+
+fn one_big() -> MutexGuard<'static, ()> {
+    BIG.lock().unwrap_or_else(PoisonError::into_inner) // (a decoder that panicked left nothing behind)
+}
+
 pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     if bytes.is_empty() || bytes.len() as u64 > lim.max_bytes {
         return Err("picture is empty or too large".into());
     }
+    let _one = (lim.max_alloc >= PICTURE.max_alloc).then(one_big);
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let ok = match reader.format() {
         Some(image::ImageFormat::Png | image::ImageFormat::Jpeg) => true,
@@ -480,6 +489,43 @@ mod tests {
         assert!(decode_picture(&png(4096, 1, ColorType::L8, 0)).is_ok());
         assert!(decode_picture(&png(4097, 1, ColorType::L8, 0)).is_err());
         assert!(decode_picture(&vec![0x89; (PICTURE.max_bytes + 1) as usize]).is_err());
+    }
+
+    #[test]
+    fn big_pictures_are_decoded_one_at_a_time_and_avatars_do_not_wait() {
+        let held = one_big();
+        let small = png(2, 2, ColorType::L8, 0);
+        assert!(decode_avatar(&small).is_ok() && decode_emoji(&small).is_ok());
+        let decoding = std::thread::spawn(move || decode_picture(&small).is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!decoding.is_finished(), "it waits for the one before");
+        drop(held);
+        assert!(decoding.join().unwrap());
+    }
+
+    /// Run by hand (bead mtl-y4e): the longest GIF, 150 frames of 2048 x 2048.
+    #[test]
+    #[ignore = "a measurement"]
+    fn perf_gif() {
+        let mut bytes = Vec::new();
+        let mut enc = image::codecs::gif::GifEncoder::new_with_speed(&mut bytes, 30);
+        for n in 0..150u8 {
+            enc.encode_frame(image::Frame::new(image::RgbaImage::from_pixel(2048, 2048, image::Rgba([n, 0, 0, 255])))).unwrap();
+        }
+        drop(enc);
+        let t = std::time::Instant::now();
+        assert_eq!(decode_gif(&bytes).unwrap().frames.len(), 150);
+        eprintln!("took {:?} for {} bytes", t.elapsed(), bytes.len());
+    }
+
+    /// Run by hand (bead mtl-y4e) under `/usr/bin/time -l` for the memory: four threads with three pictures of 11 megapixels each.
+    #[test]
+    #[ignore = "a measurement"]
+    fn perf_decode_peak() {
+        let b = png(4096, 2700, ColorType::Rgba8, 7);
+        let t = std::time::Instant::now();
+        std::thread::scope(|s| (0..4).for_each(|_| { s.spawn(|| (0..3).for_each(|_| assert!(decode_picture(&b).is_ok()))); }));
+        eprintln!("took {:?}", t.elapsed());
     }
 
     #[test]

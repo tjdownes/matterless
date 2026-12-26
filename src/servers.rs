@@ -118,6 +118,11 @@ impl State {
         self.storing.iter().any(|s| s.0)
     }
 
+    /// A saved sign-in is being changed or a server removed: a switch is refused until that is done.
+    pub fn settling(&self) -> bool {
+        !self.storing.is_empty() || self.removing.is_some()
+    }
+
     /// Close what is open (sign-out).
     pub fn close(&mut self) {
         (self.dlg, self.act) = (None, None);
@@ -164,11 +169,14 @@ impl App {
     /// Use the store on a thread, because the system may ask for permission first. One at a time, in the order asked: a sign-out's delete
     /// and the next sign-in's save must not swap.
     fn with_store(&mut self, job: impl FnOnce() + Send + 'static) {
-        let (before, ctx, demo) = (self.servers.store.take(), self.ctx.clone(), store::demo());
+        let (before, ctx) = (self.servers.store.take(), self.ctx.clone());
+        #[cfg(any(test, feature = "demo"))]
+        let demo = store::demo();
         self.servers.store = Some(thread::spawn(move || {
             if let Some(t) = before {
                 let _ = t.join();
             }
+            #[cfg(any(test, feature = "demo"))]
             if demo {
                 store::set_demo(); // (it is per thread: without it the keychain would be used)
             }
@@ -291,7 +299,7 @@ impl App {
         if self.current_server() != server {
             self.switch_server(Act::Switch(server.clone()));
         }
-        if self.current_server() == server {
+        if self.current_server() == server && !post.is_empty() {
             let place = server.split_once("://").map_or(server.as_str(), |s| s.1);
             self.ext_pending.push(&format!("mattermost://{place}/_/pl/{post}"), std::time::Instant::now()); // (the team part is not looked at)
         }
@@ -337,20 +345,22 @@ impl App {
     }
 
     /// Why a switch would lose something, if it would.
-    fn switch_blocker(&self) -> Option<&'static str> {
-        let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).any(|t| !t.trim().is_empty());
-        if self.servers.removing.is_some() {
+    pub(crate) fn switch_blocker(&self) -> Option<String> {
+        let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).chain(self.dsync.kept.values().map(|k| k.draft.text.as_str())).any(|t| !t.trim().is_empty());
+        let why = if self.servers.removing.is_some() {
             Some("A server is being removed: answer the keychain prompt first, or restart the app.") // also keeps its token from being used, or saved again, meanwhile
         } else if !self.servers.storing.is_empty() {
             Some("Your saved sign-in is still being changed: answer the keychain prompt first, or restart the app.") // whether the session can be kept is not known yet
         } else if self.quit_would_drop() {
             Some("Save or discard what you typed in the Admin console first.")
-        } else if self.pickers > 0 || self.all_atts().next().is_some() {
+        } else if self.pickers > 0 || self.all_atts().any(|a| !self.kept_on_server(a)) {
             Some("Send or remove the attached files first.")
+        } else if self.fl.saving() {
+            Some("A file is still being saved: wait for it, or cancel it, first.")
         } else if self.sched.pending() {
             Some("A scheduled message is still being saved or was refused: finish it (open its team) first.")
-        } else if self.send.burn_channels().any(|c| !if self.current.as_deref() == Some(c) { &self.draft } else { self.drafts.get(c).map_or("", String::as_str) }.trim().is_empty()) {
-            Some("Burn-on-read text is never saved: send or clear it first.")
+        } else if let Some(key) = self.waiting_burn_text() {
+            return Some(format!("Burn-on-read text is never saved, and some waits in {}. Open it and send or clear the text, or choose Restore or Dismiss above the box. Signing out drops it.", self.box_name(&key)));
         } else if !self.send.unsent.is_empty() || !self.send.in_flight.is_empty() {
             Some("A message is not sent yet: wait for it, or delete it.")
         } else if self.editing.borrow().is_some() {
@@ -361,7 +371,8 @@ impl App {
             Some("Drafts are not kept on this computer: send or clear your unsent text first.")
         } else {
             None
-        }
+        };
+        why.map(String::from)
     }
 
     /// The settings to write now. Signed out, the current server is only known from the file (`load` reads it).
@@ -369,14 +380,28 @@ impl App {
         if self.logged_in && !self.server.is_empty() {
             self.config(&self.server)
         } else {
-            Config { name: self.servers.name.clone(), others: self.servers.others.clone(), ..load() }
+            Config { name: self.servers.name.clone(), others: self.others_to_save(), ..load() }
         }
+    }
+
+    /// The servers I am not on, as they may be written: what the settings say not to keep is kept for none of them.
+    pub(crate) fn others_to_save(&self) -> Vec<Profile> {
+        let mut others = self.servers.others.clone();
+        for p in &mut others {
+            if self.settings.forget_drafts {
+                p.drafts = p.drafts.without_text();
+            }
+            if self.settings.forget_drafts || self.settings.forget_searches {
+                (p.recent_searches, p.recent_owner) = Default::default();
+            }
+        }
+        others
     }
 
     /// Leave the current server for another (`Act::Switch`) or for an empty sign-in form (`Act::Add`).
     pub(crate) fn switch_server(&mut self, act: Act) {
         if let Some(why) = self.switch_blocker() {
-            self.status = why.into();
+            self.status = why;
             return;
         }
         if !self.edit_stash.is_empty() && self.servers.discard_asked.as_ref() != Some(&self.edit_stash) {
@@ -640,6 +665,25 @@ mod tests {
     }
 
     #[test]
+    fn what_is_not_to_be_kept_is_written_for_no_server() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        app.logged_in = true;
+        app.server = "https://a.test".into();
+        app.stay = true;
+        app.draft_store = draft("https://a.test\nu1", "words for a");
+        (app.recent_searches, app.recent_owner) = (vec!["looked for a".into()], "a".into());
+        app.servers.others = vec![Profile { recent_searches: vec!["looked for b".into()], recent_owner: "b".into(), ..two().others.remove(0) }];
+        for (drafts, searches) in [(true, true), (true, false), (false, true)] {
+            (app.settings.forget_drafts, app.settings.forget_searches) = (!drafts, !searches);
+            let file = serde_json::to_string(&app.config("https://a.test")).unwrap();
+            for text in ["words for a", "for b"] {
+                assert_eq!(file.contains(&format!("\"{text}\"")), drafts, "{text}: {drafts} {searches}");
+            }
+            assert_eq!(file.matches("looked for").count(), if drafts && searches { 2 } else { 0 }, "{drafts} {searches}");
+        }
+    }
+
+    #[test]
     fn switching_and_back_keeps_each_servers_own_things() {
         let mut c = two();
         assert!(!c.switch_to("https://nowhere.test"));
@@ -675,6 +719,29 @@ mod tests {
         (app.logged_in, app.stay, app.server, app.user) = (true, true, "https://a.test".into(), "ann".into());
         app.servers.others = two().others;
         app
+    }
+
+    #[test]
+    fn a_link_for_another_server_waits_for_a_keychain_change() {
+        let mut app = on_a();
+        crate::permalink::tests::agreed(&mut app, "https://b.test/t/pl/abc");
+        let (answer, rx) = mpsc::channel();
+        app.servers.storing.push_back((false, rx));
+        app.leave_for_link();
+        assert!(app.server == "https://a.test" && app.jump.is_some() && !app.chan_modal(), "the link is kept, and nothing is in the way");
+        answer.send(Ok(())).unwrap();
+        app.servers_tick();
+        app.leave_for_link();
+        assert_eq!(app.url, "https://b.test");
+        assert_eq!(app.ext_pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
+
+        let mut app = on_a();
+        crate::permalink::tests::agreed(&mut app, "https://b.test/t/pl/abc");
+        let (_answer, rx) = mpsc::channel();
+        app.servers.storing.push_back((false, rx));
+        app.now += 61.0;
+        app.leave_for_link();
+        assert!(app.jump.is_none() && app.server == "https://a.test" && app.status.contains("dropped"), "not for ever");
     }
 
     #[test]
@@ -1199,6 +1266,10 @@ mod tests {
         app.server_click(&ctx);
         assert_eq!(waiting(&mut app), Some(permalink::Link::Post("p2".into())));
         assert_eq!(app.servers.others.len(), 1);
+        // a summary has no message to open: only the switch
+        *slot.lock().unwrap() = Some(("https://b.test".into(), String::new()));
+        app.server_click(&ctx);
+        assert!(slot.lock().unwrap().is_none() && waiting(&mut app).is_none());
     }
 
     #[test]

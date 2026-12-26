@@ -148,7 +148,7 @@ pub struct ChanRow {
 
 fn chan_row(c: Channel) -> ChanRow {
     let title = clean_to(if c.display_name.trim().is_empty() { &c.name } else { &c.display_name }, 64);
-    ChanRow { key: title.to_lowercase(), title, name: clean_to(&c.name, 64), purpose: clean_to(&c.purpose.split_whitespace().collect::<Vec<_>>().join(" "), 120), private: c.kind == "P", archived: c.delete_at > 0, id: c.id }
+    ChanRow { key: title.to_lowercase(), title, name: clean_to(&c.name, 64), purpose: crate::text::one_line(&c.purpose, 120), private: c.kind == "P", archived: c.delete_at > 0, id: c.id }
 }
 
 /// The "Channel type" filter of the browser.
@@ -281,7 +281,6 @@ pub fn rename_body(old_display: &str, old_name: &str, display: &str, name: &str)
     Ok((!m.is_empty()).then_some(serde_json::Value::Object(m)))
 }
 
-/// shortcut: the server's first 200 archived channels only (`Client::archived_channels`); page them like the public list if a team has more.
 /// The server's archived channels as rows: public and private ones, safe ids, each once, sorted by name, at most `BROWSE_MAX`.
 fn archived_rows(list: Vec<Channel>) -> Vec<ChanRow> {
     let mut seen = HashSet::new();
@@ -381,6 +380,8 @@ pub struct ChanDlg {
     counted: HashSet<String>,
     /// Archived channels of this team (asked when the filters first want them) and the one waiting for "Restore" to be confirmed.
     arch: Option<Result<Vec<ChanRow>, String>>,
+    /// Why that list is not complete (empty: it is).
+    arch_note: String,
     arch_asked: String,
     /// Number of the archived-list request in flight (an older answer is dropped) and of this window (a restore answer for another is dropped).
     arch_seq: u64,
@@ -425,7 +426,7 @@ pub struct ChanConfirm {
 impl App {
     pub fn chan_modal(&self) -> bool {
         // (the About window and the category name dialog count too: they are modal windows and every modal guard asks this)
-        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || matches!(self.jump, Some(permalink::Jump::Confirm(_))) || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.as_ref().is_some_and(massmention::Mass::open) || self.interact.open.is_some()
+        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || matches!(self.jump, Some(permalink::Jump::Confirm(_) | permalink::Jump::Elsewhere(_))) || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.as_ref().is_some_and(massmention::Mass::open) || self.interact.open.as_ref().is_some_and(|d| d.typing.is_none())
     }
 
     pub fn open_chans(&mut self) {
@@ -491,6 +492,7 @@ impl App {
     }
 
     /// Screenshot scenes: the window on its Create New Channel form (`taken`: web name refused; `cat`: with a category chosen) or listing the Archived type.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_chans(&mut self, scene: &str) {
         self.open_chans();
         if let Some(d) = self.chans.as_mut() {
@@ -598,9 +600,14 @@ impl App {
     }
 
     /// The answer to an archived-channels request (dropped unless the window is still asking for that team).
-    pub fn on_archived(&mut self, team: String, seq: u64, result: Result<Vec<Channel>, String>) {
+    pub fn on_archived(&mut self, team: String, seq: u64, result: Result<(Vec<Channel>, Option<String>), String>) {
         if let Some(d) = self.chans.as_mut().filter(|d| d.arch_asked == team && d.arch_seq == seq) {
-            let rows = result.map(archived_rows).map_err(|e| clean_to(&e, 200));
+            d.arch_note.clear();
+            let rows = result.map(|(list, note)| {
+                d.arch_note = clean_to(&note.unwrap_or_default(), 200);
+                archived_rows(list)
+            });
+            let rows = rows.map_err(|e| clean_to(&e, 200));
             let (win, ask) = (d.win, rows.as_ref().map_or_else(|_| Vec::new(), |r| d.uncounted(r)));
             d.arch = Some(rows);
             self.ask_counts(win, ask);
@@ -612,6 +619,7 @@ impl App {
         self.unread.remove(id);
         self.drafts.remove(id);
         self.dsync.base.remove(&format!("c:{id}")); // dropped, not deleted: the server hides it
+        self.forget_kept_in(id);
         self.send.kept.remove(id);
         self.attach_stash.remove(id);
         self.send.unsent.retain(|u| u.channel != id);
@@ -637,7 +645,7 @@ impl App {
                 (self.details, self.jump) = (None, None);
                 self.fl.close();
                 self.unread_state.reset(false);
-                self.posts.clear();
+                self.forget_history();
             }
         }
         had
@@ -797,10 +805,10 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(crate::kit::caption(&result_count(rows.len(), waiting || arch_loading || (pages && d.more))));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.checkbox(&mut d.hide_joined, "Hide joined");
+                                crate::kit::outlined(ui, |ui| ui.checkbox(&mut d.hide_joined, "Hide joined"));
                                 if d.kind != TypeFilter::Archived {
                                     let mut hide = !d.show_archived;
-                                    if ui.checkbox(&mut hide, "Hide archived").changed() {
+                                    if crate::kit::outlined(ui, |ui| ui.checkbox(&mut hide, "Hide archived")).changed() {
                                         d.show_archived = !hide;
                                     }
                                 }
@@ -810,7 +818,8 @@ impl App {
                         let total = public.len();
                         let paging = pages && matches!(d.list, Some(Ok(_))) && (d.more || d.loading || !d.more_err.is_empty() || total >= BROWSE_MAX);
                         let arch_err = d.arch.as_ref().and_then(|l| l.as_ref().err()).filter(|_| d.show_archived && d.kind != TypeFilter::Archived);
-                        let after = if d.error.is_empty() { 0.0 } else { crate::kit::BANNER_H } + if paging { crate::kit::BANNER_H } else { 0.0 } + if arch_err.is_some() { crate::kit::BANNER_H } else { 0.0 };
+                        let arch_note = !d.arch_note.is_empty() && (d.show_archived || d.kind == TypeFilter::Archived);
+                        let after = if arch_note { crate::kit::BANNER_H } else { 0.0 } + if d.error.is_empty() { 0.0 } else { crate::kit::BANNER_H } + if paging { crate::kit::BANNER_H } else { 0.0 } + if arch_err.is_some() { crate::kit::BANNER_H } else { 0.0 };
                         // the list still loading (or refused) is said above; the rows already here are drawn all the same
                         match wait {
                             Some((_, None)) => drop(ui.label(crate::kit::muted("Loading…"))),
@@ -875,6 +884,9 @@ impl App {
                             } else if total >= BROWSE_MAX {
                                 ui.label(crate::kit::caption(&format!("Only the first {BROWSE_MAX} channels are listed: type more of the name to narrow them.")));
                             }
+                        }
+                        if arch_note {
+                            ui.add(egui::Label::new(crate::kit::caption(&d.arch_note)).truncate());
                         }
                         if let Some(e) = arch_err {
                             crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list archived channels: {e}"));
@@ -1022,36 +1034,28 @@ impl App {
     pub fn chan_confirm_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut c) = self.confirm_chan.take() else { return };
         let team = self.team_id().map(str::to_string);
-        let mut go = false;
-        let mut cancel = false;
         let title = if c.archive { format!("Archive # {} for everyone?", c.name) } else { format!("Leave {} channel # {}?", if c.private { "private" } else { "public" }, c.name) };
-        let out = crate::dialog::Dialog::new("confirm_chan", &title).keep_on_backdrop().actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                if c.archive {
-                    ui.label(crate::kit::muted("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here."));
-                    let prompt = format!("Type {} to confirm", confirm_word(&c.name));
-                    crate::kit::Field::new(&prompt, &mut c.typed).max(130).show(ui);
-                } else {
-                    let how = if c.private { "It is private: you can only come back if someone adds you again." } else { "You can join it again from Browse channels." };
-                    ui.label(crate::kit::muted(&format!("You stop getting its messages. {how}")));
-                }
-                if !c.error.is_empty() {
-                    crate::kit::banner(ui, crate::kit::Tone::Error, &c.error);
-                }
-            });
-            dlg.footer(ui, |ui| {
-                let ready = !c.busy && (!c.archive || c.typed.trim() == confirm_word(&c.name)); // after the body: it has the text of this frame
-                go = crate::kit::danger(ui, if c.archive { "Archive channel" } else { "Leave channel" }, ready);
-                cancel = crate::kit::secondary(ui, "Cancel", true);
-            });
+        let label = if c.archive { "Archive channel" } else { "Leave channel" };
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_chan", &title).keep_on_backdrop(), label, true, |ui| {
+            if c.archive {
+                ui.label(kit::muted("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here."));
+                let prompt = format!("Type {} to confirm", confirm_word(&c.name));
+                kit::Field::new(&prompt, &mut c.typed).max(130).show(ui);
+            } else {
+                let how = if c.private { "It is private: you can only come back if someone adds you again." } else { "You can join it again from Browse channels." };
+                ui.label(kit::muted(&format!("You stop getting its messages. {how}")));
+            }
+            if !c.error.is_empty() {
+                kit::banner(ui, kit::Tone::Error, &c.error);
+            }
+            !c.busy && (!c.archive || c.typed.trim() == confirm_word(&c.name)) // after the box: it has the text of this frame
         });
-        let go = go && !c.busy && (!c.archive || c.typed.trim() == confirm_word(&c.name));
-        if go && let Some(team) = team {
+        if answer == Some(true) && let Some(team) = team {
             c.busy = true;
             c.error.clear();
             self.cmd(if c.archive { Cmd::Archive { team, id: c.id.clone() } } else { Cmd::Leave { team, id: c.id.clone() } });
         }
-        if !cancel && !out.close {
+        if answer != Some(false) {
             self.confirm_chan = Some(c);
         }
     }

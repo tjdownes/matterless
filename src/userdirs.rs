@@ -67,6 +67,11 @@ pub fn downloads() -> Option<PathBuf> {
     real_or_scratch(|| dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads"))), "downloads")
 }
 
+/// Where per-user programs are installed on Windows.
+pub fn data_local() -> Option<PathBuf> {
+    real_or_scratch(dirs::data_local_dir, "data_local")
+}
+
 /// For the single-instance lock: gone after a restart where the system has such a folder.
 #[cfg_attr(target_os = "macos", allow(dead_code))] // (`instance` is not used there)
 pub fn runtime() -> Option<PathBuf> {
@@ -125,7 +130,7 @@ mod tests {
 
     #[test]
     fn a_test_run_has_folders_of_its_own() {
-        for d in [home(), config(), cache(), downloads(), runtime(), Some(temp())] {
+        for d in [home(), config(), cache(), downloads(), data_local(), runtime(), Some(temp())] {
             assert!(d.as_deref().is_some_and(in_scratch), "{d:?}");
         }
         assert!(files::downloads_dir().is_some_and(|d| in_scratch(&d)));
@@ -139,7 +144,7 @@ mod tests {
         assert!(attach::clipboard_files().is_empty());
         assert!(signin_window::helper().is_none());
         assert!(spell::unavailable().is_some(), "the system's spell checker, which learns words");
-        assert!(update::check().unwrap_err().contains("test run"));
+        assert!(update::check("").unwrap_err().contains("test run"));
         #[cfg(target_os = "linux")]
         assert!(crate::launcher::bus().is_none());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -195,7 +200,7 @@ mod tests {
         assert!(in_scratch(&pasted) && pasted.exists());
         attach::forget(&pasted);
 
-        let (saved, _) = files::download(&api::Client::from_token(&url, "t").unwrap(), "f1", "a.txt", None, false).unwrap();
+        let (saved, _) = files::download(&api::Client::from_token(&url, "t").unwrap(), &files::Saving::of("f1"), "a.txt", None).unwrap();
         assert!(in_scratch(&saved) && saved.exists());
         for r in [files::open_with_system(&saved), files::reveal(&saved)] {
             assert!(r.unwrap_err().to_string().contains("test run"));

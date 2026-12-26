@@ -108,6 +108,9 @@ impl App {
                 self.status = format!("Message not sent: {error}");
                 u.error = Some(error);
             }
+            if let Some(warn) = self.send.echo_warn.remove(&send_id) {
+                self.status = warn;
+            }
             return;
         }
         // Put the text back where it was written; if something new was typed there already, keep both.
@@ -139,24 +142,31 @@ impl App {
             let counts = self.channels.iter().map(|c| (c.id.clone(), (c.total_msg_count, self.unread.get(&c.id).map_or(0, |u| u.1)))).collect();
             self.missed = Some((self.now, counts));
         }
+        self.missed_starts();
+        self.cmd(Cmd::MyProps); // first: the summary is made by these settings
+        self.ask_status();
         self.threads_snapshot();
         self.threads_stale();
         self.sched.stale = true;
         self.bookmarks_resync();
         self.cmd(Cmd::TeamsRefresh);
         self.team_unread_asked = -1000.0;
+        self.team_muted.clear();
         self.cats_request();
         self.retry_commands();
         self.custom.reconnected();
+        self.flags_resync();
+        self.ask_away();
         self.presence_asked = -1000.0; // events may have been missed: ask again now
         if let Some(t) = self.team_id().map(String::from) {
             self.cmd(Cmd::Channels(t));
         }
         if let Some(ch) = self.current.clone() {
             self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
-            // before the page, whose reply counts are without the deleted replies already (0: the channel had no posts)
-            if self.history_known && self.deletes_known > 0 {
-                self.cmd(Cmd::Deleted { channel: ch.clone(), since: self.deletes_known, drops: self.drops });
+            // before the page, whose reply counts are without the deleted replies already (0: the channel had no posts, so everything
+            // held came since; the server takes a `since` of 0 for none)
+            if self.history_known {
+                self.cmd(Cmd::Deleted { channel: ch.clone(), since: self.deletes_known.max(1), drops: self.drops });
             } else {
                 self.drops_healed = self.drops; // nothing to ask
             }
@@ -164,15 +174,14 @@ impl App {
         } else {
             self.drops_healed = self.drops;
         }
-        if let Some(th) = &self.thread {
-            self.cmd(Cmd::Thread(th.root.clone(), th.cap));
-        }
+        self.fetch_thread();
     }
 
     pub(crate) fn on_open_channel(&mut self, user: String, channel: String, root: String) {
         // A click on a notification of an earlier sign-in (another account) must do nothing.
-        if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
+        if click_applies(&user, self.my_id()) && (self.channels.iter().any(|c| c.id == channel) || self.away_link(&channel).is_some()) {
             let same = self.current.as_deref() == Some(&channel);
+            self.notif.then_thread = None;
             // the window comes up first: it is no longer hidden, so opening a channel reads it
             self.show_window(&self.ctx.clone());
             if self.chat_hidden() {
@@ -180,20 +189,26 @@ impl App {
                 if self.over_admin() {
                     self.status = "A notification was clicked: close this window first to open that channel.".into();
                 } else if self.leave_admin(same) && !same {
-                    self.open_channel(channel.clone());
+                    self.go_to_channel(channel.clone());
                 }
             } else if !same {
                 // a window with edits in it (details, delete, forward, bookmark, forms, pickers, files, notification settings, settings) is not thrown away by a click elsewhere
                 if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.confirm_post.is_some() || self.picker.is_some() || self.pickers > 0 || self.post_dlg.is_some() || self.bm.modal() || self.emoji_mgr.is_some() {
                     self.status = "A notification was clicked: close this window first to open that channel.".into();
                 } else {
-                    self.open_channel(channel.clone());
+                    self.go_to_channel(channel.clone());
                 }
             }
-            // collapsed reply threads: the reply is only in its thread
-            if self.caps.crt && !root.is_empty() && self.on_screen(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
+            // the message is among the latest ones, which a window on the past does not show
+            if same && !self.chat_hidden() && !(self.caps.crt && !root.is_empty()) {
+                self.show_latest();
+            }
+            // collapsed reply threads: the reply is only in its thread (which shows beside such a window too: not `on_screen`)
+            if self.caps.crt && !root.is_empty() && !self.chat_hidden() && self.current.as_deref() == Some(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
                 self.open_thread(root);
                 self.thread_jump = true;
+            } else if self.caps.crt && !root.is_empty() && self.current.as_deref() != Some(&channel) {
+                self.notif.then_thread = Some((channel, root)); // its team is on the way (`resume_link`)
             }
         }
     }
@@ -219,6 +234,15 @@ impl App {
         self.status = if self.status.is_empty() { note.into() } else { format!("{note} ({})", self.status) };
     }
 
+    /// Open a channel of the open team, or of another one by its link (which switches the team).
+    fn go_to_channel(&mut self, channel: String) {
+        if self.channels.iter().any(|c| c.id == channel) {
+            self.open_channel(channel);
+        } else if let Some(l) = self.away_link(&channel) {
+            self.open_link(l);
+        }
+    }
+
     pub(crate) fn on_me(&mut self, m: Me) {
         self.asked.insert(m.id.clone());
         self.names.insert(m.id.clone(), m.username.clone());
@@ -236,6 +260,7 @@ impl App {
         self.teams = t;
         self.boot.teams(!self.teams.is_empty());
         self.load_flags();
+        self.ask_away();
         self.load_favs();
         self.load_prefs();
         self.load_admin_access();
@@ -253,6 +278,9 @@ impl App {
     pub(crate) fn on_err(&mut self, e: String) {
         self.busy = false;
         self.loading_older = None; // the request may have failed before reaching the server
+        if let Some(w) = &mut self.window {
+            w.asked = None;
+        }
         self.status = e; // (cleaned and cut with every other status text at the start of `logic`)
     }
 }

@@ -48,9 +48,10 @@ pub fn parse_one(e: &serde_json::Value) -> Option<Emoji> {
     Some(Emoji { id, name, creator_id: e["creator_id"].as_str().filter(|i| safe_id(i).is_ok()).unwrap_or("").to_string() })
 }
 
-const SCHEME: &str = "ml-emoji://";
-/// The size of a picture in message text (points): a little over the line.
-const INLINE: f32 = 20.0;
+pub const SCHEME: &str = "ml-emoji://";
+/// The size of a picture in message text (points): the height of a line, as the standard emoji. Taller, the text after it sits lower than
+/// the text before it (egui places what comes first before it knows the line grows).
+const INLINE: f32 = 16.0;
 
 /// The image address that shows `t` in message text.
 pub fn uri(t: &egui::TextureHandle) -> String {
@@ -515,6 +516,22 @@ mod tests {
             drawn = out.shapes.iter().any(|c| has(&c.shape, tex.id()));
         }
         assert!(drawn);
+    }
+
+    #[test]
+    fn the_preview_of_the_message_box_asks_for_the_picture() {
+        let ctx = egui::Context::default();
+        let custom = list(&["party"]);
+        let (known, md, guard) = Default::default();
+        let mut draft = "hi :party: and :other:".to_string();
+        ctx.run_ui(Default::default(), |ui| {
+            let env = crate::composer::Env { known: &known, md: &md, guard: &guard, custom: &custom };
+            let mut core = crate::composer::Core { id: egui::Id::unique("box"), draft: &mut draft, atts: &mut vec![], hint: "", preview: true, format_on: true, keep_keys: false, modal: false, focused: false, compact: false, locked: false, env, schedule: false, send: None };
+            crate::composer::show(ui, &mut core);
+        })
+        .textures_delta
+        .clear();
+        assert!(custom.has_wants());
     }
 
     #[test]

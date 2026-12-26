@@ -6,6 +6,7 @@
 #[allow(dead_code)]
 #[path = "../../src/video_proto.rs"]
 mod proto;
+mod app;
 
 use proto::*;
 use std::io::Write;
@@ -13,14 +14,19 @@ use std::process::{Command as Process, Stdio};
 
 /// One second of 16-bit mono sound at 8 kHz, `codec` as the format tag.
 fn wav(codec: u16) -> Vec<u8> {
+    wav_at(8000, codec)
+}
+
+/// The same samples, said to be at `rate`.
+fn wav_at(rate: u32, codec: u16) -> Vec<u8> {
     let data: Vec<u8> = (0..8000).flat_map(|i| (((f64::from(i) * 0.3).sin() * 9000.0) as i16).to_le_bytes()).collect();
     let mut v = b"RIFF".to_vec();
     v.extend((36 + data.len() as u32).to_le_bytes());
     v.extend(b"WAVEfmt \x10\0\0\0");
     v.extend(codec.to_le_bytes());
     v.extend([1, 0]);
-    v.extend(8000u32.to_le_bytes());
-    v.extend(16000u32.to_le_bytes());
+    v.extend(rate.to_le_bytes());
+    v.extend((2 * rate).to_le_bytes());
     v.extend([2, 0, 16, 0]);
     v.extend(b"data");
     v.extend((data.len() as u32).to_le_bytes());
@@ -30,13 +36,14 @@ fn wav(codec: u16) -> Vec<u8> {
 
 /// What the helper says to "play from the start at 48 kHz", up to the end of the media, an error or its exit.
 fn play(file: &[u8], then: &[Command]) -> Vec<(u8, Vec<u8>)> {
-    let mut child = Process::new(env!("CARGO_BIN_EXE_video-helper")).arg("play").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = app::helper("play").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     let _ = to.write_all(&(file.len() as u64).to_le_bytes()).and_then(|()| to.write_all(file));
     for c in [Command::Play { max_w: 960, max_h: 540, start_ms: 0, audio_rate: 48000 }].iter().chain(then) {
         let (ty, p) = c.encode();
         let _ = write_msg(&mut to, ty, &[&p]);
     }
+    read_hello(&mut from).unwrap();
     let mut got = vec![];
     while let Ok((ty, p)) = read_msg(&mut from) {
         validate_reply(ty, &p, 960, 540).unwrap();
@@ -79,6 +86,16 @@ fn what_is_not_a_supported_sound_is_refused() {
     }
 }
 
+/// Brought up to the device's rate, 8000 samples "at 1 Hz" would be three gigabytes.
+#[test]
+fn a_tiny_sample_rate_is_refused_before_anything_is_decoded() {
+    for rate in [1, 100, 3999] {
+        let got = play(&wav_at(rate, 1), &[]);
+        assert!(got.len() == 1 && got[0].0 == R_ERROR, "{rate} Hz: {got:?}");
+    }
+    assert_eq!(play(&wav_at(4000, 1), &[]).last().map(|(t, _)| *t), Some(R_EOF));
+}
+
 /// A second of silent MP3 frames behind a tag with a cover picture.
 fn mp3_with_cover() -> Vec<u8> {
     let picture = [&b"\0image/jpeg\0\x03\0"[..], &[0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xd9], &[0; 90]].concat();
@@ -103,9 +120,10 @@ fn a_cover_picture_is_ignored() {
 #[test]
 fn a_poster_opens_only_video_formats() {
     for file in [wav(1), mp3_with_cover(), b"fLaC\0\0\0\x22".iter().copied().chain([0; 200]).collect(), b"OggS\0\x02".iter().copied().chain([0; 200]).collect()] {
-        let mut child = Process::new(env!("CARGO_BIN_EXE_video-helper")).args(["poster", "64"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = app::helper("poster").arg("64").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
         to.write_all(&(file.len() as u64).to_le_bytes()).and_then(|()| to.write_all(&file)).unwrap();
+        read_hello(&mut from).unwrap();
         let (ty, why) = read_msg(&mut from).unwrap();
         child.wait().unwrap();
         // refused when it is opened, not later for want of a picture
@@ -116,7 +134,8 @@ fn a_poster_opens_only_video_formats() {
 /// The system's graphics code leaves files of the app open for every program it starts; the sandbox does not cover those.
 #[test]
 fn what_the_app_has_open_is_closed() {
-    let mut child = Process::new("/bin/sh").args(["-c", r#"exec "$0" play 7>&2 2>/dev/null"#, env!("CARGO_BIN_EXE_video-helper")])
+    let p = app::helper("play");
+    let mut child = Process::new("/bin/sh").args(["-c", r#"exec "$@" 7>&2 2>/dev/null"#, "sh"]).arg(p.get_program()).args(p.get_args())
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     // 7 was the only one that wrote to this: it ends, though the helper still waits for its file
     let mut left = child.stderr.take().unwrap();
@@ -125,5 +144,16 @@ fn what_the_app_has_open_is_closed() {
     assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)), Ok(0));
     assert!(child.try_wait().unwrap().is_none());
     drop(child.stdin.take());
+    child.wait().unwrap();
+}
+
+#[test]
+fn without_the_sandbox_nothing_is_read() {
+    let mut child = Process::new(env!("CARGO_BIN_EXE_video-helper")).arg("play").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut from = child.stdout.take().unwrap();
+    read_hello(&mut from).unwrap();
+    // (its input is still open and empty: it does not wait for it)
+    let (ty, why) = read_msg(&mut from).unwrap();
+    assert!(ty == R_ERROR && why == b"the lock-down does not hold", "{}", String::from_utf8_lossy(&why));
     child.wait().unwrap();
 }

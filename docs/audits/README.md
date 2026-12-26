@@ -19,6 +19,7 @@ A new audit starts by reading the previous reports and the open `audit` beads, e
 - A frame with the main window in a large state (10 000 posts in a channel, 500 DMs, 300 channels) stays under 8 ms; nothing may take more than 16 ms.
 - An idle app requests no repaint (no continuous redraw) apart from visible animations and the connection timers.
 - Every cache, queue and thread pool has an explicit bound; nothing grows with server data without a cap.
+- The stripped release binary (macOS arm64, `matterless` alone) stays under 30 MB (30,000,000 bytes; 25.6 on 2026-12-25). The owner raised it from 26 on 2026-12-25, to leave room for features: what is there is the app (4.4 MB of code), the drawing stack, TLS and the picture decoders, all in use.
 - No function over about 100 lines or cognitive complexity over about 25 without a reason in a comment; no file over about 1 500 lines.
 - Docs move with the code: `README.md`, `docs/help.md`, `CHANGELOG.md` (Unreleased) and the feature's `specs/NNN-name/spec.md` are updated in the same change.
 

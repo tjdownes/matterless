@@ -5,6 +5,7 @@
 //! and private channels, make channel admins, rename, change public/private, and turn a group message into a channel (spec 061). The pure rules are at the top, with tests; the window is an `impl App` block.
 
 use super::*;
+use crate::text::one_line;
 use std::time::Duration;
 
 /// How long the people box must be still before the server is asked.
@@ -16,20 +17,16 @@ const PAGES_MAX: usize = 25;
 pub const HEADER_MAX: usize = 1024;
 pub const PURPOSE_MAX: usize = 250;
 
-/// Text from the server on one line: whitespace runs become one space, control and invisible characters go, cut to `max` characters.
-pub fn one_line(s: &str, max: usize) -> String {
-    clean_to(&s.split_whitespace().collect::<Vec<_>>().join(" "), max)
-}
-
 /// A header for the edit box: line breaks kept, every line cleaned, at most `HEADER_MAX` characters.
 fn clean_header(s: &str) -> String {
     let t = s.lines().map(|l| clean_to(l, HEADER_MAX)).collect::<Vec<_>>().join("\n");
     t.trim().chars().take(HEADER_MAX).collect()
 }
 
-/// What the top bar shows after the channel name: the header if there is one, else the purpose; one line, cleaned.
+/// What the top bar shows after the channel name: the header if there is one, else the purpose; one line, cleaned. The header is Markdown:
+/// here only its text (a click shows it in full, where a link says where it goes).
 pub fn top_text(c: &Channel) -> String {
-    let h = one_line(&c.header, 300);
+    let h = one_line(&crate::markdown::text_of(&c.header), 300);
     if h.is_empty() { one_line(&c.purpose, 300) } else { h }
 }
 
@@ -211,6 +208,29 @@ fn group_manage(g: &GroupForm, team: &(String, String)) -> Manage {
     Manage::Group { team: team.0.clone(), name, display, text }
 }
 
+fn manage_question(m: &Manage, ch: &Channel) -> (String, &'static str) {
+    match m {
+        Manage::Rename(_, t) => (t.clone(), "Rename channel"),
+        Manage::Group { text, .. } => (text.clone(), "Convert to channel"),
+        Manage::Convert(true) => (format!("Make {} private? It leaves the channel browser and only people in it can find it. Members stay members.", ch_name(ch)), "Make private"),
+        Manage::Convert(false) => (format!("Make {} public? Anyone on the team can then find it, join it and read its history.", ch_name(ch)), "Make public"),
+    }
+}
+
+fn member_question(p: &Person, act: MemberAct, ch: &Channel) -> (String, &'static str) {
+    match act {
+        MemberAct::Admin(true) => (format!("Make {} an admin of {}? They can then manage the channel and its members.", p.name, ch_name(ch)), "Make admin"),
+        MemberAct::Admin(false) => (format!("Remove {} as an admin of {}? They stay a member.", p.name, ch_name(ch)), "Remove admin"),
+        _ => (format!("Remove {} from {}? {}", p.name, ch_name(ch), if ch.kind == "P" { "It is private: they can only come back if someone adds them again." } else { "They can join again, since it is public." }), "Remove"),
+    }
+}
+
+/// A question in the window, with the button that says yes (`free`: it can be pressed) and Cancel; returns which was clicked.
+fn question(ui: &mut egui::Ui, (text, label): (String, &str), free: bool) -> (bool, bool) {
+    crate::kit::banner(ui, crate::kit::Tone::Warn, &text);
+    ui.horizontal(|ui| (crate::kit::danger(ui, label, free), crate::kit::secondary(ui, "Cancel", true))).inner
+}
+
 /// The "turn this group message into a channel" form.
 #[derive(Default)]
 struct GroupForm {
@@ -260,6 +280,8 @@ pub struct Details {
     member_error: String,
     /// A removal or role change waiting for "Confirm".
     confirm: Option<(Person, MemberAct)>,
+    /// Someone to add, waiting for a yes.
+    adding: Option<Me>,
     group: GroupForm,
 }
 
@@ -297,6 +319,7 @@ impl App {
             member_busy: false,
             member_error: String::new(),
             confirm: None,
+            adding: None,
             group: GroupForm::default(),
         });
         if let Some(id) = self.current.clone() {
@@ -306,12 +329,13 @@ impl App {
     }
 
     /// Screenshot scenes: the window as if the server had answered.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_details(&mut self, users: Vec<Me>) {
         let Some(d) = self.details.as_mut() else { return };
         let ids: Vec<String> = users.iter().map(|u| u.id.clone()).collect();
         self.history.rights.insert(d.id.clone(), (self.now, crate::history::Rights { known: true, rename_public: true, to_private: true, member_roles: true, ..Default::default() }));
         d.roster = Some(Ok(Roster::new(&ids, users, 0, MEMBERS_PAGE)));
-        (d.header, d.purpose, d.edit_ready) = ("Sprint 42 board: https://example.com/board".into(), "Where engineering talks".into(), true);
+        d.edit_ready = true;
     }
 
     fn load_details(&mut self) {
@@ -650,18 +674,9 @@ impl App {
                     }
                 }
                 if let Some((p, act)) = &d.confirm {
-                    let (text, label) = match act {
-                        MemberAct::Admin(true) => (format!("Make {} an admin of {}? They can then manage the channel and its members.", p.name, ch_name(&ch)), "Make admin"),
-                        MemberAct::Admin(false) => (format!("Remove {} as an admin of {}? They stay a member.", p.name, ch_name(&ch)), "Remove admin"),
-                        _ => (format!("Remove {} from {}? {}", p.name, ch_name(&ch), if ch.kind == "P" { "It is private: they can only come back if someone adds them again." } else { "They can join again, since it is public." }), "Remove"),
-                    };
-                    crate::kit::banner(ui, crate::kit::Tone::Warn, &text);
-                    ui.horizontal(|ui| {
-                        if crate::kit::danger(ui, label, !d.member_busy) {
-                            do_member = Some((p.clone(), *act));
-                        }
-                        cancel_remove = crate::kit::secondary(ui, "Cancel", true);
-                    });
+                    let (yes, no) = question(ui, member_question(p, *act, &ch), !d.member_busy);
+                    do_member = yes.then(|| (p.clone(), *act));
+                    cancel_remove = no;
                 }
                 let g = &mut d.group;
                 if may_group && let Some(teams) = &g.teams {
@@ -733,17 +748,7 @@ impl App {
                     _ => {}
                 }
                 if let Some(m) = &d.manage {
-                    let (text, label) = match m {
-                        Manage::Rename(_, t) => (t.clone(), "Rename channel"),
-                        Manage::Group { text, .. } => (text.clone(), "Convert to channel"),
-                        Manage::Convert(true) => (format!("Make {} private? It leaves the channel browser and only people in it can find it. Members stay members.", ch_name(&ch)), "Make private"),
-                        Manage::Convert(false) => (format!("Make {} public? Anyone on the team can then find it, join it and read its history.", ch_name(&ch)), "Make public"),
-                    };
-                    crate::kit::banner(ui, crate::kit::Tone::Warn, &text);
-                    ui.horizontal(|ui| {
-                        confirm_manage = crate::kit::danger(ui, label, !d.saving);
-                        cancel_manage = crate::kit::secondary(ui, "Cancel", true);
-                    });
+                    (confirm_manage, cancel_manage) = question(ui, manage_question(m, &ch), !d.saving);
                 }
                 if editable {
                     crate::kit::section_header(ui, "Add people");
@@ -759,7 +764,7 @@ impl App {
                     for u in d.found.iter().filter(|u| u.id != me && !listed.contains(u.id.as_str()) && safe_id(&u.id).is_ok()).take(6) {
                         crate::kit::list_row(ui, &u.username, 36.0, false, |ui, row| {
                             row.actions(ui, |ui| {
-                                if crate::kit::secondary(ui, "Add", !d.member_busy) {
+                                if crate::kit::secondary(ui, "Add…", !d.member_busy) {
                                     add = Some(u.clone());
                                 }
                             });
@@ -827,9 +832,16 @@ impl App {
                 _ => Cmd::RemoveMember { channel, win, user },
             });
         }
-        if let Some(u) = add {
-            (d.member_busy, d.member_error) = (true, String::new());
-            self.cmd(Cmd::AddMember { channel: d.id.clone(), win: d.win, user: u });
+        d.adding = add.or(d.adding);
+        if let Some(u) = d.adding.take() {
+            let team = self.teams.get(self.team).map_or("", |t| t.display_name.as_str());
+            let mut ask = Some(crate::profile::Target::of(&ch));
+            if crate::profile::confirm_add(ui, &mut ask, &clean_name(&u.username), &crate::dm::title(&u), &clean_to(team, 64)).is_some() {
+                (d.member_busy, d.member_error) = (true, String::new());
+                self.cmd(Cmd::AddMember { channel: d.id.clone(), win: d.win, user: u });
+            } else if ask.is_some() {
+                d.adding = Some(u);
+            }
         }
         if !resp.close {
             self.details = Some(d);
@@ -931,6 +943,37 @@ mod tests {
         app.on_group_converted("g1".into(), 1, "other-team".into(), Ok(Channel { kind: "P".into(), ..group }));
         assert!(!app.channels.iter().any(|c| c.id == "g1"));
         assert_eq!(app.drafts.get("g1").map(String::as_str), Some("unsent"));
+    }
+
+    #[test]
+    fn adding_someone_asks_first_and_names_them_and_the_channel() {
+        let mut app = demo::app(&egui::Context::default(), "main");
+        (app.me, *app.channels) = (Some(demo::me()), demo::channels());
+        let c = app.channels.iter().find(|c| c.kind == "O").cloned().unwrap();
+        app.current = Some(c.id.clone());
+        app.open_details();
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.details.as_mut().unwrap().adding = Some(me("u9", "zed"));
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 800.0));
+        let frame = |app: &mut App, events: Vec<egui::Event>| ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| app.details_ui(ui)).textures_delta.clear();
+        let click = |app: &mut App, button: &str| {
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            frame(app, vec![]);
+            frame(app, vec![]);
+            let at = crate::icons::SEEN.with(|s| s.borrow().iter().rev().find(|(n, _)| n == &format!("button {button}")).map(|(_, r)| r.center())).expect("the question is drawn");
+            let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            frame(app, vec![egui::Event::PointerMoved(at), press(true)]);
+            frame(app, vec![press(false)]);
+        };
+        let added = |sent: &std::sync::mpsc::Receiver<Cmd>| sent.try_iter().filter_map(|m| if let Cmd::AddMember { channel, user, .. } = m { Some((channel, user.id)) } else { None }).collect::<Vec<_>>();
+        click(&mut app, "Cancel");
+        assert!(added(&sent).is_empty() && app.details.as_ref().is_some_and(|d| d.adding.is_none()), "no: nothing is sent and the window stays");
+        app.details.as_mut().unwrap().adding = Some(me("u9", "zed"));
+        click(&mut app, "Add to channel");
+        assert_eq!(added(&sent), [(c.id, "u9".to_string())]);
+        assert!(app.details.as_ref().is_some_and(|d| d.member_busy && d.adding.is_none()));
     }
 
     #[test]

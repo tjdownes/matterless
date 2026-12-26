@@ -8,9 +8,9 @@ use super::*;
 use crate::{posts::thread_root, view_of};
 use crate::savedlist::{self, Age, Filters, KEEP_MAX, PAGE, QUERY_CHARS, Sort};
 
-/// The first line of a message for a list: at most 400 characters read, whitespace collapsed, cleaned, 160 characters shown. Never markdown.
+/// The first line of a message for a list: at most 160 characters. Never markdown.
 pub fn one_line(message: &str) -> String {
-    clean_to(&message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160)
+    crate::text::one_line(message, 160)
 }
 
 /// Set the pinned flag of one post. Returns whether the post is in the list.
@@ -56,6 +56,8 @@ pub struct ListDlg {
     /// The next page to ask for, whether a request is in flight, whether the server has more, and the last paging problem.
     next_page: u32,
     asking: bool,
+    /// A message was saved elsewhere while a request was in flight: the first page is read again after it.
+    stale: bool,
     more: bool,
     note: String,
     f: Filters,
@@ -81,7 +83,7 @@ pub struct ListDlg {
 
 impl ListDlg {
     fn new(key: String, title: String, saved: bool, salt: u64) -> Self {
-        ListDlg { key, title, saved, posts: vec![], load: Load::Loading, next_page: 0, asking: true, more: false, note: String::new(), f: Filters::default(), rev: 0, cache: None, sel: None, scroll_to: false, heights: HashMap::new(), width: 0.0, offset: 0.0, view_h: 0.0, focus_search: true, undo: None, list_focus: false, salt, reset_scroll: false }
+        ListDlg { key, title, saved, posts: vec![], load: Load::Loading, next_page: 0, asking: true, stale: false, more: false, note: String::new(), f: Filters::default(), rev: 0, cache: None, sel: None, scroll_to: false, heights: HashMap::new(), width: 0.0, offset: 0.0, view_h: 0.0, focus_search: true, undo: None, list_focus: false, salt, reset_scroll: false }
     }
 }
 
@@ -112,7 +114,7 @@ const EST_ROW: f32 = 130.0;
 pub struct PinState {
     /// Ids of the posts I saved (at most `FLAGS_MAX`).
     pub flags: HashSet<String>,
-    /// Posts I saved or unsaved myself this session: a late copy of the server's list must not undo them.
+    /// Posts saved or unsaved (here or elsewhere) since the ids were last asked for: a late copy of the server's list must not undo them.
     touched: HashSet<String>,
     flags_asked: bool,
     flags_loaded: bool,
@@ -174,6 +176,46 @@ impl App {
         if !self.pins.flags_loaded && !self.pins.flags_asked {
             self.pins.flags_asked = true;
             self.cmd(Cmd::Flags);
+        }
+    }
+
+    /// The connection was down: read the saved ids again. The answer replaces them, except what changes from now on.
+    pub fn flags_resync(&mut self) {
+        let pins = &mut self.pins;
+        if !pins.flags_asked {
+            pins.touched.retain(|id| pins.busy.contains(&format!("save:{id}")));
+            pins.flags_loaded = false;
+            self.load_flags();
+        }
+    }
+
+    /// A post was saved (`on`) or unsaved on another device; a click of mine that is still on its way has the last word. Returns whether the
+    /// open Saved window lacks the post.
+    pub fn on_flag_live(&mut self, id: &str, on: bool) -> bool {
+        if safe_id(id).is_err() || self.pins.busy.contains(&format!("save:{id}")) {
+            return false;
+        }
+        // capped both ways: a server that keeps inventing posts cannot grow these without end
+        if self.pins.touched.len() < FLAGS_MAX {
+            self.pins.touched.insert(id.to_string()); // a late copy of the list must not undo it
+        }
+        let changed = if on { self.pins.flags.len() < FLAGS_MAX && self.pins.flags.insert(id.to_string()) } else { self.pins.flags.remove(id) };
+        if changed {
+            self.row_heights.remove(id);
+            self.pins.rev += 1;
+        }
+        changed && on && self.pins.saved.as_ref().is_some_and(|d| d.posts.iter().all(|p| p.id != id))
+    }
+
+    /// Read the first page of the open Saved window again and add what is new, one request at a time.
+    /// shortcut: with more than one page, an old message saved elsewhere shows when the window is opened again.
+    pub(crate) fn refresh_saved(&mut self) {
+        let Some(d) = self.pins.saved.as_mut() else { return };
+        d.stale = d.asking;
+        if !d.asking && d.next_page > 0 {
+            d.asking = true;
+            let team = d.key.clone();
+            self.cmd(Cmd::SavedList { team, page: 0 });
         }
     }
 
@@ -260,9 +302,13 @@ impl App {
         }
         if let Ok(ids) = result {
             self.pins.flags_loaded = true;
-            merge_flags(&mut self.pins.flags, &self.pins.touched, ids);
-            self.pins.rev += 1;
-            self.row_heights.clear(); // markers may have appeared
+            let mut flags: HashSet<String> = self.pins.flags.intersection(&self.pins.touched).cloned().collect();
+            merge_flags(&mut flags, &self.pins.touched, ids);
+            if flags != self.pins.flags {
+                self.pins.flags = flags;
+                self.pins.rev += 1;
+                self.row_heights.clear(); // markers may have changed
+            }
         }
     }
 
@@ -311,21 +357,28 @@ impl App {
     }
 
     pub fn on_saved_list(&mut self, team: String, page: u32, result: Result<Vec<Post>, String>) {
-        let Some(d) = self.pins.saved.as_mut().filter(|d| d.key == team && d.asking && d.next_page == page) else { return };
+        let Some(d) = self.pins.saved.as_mut().filter(|d| d.key == team && d.asking && (d.next_page == page || page == 0)) else { return };
         d.asking = false;
+        let again = page < d.next_page; // `refresh_saved`: paging stays where it is
         match result {
+            Err(_) if again => {}
             Ok(posts) => {
                 let (full, before) = (posts.len() >= PAGE, d.posts.len());
                 let added = savedlist::append(&mut d.posts, posts);
                 // so the markers agree with this list
                 merge_flags(&mut self.pins.flags, &self.pins.touched, d.posts[before..].iter().map(|p| p.id.clone()));
-                d.next_page += 1;
-                d.more = full && added > 0 && d.posts.len() < KEEP_MAX;
+                if !again {
+                    d.next_page += 1;
+                    d.more = full && added > 0 && d.posts.len() < KEEP_MAX;
+                }
                 d.load = Load::Ready;
                 d.rev += 1;
             }
             Err(e) if page == 0 => d.load = Load::Failed(clean_to(&e, 200)),
             Err(e) => d.note = format!("Could not load more: {}", clean_to(&e, 200)),
+        }
+        if d.stale {
+            self.refresh_saved();
         }
     }
 
@@ -341,7 +394,7 @@ impl App {
         let channel = |p: &Post| chans.get(p.channel_id.as_str()).cloned().unwrap_or_default();
         let (saved, flags) = (d.saved, &self.pins.flags);
         let keep = |p: &Post| !saved || flags.contains(&p.id);
-        let rows = savedlist::select(&d.posts, &d.f, Local::now().timestamp_millis(), |p| (author(p), channel(p)), keep);
+        let rows = savedlist::select(&d.posts, &d.f, jiff::Timestamp::now().as_millisecond(), |p| (author(p), channel(p)), keep);
         let mut channels = std::collections::BTreeMap::new();
         let mut people = std::collections::BTreeMap::new();
         let mut total = 0;
@@ -719,6 +772,64 @@ mod tests {
         let mut many = HashSet::new();
         merge_flags(&mut many, &HashSet::new(), (0..FLAGS_MAX + 50).map(|i| format!("p{i}")));
         assert_eq!(many.len(), FLAGS_MAX);
+    }
+
+    #[test]
+    fn a_save_on_another_device_shows_here_and_my_own_click_wins() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        app.teams = crate::demo::teams();
+        app.me = Some(serde_json::from_value(serde_json::json!({"id": "me", "username": "me"})).unwrap());
+        app.pins = PinState::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let pref = |id: &str, v: &str| vec![serde_json::json!({"category": "flagged_post", "name": id, "value": v})];
+        app.load_flags();
+        app.on_prefs_live(pref("a", "true"), false);
+        app.on_prefs_live(pref("../x", "true"), false);
+        app.on_prefs_live(pref("b", "true"), true);
+        app.on_flags(Ok(vec!["b".into(), "c".into()])); // asked before the two events
+        let has = |app: &App, ids: &[&str]| app.pins.flags == ids.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        assert!(has(&app, &["a", "c"]));
+        app.toggle_save("c".into());
+        app.on_prefs_live(pref("c", "true"), false); // an older echo: my unsave is still on its way
+        assert!(has(&app, &["a"]));
+        app.on_flag_result("c".into(), false, None);
+        // after a dropped connection the server's list replaces mine, also what I changed before the drop
+        app.flags_resync();
+        app.on_prefs_live(pref("d", "true"), false);
+        app.on_flags(Ok(vec!["c".into()]));
+        assert!(has(&app, &["c", "d"]));
+        for i in 0..FLAGS_MAX + 9 {
+            app.on_flag_live(&format!("p{i}"), true);
+        }
+        assert!(app.pins.flags.len() == FLAGS_MAX && app.pins.touched.len() == FLAGS_MAX);
+        drop(rx);
+    }
+
+    #[test]
+    fn the_open_saved_window_gets_a_message_saved_elsewhere() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        app.teams = crate::demo::teams();
+        app.pins = PinState::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.open_saved();
+        let team = app.team_id().unwrap().to_string();
+        let asked = || rx.try_iter().filter(|c| matches!(c, Cmd::SavedList { page: 0, .. })).count();
+        assert_eq!(asked(), 1);
+        let pref = |id: &str| vec![serde_json::json!({"category": "flagged_post", "name": id, "value": "true"})];
+        app.on_prefs_live(pref("b"), false);
+        assert_eq!(asked(), 0, "one request at a time");
+        app.on_saved_list(team.clone(), 0, Ok(vec![post("a")]));
+        assert_eq!(asked(), 1);
+        app.on_saved_list(team.clone(), 0, Ok(vec![post("b"), post("a")]));
+        app.on_prefs_live(pref("a"), false);
+        assert_eq!(asked(), 0, "already there");
+        app.on_prefs_live(pref("c"), false);
+        assert_eq!(asked(), 1);
+        app.on_saved_list(team, 0, Err("offline".into()));
+        let d = app.pins.saved.as_ref().unwrap();
+        assert!(d.posts.len() == 2 && d.next_page == 1 && !d.asking && matches!(d.load, Load::Ready), "a failed refresh changes nothing");
     }
 
     #[test]
