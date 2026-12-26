@@ -161,9 +161,15 @@ pub(crate) fn open(agent: &ureq::Agent, url: &str) -> Result<Step<ureq::Body>, S
         return Ok(Step::Redirect(to.to_string()));
     }
     if !status.is_success() {
-        return Err(format!("the update server answered {status}"));
+        return Err(refusal(status.as_u16(), &status.to_string()));
     }
     Ok(Step::Body(r.into_body()))
+}
+
+/// What a refused request is called. 404 is the ordinary answer while the newest release carries no update information (0.5.0 and
+/// earlier never did), so it says that instead of a bare number.
+fn refusal(code: u16, status: &str) -> String {
+    if code == 404 { "the newest release has no update information yet".into() } else { format!("the update server answered {status}") }
 }
 
 fn fetch(url: &str, max: usize) -> Result<Vec<u8>, String> {
@@ -203,6 +209,13 @@ pub fn failure_line(why: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_manifest_is_named_and_other_refusals_keep_their_status() {
+        assert_eq!(refusal(404, "404 Not Found"), "the newest release has no update information yet");
+        assert_eq!(refusal(503, "503 Service Unavailable"), "the update server answered 503 Service Unavailable");
+        assert_eq!(failure_line(&refusal(404, "404 Not Found")), "Could not check for updates: the newest release has no update information yet");
+    }
 
     fn offer(version: &str) -> Offer {
         let (os, arch) = system();
