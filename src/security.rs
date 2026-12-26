@@ -825,6 +825,27 @@ impl App {
 mod tests {
     use super::*;
 
+    /// The Security window with every session and token it can hold on screen ("Show more" to the end).
+    #[test]
+    #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+    fn perf_security() {
+        use crate::perfbench::{app_with, id, steady};
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, 10);
+        let all: Vec<Value> = (0..LIST_MAX).map(|n| json!({"id": id("s", n), "create_at": 1_797_000_000_000i64, "last_activity_at": 1_797_500_000_000i64, "description": format!("token {n}"), "is_active": true, "props": {"browser": "Chrome", "os": format!("Linux {n}")}})).collect();
+        for tab in [Tab::Sessions, Tab::Tokens] {
+            for more in [0, LIST_MAX / ROWS] {
+                app.open_security();
+                let w = app.security.win.as_mut().unwrap();
+                w.account = Some(Ok(account(&json!({"email": "a@example.com", "username": "a", "roles": "system_user system_user_access_token"}), &json!({"EnableUserAccessTokens": "true"}))));
+                (w.tab, w.more, w.sessions) = (tab, more, Some(Ok(sessions(&json!(all)))));
+                w.tokens = Some(Ok(all.chunks(ROWS).flat_map(|c| tokens(&json!(c))).collect()));
+                let mut t = 1.0;
+                println!("security, 500 {}, \"Show more\" pressed {more} times: {:.2} ms/frame", if tab == Tab::Tokens { "tokens" } else { "sessions" }, steady(&ctx, &mut app, &mut t, 60));
+            }
+        }
+    }
+
     fn secret(s: &str) -> Secret {
         Secret(s.to_string())
     }

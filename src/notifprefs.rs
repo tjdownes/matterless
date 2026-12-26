@@ -635,6 +635,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The summary after a long time offline, with messages in every channel (`tell_missed`).
+    #[test]
+    #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+    fn perf_missed_text() {
+        for n in [500usize, 3500, 8500] {
+            let found = || (0..n).map(|k| Missed { n: 3, channel: format!("c{k}"), root: String::new(), place: format!("Channel number {k}") }).collect::<Vec<_>>();
+            let ms = (0..9).map(|_| { let f = found(); let t0 = std::time::Instant::now(); std::hint::black_box(missed_text(f)); t0.elapsed().as_secs_f64() * 1e3 }).collect();
+            println!("missed summary of {n} channels: {:.2} ms", crate::perfbench::median(ms));
+        }
+    }
     use serde_json::json;
     use std::time::Instant;
 
