@@ -470,7 +470,7 @@ impl App {
         next.next_gen(); // an attempt of the old worker that is still running stops
         next.quit_hold = self.quit_hold.clone();
         next.update = take(&mut self.update);
-        next.video_prefs = take(&mut self.video_prefs);
+        next.media.prefs = take(&mut self.media.prefs);
         (next.badge, next.badge_focused) = (take(&mut self.badge), self.badge_focused);
         next.tray = take(&mut self.tray); // the menu, the Dock and the quit hook hold its signals
         next.tray.back = None; // a channel of the old server
@@ -867,14 +867,14 @@ mod tests {
         deactivated, asked, draft, status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, more_history, loading_older,
         history_known, window, post_cap, thread_drafts, recall, counted_replies, alerts, settings, settings_open, admin, applied_theme, lang, last,
         recent_searches, recent_owner, last_notified, window_focused, badge, badge_focused, tray, md, prepared, links, draft_store, dsync, missed,
-        pics, viewer, player, video_prefs, yt, web, inline, placed, edit, post_dlg, sched, history, unburned, burn_files, picker, search, about,
-        logo, chans, dm, details, details_seq, chan_owed, crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl, threads, profile,
-        security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump, thread_jump, last_thread, visits, focus_reply, confirm_chan,
-        team_state, attach, attach_tx, attach_rx, my_status_set, cstat, recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, presence,
-        presence_asked, typing, typing_sent, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus,
-        reactions_in_flight, caps, send, burn, deleted, deletes_known, drops, drops_healed, frame, row_heights, thread_heights, anchor,
-        list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, unknown_channels, drafts, now,
-        lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
+        pics, media, edit, post_dlg, sched, history, unburned, burn_files, picker, search, about, logo, chans, dm, details, details_seq, chan_owed,
+        crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache,
+        notif, unread_state, jump, thread_jump, last_thread, visits, focus_reply, confirm_chan, team_state, attach, attach_tx, attach_rx,
+        my_status_set, cstat, recent, drafts_fp, drafts_open, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass,
+        comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, deleted,
+        deletes_known, drops, drops_healed, frame, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip,
+        last_tick, last_tick_at, events, update, unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending,
+        server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -892,6 +892,7 @@ mod tests {
         part("team_state", fields!(teams::State of &app.team_state => browse, confirm, dlg, seq, admin, unread, unread_asked, unread_soon, unread_moved, muted, order, order_pending, open_after));
         part("attach", fields!(attach::State of &app.attach => open, stash, threads, pickers));
         part("edit", fields!(history::Edit of &app.edit => open, backup, stash, seen, confirm));
+        part("media", fields!(viewers::State of &app.media => viewer, player, prefs, yt, web, inline, placed));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }
@@ -913,10 +914,10 @@ mod tests {
             }
             names
         };
-        assert_eq!(assigned(include_str!("servers.rs"), "start_over"), ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "tray.back", "clicked", "unread", "failed", "ending", "removing", "store", "storing"]);
+        assert_eq!(assigned(include_str!("servers.rs"), "start_over"), ["demo", "now", "window_focused", "gate", "quit_hold", "update", "media.prefs", "badge", "badge_focused", "tray", "tray.back", "clicked", "unread", "failed", "ending", "removing", "store", "storing"]);
         assert_eq!(assigned(include_str!("main.rs"), "sign_out_keeping"), ["login.url", "login.stay", "status"]);
         // the rest of what may differ: the clocks, and what is the same by its type only
-        let carried = ["demo", "now", "window_focused", "gate", "quit_hold", "update", "video_prefs", "badge", "badge_focused", "tray", "login.url", "login.stay", "last_tick", "last_tick_at", "ctx", "servers.clicked", "servers.unread", "servers.failed", "servers.ending", "servers.removing", "servers.store", "servers.storing"];
+        let carried = ["demo", "now", "window_focused", "gate", "quit_hold", "update", "media.prefs", "badge", "badge_focused", "tray", "login.url", "login.stay", "last_tick", "last_tick_at", "ctx", "servers.clicked", "servers.unread", "servers.failed", "servers.ending", "servers.removing", "servers.store", "servers.storing"];
 
         for on_purpose in [true, false] {
             let mut app = on_a();

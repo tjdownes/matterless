@@ -449,17 +449,8 @@ struct App {
     missed: Option<(f64, UnreadCounts)>,
     /// The pictures held, and what this frame asks for.
     pics: pics::Pics,
-    /// The picture shown larger, if any.
-    viewer: Option<FileInfo>,
-    /// The video player over the window, if open (one video at a time), and the volume it keeps between videos.
-    player: Option<player::Player>,
-    video_prefs: player::VideoPrefs,
-    /// The YouTube player window, if open, and its native web view (spec 039; the view exists only while the window is drawn).
-    yt: Option<youtube::Open>,
-    web: webplayer::WebPlayer,
-    /// The video playing in place in the message list (spec 042), and where its card was drawn this frame.
-    inline: Option<youtube::Inline>,
-    placed: Option<youtube::Placed>,
+    /// What plays or is shown larger: the picture viewer, the video player and the YouTube one.
+    media: viewers::State,
     /// Editing messages: the open editor, and what is kept of others.
     edit: history::Edit,
     /// The Forward or custom reminder window.
@@ -742,13 +733,7 @@ impl App {
             dsync: Default::default(),
             missed: None,
             pics: pics::Pics { video_ok: video::helper_path().is_some(), ..Default::default() },
-            viewer: None,
-            player: None,
-            video_prefs: Default::default(),
-            yt: None,
-            inline: None,
-            placed: None,
-            web: Default::default(),
+            media: Default::default(),
             edit: Default::default(),
             post_dlg: None,
             sched: Default::default(),
@@ -940,7 +925,7 @@ impl App {
 
     /// Whether a modal window is open: keys and clicks belong to it, not to the message boxes and lists behind it.
     pub(crate) fn any_modal(&self) -> bool {
-        self.other_windows() || self.yt.is_some()
+        self.other_windows() || self.media.yt.is_some()
     }
 
     fn my_id(&self) -> &str {
@@ -1015,7 +1000,7 @@ impl App {
 
     /// The one list of windows: all but the switcher, search and the pinned and saved lists, which some keys treat differently.
     fn windows_over_lists(&self) -> bool {
-        self.attach.pickers > 0 || self.links.ask.is_some() || self.viewer.is_some() || self.edit.confirm.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
+        self.attach.pickers > 0 || self.links.ask.is_some() || self.media.viewer.is_some() || self.edit.confirm.is_some() || self.post_dlg.is_some() || self.history.open.is_some() || self.picker.is_some() || self.emoji_mgr.is_some() || self.chan_modal() || self.team_modal() || self.media.player.is_some() || self.bm.modal() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.servers.modal()
     }
 
     fn flush_lookups(&mut self) {
@@ -1123,8 +1108,8 @@ impl App {
             self.status.clear();
         }
         self.confirm_chan = None;
-        self.viewer = None;
-        self.player = None;
+        self.media.viewer = None;
+        self.media.player = None;
         self.close_youtube();
         self.cats.reset(); // another team has its own categories; answers for this one are dropped by team id
         self.channels.clear();
@@ -1246,9 +1231,9 @@ impl App {
         self.edit.confirm = None;
         self.post_dlg = None;
         self.history.open = None;
-        self.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
+        self.media.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
         self.fl.preview = None;
-        self.player = None; // another channel: the video stops
+        self.media.player = None; // another channel: the video stops
         self.close_youtube();
         self.edit.backup.clear();
         self.deleted.clear();
@@ -1664,12 +1649,12 @@ impl App {
         self.pics.video_len.remove(id);
         self.pics.seen_files.borrow_mut().retain(|x| x != id);
         self.pics.want_files.borrow_mut().retain(|(x, _)| x != id);
-        if self.viewer.as_ref().is_some_and(|v| v.id == id) {
-            self.viewer = None;
+        if self.media.viewer.as_ref().is_some_and(|v| v.id == id) {
+            self.media.viewer = None;
             self.close_pdf(); // not at the next frame: a hidden window may not draw one for a long time
         }
-        if self.player.as_ref().is_some_and(|pl| pl.file_id() == id) {
-            self.player = None;
+        if self.media.player.as_ref().is_some_and(|pl| pl.file_id() == id) {
+            self.media.player = None;
         }
     }
 
@@ -2198,7 +2183,7 @@ impl App {
     fn refocus_box(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
         let at = self.box_ids.iter().position(|b| b.is_some() && *b == focused);
-        if self.inline.is_some() {
+        if self.media.inline.is_some() {
             self.refocus = 0; // a video playing in place keeps the keys
         } else if self.any_modal() || self.admin_open() {
             self.refocus = REFOCUS_FRAMES;
@@ -2540,8 +2525,8 @@ mod tests {
         app.burn.burns.insert("a".into(), priority::Deadline::after_ms(60_000));
         app.posts = vec![burn_post("a", "u-ann", "secret")];
         let file = app.posts[0].metadata.files[0].clone();
-        app.viewer = Some(file.clone());
-        app.player = Some(player::Player::new(&file));
+        app.media.viewer = Some(file.clone());
+        app.media.player = Some(player::Player::new(&file));
         app.pics.files.insert("f-1".into(), PicState::Missing);
         app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
         let ctx = app.ctx.clone();
@@ -2553,7 +2538,7 @@ mod tests {
         assert!(app.jump.is_some());
         app.scrub_burn(&burn_post("a", "u-ann", "secret"));
         assert!(app.links.ask.take().is_some() && app.jump.is_none());
-        assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
+        assert!(app.posts.is_empty() && app.media.viewer.is_none() && app.media.player.is_none());
         assert!(!app.pics.files.contains_key("f-1") && app.prepared.borrow().is_empty());
         assert!(app.burn.burned.contains("a") && !app.burn.burns.contains_key("a"));
         assert!(app.announce.1.starts_with("Message burned"));

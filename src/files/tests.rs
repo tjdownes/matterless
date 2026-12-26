@@ -165,11 +165,11 @@ fn a_file_leaves_the_window_with_a_message_that_was_never_loaded() {
         for id in ["f-1", "f-2"] {
             app.pics.files.insert(id.into(), PicState::Loading);
         }
-        app.viewer = Some(FileInfo { id: "f-1".into(), ..Default::default() });
+        app.media.viewer = Some(FileInfo { id: "f-1".into(), ..Default::default() });
         app.drop_post("gone".into(), String::new());
         let listed = |app: &App| app.fl.dlg.as_ref().unwrap().rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
         assert_eq!(listed(&app), ["f-2", "f-3"]);
-        assert!(app.viewer.is_none() && !app.pics.files.contains_key("f-1") && app.pics.files.contains_key("f-2"));
+        assert!(app.media.viewer.is_none() && !app.pics.files.contains_key("f-1") && app.pics.files.contains_key("f-2"));
         app.fl.dlg.as_mut().unwrap().loading = true; // a page that was on its way
         app.demo_files(rows());
         assert_eq!(listed(&app), ["f-2", "f-3"]);

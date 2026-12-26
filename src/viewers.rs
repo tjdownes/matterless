@@ -6,6 +6,22 @@
 
 use super::*;
 
+/// What plays or is shown larger: the picture viewer, the video player and the YouTube one.
+#[derive(Default)]
+pub struct State {
+    /// The picture shown larger, if any.
+    pub viewer: Option<FileInfo>,
+    /// The video player over the window, if open (one video at a time), and the volume it keeps between videos.
+    pub player: Option<player::Player>,
+    pub prefs: player::VideoPrefs,
+    /// The YouTube player window, if open, and its native web view (spec 039; the view exists only while the window is drawn).
+    pub yt: Option<youtube::Open>,
+    pub web: webplayer::WebPlayer,
+    /// The video playing in place in the message list (spec 042), and where its card was drawn this frame.
+    pub inline: Option<youtube::Inline>,
+    pub placed: Option<youtube::Placed>,
+}
+
 impl App {
     /// The question before a message is deleted, or before my edit is saved over someone else's message.
     pub(crate) fn show_post_confirm(&mut self, ui: &mut egui::Ui) {
@@ -63,9 +79,9 @@ impl App {
 
     /// The video player, a window over everything: Esc or a click outside closes it (and stops the helper and the sound).
     pub(crate) fn show_player(&mut self, ui: &mut egui::Ui) {
-        let Some(p) = self.player.as_mut() else { return };
-        if p.show(ui, &mut self.video_prefs) {
-            self.player = None;
+        let Some(p) = self.media.player.as_mut() else { return };
+        if p.show(ui, &mut self.media.prefs) {
+            self.media.player = None;
         }
     }
 
@@ -78,15 +94,15 @@ impl App {
             self.close_youtube();
             return;
         }
-        if other && self.yt.is_some() {
+        if other && self.media.yt.is_some() {
             self.close_youtube(); // never a native view above another window
             return;
         }
-        if self.player.is_some() {
+        if self.media.player.is_some() {
             self.close_youtube(); // the attachment player has sound too: never two at once
         }
         // the message is gone or no longer has the link (deleted, edited, another channel): the video stops
-        if let Some(i) = &self.inline
+        if let Some(i) = &self.media.inline
             && !self.posts.iter().any(|p| p.id == i.post && youtube::find(&p.message, &p.metadata.embeds).iter().any(|v| v.id == i.video.id))
         {
             self.close_youtube();
@@ -99,30 +115,30 @@ impl App {
             });
         };
         match click {
-            Some(youtube::Click::Inline { post, video, title }) if !other && self.yt.is_none() => {
+            Some(youtube::Click::Inline { post, video, title }) if !other && self.media.yt.is_none() => {
                 give_up_keyboard(ui);
-                self.web.close(); // one web view only: a video already playing in place is replaced
-                self.inline = Some(youtube::Inline::new(post, video, title));
+                self.media.web.close(); // one web view only: a video already playing in place is replaced
+                self.media.inline = Some(youtube::Inline::new(post, video, title));
             }
-            Some(youtube::Click::Modal { video, title }) if !other && self.yt.is_none() => {
+            Some(youtube::Click::Modal { video, title }) if !other && self.media.yt.is_none() => {
                 give_up_keyboard(ui);
-                self.inline = None;
-                self.web.close();
-                self.yt = Some(youtube::Open::new(video, title));
+                self.media.inline = None;
+                self.media.web.close();
+                self.media.yt = Some(youtube::Open::new(video, title));
             }
             Some(youtube::Click::Stop) => self.close_youtube(),
             Some(youtube::Click::Larger) if !other => {
-                if let Some(i) = self.inline.as_mut()
+                if let Some(i) = self.media.inline.as_mut()
                     && i.larger.is_none()
                 {
-                    i.larger = Some((self.web.ask_time(), std::time::Instant::now())); // the page's current time, then the player window starts there
+                    i.larger = Some((self.media.web.ask_time(), std::time::Instant::now())); // the page's current time, then the player window starts there
                 }
             }
             _ => {}
         }
         // "Larger": wait (briefly) for the time, then hand the video over to the player window
         let mut hand_over = None;
-        if let Some(i) = &self.inline
+        if let Some(i) = &self.media.inline
             && let Some((rx, asked)) = &i.larger
         {
             let time = match rx.try_recv() {
@@ -142,16 +158,16 @@ impl App {
         }
         if let Some((video, title)) = hand_over {
             if other {
-                if let Some(i) = self.inline.as_mut() {
+                if let Some(i) = self.media.inline.as_mut() {
                     i.larger = None; // a window opened meanwhile: the video stays where it is
                 }
             } else {
-                self.inline = None;
-                self.web.close();
-                self.yt = Some(youtube::Open::new(video, title));
+                self.media.inline = None;
+                self.media.web.close();
+                self.media.yt = Some(youtube::Open::new(video, title));
             }
         }
-        if let Some(y) = self.yt.as_mut()
+        if let Some(y) = self.media.yt.as_mut()
             && y.show(ui.ctx())
         {
             self.close_youtube();
@@ -160,33 +176,33 @@ impl App {
 
     /// Close the player window and the in-place player and destroy the web view (stops the video and the sound).
     pub(crate) fn close_youtube(&mut self) {
-        self.yt = None;
-        self.inline = None;
-        self.web.close();
+        self.media.yt = None;
+        self.media.inline = None;
+        self.media.web.close();
     }
 
     /// After the frame is drawn: put the web view over the player's picture (window or in place), hide it, or destroy it.
     pub(crate) fn youtube_sync(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let zoom = ctx.zoom_factor();
-        let placed = self.placed.take();
-        if self.yt.is_some() || self.inline.is_none() {
-            let placed = self.yt.as_mut().and_then(|y| y.rect.take());
-            let want = self.yt.as_ref().zip(placed).and_then(|(y, r)| youtube::bounds((r.min.x, r.min.y), (r.width(), r.height()), zoom).map(|b| (&y.video, b)));
-            if let Err(why) = self.web.sync(frame, want.map_or(webplayer::Place::Gone, |(v, b)| webplayer::Place::Show(v, b)))
-                && let Some(y) = self.yt.as_mut()
+        let placed = self.media.placed.take();
+        if self.media.yt.is_some() || self.media.inline.is_none() {
+            let placed = self.media.yt.as_mut().and_then(|y| y.rect.take());
+            let want = self.media.yt.as_ref().zip(placed).and_then(|(y, r)| youtube::bounds((r.min.x, r.min.y), (r.width(), r.height()), zoom).map(|b| (&y.video, b)));
+            if let Err(why) = self.media.web.sync(frame, want.map_or(webplayer::Place::Gone, |(v, b)| webplayer::Place::Show(v, b)))
+                && let Some(y) = self.media.yt.as_mut()
             {
                 y.error = Some(clean_to(&why, 120));
             }
             return;
         }
         let other = self.other_windows();
-        let Some(i) = self.inline.as_mut() else { return };
+        let Some(i) = self.media.inline.as_mut() else { return };
         if i.error.is_some() {
-            self.web.close();
+            self.media.web.close();
             return;
         }
         if ctx.input(|inp| inp.pointer.any_pressed()) {
-            self.web.give_back_keyboard(); // a click that reached egui was not meant for the video: the composer gets its keys
+            self.media.web.give_back_keyboard(); // a click that reached egui was not meant for the video: the composer gets its keys
         }
         // the picture's place this frame (None: its row was not drawn, so the web view is hidden, not destroyed)
         let bounds = placed.as_ref().and_then(|p| youtube::bounds((p.rect.min.x, p.rect.min.y), (p.rect.width(), p.rect.height()), zoom));
@@ -202,7 +218,7 @@ impl App {
             Some(b) if show => webplayer::Place::Show(&i.video, b),
             _ => webplayer::Place::Hide(&i.video),
         };
-        if let Err(why) = self.web.sync(frame, place) {
+        if let Err(why) = self.media.web.sync(frame, place) {
             i.error = Some(clean_to(&why, 120));
         }
     }

@@ -123,7 +123,7 @@ impl App {
         let ready = self.pics.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.pics.files_drawn.get(id).copied().unwrap_or(0)));
         let (icons, files): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
         let (posters, pictures): (Vec<_>, Vec<_>) = files.into_iter().partition(|(id, _)| self.pics.video_len.contains_key(id)); // (known since the poster was made)
-        let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
+        let viewing = self.media.viewer.as_ref().map(|f| f.id.as_str());
         let mut gone = pictures_to_evict(&pictures, MAX_PICTURES, self.frame, viewing);
         gone.extend(pictures_to_evict(&posters, MAX_POSTERS, self.frame, None));
         gone.extend(pictures_to_evict(&icons, MAX_ICONS, self.frame, None));

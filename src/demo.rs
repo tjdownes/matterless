@@ -425,10 +425,10 @@ impl crate::App {
                 self.demo_files(vec![row("f1", "throughput.png", 184_320, "ivy"), row("f2", "release-notes.pdf", 2_411_008, "bob"), row("f3", "benchmarks.csv", 9_216, "ann")]);
             }
             ("pdf" | "pdfzoom", false) => {
-                self.viewer = Some(crate::api::FileInfo { id: "f-report".into(), name: "q4-report.pdf".into(), size: 1_204_511, ..Default::default() });
+                self.media.viewer = Some(crate::api::FileInfo { id: "f-report".into(), name: "q4-report.pdf".into(), size: 1_204_511, ..Default::default() });
                 self.demo_pdf(scene == "pdfzoom");
             }
-            ("audio", false) => self.player = Some(crate::player::Player::demo(&crate::api::FileInfo { id: "f-song".into(), name: "standup-recording.m4a".into(), size: 2_310_144, ..Default::default() }, 154_000)),
+            ("audio", false) => self.media.player = Some(crate::player::Player::demo(&crate::api::FileInfo { id: "f-song".into(), name: "standup-recording.m4a".into(), size: 2_310_144, ..Default::default() }, 154_000)),
             ("threads", false) => self.open_threads(),
             ("threads", true) => {
                 let row = |id: &str, author: &str, text: &str, replies, unread| crate::threads::Row { id: id.into(), channel: MAIN.into(), author: uid(author), text: text.into(), replies, last_reply_at: BASE / 1000, unread, mentions: 0 };

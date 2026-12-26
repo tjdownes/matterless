@@ -167,7 +167,7 @@ impl App {
         if self.chat_hidden() && !self.over_admin() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::K, pressed: true, modifiers: m, .. } if m.command && !m.alt && !m.shift))) {
             self.leave_admin(true);
         }
-        let other_modal = self.windows_over_lists() || self.pins_modal() || self.yt.is_some();
+        let other_modal = self.windows_over_lists() || self.pins_modal() || self.media.yt.is_some();
         if (self.settings_modal() || (!other_modal && self.switcher.is_none() && self.search.is_none())) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.settings_open = if self.settings_open.is_some() { None } else { Some(settings::Tab::default()) };
         }

@@ -42,7 +42,7 @@ impl App {
             }
             Ok(a) if !a.frames.is_empty() => {
                 // animated pictures are heavy (up to 32 MB of textures each): keep at most a few
-                let viewing = self.viewer.as_ref().map(|f| f.id.clone());
+                let viewing = self.media.viewer.as_ref().map(|f| f.id.clone());
                 let mut animated: Vec<(u64, String)> = self.pics.files.iter().filter(|(_, s)| matches!(s, PicState::Animated(_))).map(|(k, _)| (self.pics.files_drawn.get(k).copied().unwrap_or(0), k.clone())).collect();
                 animated.sort();
                 while animated.len() >= pics::MAX_ANIMATED {
@@ -145,7 +145,7 @@ impl App {
     }
 
     pub(crate) fn on_video_media(&mut self, id: String, media: Result<video::Media, String>) {
-        if let Some(p) = self.player.as_mut().filter(|p| p.file_id() == id) {
+        if let Some(p) = self.media.player.as_mut().filter(|p| p.file_id() == id) {
             p.on_media(&self.ctx, media);
         }
     }

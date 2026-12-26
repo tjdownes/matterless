@@ -207,7 +207,7 @@ impl App {
                     m.surrender_focus(id); // the arrow keys belong to the viewer, not the message box
                 }
             });
-            self.viewer = Some(f);
+            self.media.viewer = Some(f);
             ui.ctx().request_repaint(); // the viewer asks for what it shows when it is drawn
         }
         if let Some(f) = fa.play_video.take() {
@@ -217,7 +217,7 @@ impl App {
 
     /// Open the player on a video or a sound file.
     pub(crate) fn play_media(&mut self, ctx: &egui::Context, f: &FileInfo) {
-        self.viewer = None;
+        self.media.viewer = None;
         ctx.memory_mut(|m| {
             if let Some(id) = m.focused() {
                 m.surrender_focus(id); // the message box must not take the space bar meant for the player
@@ -225,7 +225,7 @@ impl App {
         });
         let p = player::Player::new(f);
         self.cmd(Cmd::PlayVideo { id: f.id.clone(), size: f.size.max(0) as u64, burn: self.is_burn_file(&f.id), closed: p.closed() });
-        self.player = Some(p);
+        self.media.player = Some(p);
     }
 
     /// What the panels asked for, applied in the order of `main_ui`. False after a sign-out: nothing else is drawn this frame.

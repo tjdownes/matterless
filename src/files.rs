@@ -950,7 +950,7 @@ impl App {
         }
         if let Some(f) = view {
             self.drop_still(&f);
-            self.viewer = Some(f);
+            self.media.viewer = Some(f);
             ui.ctx().request_repaint();
         }
         if let Some(f) = play {

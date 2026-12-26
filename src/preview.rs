@@ -150,7 +150,7 @@ impl App {
 
     /// The viewer: a window over everything, Esc or a click outside closes it.
     pub(crate) fn show_viewer(&mut self, ui: &mut egui::Ui) {
-        let Some(f) = self.viewer.clone() else {
+        let Some(f) = self.media.viewer.clone() else {
             self.fl.preview = None;
             self.close_pdf();
             return;
@@ -274,11 +274,11 @@ impl App {
         }
         self.note_clicks(show, dismiss);
         if close || resp.should_close() {
-            self.viewer = None;
+            self.media.viewer = None;
             self.fl.preview = None;
             self.close_pdf();
         } else if go.is_some() {
-            self.viewer = go;
+            self.media.viewer = go;
             ui.ctx().request_repaint();
         }
     }
@@ -350,10 +350,10 @@ mod tests {
     #[test]
     fn switching_channel_closes_the_viewer() {
         let mut app = app();
-        app.viewer = Some(file("t", "a.txt", "text/plain", false));
+        app.media.viewer = Some(file("t", "a.txt", "text/plain", false));
         app.fl.preview = Some(Text { id: "t".into(), lines: Some(Ok(vec!["secret".into()])) });
         app.open_channel(app.channels[0].id.clone());
-        assert!(app.viewer.is_none() && app.fl.preview.is_none());
+        assert!(app.media.viewer.is_none() && app.fl.preview.is_none());
     }
 
     #[test]
@@ -394,7 +394,7 @@ mod tests {
                 crate::demo::frame(app, events);
             };
             frame(&mut app, vec![]);
-            app.viewer = Some(file(name.0, name.1, name.2, name.0 == "p"));
+            app.media.viewer = Some(file(name.0, name.1, name.2, name.0 == "p"));
             (0..3).for_each(|_| frame(&mut app, vec![]));
             let seen = |what: &str| crate::icons::SEEN.with(|s| s.borrow().iter().find(|(n, _)| n == what).map(|(_, r)| *r));
             let close = seen("media close").expect("a close button");
@@ -406,7 +406,7 @@ mod tests {
             let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
             frame(&mut app, vec![egui::Event::PointerMoved(at), press(true)]);
             frame(&mut app, vec![press(false)]);
-            assert!(app.viewer.is_none(), "{}", name.1);
+            assert!(app.media.viewer.is_none(), "{}", name.1);
         }
     }
 
@@ -418,13 +418,13 @@ mod tests {
         frame(&mut app, vec![]);
         app.posts.truncate(1);
         app.posts[0].metadata.files = vec![file("p1", "a.png", "image/png", true), file("p2", "b.png", "image/png", true)];
-        app.viewer = Some(app.posts[0].metadata.files[0].clone());
+        app.media.viewer = Some(app.posts[0].metadata.files[0].clone());
         frame(&mut app, vec![]);
         let right = egui::Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
         frame(&mut app, vec![right]);
-        assert_eq!(app.viewer.as_ref().unwrap().id, "p2");
+        assert_eq!(app.media.viewer.as_ref().unwrap().id, "p2");
         // text: an answer for another file or another session changes nothing
-        app.viewer = Some(file("t1", "a.txt", "text/plain", false));
+        app.media.viewer = Some(file("t1", "a.txt", "text/plain", false));
         frame(&mut app, vec![]);
         app.on_file_text("t2".into(), app.fl.life, Ok(vec!["other".into()]));
         app.on_file_text("t1".into(), app.fl.life + 1, Ok(vec!["old".into()]));
@@ -432,7 +432,7 @@ mod tests {
         app.on_file_text("t1".into(), app.fl.life, Ok(vec!["hello".into()]));
         frame(&mut app, vec![]);
         assert_eq!(app.fl.preview.as_ref().unwrap().lines, Some(Ok(vec!["hello".to_string()])));
-        app.viewer = None;
+        app.media.viewer = None;
         frame(&mut app, vec![]);
         assert!(app.fl.preview.is_none(), "the text is not kept once the viewer is closed");
         // a public link is only asked for when the server allows it

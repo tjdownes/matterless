@@ -261,7 +261,7 @@ impl App {
 
     /// The message list: the unread line, the rows near the view, scroll anchoring and the "Jump to latest" button.
     pub(crate) fn center_panel(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
-        let slot = self.inline.as_ref().map(youtube::Slot::new);
+        let slot = self.media.inline.as_ref().map(youtube::Slot::new);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().ground).inner_margin(Margin::symmetric(24, 12))).show(ui, |ui| {
             if self.current.is_none() {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a channel to start").size(18.0).color(pal().muted)));
@@ -479,7 +479,7 @@ impl App {
                 }
             }
         });
-        self.placed = slot.and_then(youtube::Slot::take); // where the playing card was drawn (None: its row was not drawn)
+        self.media.placed = slot.and_then(youtube::Slot::take); // where the playing card was drawn (None: its row was not drawn)
     }
 }
 
