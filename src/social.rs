@@ -29,6 +29,11 @@ pub fn set_on(v: bool) {
     ON.store(v, Ordering::Relaxed);
 }
 
+/// Sign-out: which links were in the messages.
+pub fn forget() {
+    *CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
 fn handle(s: &str) -> bool {
     !s.is_empty() && s.len() <= 30 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
@@ -166,7 +171,10 @@ fn card(ctx: &egui::Context, l: &str, may_fetch: bool) -> Option<Card> {
     std::thread::spawn(move || {
         // shortcut: a failed lookup stays failed until the app restarts; add a retry if that bites
         let got = api::direct_get(&endpoint(&link), MAX_REPLY).ok().and_then(|b| read(&b));
-        CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().insert(link, Some(got));
+        // (not there any more: signed out meanwhile)
+        if let Some(state) = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().get_mut(&link) {
+            *state = Some(got);
+        }
         ctx.request_repaint();
     });
     None

@@ -23,7 +23,7 @@ Score = (have + half of partial) / rows in scope; `built` and `done` count as `h
 | Join another team in the menu (web shows it only when open teams exist) | team menu | built (always shown; the list says when none are open) | `GET /teams` | | P2 | `.11` |
 | Rail right-click / hover menu | rail | built (Team settings for admins, Leave team) | | | P2 | `.11` |
 | Create a team (name, URL, open invite) | team menu / rail | built in feat/left-panel-teams | `POST /teams` | create_team | P2 | `.11` (supersedes mtl-bil) |
-| Invite people: To box (name or email), Invite, Copy invite link | team menu, "Invite Members" row, header "+" | have (email, link, and people of the server by name; not run against a real server) | `POST /teams/{t}/invite/email`, `POST /teams/{t}/members/batch`, team `invite_id` | invite_user, add_user_to_team | P2 | `.10` |
+| Invite people: To box (name or email), Invite, Copy invite link | team menu, "Invite Members" row, header "+" | have (email, link, and people of the server by name; adding by name was not run against a real server) | `POST /teams/{t}/invite/email`, `POST /teams/{t}/members/batch`, team `invite_id` | invite_user, add_user_to_team | P2 | `.10` |
 | Team settings: Info (name, description max 50, team icon, remove image) | team menu | have (icon upload and removal not run against a real server) | `PUT /teams/{t}/patch`, `POST/DELETE /teams/{t}/image` | manage_team | P2 | `.12` |
 | Team settings: Access (Public or Private team, allowed email domains, Invite code + Regenerate) | team menu | built in feat/left-panel-teams (open invite, allowed domains, regenerate with confirm) | `PUT /teams/{t}/patch`, `POST /teams/{t}/regenerate_invite_id` | manage_team | P2 | `.12`; invite code is secret-equivalent |
 | Manage members (list, roles, remove) | team menu | built in feat/left-panel-teams (list, search, role toggle, remove) | `GET /teams/{t}/members`, `PUT /teams/{t}/members/{u}/schemeRoles`, `DELETE ...` | manage_team, manage_roles, remove_user_from_team | P3 | mtl-wbm (narrowed) |
@@ -43,7 +43,7 @@ Score = (have + half of partial) / rows in scope; `built` and `done` count as `h
 | Find channel box / Jump to (Cmd+K): recent first; channels, DMs, Threads, people | sidebar top | have (people without a DM, max 5; plus a "Create a direct message..." row when nothing matches) | `POST /users/search`, `GET /teams/{t}/channels/search` | | | spec 023/018 |
 | Filter by unread (toggle, Cmd+Shift+U): hides all but unread and the open channel | icon left of Find | built in feat/unread-filter (was: missing; the *Unreads* section already existed) | client side | | P2 | built in feat/unread-filter |
 | Threads entry | top of list | have | `/users/{u}/teams/{t}/threads` | | | 035, mtl-2no |
-| Drafts entry (count) | top of list (appears when drafts exist) | have (Drafts (n) entry unfolds to the channel drafts: open, delete; local only; thread drafts not listed, but marked at their message and in the Threads window) | `GET /users/{u}/teams/{t}/drafts` | | P3 | `.15`, mtl-eie |
+| Drafts entry (count) | top of list (appears when drafts exist) | have (Drafts (n) entry unfolds to the channel drafts: open, delete; synced with the server, spec 074; thread drafts not listed, but marked at their message and in the Threads window) | `GET /users/{u}/teams/{t}/drafts` | | P3 | `.15`, mtl-eie |
 | Saved messages / Recent mentions (icons in the top bar) | top bar | have saved / have mentions (Recent mentions entry = search for `@me`) | `GET /users/{u}/posts/flagged`, `POST /teams/{t}/posts/search` | | P3 | `.15`, mtl-i46 |
 | Insights, Playbooks, Boards, Calls | n/a / plugin | out (none shown on this server) | | | | |
 
@@ -64,7 +64,7 @@ Web defaults: **Favorites**, **Channels**, **Direct messages** (plus custom). Th
 | Create New Category (name dialog "Name your category", hint "Drag channels into this category", Cancel/Create) | built in feat/left-panel-rows (was: partial (right-click, experimental)) | `POST .../categories` | | P1 | `.5` |
 | Rename category (custom only) | built in feat/left-panel-rows (was: partial) | `PUT .../categories/{c}` | | P1 | `.5` |
 | Delete category (custom only; channels go back home) | built in feat/left-panel-rows (was: partial (confirm exists)) | `DELETE .../categories/{c}` | | P1 | `.5` |
-| "Open a direct message" item in the DM header menu | partial: the "+" on the title and Cmd+Shift+K open the window; the menu itself comes with `.7` | | | P1 | `.2` |
+| "Open a direct message" item in the DM header menu | partial: the "+" on the title, Cmd+Shift+K and "Open a direct message" in the sidebar "+" menu (`.7`) open the window; the menu of the title has no such item | | | P1 | `.2` |
 | Hover "+" on the Direct messages header ("Write a direct message", Cmd+Shift+K) | have (tooltip "Create a direct message (Cmd+Shift+K)") | | | P1 | `.2` |
 | Drag and drop channels between and inside categories; drag categories | built in feat/sidebar-dnd (was: missing) | `PUT .../categories`, `PUT .../categories/order` | | P3 | `.14` (mtl-8b1) |
 | Server categories on by default (today experimental, off) | partial | | | P2 | `.16` |

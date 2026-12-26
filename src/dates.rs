@@ -61,14 +61,16 @@ pub fn zone(name: &str) -> Option<TimeZone> {
     TimeZoneDatabase::bundled().get(name).ok().filter(|z| !z.is_unknown())
 }
 
+/// The moment or moments a clock in `zone` shows `t`; None when it jumps over it (jiff would move it).
+pub fn on_clock(zone: &TimeZone, t: jiff::civil::DateTime) -> Option<jiff::tz::AmbiguousTimestamp> {
+    let t = zone.to_ambiguous_timestamp(t);
+    (!matches!(t.offset(), AmbiguousOffset::Gap { .. })).then_some(t)
+}
+
 /// `t` on the clock in `now`'s zone: the later one when it happens twice (a clock put back), None when the clock jumps over it.
 pub fn latest(now: &ZonedDateTime, t: jiff::civil::DateTime) -> Option<ZonedDateTime> {
     let zone = now.time_zone();
-    let t = zone.to_ambiguous_timestamp(t);
-    if matches!(t.offset(), AmbiguousOffset::Gap { .. }) {
-        return None;
-    }
-    t.later().ok().map(|t| t.to_zoned_datetime(zone.clone()))
+    on_clock(zone, t)?.later().ok().map(|t| t.to_zoned_datetime(zone.clone()))
 }
 
 #[cfg(test)]

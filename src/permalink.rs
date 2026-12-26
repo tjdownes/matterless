@@ -24,19 +24,24 @@ fn plain_user(name: &str) -> bool {
     plain(&name.replace('.', "-"))
 }
 
+/// `{server}/{team name}`; `None` when either is not usable in a link.
+fn base(server: &str, team: &str) -> Option<String> {
+    (plain(team) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}", server.trim_end_matches('/')))
+}
+
 /// The link to copy for a message: `{server}/{team name}/pl/{post id}`. `None` when the team name or id is not usable.
 pub fn link(server: &str, team: &str, post: &str) -> Option<String> {
-    (plain(team) && plain(post) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/pl/{post}", server.trim_end_matches('/')))
+    base(server, team).filter(|_| plain(post)).map(|b| format!("{b}/pl/{post}"))
 }
 
 /// The link that opens a channel: `{server}/{team name}/channels/{channel name}` (what `parse` turns back into `Link::Channel`).
 pub fn channel_link(server: &str, team: &str, name: &str) -> Option<String> {
-    (plain(team) && plain(name) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/channels/{name}", server.trim_end_matches('/')))
+    base(server, team).filter(|_| plain(name)).map(|b| format!("{b}/channels/{name}"))
 }
 
 /// The link that opens a direct message with someone: `{server}/{team name}/messages/@{username}`.
 pub fn dm_link(server: &str, team: &str, username: &str) -> Option<String> {
-    (plain(team) && plain_user(username) && Url::parse(server).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))).then(|| format!("{}/{team}/messages/@{username}", server.trim_end_matches('/')))
+    base(server, team).filter(|_| plain_user(username)).map(|b| format!("{b}/messages/@{username}"))
 }
 
 /// The server address and the team's URL name, when a link to a message can be made (for the message menu).

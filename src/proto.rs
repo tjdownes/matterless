@@ -119,9 +119,9 @@ pub(crate) enum Cmd {
     Rights { user: String, team: String, channel: String },
     /// Earlier versions of a post of mine.
     History { seq: u64, post: String },
-    /// A read of the Admin console's Users page (sign-in number, request number, what to read).
+    /// A read of the Admin console's Users page (`AdminState::epoch`, request number, what to read).
     AdminUsers { epoch: u64, seq: u64, req: admin::UsersReq },
-    /// A confirmed change to a user (sign-in number, the change).
+    /// A confirmed change to a user (`AdminState::epoch`, the change).
     AdminUserWrite { epoch: u64, write: Box<admin::Write> },
     /// A read of the Admin console's Edition or Statistics pages (the same numbers).
     AdminStats { epoch: u64, seq: u64, req: admin::StatsReq },
@@ -150,7 +150,7 @@ pub(crate) enum Cmd {
     Mute { id: String, on: bool },
     /// My drafts of a team, then one draft written or (`None`) deleted.
     DraftsFetch(String),
-    DraftSave { key: String, channel: String, root: String, draft: Option<crate::draftsync::Remote> },
+    DraftSave { key: crate::draftsync::BoxKey, channel: String, root: String, draft: Option<crate::draftsync::Remote> },
     /// Save my notification settings for a channel (`prev` is what to show again if the server refuses).
     NotifyProps { id: String, body: serde_json::Value, prev: notify::ChannelProps },
     /// My notification settings for one channel, asked before its dialog shows them.
@@ -364,7 +364,7 @@ pub(crate) enum Evt {
     BurnOffered(bool, u32),
     DraftsFetched { team: String, result: Result<Vec<crate::draftsync::ServerDraft>, String> },
     /// `result`: the server's time of the stored version.
-    DraftSaved { key: String, sent: Option<crate::draftsync::Remote>, result: Result<i64, String> },
+    DraftSaved { key: crate::draftsync::BoxKey, sent: Option<crate::draftsync::Remote>, result: Result<i64, String> },
     DraftLive(bool, Box<crate::draftsync::ServerDraft>),
     /// The live connection was refused by the server: the session is over.
     SessionEnded,

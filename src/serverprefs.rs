@@ -291,16 +291,11 @@ pub struct PrefsState {
     asked: bool,
     /// The categories written since then: that answer may be older than the write.
     wrote: HashSet<&'static str>,
-    /// Counts sessions: an answer carrying an older number belongs to a sign-in that has ended.
+    /// Sent with a change; constant since `App::start_over`: a sign-out drops the app with its channels, so no older answer arrives (bead mtl-wged).
     pub epoch: u64,
 }
 
 impl PrefsState {
-    /// Empty state for the next sign-in, numbered so that answers meant for this one are recognised.
-    pub fn next_session(&self) -> PrefsState {
-        PrefsState { epoch: self.epoch + 1, ..Default::default() }
-    }
-
     /// A `theme` preference, from the list at sign-in or live. One that is not a theme counts as not set, as in the web app.
     pub fn note_theme(&mut self, p: &Value, deleted: bool) {
         let (Some(themes), Some(team)) = (self.themes.as_mut(), p["name"].as_str().filter(|n| n.is_empty() || safe_id(n).is_ok())) else { return };
@@ -616,13 +611,16 @@ mod tests {
         demo::frame(&mut app, vec![]);
         assert_eq!((app.look(), pal()), ((Theme::Dark, None), crate::settings::DARK), "the theme in Settings was not touched");
         app.settings.account_theme = true;
-        app.sp = app.sp.next_session();
-        assert_eq!(app.look(), (Theme::Dark, None), "it goes with the session");
         app.on_prefs(Ok((0..THEMES_MAX + 9).map(|n| theme(&format!("t{n}"), r#"{"type":"Onyx"}"#)).collect()));
         assert_eq!(app.sp.themes.as_ref().unwrap().len(), THEMES_MAX);
         let before = crate::custom_theme::PARSED.get();
         app.on_prefs_live(vec![theme("one-more", r#"{"type":"Onyx"}"#)], false);
         assert_eq!(crate::custom_theme::PARSED.get(), before, "no room: not even parsed");
+        app.load_prefs();
+        app.sp.wrote.insert("emoji");
+        app.sign_out();
+        assert!(app.settings.account_theme && app.sp.themes.is_none() && !app.sp.asked && app.sp.wrote.is_empty(), "they go with the session");
+        assert_eq!(app.look(), (Theme::Dark, None));
     }
 
     /// What changed while the connection was down is read again: one request for a reconnect, which does not undo what I set meanwhile.

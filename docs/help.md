@@ -725,7 +725,7 @@ Settings > Advanced > **Check for updates** switches the daily check off (it is 
 
 ## Not supported yet
 
-SOCKS proxies and the system proxy settings (see Web proxy above for what does work), a date-and-time "clear after", mobile push settings per channel, and video, sound files and PDF pages on systems other than macOS. The plan is tracked in beads (`bd list`).
+SOCKS proxies and the system proxy settings (see Web proxy above for what does work), a date-and-time "clear after", mobile push settings per channel, video and sound files on systems other than macOS, and PDF pages on Windows. The plan is tracked in beads (`bd list`).
 
 ## Troubleshooting
 

@@ -108,8 +108,8 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Members list beyond 200, roles shown | have | `GET /channels/{c}/members?page` | | P3 | 200 per page (up to 5000), admins and guests marked; `mtl-vwq` |
 | Edit header and purpose | have | `PUT /channels/{c}/patch` | manage_*_channel_properties | | spec 032 |
 | Rename, change public/private, archive, restore | have | `PUT /channels/{c}/patch`, `PUT .../privacy`, `DELETE /channels/{c}`, `POST .../restore` | | | spec 061, 023 |
-| Convert a group message to a channel | have | `GET /channels/{c}/common_teams`, `POST /channels/{c}/convert_to_channel` | create_private_channel, not guest | | spec 061; not run against a real server |
-| Channel admin role (give, remove) | have | `PUT /channels/{c}/members/{u}/schemeRoles` | manage_channel_roles | | spec 061; not run against a real server |
+| Convert a group message to a channel | have | `GET /channels/{c}/common_teams`, `POST /channels/{c}/convert_to_channel` | create_private_channel, not guest | | spec 061; run against the test server |
+| Channel admin role (give, remove) | have | `PUT /channels/{c}/members/{u}/schemeRoles` | manage_channel_roles | | spec 061; run against the test server |
 | Notification preferences per channel | have | `PUT /channels/{c}/members/{u}/notify_props` | member | | spec 044; help.md "Notifications" |
 | Mute a channel | have | same (`mark_unread` mention) | | | spec 029 |
 | Favorite a channel | have | `POST .../categories` (favorites) | | | spec 029, 050; changes elsewhere show live (`preferences_changed`) |
@@ -244,7 +244,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Create, join, leave, invite, settings, members | have | | | | spec 053; `specs/069-left-panel-parity` |
 | Live team events | have | `WS added_to_team`, `leave_team`, `update_team` | | | spec 053 |
 | Drag to reorder teams | have | `PUT /users/{u}/preferences` (teams_order) | | P3 | `mtl-vvrt`, `mtl-7dd` |
-| Several servers at once | partial | Add, switch, rename, remove; live unread, mentions, notifications and app badge from the others. One on screen at a time (spec 077); not run against a real server | | P3 | `mtl-l5zh` |
+| Several servers at once | partial | Add, switch, rename, remove; live unread, mentions, notifications and app badge from the others. One on screen at a time (spec 077); the live connections were run against the test server (docs/testing.md), as one server under two names | | P3 | `mtl-l5zh` |
 
 ## 13. Deep links
 

@@ -8,7 +8,7 @@
 
 use super::*;
 use jiff::civil::{Date, DateTime, Time};
-use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, ZonedDateTime};
 use serde_json::{Map, Value, json};
 
@@ -133,8 +133,7 @@ pub struct Form {
 }
 
 fn shown(v: &Value, max: usize) -> String {
-    let bounded: String = v.as_str().unwrap_or("").chars().take(max * 2).map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
-    clean_to(bounded.trim(), max)
+    crate::text::one_line(v.as_str().unwrap_or(""), max)
 }
 
 /// A value that goes back unchanged: None when too long to keep.
@@ -352,8 +351,7 @@ impl When {
     /// The moment a clock in the field's zone shows `t`: the earlier one when it happens twice, None in the hour that a change to summer
     /// time skips (jiff would move it).
     fn moment(&self, t: DateTime, now: &ZonedDateTime) -> Option<Timestamp> {
-        let t = self.tz(now).to_ambiguous_timestamp(t);
-        if matches!(t.offset(), AmbiguousOffset::Gap { .. }) { None } else { t.earlier().ok() }
+        crate::dates::on_clock(self.tz(now), t)?.earlier().ok()
     }
 
     /// What an integration's date means on a clock in the field's zone: `today`, `tomorrow`, `yesterday`, a distance (`+3d`, `-1w`, `+2m`
