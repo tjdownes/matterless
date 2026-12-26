@@ -116,6 +116,13 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   permissions included); a permission the server does not know is refused; OAuth apps (provider off, create, edit,
   regenerate, delete, public client, one that registered itself); counting and revoking access tokens that live too long; the "plugins are off" explanation; incoming webhooks
   (create, post through, edit, delete), outgoing webhooks (the token survives an edit, regenerate, delete), slash commands (create, run, edit, regenerate, delete).
+- **Forms from integrations** (`src/interact/testserver.rs`; the whole app, and the test is the integration, which the container calls at
+  `host.docker.internal`; the server's list of allowed internal addresses is put back): a form opened by a slash command and one opened by a button of a
+  webhook's message; what arrives for every kind of field (number, check box, menus of people, channels and own choices, radio, group, grid, date, a time in another
+  zone sent as UTC, files with `file_ids`, a folded section, empty lists for what was left empty) is compared with what the web app's source
+  (12.2.1) builds; errors shown at the field and the form kept; a second step that sends the first one's values too; a menu of a message; a choice that
+  changes the form and a menu looked up while it is open, both without the password; a button that opens a second form above, and the first one asked for again
+  after it; the notice of a cancel, without values.
 
 Every "old copy" case above checks that the app refuses to write over a change made since it read the object.
 
@@ -127,5 +134,6 @@ Every "old copy" case above checks that the app refuses to write over a change m
 - Plugins: `compose.yaml` turns them off, so the list, enable, disable and remove are not tested.
 - "Revoke everyone" was run once by hand (2026-12-25; it would sign the other tests out): refused for a plain user, and it ends every session.
 - Not run: a successful S3 test, how formulas look beside the web app, a sign-in through a single sign-on service, and the `null` answer of `/config/environment` (this server always has settings from its environment; a unit test covers it).
+- Forms: the web app itself was not run beside it (its source was read), nor a form by a plugin or one that answers with a link to open.
 - Two different servers at once (above it is one server under two names), notification clicks and the keychain.
 - Delivery by the server's own schedule was checked once by hand, with priority and with burn-on-read: its job runs only every few minutes.

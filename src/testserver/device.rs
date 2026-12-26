@@ -40,20 +40,24 @@ impl Device {
         d
     }
 
-    /// One frame of the window.
-    pub(crate) fn frame(&mut self, events: Vec<egui::Event>) {
+    /// One frame of the window: what was drawn.
+    pub(crate) fn frame(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
         let input = egui::RawInput { time: Some(self.start.elapsed().as_secs_f64() + self.skip), screen_rect: Some(rect), events, ..Default::default() };
         let app = &mut self.app;
-        app.ctx.clone().run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        let mut out = app.ctx.clone().run_ui(input, |ui| app.main_ui(ui));
+        out.textures_delta.clear();
+        out.shapes
     }
 
-    /// A click on the button with this text.
-    pub(crate) fn click(&mut self, label: &str) {
-        crate::icons::SEEN.with(|s| s.borrow_mut().clear());
-        self.frame(vec![]);
-        let name = format!("button {label}");
-        let pos = crate::icons::SEEN.with(|s| s.borrow().iter().find(|(l, _)| *l == name).unwrap_or_else(|| panic!("no {name}: {:?}", s.borrow())).1.center());
+    /// Where this text stands in the window (the last one drawn: on top).
+    pub(crate) fn find(&mut self, text: &str) -> Option<egui::Pos2> {
+        self.frame(vec![]).iter().rev().find_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == text).then(|| t.visual_bounding_rect().center()) } else { None })
+    }
+
+    /// A click on this text.
+    pub(crate) fn click(&mut self, text: &str) {
+        let pos = self.find(text).unwrap_or_else(|| panic!("no {text:?} in the window"));
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![]] {
             self.frame(events);
@@ -67,7 +71,7 @@ impl Device {
 
     /// Enter in the message box (`thread`: the reply box).
     pub(crate) fn enter(&mut self, thread: bool) {
-        (0..3).for_each(|_| self.frame(vec![]));
+        (0..3).for_each(|_| drop(self.frame(vec![])));
         let id = self.app.box_ids[usize::from(thread)].expect("the box");
         self.app.ctx.memory_mut(|m| m.request_focus(id));
         self.frame(vec![]);
@@ -82,7 +86,7 @@ pub(crate) fn until(all: &mut [Device], what: &str, is: impl Fn(&[Device]) -> bo
     let start = Instant::now();
     while !is(all) {
         assert!(start.elapsed() < Duration::from_secs(40), "no {what}; status: {:?}", all.iter().map(|d| (&d.app.status, &d.app.draft)).collect::<Vec<_>>());
-        all.iter_mut().for_each(|d| d.frame(vec![]));
+        all.iter_mut().for_each(|d| drop(d.frame(vec![])));
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -91,7 +95,7 @@ pub(crate) fn until(all: &mut [Device], what: &str, is: impl Fn(&[Device]) -> bo
 pub(crate) fn rest(all: &mut [Device], secs: f64) {
     let start = Instant::now();
     while start.elapsed().as_secs_f64() < secs {
-        all.iter_mut().for_each(|d| d.frame(vec![]));
+        all.iter_mut().for_each(|d| drop(d.frame(vec![])));
         std::thread::sleep(Duration::from_millis(10));
     }
 }
