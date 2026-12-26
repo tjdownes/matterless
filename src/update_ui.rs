@@ -132,7 +132,7 @@ impl App {
             self.config(&self.server).save()
         };
         if let Err(e) = saved {
-            eprintln!("matterless: {e}"); // not worth a status line: the check just runs again next time
+            crate::store::debug(|| e); // not worth a status line: the check just runs again next time
         }
     }
 

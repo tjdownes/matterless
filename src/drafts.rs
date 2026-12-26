@@ -60,13 +60,17 @@ impl DraftMap {
     }
 }
 
-/// A hash of everything the saved drafts are made from, so a frame where nothing was typed costs no allocation. The boxes that are not
-/// open count by their change number (`DraftMap`).
-fn fingerprint(owner: &str, current: &str, draft: &str, thread: (&str, &str), keep: bool, revs: (u64, u64)) -> u64 {
+/// Hashes of everything the saved drafts are made from, so a frame where nothing was typed costs no allocation: first all but the text of
+/// the open boxes (of which only whether it is blank), then that text. The other boxes count by their change number (`DraftMap`).
+fn fingerprint(owner: &str, current: &str, draft: &str, thread: (&str, &str), keep: bool, revs: (u64, u64)) -> (u64, u64) {
     use std::hash::{Hash, Hasher};
-    let mut d = std::collections::hash_map::DefaultHasher::new();
-    (owner, current, draft, thread, keep, revs).hash(&mut d);
-    d.finish()
+    let hash = |x: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| {
+        let mut d = std::collections::hash_map::DefaultHasher::new();
+        x(&mut d);
+        d.finish()
+    };
+    let blank = |t: &str| t.trim_start().is_empty();
+    (hash(&|d| (owner, current, blank(draft), thread.0, blank(thread.1), keep, revs).hash(d)), hash(&|d| (draft, thread.1).hash(d)))
 }
 
 /// The channel id of a saved channel draft (`c:<id>`); thread drafts (`t:<root>`) have no channel here, so the list leaves them out.
@@ -166,6 +170,7 @@ impl App {
                     self.draft.clear();
                 }
                 self.drafts.remove(&id);
+                self.dismiss_mine(&format!("c:{id}"));
                 self.send.kept.remove(&id);
             }
             self.send.unsent.retain(|u| u.error.is_none() || u.opts.burn || !u.root.is_empty() || u.channel != id); // only what the list shows
@@ -183,11 +188,16 @@ impl App {
         !self.settings.forget_drafts && self.stay
     }
 
+    /// The last searches go with the drafts, unless they alone are not wanted.
+    pub(crate) fn keeps_searches(&self) -> bool {
+        self.keeps_drafts() && !self.settings.forget_searches
+    }
+
     /// Bring the saved copy in line with the text in the message boxes (cheap; a write is only asked for when something changed).
     pub fn sync_drafts(&mut self) {
         let Some(owner) = self.drafts_owner() else { return };
         // nothing allocated while nothing changed: a fingerprint of everything the saved copy is made from (entry order does not matter)
-        let fp = fingerprint(&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or(("", ""), |t| (t.root.as_str(), t.draft.as_str())), self.keeps_drafts(), (self.drafts.rev, self.thread_drafts.rev));
+        let (fp, open) = fingerprint(&owner, self.current.as_deref().unwrap_or(""), &self.draft, self.thread.as_ref().map_or(("", ""), |t| (t.root.as_str(), t.draft.as_str())), self.keeps_drafts(), (self.drafts.rev, self.thread_drafts.rev));
         let failed = || self.send.unsent.iter().filter(|u| u.error.is_some() && !u.opts.burn && !u.msg.is_empty()); // burn-on-read text never reaches the disk
         let fp = failed().fold(fp, |a, u| {
             use std::hash::{Hash, Hasher};
@@ -207,11 +217,35 @@ impl App {
             (&o.channel, o.prio.level.label(), o.prio.ack, o.prio.persistent).hash(&mut h);
             a.wrapping_add(h.finish())
         });
-        if self.drafts_fp == Some(fp) {
+        let fp = self.all_atts().fold(fp, |a, f| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (f.uid, matches!(f.up, crate::attach::Up::Done(_))).hash(&mut h);
+            a.wrapping_add(h.finish())
+        });
+        let before = self.drafts_fp.replace((fp, open));
+        if before == Some((fp, open)) {
             return;
         }
-        self.drafts_fp = Some(fp);
+        // (`None`: the server's word changed it, not the keyboard)
+        if before.is_some() && self.dsync.open == self.open_boxes() {
+            self.dsync.typed = Some(self.now);
+        }
         self.dsync.dirty = true;
+        // a key typed in an open box touches that draft only, however many there are
+        if before.is_some_and(|(rest, _)| rest == fp) && failed().next().is_none() {
+            let channel = self.current.as_ref().map(|c| (format!("c:{c}"), &self.draft));
+            for (key, text) in channel.into_iter().chain(self.thread.as_ref().map(|t| (format!("t:{}", t.root), &t.draft))) {
+                if self.keeps_drafts() && !text.trim().is_empty() && !self.burns(&key) {
+                    self.remember_dirty |= self.draft_store.put(&key, text);
+                }
+            }
+            return;
+        }
+        let burning: Vec<String> = self.dsync.kept.keys().filter(|k| self.burns(k)).cloned().collect();
+        for k in burning {
+            self.dsync.kept.entry(k).and_modify(|k| k.burns = true); // for good: switching it off must not save that text again
+        }
         if !self.keeps_drafts() {
             let mut keep = store::Drafts::default();
             keep.owner = owner;
@@ -235,7 +269,7 @@ impl App {
         live.extend(self.drafts.iter().filter(|(c, _)| self.current.as_ref() != Some(*c)).map(|(c, t)| (format!("c:{c}"), t.as_str())));
         live.extend(self.thread_drafts.iter().filter(|(r, _)| self.thread.as_ref().is_none_or(|th| th.root != **r)).map(|(r, t)| (format!("t:{r}"), t.as_str())));
         // text typed with burn-on-read on stays in memory: it is never written
-        live.retain(|(key, _)| channel_of(key).is_none_or(|c| self.send.burn_channels().all(|b| b != c)));
+        live.retain(|(key, _)| !self.burns(key));
         // messages that failed to send are unsent text too: they come back in their box after a restart, ahead of what is typed there
         let mut kept: Vec<(String, String)> = Vec::new();
         for u in failed() {
@@ -255,7 +289,7 @@ impl App {
         }
         live.extend(kept.iter().map(|(k, t)| (k.clone(), t.as_str())));
         // saved text of a box that now has burn-on-read on
-        let burnt: Vec<store::Draft> = self.draft_store.items.iter().filter(|d| channel_of(&d.key).is_some_and(|c| self.send.burn_channels().any(|b| b == c))).cloned().collect();
+        let burnt: Vec<store::Draft> = self.draft_store.items.iter().filter(|d| self.burns(&d.key)).cloned().collect();
         let changed = self.draft_store.update(&owner, &live);
         for i in 0..self.draft_store.items.len() {
             let d = &self.draft_store.items[i];
@@ -264,6 +298,9 @@ impl App {
                 self.remember_dirty = true;
             }
         }
+        let (kept_changed, went) = self.draft_store.set_kept(self.dsync.kept.values().filter(|k| !k.burns).map(|k| &k.draft).collect());
+        self.remember_dirty |= kept_changed || self.draft_store.held != self.dsync.held;
+        self.draft_store.held.clone_from(&self.dsync.held);
         let copies = self.server_copies(false);
         if self.draft_store.server != copies {
             self.draft_store.server = copies;
@@ -275,6 +312,9 @@ impl App {
                 self.flush_remembered(true); // it must leave the disk now, not after the throttle
             }
         }
+        if went {
+            self.flush_remembered(true); // the same for a text that was restored or dismissed, or whose box burns now
+        }
     }
 
     /// After sign-in: put back what this user left unsent on this server. Run before the first channel opens (which takes its draft from here).
@@ -284,6 +324,9 @@ impl App {
         let saved: Vec<store::Draft> = self.draft_store.for_owner(&owner).into_iter().filter(|_| keep).cloned().collect();
         if self.draft_store.owner == owner {
             self.restore_server_copies(&saved);
+            if keep {
+                self.dsync.restore(&self.draft_store);
+            }
         }
         for d in saved {
             let id = d.key.get(2..).unwrap_or_default();

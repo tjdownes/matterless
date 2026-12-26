@@ -84,6 +84,24 @@ pub fn thread_path(team: &str, thread: &str, suffix: &str) -> R<String> {
 
 /// How many public channels the browser keeps at most; the filter box asks the server for the rest.
 pub const BROWSE_MAX: usize = 5000;
+
+/// Every page of a list of channels up to `BROWSE_MAX`, and a sentence when it is not the whole list: it was cut there, or a later page
+/// failed (what was read is kept). Ends at a page that is not full or brings nothing new (a server that ignores the page number).
+fn all_pages(mut page: impl FnMut(usize) -> R<Vec<Channel>>) -> R<(Vec<Channel>, Option<String>)> {
+    let (mut all, mut seen) = (Vec::new(), std::collections::HashSet::new());
+    for n in 0..BROWSE_MAX / BROWSE_PAGE {
+        let rows = match page(n) {
+            Err(e) if n > 0 => return Ok((all, Some(format!("Some archived channels are missing: {e}")))),
+            r => r?,
+        };
+        let (full, before) = (rows.len() >= BROWSE_PAGE, all.len());
+        all.extend(rows.into_iter().filter(|c| seen.insert(c.id.clone())));
+        if !full || all.len() == before {
+            return Ok((all, None));
+        }
+    }
+    Ok((all, Some(format!("Only the first {BROWSE_MAX} archived channels are listed."))))
+}
 /// Channels per page of the browser (the server's own maximum `per_page`).
 pub const BROWSE_PAGE: usize = 200;
 
@@ -195,13 +213,13 @@ pub struct Me {
     pub delete_at: i64,
     /// Their time zone (automatic, else manual); only a name the zone database knows is kept.
     #[serde(default, deserialize_with = "zone")]
-    pub timezone: Option<chrono_tz::Tz>,
+    pub timezone: Option<jiff::tz::TimeZone>,
     /// A system administrator (from `roles`).
     #[serde(default, rename = "roles", deserialize_with = "admin")]
     pub admin: bool,
 }
 
-fn zone<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<chrono_tz::Tz>, D::Error> {
+fn zone<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<jiff::tz::TimeZone>, D::Error> {
     Ok(crate::profile::zone_of(&Value::deserialize(d)?))
 }
 
@@ -344,6 +362,11 @@ pub struct Post {
 fn participants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     let v = Value::deserialize(d)?;
     Ok(v.as_array().into_iter().flatten().filter_map(|u| u["id"].as_str().map(String::from)).collect())
+}
+
+/// Did this person leave their last activity visible? Their profile only says so when it was changed.
+fn shows_last_active(user: &Value) -> bool {
+    !matches!(&user["props"]["show_last_active"], Value::Bool(false)) && user["props"]["show_last_active"] != "false"
 }
 
 fn post_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority::PostProps, D::Error> {
@@ -996,7 +1019,7 @@ impl Client {
             Some(t) => format!("/teams/{}/posts/search", safe_id(t)?),
             None => "/posts/search".to_string(),
         };
-        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, chrono::Local::now().offset().local_minus_utc()))?;
+        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, jiff::ZonedDateTime::now().offset().seconds()))?;
         let full = l.order.len() >= crate::searchq::PER_PAGE as usize;
         Ok((newest_first(l), full))
     }
@@ -1122,9 +1145,10 @@ impl Client {
         self.post("/users/search", json!({"term": term}))
     }
 
-    /// People for the Direct Messages window: active accounts of `team` matching `term`, at most 50 (the server's own `limit`).
+    /// People for the Direct Messages window: active accounts of `team` matching `term`, at most 50. The server cuts the list off before
+    /// the app sees it, so deactivated ones asked for as well would push active ones out: `dm.rs` adds those I have a conversation with.
     pub fn search_people(&self, team: &str, term: &str) -> R<Vec<Me>> {
-        self.post("/users/search", json!({"term": term, "team_id": safe_id(team)?, "allow_inactive": false, "limit": 50}))
+        self.post("/users/search", json!({"term": term, "team_id": safe_id(team)?, "limit": 50}))
     }
 
     /// Opens (creating if needed) my direct channel with `other`.
@@ -1283,7 +1307,7 @@ impl Client {
         let mut body = json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids, "pending_post_id": pending_id});
         opts.add_to(&mut body);
         let tried = pending_id.split(':').nth(1).and_then(|ms| ms.parse::<i64>().ok());
-        let mut look = tried.is_some_and(|t| chrono::Utc::now().timestamp_millis() - t > SEND_LATE_MS);
+        let mut look = tried.is_some_and(|t| jiff::Timestamp::now().as_millisecond() - t > SEND_LATE_MS);
         let end = Instant::now() + SEND_WINDOW;
         let left = || end.saturating_duration_since(Instant::now());
         let (mut wait, mut lost) = (Duration::from_secs(1), false);
@@ -1322,7 +1346,7 @@ impl Client {
         let ping = self.fetch_in(format!("{}/api/v4/system/ping", self.base), left().min(SEND_LOOK))?;
         // `tried` by the server's clock, which stamps the posts
         let now = ping.headers().get("date").and_then(|d| d.to_str().ok()).and_then(crate::priority::parse_http_date);
-        let since = (now.map_or(tried, |n| n - (chrono::Utc::now().timestamp_millis() - tried)) - SEND_SLACK_MS).max(1);
+        let since = (now.map_or(tried, |n| n - (jiff::Timestamp::now().as_millisecond() - tried)) - SEND_SLACK_MS).max(1);
         let channel = safe_id(body["channel_id"].as_str().unwrap_or_default())?;
         let mut v: Value = self.fetch_in(format!("{}/api/v4/channels/{channel}/posts?since={}", self.base, since - 1), left().min(SEND_LOOK))?.body_mut().read_json()?;
         let me = body["pending_post_id"].as_str().and_then(|p| p.split(':').next()).unwrap_or_default();
@@ -1346,6 +1370,12 @@ impl Client {
         caps.crt = self.crt_for(server).unwrap_or_else(|_| crate::threads::crt_on(server, None));
         caps.crt_default = server.starts_with("default_").then(|| server == "default_on");
         caps
+    }
+
+    /// Whether burn-on-read is offered now, and its seconds (`None` when unreadable).
+    pub fn burn_offered(&self) -> Option<(bool, u32)> {
+        let caps = crate::priority::Caps::parse(&self.get::<Value>("/config/client?format=old").ok()?);
+        Some((caps.burn, caps.burn_secs))
     }
 
     /// Whether collapsed reply threads are on for me, for the server's `CollapsedThreads` setting.
@@ -1393,8 +1423,8 @@ impl Client {
         Ok(v.as_array().into_iter().flatten().take(crate::draftsync::MAX_LIST).filter_map(ServerDraft::parse).collect())
     }
 
-    /// Write one draft, or (`None`) delete it.
-    pub fn save_draft(&self, channel: &str, root: &str, draft: Option<&Remote>) -> R<()> {
+    /// Write one draft, or (`None`) delete it. Returns the server's time of the stored version (0: none given).
+    pub fn save_draft(&self, channel: &str, root: &str, draft: Option<&Remote>) -> R<i64> {
         let (channel, conn) = (safe_id(channel)?, self.conn.lock().map(|c| c.clone()).unwrap_or_default());
         let auth = format!("Bearer {}", self.token);
         let r = match draft {
@@ -1412,7 +1442,9 @@ impl Client {
                 self.agent.delete(format!("{}/api/v4/users/me/channels/{channel}/drafts{thread}", self.base)).config().http_status_as_error(false).build().header("Authorization", auth).header("Connection-Id", conn).call()?
             }
         };
-        Self::explain(r).map(drop)
+        // (it is stored whatever the answer's body says)
+        let v: Value = Self::explain(r)?.body_mut().read_json().unwrap_or_default();
+        Ok(crate::priority::clamp_ms(v["update_at"].as_i64().unwrap_or(0)))
     }
 
     /// Acknowledge (or take back the acknowledgement of) a post.
@@ -1517,6 +1549,11 @@ impl Client {
     /// Replace my profile picture (`POST /users/{id}/image`, a multipart field called `image`). The caller has checked type and size.
     pub fn set_picture(&self, my_id: &str, bytes: &[u8]) -> R<()> {
         self.send_image(&format!("/users/{}/image", safe_id(my_id)?), bytes)
+    }
+
+    /// Replace a team's icon (`POST /teams/{id}/image`, the same field). The caller has checked type and size.
+    pub fn set_team_icon(&self, team: &str, bytes: &[u8]) -> R<()> {
+        self.send_image(&format!("/teams/{}/image", safe_id(team)?), bytes)
     }
 
     /// The server's brand image (`None`: it has none).
@@ -1628,9 +1665,7 @@ impl Client {
                 Ok(b) => return Ok(b),
                 // only this exact complaint is worth another way of writing the same request
                 Err(e) if e.to_string().contains("cannot be parsed") => {
-                    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-                        eprintln!("matterless: image proxy could not parse the request: trying another way to write it"); // (no address: it comes from message text)
-                    }
+                    crate::store::debug(|| "image proxy could not parse the request: trying another way to write it".into()); // (no address: it comes from message text)
                     last = Some(e);
                 }
                 Err(e) => return Err(e),
@@ -1849,9 +1884,14 @@ impl Client {
         Ok(())
     }
 
-    /// When they were last active (milliseconds; 0 when the server does not say).
+    /// When they were last active (milliseconds; 0 when the server does not say, or when they chose not to show it: the server tells it
+    /// all the same and leaves it to the app).
     pub fn last_activity(&self, id: &str) -> R<i64> {
-        Ok(self.call("GET", &format!("/users/{}/status", safe_id(id)?), None)?["last_activity_at"].as_i64().unwrap_or(0))
+        let id = safe_id(id)?;
+        if !shows_last_active(&self.get_value(&format!("/users/{id}"))?) {
+            return Ok(0);
+        }
+        Ok(self.call("GET", &format!("/users/{id}/status"), None)?["last_activity_at"].as_i64().unwrap_or(0))
     }
 
     /// One user's full profile (what the server's privacy settings allow me to see).
@@ -1899,9 +1939,10 @@ impl Client {
         self.channel_of(self.call("PUT", &format!("/channels/{}/privacy", safe_id(id)?), Some(body))?)
     }
 
-    /// Archived channels of a team that the server shows this user (the first 200).
-    pub fn archived_channels(&self, team: &str) -> R<Vec<Channel>> {
-        Ok(serde_json::from_value(self.call("GET", &format!("/teams/{}/channels/deleted?page=0&per_page=200", safe_id(team)?), None)?)?)
+    /// Archived channels of a team that the server shows this user, and why some may be missing (see `all_pages`).
+    pub fn archived_channels(&self, team: &str) -> R<(Vec<Channel>, Option<String>)> {
+        let team = safe_id(team)?;
+        all_pages(|page| self.get(&format!("/teams/{team}/channels/deleted?page={page}&per_page={BROWSE_PAGE}")))
     }
 
     pub fn restore_channel(&self, id: &str) -> R<Channel> {
@@ -2396,6 +2437,9 @@ fn listing(v: Value) -> R<Value> {
 }
 
 #[cfg(test)]
+mod tls_test;
+
+#[cfg(test)]
 pub(crate) mod tests {
     #[test]
     fn an_unreadable_scheduled_list_is_an_error() {
@@ -2522,6 +2566,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_paged_list_ends_keeps_what_it_read_and_says_what_is_missing() {
+        use super::*;
+        let rows = |from: usize, n: usize| (from..from + n).map(|i| serde_json::from_value(json!({"id": format!("c{i}"), "type": "O", "display_name": "", "name": ""})).unwrap()).collect::<Vec<Channel>>();
+        let run = |answer: &dyn Fn(usize) -> R<Vec<Channel>>| {
+            let mut asked = 0;
+            let r = all_pages(|n| { asked += 1; answer(n) });
+            (asked, r.map(|(l, note)| (l.len(), note.unwrap_or_default())).map_err(|e| e.to_string()))
+        };
+        assert_eq!(run(&|n| Ok(rows(n * BROWSE_PAGE, if n == 0 { BROWSE_PAGE } else { 1 }))), (2, Ok((BROWSE_PAGE + 1, String::new()))));
+        assert_eq!(run(&|_| Ok(rows(0, BROWSE_PAGE))), (2, Ok((BROWSE_PAGE, String::new()))), "the same page again");
+        assert_eq!(run(&|n| if n == 0 { Ok(rows(0, BROWSE_PAGE)) } else { Err("500".into()) }), (2, Ok((BROWSE_PAGE, "Some archived channels are missing: 500".into()))));
+        assert_eq!(run(&|_| Err("403".into())), (1, Err("403".into())));
+        assert_eq!(run(&|n| Ok(rows(n * BROWSE_PAGE, BROWSE_PAGE))), (25, Ok((BROWSE_MAX, "Only the first 5000 archived channels are listed.".into()))));
+    }
+
+    #[test]
+    fn someone_who_hides_their_last_activity_is_left_alone() {
+        use serde_json::json;
+        for (props, shown) in [(json!({"show_last_active": "false"}), false), (json!({"show_last_active": false}), false), (json!({"show_last_active": "true"}), true), (json!({}), true), (json!(null), true)] {
+            assert_eq!(crate::api::shows_last_active(&json!({"props": props})), shown, "{props}");
+        }
+    }
+
+    #[test]
     fn completion_answers_drop_archived_channels_deactivated_people_and_other_kinds() {
         let v = serde_json::json!([
             {"id": "a", "display_name": "A", "name": "a", "type": "O"},
@@ -2618,8 +2686,21 @@ pub(crate) mod tests {
 
     #[test]
     fn both_connections_can_build_their_certificate_verifier() {
-        let _ = super::agent("https://chat.example.com", Default::default(), None);
         assert!(super::ws_tls().is_ok());
+        // ureq builds its own on the first https request: get as far as an answer that is not TLS
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut c = l.accept().unwrap().0;
+            // the whole hello (one record) first: closing with some of it unread resets the connection on Windows, losing the answer
+            let mut head = [0; 5];
+            c.read_exact(&mut head).unwrap();
+            c.read_exact(&mut vec![0; u16::from_be_bytes([head[3], head[4]]).into()]).unwrap();
+            c.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").unwrap();
+        });
+        let e = super::agent(&url, Default::default(), None).get(&url).call().unwrap_err().to_string();
+        assert!(e.contains("InvalidContentType"), "{e}");
     }
 
     /// Needs the internet. Run with `cargo test -- --ignored`.
@@ -3102,7 +3183,7 @@ pub(crate) mod tests {
 
     /// `body` as a whole answer with `status`, and `clock` (ms) in its `Date`.
     pub(crate) fn reply(status: &str, clock: i64, body: &str) -> String {
-        let date = chrono::DateTime::from_timestamp_millis(clock).unwrap().format("%a, %d %b %Y %H:%M:%S GMT");
+        let date = jiff::Timestamp::from_millisecond(clock).unwrap().strftime("%a, %d %b %Y %H:%M:%S GMT");
         format!("HTTP/1.1 {status}\r\nDate: {date}\r\nX-Version-Id: 12\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
     }
 
@@ -3120,7 +3201,7 @@ pub(crate) mod tests {
         let state = std::sync::Arc::new(std::sync::Mutex::new(Posting { posts, ..Default::default() }));
         let held = state.clone();
         let base = scripted(move |what, body| {
-            let (now, mut s) = (chrono::Utc::now().timestamp_millis() + AHEAD, held.lock().unwrap());
+            let (now, mut s) = (jiff::Timestamp::now().as_millisecond() + AHEAD, held.lock().unwrap());
             if what == "POST /api/v4/posts" {
                 let mut post: serde_json::Value = serde_json::from_str(body).unwrap();
                 s.tries.push(post["pending_post_id"].as_str().unwrap().into());
@@ -3141,11 +3222,11 @@ pub(crate) mod tests {
     }
 
     fn say(c: &super::Client, text: &str, ago_ms: i64) -> super::R<super::Post> {
-        c.send("c1", "", text, &[], &Default::default(), &format!("me:{}:1", chrono::Utc::now().timestamp_millis() - ago_ms))
+        c.send("c1", "", text, &[], &Default::default(), &format!("me:{}:1", jiff::Timestamp::now().as_millisecond() - ago_ms))
     }
 
     fn held(id: &str, text: &str, ago_ms: i64) -> serde_json::Value {
-        serde_json::json!({"id": id, "user_id": "me", "channel_id": "c1", "root_id": "", "message": text, "create_at": chrono::Utc::now().timestamp_millis() + AHEAD - ago_ms})
+        serde_json::json!({"id": id, "user_id": "me", "channel_id": "c1", "root_id": "", "message": text, "create_at": jiff::Timestamp::now().as_millisecond() + AHEAD - ago_ms})
     }
 
     #[test]
@@ -3197,7 +3278,7 @@ pub(crate) mod tests {
     fn one_send_ends_within_its_window_however_slow_the_server_is() {
         let base = scripted(|what, _| {
             std::thread::sleep(std::time::Duration::from_secs(if what.contains("ping") { 4 } else { 20 }));
-            Some(reply("200 OK", chrono::Utc::now().timestamp_millis(), "{}"))
+            Some(reply("200 OK", jiff::Timestamp::now().as_millisecond(), "{}"))
         });
         let started = std::time::Instant::now();
         assert!(say(&super::Client::from_token(&base, "t").unwrap(), "hi", 60_000).is_err());

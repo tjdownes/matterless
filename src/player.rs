@@ -252,6 +252,7 @@ impl Player {
     }
 
     /// Opened and paused with nothing behind it, for the demo.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(f: &FileInfo, duration_ms: i64) -> Player {
         let mut p = Player::new(f);
         (p.state, p.meta, p.duration_ms) = (State::Open, true, duration_ms);

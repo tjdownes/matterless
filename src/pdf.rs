@@ -11,6 +11,7 @@ use crate::api::{Cancel, Client};
 use crate::video::{self, Limits};
 use crate::worker::Out;
 use crate::pdf_proto::{RUN_BYTES, Word, parse};
+#[cfg(any(test, feature = "demo"))]
 use crate::pdf_view::View;
 use crate::video_proto::{MAX_SIDE, MAX_TEXT, R_DONE, R_ERROR, R_FRAME, R_META, R_TEXT, read_msg, validate_reply};
 use egui::ColorImage;
@@ -216,6 +217,7 @@ impl App {
 
 impl App {
     /// The demo's PDF, drawn by the real helper when it was built (`cargo build -p pdf-helper`).
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_pdf(&mut self, closer: bool) {
         let text = "0.12 0.33 0.75 rg 0 742 595 100 re f 1 g BT /F 30 Tf 50 780 Td (Fourth quarter report) Tj ET 0.2 g BT /F 15 Tf 50 690 Td 24 TL (Messages sent rose by a third.) Tj T* (Median send time fell to 41 ms.) Tj T* (Nobody missed the old client.) Tj ET 0.12 0.33 0.75 rg 60 420 70 90 re 160 420 70 130 re 260 420 70 160 re 360 420 70 200 re f";
         let file = format!(

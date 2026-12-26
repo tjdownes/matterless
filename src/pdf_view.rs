@@ -145,6 +145,7 @@ impl View {
     }
 
     /// Screenshot scenes: a file that is here already. `closer`: zoomed in, with a search and a selection.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(id: &str, file: Vec<u8>, closer: bool) -> View {
         let mut v = View { wanted: true, demo: Some(std::sync::Arc::new(file)), ..View::new(id) };
         if closer {

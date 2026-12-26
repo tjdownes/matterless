@@ -6,7 +6,8 @@
 //! message of a public channel can go somewhere else: one from a private channel, direct or group message stays where it is.
 
 use super::*;
-use chrono::TimeZone;
+use jiff::ZonedDateTime;
+use jiff::civil::DateTime;
 
 /// The server's longest post, in characters. shortcut: a server with a smaller `MaxPostSize` refuses a long comment with its own error.
 pub const MAX_POST: usize = 16383;
@@ -47,18 +48,18 @@ fn message(comment: &str, link: &str) -> String {
 }
 
 /// A typed "YYYY-MM-DD HH:MM" (local time) as unix seconds, only if it is after `now`.
-pub fn reminder_time<Tz: TimeZone>(text: &str, now: &chrono::DateTime<Tz>) -> Option<i64> {
-    let t = chrono::NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M").ok()?;
+pub fn reminder_time(text: &str, now: &ZonedDateTime) -> Option<i64> {
+    let t = DateTime::strptime("%Y-%m-%d %H:%M", text.trim()).ok()?;
     // a time the clock jumps over (daylight saving) means the same time an hour later
-    let local = |t| now.timezone().from_local_datetime(&t).latest();
-    let at = local(t).or_else(|| local(t.checked_add_signed(chrono::TimeDelta::hours(1))?))?.timestamp();
-    (at > now.timestamp()).then_some(at)
+    let local = |t| crate::dates::latest(now, t);
+    let at = local(t).or_else(|| local(t.checked_add(jiff::Span::new().hours(1)).ok()?))?.timestamp().as_second();
+    (at > now.timestamp().as_second()).then_some(at)
 }
 
 /// Tomorrow at 9:00, as the picker's field takes it.
 pub fn tomorrow_morning() -> String {
-    let t = custom_status::DndFor::Tomorrow.end(&chrono::Local::now()).and_then(|t| chrono::Local.timestamp_opt(t, 0).single());
-    t.map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+    let now = crate::dates::now();
+    custom_status::DndFor::Tomorrow.end(&now).map(|t| scheduled::stamp(t * 1000, &now)).unwrap_or_default()
 }
 
 /// The date and time field of a picker; `at` is what `reminder_time` made of it. `true`: Enter was pressed on a good time.
@@ -156,7 +157,7 @@ impl App {
         let out = match &mut d {
             PostDlg::Scheduled(_) => return, // drawn above
             PostDlg::Remind { when, .. } => {
-                let at = reminder_time(when, &chrono::Local::now());
+                let at = reminder_time(when, &crate::dates::now());
                 dialog::Dialog::new("remind_at", "Set a reminder").actions().show(ui, |ui, dlg| {
                     let first = dlg.first_frame;
                     dlg.body(ui, |ui, _| {
@@ -229,7 +230,7 @@ impl App {
         };
         match &mut d {
             PostDlg::Remind { post, when } if go => {
-                if let Some(at) = reminder_time(when, &chrono::Local::now()) {
+                if let Some(at) = reminder_time(when, &crate::dates::now()) {
                     self.remind(post.clone(), Some(at));
                     return;
                 }
@@ -276,8 +277,8 @@ mod tests {
 
     #[test]
     fn a_reminder_time_must_parse_and_be_ahead() {
-        let now = chrono::Utc.with_ymd_and_hms(2026, 12, 22, 10, 0, 0).unwrap();
-        assert_eq!(reminder_time(" 2026-12-22 10:01 ", &now), Some(now.timestamp() + 60));
+        let now = "2026-12-22T10:00[UTC]".parse::<ZonedDateTime>().unwrap();
+        assert_eq!(reminder_time(" 2026-12-22 10:01 ", &now), Some(now.timestamp().as_second() + 60));
         for bad in ["2026-12-22 10:00", "2026-12-21 23:00", "tomorrow", "2026-13-01 10:00", ""] {
             assert_eq!(reminder_time(bad, &now), None, "{bad:?}");
         }
@@ -285,9 +286,8 @@ mod tests {
 
     #[test]
     fn a_time_the_clock_skips_is_read_an_hour_later() {
-        let zone = chrono_tz::America::New_York;
-        let now = zone.with_ymd_and_hms(2027, 3, 1, 0, 0, 0).unwrap();
-        assert_eq!(reminder_time("2027-03-14 02:30", &now), Some(zone.with_ymd_and_hms(2027, 3, 14, 3, 30, 0).unwrap().timestamp()));
+        let at = |s: &str| s.parse::<ZonedDateTime>().unwrap();
+        assert_eq!(reminder_time("2027-03-14 02:30", &at("2027-03-01T00:00[America/New_York]")), Some(at("2027-03-14T03:30[America/New_York]").timestamp().as_second()));
     }
 
     #[test]
