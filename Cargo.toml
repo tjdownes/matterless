@@ -107,6 +107,9 @@ wry = { version = "0.58.2", default-features = false, features = ["os-webview"] 
 # MIT OR Apache-2.0, licenses kept in the folder. Drop this when upstream draws the button itself AND puts the alt text on images
 # (`Image::end` in src/misc.rs); dropping it earlier silently loses the screen-reader name of emoji in messages.
 [patch.crates-io]
+# egui_commonmark 0.27.0, changed in src/parsers/pulldown.rs only (`AlignedCells`): the columns of a table follow its `:-:` row, which upstream ignores.
+# MIT OR Apache-2.0, licenses kept in the folder. Drop it when upstream aligns columns.
+egui_commonmark = { path = "vendor/egui_commonmark" }
 egui_commonmark_backend = { path = "vendor/egui_commonmark_backend" }
 ratex-parser = { path = "vendor/ratex-parser" } # for latex-helper: tighter limits for hostile input, see its README.md
 
