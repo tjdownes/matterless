@@ -3,7 +3,8 @@
 
 //! User preferences (theme, clock, density, notifications), the color palettes, and the Settings window.
 //! Preferences live in the config file next to the server name; nothing here is secret.
-use chrono::{Datelike, Timelike};
+use jiff::civil::{Date, Time};
+use jiff::{ZonedDateTime, tz::AmbiguousOffset};
 use crate::kit;
 use eframe::egui::{self, Color32, RichText, Stroke};
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,29 @@ impl TextSize {
     }
 }
 
+/// The largest video or sound file the player takes.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PlayLimit {
+    /// `video::MAX_PREVIEW_BYTES`: all in memory, nothing on the disk.
+    Mb16,
+    Mb64,
+    #[default]
+    Mb256,
+    /// `video_proto::MAX_FILE`
+    Gb1,
+}
+
+impl PlayLimit {
+    fn bytes(self) -> u64 {
+        match self {
+            PlayLimit::Mb16 => crate::video::MAX_PREVIEW_BYTES,
+            PlayLimit::Mb64 => 64 << 20,
+            PlayLimit::Mb256 => 256 << 20,
+            PlayLimit::Gb1 => crate::video_proto::MAX_FILE,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum NotifyMode {
     /// Every message in a channel you are in.
@@ -102,6 +126,9 @@ pub struct Settings {
     /// Do not keep unsent drafts on the disk (off by default: drafts are kept between runs, see `store::Drafts`).
     #[serde(deserialize_with = "lenient")]
     pub forget_drafts: bool,
+    /// Do not keep the last searches on the disk (off by default; they are never kept when drafts are not).
+    #[serde(deserialize_with = "lenient")]
+    pub forget_searches: bool,
     #[serde(deserialize_with = "lenient")]
     pub text_size: TextSize,
     /// Inverted, so that the default is on: the system's text size (see `osprefs`) comes on top of the one above.
@@ -119,6 +146,8 @@ pub struct Settings {
     /// Off by default (so lookups are on): do not ask X for previews of its links (see `social`).
     #[serde(deserialize_with = "lenient")]
     pub no_social_previews: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub play_limit: PlayLimit,
     /// Off by default: show the Admin console entry in the account menu (its pages are placeholders).
     #[serde(deserialize_with = "lenient")]
     pub show_admin_preview: bool,
@@ -342,50 +371,40 @@ pub fn system_lang() -> String {
     lang_from(|k| std::env::var(k).ok())
 }
 
-pub fn format_time(t: &impl Timelike, twelve: bool) -> String {
-    if twelve {
-        let (pm, h) = t.hour12();
-        format!("{h}:{:02} {}", t.minute(), if pm { "PM" } else { "AM" })
-    } else {
-        format!("{:02}:{:02}", t.hour(), t.minute())
-    }
+pub fn format_time(t: Time, twelve: bool) -> String {
+    t.strftime(if twelve { "%-I:%M %p" } else { "%H:%M" }).to_string()
 }
 
 /// The text of a day divider: "Today", "Yesterday", else weekday and date (with the year when it is not this one).
-pub fn day_label(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+pub fn day_label(day: Date, today: Date) -> String {
     if day == today {
         "Today".into()
-    } else if Some(day) == today.pred_opt() {
+    } else if today.yesterday().is_ok_and(|y| y == day) {
         "Yesterday".into()
     } else if day.year() == today.year() {
-        day.format("%a, %b %-d").to_string()
+        day.strftime("%a, %b %-d").to_string()
     } else {
-        day.format("%a, %b %-d, %Y").to_string()
+        day.strftime("%a, %b %-d, %Y").to_string()
     }
 }
 
 /// How long until the date changes in `now`'s time zone (a day with a clock change is not 24 hours long). An hour when the next midnight
 /// does not exist there (some zones jump over it), after which it is asked again.
-pub fn until_midnight<T: chrono::TimeZone>(now: &chrono::DateTime<T>) -> std::time::Duration {
-    let next = now.date_naive().succ_opt().and_then(|d| d.and_hms_opt(0, 0, 0)).and_then(|t| t.and_local_timezone(now.timezone()).earliest());
-    let left = next.and_then(|n| n.signed_duration_since(now.clone()).to_std().ok());
+pub fn until_midnight(now: &ZonedDateTime) -> std::time::Duration {
+    let next = now.date().tomorrow().ok().map(|d| now.time_zone().to_ambiguous_timestamp(d.at(0, 0, 0, 0)));
+    let next = next.filter(|t| !matches!(t.offset(), AmbiguousOffset::Gap { .. })).and_then(|t| t.earlier().ok());
+    let left = next.and_then(|n| std::time::Duration::try_from(n.duration_since(now.timestamp())).ok());
     left.map_or(std::time::Duration::from_secs(3600), |d| d + std::time::Duration::from_secs(1))
 }
 
 /// "Saturday, December 19, 2026 3:05 PM", for the hover text of a time.
-pub fn full_date<T: chrono::TimeZone>(t: &chrono::DateTime<T>, twelve: bool) -> String
-where
-    T::Offset: std::fmt::Display,
-{
-    format!("{} {}", t.format("%A, %B %-d, %Y"), format_time(t, twelve))
+pub fn full_date(t: &ZonedDateTime, twelve: bool) -> String {
+    format!("{} {}", t.strftime("%A, %B %-d, %Y"), format_time(t.time(), twelve))
 }
 
 /// "Dec 19, 2026 3:05 PM" (with the year) or "Dec 19 3:05 PM", for lists.
-pub fn format_date_time<T: Datelike + Timelike>(t: &T, twelve: bool, year: bool) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let month = MONTHS[t.month0() as usize % 12];
-    let date = if year { format!("{month} {}, {}", t.day(), t.year()) } else { format!("{month} {}", t.day()) };
-    format!("{date} {}", format_time(t, twelve))
+pub fn format_date_time(t: &ZonedDateTime, twelve: bool, year: bool) -> String {
+    format!("{} {}", t.strftime(if year { "%b %-d, %Y" } else { "%b %-d" }), format_time(t.time(), twelve))
 }
 
 /// Every color the UI draws with.
@@ -617,12 +636,12 @@ pub fn still() -> bool {
 }
 
 thread_local! {
-    static VIEW: Cell<(bool, bool, SendMode, bool)> = const { Cell::new((false, false, SendMode::Enter, false)) };
+    static VIEW: Cell<(bool, bool, SendMode, bool, PlayLimit)> = const { Cell::new((false, false, SendMode::Enter, false, PlayLimit::Mb256)) };
 }
 
 /// Mirrors the switches for the drawing code, like `set_still`.
 pub fn set_view(s: &Settings) {
-    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode, s.show_latex));
+    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode, s.show_latex, s.play_limit));
     crate::spell::set_enabled(!s.no_spell_check);
 }
 
@@ -636,6 +655,11 @@ pub fn hide_inline_images() -> bool {
 
 pub fn show_latex() -> bool {
     VIEW.get().3
+}
+
+/// The largest video or sound file to play, in bytes.
+pub fn play_max() -> u64 {
+    VIEW.get().4.bytes()
 }
 
 /// The send key setting, for the editors that have no `Settings` at hand.
@@ -934,10 +958,21 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     o.changed |= switch_not(ui, "Load link pictures straight from their sites when my server has no image proxy", "Like the official web app. Those sites see your address. Off: each picture waits for a click. With an image proxy your server always fetches them, after a click.", &mut s.ask_before_direct_pictures);
     o.changed |= switch_not(ui, "Ask X for previews of its links", "X gives your server nothing to preview, so this computer asks X. X sees your address. Off, or with the setting above off: the link stays plain.", &mut s.no_social_previews);
     o.changed |= kit::switch_row(ui, "Show the admin console preview", "Adds Admin console… to your account menu if your server account may use it. It can change users, teams, channels and server settings. A few pages are still placeholders.", &mut s.show_admin_preview).changed();
-    o.changed |= switch_not(ui, "Keep drafts between runs", "Unsent text is saved in your settings file. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.", &mut s.forget_drafts);
+    o.changed |= switch_not(ui, "Keep drafts between runs", "Unsent text is saved in your settings file, as plain text that only your user account can read. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.", &mut s.forget_drafts);
+    let keep = !s.forget_drafts;
+    let mut searches = !s.forget_searches && keep;
+    if ui.add_enabled_ui(keep, |ui| kit::switch_row(ui, "Keep recent searches between runs", "Your last 10 searches are saved in your settings file, as plain text like the drafts. Off, or with drafts not kept: they are forgotten when you quit.", &mut searches).changed()).inner {
+        s.forget_searches = !searches;
+        o.changed = true;
+    }
     ui.add_space(8.0);
     o.changed |= switch_not(ui, "Sync drafts with the server (account)", "Unsent text follows you to your other devices, when the server allows it. Burn-on-read text is never sent. Off: drafts stay on this computer.", &mut s.local_drafts_only);
     ui.add_space(8.0);
+    if crate::video::helper_path().is_some() {
+        o.changed |= choice(ui, "Play videos and sound files up to", &mut s.play_limit, &[(PlayLimit::Mb16, "16 MB"), (PlayLimit::Mb64, "64 MB"), (PlayLimit::Mb256, "256 MB"), (PlayLimit::Gb1, "1 GB")]);
+        note(ui, "A file above 16 MB is downloaded to a temporary file while the player is open. Pictures of videos in messages are only made up to 16 MB, whatever is chosen here.");
+        ui.add_space(8.0);
+    }
     na(ui, "Scroll position when viewing an unread channel", "a channel opens at its newest message.");
     na(ui, "Unread count on the tab", "the window title and the Dock show the unread count already.");
     heading(ui, "This app");
@@ -1142,6 +1177,7 @@ mod tests {
             ("Ask X for previews of its links", "no_social_previews"),
             ("Show the admin console preview", "show_admin_preview"),
             ("Keep drafts between runs", "forget_drafts"),
+            ("Keep recent searches between runs", "forget_searches"),
             ("Sync drafts with the server (account)", "local_drafts_only"),
             ("Check for updates", "no_update_check"),
             (if cfg!(target_os = "macos") { "Show an icon in the menu bar" } else { "Show an icon in the tray" }, "tray"),
@@ -1174,25 +1210,23 @@ mod tests {
 
     #[test]
     fn the_wait_for_midnight_follows_the_clock_change() {
-        use chrono::TimeZone;
         // the day Paris puts its clocks back is 25 hours long
-        let now = chrono_tz::Europe::Paris.with_ymd_and_hms(2026, 10, 25, 0, 30, 0).unwrap();
+        let now = "2026-10-25T00:30[Europe/Paris]".parse().unwrap();
         assert_eq!(until_midnight(&now).as_secs(), 24 * 3600 + 1800 + 1);
     }
 
     #[test]
     fn day_labels_and_full_dates() {
-        let d = |y, m, day| chrono::NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        let d = |y, m, day| jiff::civil::date(y, m, day);
         let today = d(2026, 1, 1);
         assert_eq!(day_label(today, today), "Today");
         assert_eq!(day_label(d(2025, 12, 31), today), "Yesterday");
         assert_eq!(day_label(d(2025, 12, 30), today), "Tue, Dec 30, 2025");
         assert_eq!(day_label(d(2026, 12, 19), d(2026, 12, 21)), "Sat, Dec 19");
-        let t = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 12, 19, 15, 5, 0).unwrap();
+        let t = "2026-12-19T15:05[UTC]".parse().unwrap();
         assert_eq!(full_date(&t, true), "Saturday, December 19, 2026 3:05 PM");
         assert_eq!(full_date(&t, false), "Saturday, December 19, 2026 15:05");
     }
-    use chrono::NaiveTime;
 
     #[test]
     fn the_window_is_the_same_size_in_every_section() {
@@ -1262,17 +1296,17 @@ mod tests {
 
     #[test]
     fn clock_formats() {
-        let t = |h, m| NaiveTime::from_hms_opt(h, m, 0).unwrap();
-        assert_eq!(format_time(&t(15, 5), true), "3:05 PM");
-        assert_eq!(format_time(&t(0, 7), true), "12:07 AM");
-        assert_eq!(format_time(&t(12, 0), true), "12:00 PM");
-        assert_eq!(format_time(&t(15, 5), false), "15:05");
-        assert_eq!(format_time(&t(0, 7), false), "00:07");
+        let t = |h, m| jiff::civil::time(h, m, 0, 0);
+        assert_eq!(format_time(t(15, 5), true), "3:05 PM");
+        assert_eq!(format_time(t(0, 7), true), "12:07 AM");
+        assert_eq!(format_time(t(12, 0), true), "12:00 PM");
+        assert_eq!(format_time(t(15, 5), false), "15:05");
+        assert_eq!(format_time(t(0, 7), false), "00:07");
     }
 
     #[test]
     fn list_dates_follow_the_clock() {
-        let t = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap().and_hms_opt(15, 5, 0).unwrap();
+        let t = "2026-12-19T15:05[UTC]".parse().unwrap();
         assert_eq!(format_date_time(&t, false, true), "Dec 19, 2026 15:05");
         assert_eq!(format_date_time(&t, true, false), "Dec 19 3:05 PM");
     }

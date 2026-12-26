@@ -20,7 +20,7 @@ const TEAMS_MAX: usize = 50;
 /// The administrator roles: (the server's name, the label).
 pub(super) const ADMIN_ROLES: [(&str, &str); 6] = [("system_admin", "System admin"), ("system_manager", "System manager"), ("system_user_manager", "User manager"), ("system_read_only_admin", "Read-only admin"), ("system_custom_group_admin", "Custom group manager"), ("system_shared_channel_manager", "Shared channel manager")];
 /// Server roles that can be filtered on: (the `role` parameter, the label).
-const ROLES: [(&str, &str); 8] = {
+pub(super) const ROLES: [(&str, &str); 8] = {
     let [a, b, c, d, e, f] = ADMIN_ROLES;
     [("", "Any role"), a, b, c, d, e, f, ("system_guest", "Guest")]
 };
@@ -32,6 +32,8 @@ pub enum Status {
     Active,
     Deactivated,
 }
+
+pub(super) const STATUSES: [(Status, &str); 3] = [(Status::All, "Any status"), (Status::Active, "Active"), (Status::Deactivated, "Deactivated")];
 
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct Query {
@@ -271,6 +273,7 @@ impl UsersState {
     }
 
     /// Screenshot scene: the second fixture user, open.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo_open(&mut self) {
         let Some(row) = self.rows.get(1).cloned() else { return };
         let v = json!({"id": row.id, "username": row.username, "first_name": "Ivy", "last_name": "Chen", "email": row.email, "position": "Designer", "roles": "system_user", "mfa_active": true, "create_at": 1_750_000_000_000i64});
@@ -285,6 +288,7 @@ impl UsersState {
     }
 
     /// Fixture rows for the screenshot harness (demo mode sends no requests).
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self) {
         let people = [("tj", "TJ Downes", "system_user system_admin", 0), ("ivy", "Ivy Chen", "system_user", 0), ("bob", "Bob Marsh", "system_user", 0), ("jo", "Jo Silva", "system_guest", 0), ("kim", "Kim Ode", "system_user", 1_797_000_000_000i64)];
         self.fill(people
@@ -307,8 +311,7 @@ pub fn view(ui: &mut egui::Ui, st: &mut UsersState, twelve: bool, tools: impl Fn
     }
     tools(ui);
     let filters = |ui: &mut egui::Ui, q: &mut Query| {
-        let statuses = [(Status::All, "Any status"), (Status::Active, "Active"), (Status::Deactivated, "Deactivated")];
-        combo(ui, "admin_users_role", &mut q.role, &ROLES) | combo(ui, "admin_users_status", &mut q.status, &statuses)
+        combo(ui, "admin_users_role", &mut q.role, &ROLES) | combo(ui, "admin_users_status", &mut q.status, &STATUSES)
     };
     let line = |st: &mut UsersState| {
         if st.rows.is_empty() {

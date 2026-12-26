@@ -7,7 +7,7 @@
 //! there. Whatever goes wrong, the viewer keeps its plain panel (name, size, Save, Open). Nothing is downloaded or drawn before the button is pressed.
 
 use super::*;
-use crate::api::Client;
+use crate::api::{Cancel, CancelOnDrop, Client};
 use crate::video::{self, Limits};
 use crate::worker::Out;
 use egui::{ColorImage, TextureHandle};
@@ -51,8 +51,8 @@ pub struct Job {
     pub page: usize,
     /// See `files::State::life`.
     pub life: u64,
-    /// Set when the viewer that asked is gone.
-    pub closed: Arc<AtomicBool>,
+    /// On when the viewer that asked is gone.
+    pub closed: Arc<Cancel>,
 }
 
 pub struct Drawn {
@@ -83,14 +83,14 @@ type Held = Option<(String, Arc<Vec<u8>>)>;
 /// Fetch the file, unless it is held, and draw the page. `None`: nobody wants it any more, and the file is forgotten.
 fn work<F, D>(job: &Job, held: &mut Held, stop: &AtomicBool, fetch: F, draw: D) -> Option<Result<Drawn, String>>
 where
-    F: FnOnce(&dyn Fn() -> bool) -> Result<Vec<u8>, String>,
+    F: FnOnce() -> Result<Vec<u8>, String>,
     D: FnOnce(Arc<Vec<u8>>, &dyn Fn() -> bool) -> Result<Drawn, String>,
 {
-    let cancelled = || stop.load(Ordering::Relaxed) || job.closed.load(Ordering::Relaxed);
+    let cancelled = || stop.load(Ordering::Relaxed) || job.closed.is_on();
     let file = match held.take().filter(|(id, _)| *id == job.id) {
         _ if cancelled() => return None,
         Some((_, b)) => Ok(b),
-        None => fetch(&cancelled).map(Arc::new),
+        None => fetch().map(Arc::new),
     };
     let result = file.and_then(|b| {
         if cancelled() {
@@ -108,7 +108,6 @@ where
 
 /// The thread that downloads and draws, one page at a time, so there is never more than one PDF helper per session. A viewer that closes, a
 /// sign-out or a server switch ends the download or the helper that is running (`work`); `None` forgets the file held between two pages.
-/// shortcut: a download whose server sends nothing at all ends only at its 120 s limit, and the next PDF waits for that.
 pub(crate) fn spawn_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> std::sync::mpsc::Sender<Option<Job>> {
     let (tx, rx) = std::sync::mpsc::channel::<Option<Job>>();
     std::thread::spawn(move || {
@@ -118,23 +117,13 @@ pub(crate) fn spawn_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> std::s
                 held = None;
                 continue;
             };
-            let fetch = |cancelled: &dyn Fn() -> bool| c.file_bytes_unless(&job.id, FILE_MAX, cancelled).map_err(|e| format!("it could not be downloaded: {e}"));
+            let fetch = || c.until(&job.closed).file_bytes(&job.id, FILE_MAX).map_err(|e| format!("it could not be downloaded: {e}"));
             if let Some(result) = work(&job, &mut held, &stop, fetch, |b, cancelled| draw(b, job.page, cancelled)) {
                 out.send(Evt::PdfPage { id: job.id, life: job.life, page: job.page, result });
             }
         }
     });
     tx
-}
-
-/// Tells the worker that the viewer is gone, however it went (closed, burned, signed out, server switched).
-#[derive(Default)]
-struct Closed(Arc<AtomicBool>);
-
-impl Drop for Closed {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
 }
 
 /// A PDF in the viewer.
@@ -151,7 +140,7 @@ pub struct View {
     /// The page that could not be drawn, and why.
     failed: Option<(usize, String)>,
     shown: VecDeque<(usize, TextureHandle)>,
-    closed: Closed,
+    closed: CancelOnDrop,
 }
 
 impl View {
@@ -263,6 +252,7 @@ impl App {
 
 impl App {
     /// The demo's PDF, drawn by the real helper when it was built (`cargo build -p pdf-helper`).
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_pdf(&mut self) {
         let text = "0.12 0.33 0.75 rg 0 742 595 100 re f 1 g BT /F 30 Tf 50 780 Td (Fourth quarter report) Tj ET 0.2 g BT /F 15 Tf 50 690 Td 24 TL (Messages sent rose by a third.) Tj T* (Median send time fell to 41 ms.) Tj T* (Nobody missed the old client.) Tj ET 0.12 0.33 0.75 rg 60 420 70 90 re 160 420 70 130 re 260 420 70 160 re 360 420 70 200 re f";
         let file = format!(
@@ -371,10 +361,10 @@ mod tests {
         let click = |app: &mut App| app.fl.pdf.as_mut().unwrap().wanted = true; // all the button does
         click(&mut app);
         let job = frame(&mut app).pop().unwrap().unwrap();
-        assert!((job.id.as_str(), job.page) == ("a", 0) && !job.closed.load(Ordering::Relaxed));
+        assert!((job.id.as_str(), job.page) == ("a", 0) && !job.closed.is_on());
         assert!(frame(&mut app).is_empty());
         app.viewer = None;
-        assert!(matches!(frame(&mut app)[..], [None]) && job.closed.load(Ordering::Relaxed));
+        assert!(matches!(frame(&mut app)[..], [None]) && job.closed.is_on());
         // burned while the window is hidden: gone before any other frame
         open(&mut app);
         frame(&mut app);
@@ -382,14 +372,14 @@ mod tests {
         let job = frame(&mut app).pop().unwrap().unwrap();
         let p: Post = serde_json::from_value(serde_json::json!({ "id": "p", "user_id": "u", "channel_id": "c", "message": "", "metadata": { "files": [{ "id": "a", "name": "x.pdf", "size": 9 }] } })).unwrap();
         app.scrub_burn(&p);
-        assert!(app.fl.pdf.is_none() && job.closed.load(Ordering::Relaxed));
+        assert!(app.fl.pdf.is_none() && job.closed.is_on());
         // a sign-out (`files::State::reset`) or a dropped app (server switch)
         open(&mut app);
         frame(&mut app);
         click(&mut app);
         let job = frame(&mut app).pop().unwrap().unwrap();
         app.fl.reset();
-        assert!(job.closed.load(Ordering::Relaxed));
+        assert!(job.closed.is_on());
     }
 
     #[test]
@@ -398,35 +388,32 @@ mod tests {
         let (stop, bytes) = (AtomicBool::new(false), || Ok(vec![1]));
         let mut held = None;
         // the whole way, then the second page without a download, then another file
-        assert!(matches!(work(&job(), &mut held, &stop, |_| bytes(), |_, _| drawn(1, 1)), Some(Ok(_))) && held.is_some());
-        assert!(matches!(work(&job(), &mut held, &stop, |_| panic!("it is held"), |_, _| drawn(1, 1)), Some(Ok(_))));
-        assert!(matches!(work(&Job { id: "b".into(), ..job() }, &mut held, &stop, |_| Err("no".into()), |_, _| panic!("nothing to draw")), Some(Err(_))) && held.is_none());
+        assert!(matches!(work(&job(), &mut held, &stop, bytes, |_, _| drawn(1, 1)), Some(Ok(_))) && held.is_some());
+        assert!(matches!(work(&job(), &mut held, &stop, || panic!("it is held"), |_, _| drawn(1, 1)), Some(Ok(_))));
+        assert!(matches!(work(&Job { id: "b".into(), ..job() }, &mut held, &stop, || Err("no".into()), |_, _| panic!("nothing to draw")), Some(Err(_))) && held.is_none());
         // closed during the download: no helper is started
         let j = job();
-        let fetch = |cancelled: &dyn Fn() -> bool| {
-            assert!(!cancelled());
-            j.closed.store(true, Ordering::Relaxed);
-            assert!(cancelled());
+        let fetch = || {
+            j.closed.cancel();
             bytes()
         };
         assert!(work(&j, &mut held, &stop, fetch, |_, _| panic!("a helper was started")).is_none() && held.is_none());
-        assert!(work(&j, &mut held, &stop, |_| panic!("a download was started"), |_, _| drawn(1, 1)).is_none());
+        assert!(work(&j, &mut held, &stop, || panic!("a download was started"), |_, _| drawn(1, 1)).is_none());
         // signed out while the helper draws
         let draw = |_, cancelled: &dyn Fn() -> bool| {
             stop.store(true, Ordering::Relaxed);
             assert!(cancelled());
             drawn(1, 1)
         };
-        assert!(work(&job(), &mut held, &stop, |_| bytes(), draw).is_none() && held.is_none());
+        assert!(work(&job(), &mut held, &stop, bytes, draw).is_none() && held.is_none());
     }
 
     #[test]
-    fn a_download_past_the_limit_or_no_longer_wanted_fails() {
+    fn a_download_past_the_limit_fails() {
         let reply = |n: usize| [format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n").into_bytes(), vec![b'x'; n]].concat();
-        let get = |n: usize, cancelled: &dyn Fn() -> bool| Client::from_token(&crate::api::tests::serve(reply(n)), "t").unwrap().file_bytes_unless("abc", 1 << 20, cancelled).map_err(|e| e.to_string());
-        assert_eq!(get(1 << 20, &|| false).unwrap().len(), 1 << 20);
-        assert!(get((1 << 20) + 1, &|| false).is_err());
-        assert_eq!(get(1 << 20, &|| true).unwrap_err(), "cancelled");
+        let get = |n: usize| Client::from_token(&crate::api::tests::serve(reply(n)), "t").unwrap().file_bytes("abc", 1 << 20).map_err(|e| e.to_string());
+        assert_eq!(get(1 << 20).unwrap().len(), 1 << 20);
+        assert!(get((1 << 20) + 1).is_err());
     }
 
     /// What reaches the thread's own download: `FILE_MAX`, not the size the message claims.

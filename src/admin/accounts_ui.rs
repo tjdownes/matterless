@@ -3,7 +3,7 @@
 
 //! The Bot Accounts page, and on the Users page "Add user" and "Revoke all users' sessions". Every change is confirmed first. A new token is
 //! held in memory only until "Done" or until the page is left, and drawn masked.
-use super::accounts::{Ans, Bot, Req, TOKENS_MAX, Token, TokenAct, Write, demo_answer, refusal};
+use super::accounts::{Ans, Bot, Req, TOKENS_MAX, Token, TokenAct, Write, refusal};
 use super::actions::Secret;
 use super::confirm::Confirm;
 use super::crud::Page;
@@ -174,8 +174,9 @@ impl State {
     }
 
     /// Screenshot scene: the list, the bot open.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self) {
-        self.page.demo(|r| demo_answer(r).map(Into::into));
+        self.page.demo(|r| super::accounts::demo_answer(r).map(Into::into));
     }
 }
 
@@ -332,7 +333,7 @@ fn tokens_view(ui: &mut egui::Ui, b: &Bot, can_write: bool, idle: bool) -> Optio
             ui.horizontal_wrapped(|ui| {
                 let life = match t.expires {
                     0 => "never expires".to_string(),
-                    e if e < chrono::Utc::now().timestamp_millis() => format!("expired {}", list::day(e)),
+                    e if e < jiff::Timestamp::now().as_millisecond() => format!("expired {}", list::day(e)),
                     e => format!("expires {}", list::day(e)),
                 };
                 ui.label(format!("{} ({}{life})", dash(&t.description), if t.on { "" } else { "disabled, " }));

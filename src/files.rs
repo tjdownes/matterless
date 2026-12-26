@@ -307,6 +307,9 @@ pub(crate) const OPEN_COPY_MAX_AGE: std::time::Duration = std::time::Duration::f
 
 /// At startup: remove open folders in the temp folder that are over an hour old and half-written downloads in Downloads over a day old.
 pub fn sweep_stale() {
+    if cfg!(test) {
+        return; // a test run never cleans up the user's real temp folder or Downloads (tests call `sweep` with their own folder)
+    }
     let day = std::time::Duration::from_secs(24 * 3600);
     #[cfg(unix)]
     let uid = dirs::home_dir().and_then(|h| std::fs::metadata(h).ok()).map(|m| std::os::unix::fs::MetadataExt::uid(&m));
@@ -333,7 +336,7 @@ pub fn make_open_dir() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
+pub(crate) fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
     use std::process::Stdio;
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     thread::spawn(move || {
@@ -679,6 +682,7 @@ impl App {
     }
 
     /// Screenshot scenes: the list as if the server had answered.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_files(&mut self, rows: Vec<Row>) {
         if let Some(c) = self.fl.dlg.as_ref().map(|d| d.channel.clone()) {
             let seq = self.fl.seq;
@@ -768,7 +772,7 @@ impl App {
                                 let info = preview::row_info(r);
                                 if preview::can_view(&info) && crate::kit::secondary_tip(ui, "Preview", true, "See it here") {
                                     view = Some(info);
-                                } else if self.video_ok && preview::is_sound(&info) && crate::kit::secondary_tip(ui, "Play", true, "Listen to it here") {
+                                } else if self.video_ok && preview::can_play(&info, false) && crate::kit::secondary_tip(ui, "Play", true, "Play it here") {
                                     play = Some(info);
                                 }
                                 if public_link && crate::kit::secondary_tip(ui, "Copy public link", true, preview::LINK_HINT) {

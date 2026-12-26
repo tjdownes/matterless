@@ -163,12 +163,15 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
     // YouTube videos get their own card (spec 039); the server's plain preview of the same link is not drawn twice
     // a burn-on-read post loads no picture from elsewhere (the sender picks the address)
     let burn = crate::priority::is_burn(p);
-    let videos = if burn || crate::settings::hide_link_previews() { Vec::new() } else { youtube::find(&p.message, &p.metadata.embeds) };
+    let videos = if burn || crate::settings::hide_link_previews() { Vec::new() } else {
+        // (the text is compared: a plain or emoji-only edit leaves the old entry behind; plain and very long texts have none)
+        let in_text = v.prepared.borrow().get(&p.id).filter(|c| c.text == p.message).map_or_else(|| youtube::in_text(&p.message), |c| c.videos.clone());
+        youtube::with_previews(in_text, &p.metadata.embeds)
+    };
     youtube::draw(ui, &p.id, &videos, &p.metadata.embeds, v);
     crate::social::draw(ui, p, v);
     // images written in the message: nothing is fetched before a click, whatever the settings say about link pictures
     if !burn && !crate::settings::hide_inline_images() {
-        // (the text is compared: a plain or emoji-only edit leaves the old entry behind)
         for u in v.prepared.borrow().get(&p.id).filter(|c| c.text == p.message).map_or(&[][..], |c| &c.images) {
             // (one the server also made a preview of is drawn below)
             if !p.metadata.embeds.iter().any(|e| matches!(e, Embed::Image { url, .. } if url == u)) {
@@ -446,11 +449,11 @@ pub fn forget_failures() {
 }
 
 pub fn note_failure(key: &str, why: &str) {
-    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-        // development aid: `MATTERLESS_DEBUG=1 cargo run`; the host only (an address is taken from message text)
+    crate::store::debug(|| {
+        // the host only (an address is taken from message text)
         let host = target_of(key).or_else(|| direct_target(key)).and_then(|t| url::Url::parse(t).ok()).and_then(|u| u.host_str().map(str::to_string));
-        eprintln!("matterless: picture from {} failed: {why}", host.as_deref().unwrap_or("(not a link)"));
-    }
+        format!("picture from {} failed: {why}", host.as_deref().unwrap_or("(not a link)"))
+    });
     REASONS.with_borrow_mut(|r| {
         r.retain(|(k, _)| k != key);
         r.push((key.to_string(), clean_to(why, 200)));

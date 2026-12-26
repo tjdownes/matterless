@@ -28,7 +28,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Slash commands that open a dialog (integrations) | have (every field kind but text previews) | `POST /actions/dialogs/submit`, `lookup`, `execute`, `WS open_dialog` | | P3 | `mtl-511m`, `mtl-hqwa`; `src/interact.rs`, `src/forms.rs` |
 | Scheduled posts (schedule, list, edit, delete, send now) | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
 | Drafts kept locally (channel and thread), restored after restart | have | | | | spec 049; help.md "Drafts"; `src/drafts.rs` |
-| Drafts synced with the server (other devices) | partial | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts[/{root}]`, `WS draft_*` | `AllowSyncedDrafts` | P3 | spec 074; text and priority, no attachments, at most 4 MiB of draft text held; `src/draftsync.rs` |
+| Drafts synced with the server (other devices) | partial | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts[/{root}]`, `WS draft_*` | `AllowSyncedDrafts` | P3 | spec 074; text, priority and files (not files alone: the server keeps no draft without text), at most 4 MiB of draft text held; `src/draftsync.rs` |
 | File upload: picker, drop, upload at once, progress, retry, limits | have | `POST /files` | upload_file | | spec 016, 058; help.md "Sending files" |
 | Paste a picture from the clipboard | have | `POST /files` | upload_file | | spec 064; `src/attach.rs` |
 | Paste files copied in Finder (macOS) | have | | | | spec 064; help.md "Sending files" |
@@ -115,7 +115,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Favorite a channel | have | `POST .../categories` (favorites) | | | spec 029, 050; changes elsewhere show live (`preferences_changed`) |
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
 | Files list of the channel | have | `POST /teams/{t}/files/search` | | | spec 054; `mtl-tmu` (unverified on a real server) |
-| Channel bookmarks bar | have: licensed servers; emoji cannot be chosen, a file cannot be swapped | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks`, `POST .../{id}/sort_order`, `POST /files?bookmark=true` | {add,edit,delete,order}_bookmark_{public,private}_channel; DM/GM: not a guest | P3 | `mtl-1y6` |
+| Channel bookmarks bar | have: licensed servers; standard emoji only as icons | `GET/POST/PATCH/DELETE /channels/{c}/bookmarks`, `POST .../{id}/sort_order`, `POST /files?bookmark=true` | {add,edit,delete,order}_bookmark_{public,private}_channel; DM/GM: not a guest | P3 | `mtl-1y6` |
 | Join and leave messages (show or hide) | have | preference `advanced_settings/join_leave` | | | Settings, Display; `src/serverprefs.rs` |
 | Channel banner | out | | | | enterprise |
 | Browse, create, join, leave channel | have | | | | see `specs/069-left-panel-parity` |

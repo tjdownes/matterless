@@ -7,7 +7,9 @@
 //! Fields as in the server's `model/integration_action.go` and the web app's `dialog_conversion.ts`.
 
 use super::*;
-use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, NaiveDateTime, TimeDelta, TimeZone, Timelike, Utc};
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{Span, Timestamp, ZonedDateTime};
 use serde_json::{Map, Value, json};
 
 /// Longest values echoed back to the server (bytes).
@@ -63,7 +65,7 @@ pub struct When {
     min: String,
     max: String,
     /// The zone the time is meant in; None is this computer's.
-    zone: Option<chrono_tz::Tz>,
+    zone: Option<TimeZone>,
     /// Minutes between the times that may be chosen; 0: any.
     step: u32,
 }
@@ -198,8 +200,8 @@ fn when(e: &Value, default: &str, time: bool) -> (Kind, Entry) {
     let c = &e["datetime_config"];
     let text = |k: &str| c[k].as_str().filter(|s| s.len() <= 40).unwrap_or("").to_string();
     let step = c["time_interval"].as_u64().filter(|n| (1..=1440).contains(n) && 1440 % n == 0).unwrap_or(60) as u32;
-    let w = When { time, min: text("min_date"), max: text("max_date"), zone: time.then(|| text("location_timezone")).and_then(|z| z.parse().ok()), step: if c["manual_time_entry"] == true { 0 } else { step } };
-    let value = w.resolve(default, Utc::now()).map_or_else(String::new, |t| t.format(if time { DATE_TIME } else { DATE }).to_string());
+    let w = When { time, min: text("min_date"), max: text("max_date"), zone: time.then(|| text("location_timezone")).and_then(|z| crate::dates::zone(&z)), step: if c["manual_time_entry"] == true { 0 } else { step } };
+    let value = w.resolve(default, &crate::dates::now()).map_or_else(String::new, |t| t.strftime(if time { DATE_TIME } else { DATE }).to_string());
     (Kind::When(w), Entry::Text(value))
 }
 
@@ -342,66 +344,67 @@ pub fn form(d: &Value) -> Form {
 }
 
 impl When {
-    fn local(&self, t: DateTime<Utc>) -> NaiveDateTime {
-        self.zone.map_or_else(|| t.with_timezone(&Local).naive_local(), |z| t.with_timezone(&z).naive_local())
+    /// The zone of the field; `now` is in this computer's.
+    fn tz<'a>(&'a self, now: &'a ZonedDateTime) -> &'a TimeZone {
+        self.zone.as_ref().unwrap_or(now.time_zone())
     }
 
-    /// The moment a clock in the field's zone shows `t`; None in the hour that a change to summer time skips.
-    fn moment(&self, t: NaiveDateTime) -> Option<DateTime<Utc>> {
-        match self.zone {
-            Some(z) => z.from_local_datetime(&t).earliest().map(|t| t.to_utc()),
-            None => Local.from_local_datetime(&t).earliest().map(|t| t.to_utc()),
-        }
+    /// The moment a clock in the field's zone shows `t`: the earlier one when it happens twice, None in the hour that a change to summer
+    /// time skips (jiff would move it).
+    fn moment(&self, t: DateTime, now: &ZonedDateTime) -> Option<Timestamp> {
+        let t = self.tz(now).to_ambiguous_timestamp(t);
+        if matches!(t.offset(), AmbiguousOffset::Gap { .. }) { None } else { t.earlier().ok() }
     }
 
     /// What an integration's date means on a clock in the field's zone: `today`, `tomorrow`, `yesterday`, a distance (`+3d`, `-1w`, `+2m`
     /// from the start of the day; `+4H`, `+30M`, `+90S` from now), or a date with or without a time.
-    fn resolve(&self, s: &str, now: DateTime<Utc>) -> Option<NaiveDateTime> {
-        let day = self.local(now).date();
-        let start = |d: NaiveDate| d.and_hms_opt(0, 0, 0);
+    fn resolve(&self, s: &str, now: &ZonedDateTime) -> Option<DateTime> {
+        let (tz, now) = (self.tz(now), now.timestamp());
+        let start = |d: Date| d.to_datetime(Time::midnight());
+        let from_day = |by: Span| tz.to_datetime(now).date().checked_add(by).ok().map(start);
+        let from_now = |by: Span| now.checked_add(by).ok().map(|t| tz.to_datetime(t));
         match s {
-            "today" => return start(day),
-            "tomorrow" => return start(day.checked_add_days(Days::new(1))?),
-            "yesterday" => return start(day.checked_sub_days(Days::new(1))?),
+            "today" => return from_day(Span::new()),
+            "tomorrow" => return from_day(Span::new().days(1)),
+            "yesterday" => return from_day(Span::new().days(-1)),
             _ => {}
         }
         if let Some(rest) = s.strip_prefix(['+', '-']) {
             let (n, unit) = rest.split_at_checked(rest.len().checked_sub(1)?)?;
-            let n: u32 = n.parse().ok().filter(|_| (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))?;
-            let back = s.starts_with('-');
-            let days = |n: u32| if back { day.checked_sub_days(Days::new(n.into())) } else { day.checked_add_days(Days::new(n.into())) };
-            let from_now = |d: TimeDelta| Some(self.local(if back { now - d } else { now + d }));
+            let n: i64 = n.parse().ok().filter(|_| (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))?;
+            let n = if s.starts_with('-') { -n } else { n };
             return match unit {
-                "d" => start(days(n)?),
-                "w" => start(days(7 * n)?),
-                "m" => start(if back { day.checked_sub_months(Months::new(n)) } else { day.checked_add_months(Months::new(n)) }?),
-                "H" => from_now(TimeDelta::hours(n.into())),
-                "M" => from_now(TimeDelta::minutes(n.into())),
-                "S" => from_now(TimeDelta::seconds(n.into())),
+                "d" => from_day(Span::new().days(n)),
+                "w" => from_day(Span::new().weeks(n)),
+                "m" => from_day(Span::new().months(n)),
+                "H" => from_now(Span::new().hours(n)),
+                "M" => from_now(Span::new().minutes(n)),
+                "S" => from_now(Span::new().seconds(n)),
                 _ => None,
             };
         }
-        let sane = |t: NaiveDateTime| (1..=9999).contains(&t.year()).then_some(t);
-        if let Ok(t) = DateTime::parse_from_rfc3339(s) {
+        let sane = |t: DateTime| (1..=9999).contains(&t.year()).then_some(t);
+        let day = |s: &str| Date::strptime(DATE, s).ok().map(start);
+        if let Ok(t) = s.parse::<Timestamp>() {
             // a date field takes the day as it is written, whatever the zone
-            return sane(if self.time { self.local(t.to_utc()) } else { t.naive_local() });
+            return if self.time { Some(tz.to_datetime(t)) } else { day(s.get(..10)?) }.and_then(sane);
         }
-        let at = ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M"].iter().find_map(|f| NaiveDateTime::parse_from_str(s, f).ok());
-        at.or_else(|| start(NaiveDate::parse_from_str(s, DATE).ok()?)).and_then(sane)
+        ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M"].iter().find_map(|f| DateTime::strptime(f, s).ok()).or_else(|| day(s)).and_then(sane)
     }
 
     /// What goes back for the text typed, or what is wrong with it.
-    fn read(&self, typed: &str, now: DateTime<Utc>) -> Result<String, String> {
+    fn read(&self, typed: &str, now: &ZonedDateTime) -> Result<String, String> {
         let typed = typed.trim();
-        let t = if self.time { NaiveDateTime::parse_from_str(typed, DATE_TIME).ok() } else { NaiveDate::parse_from_str(typed, DATE).ok().and_then(|d| d.and_hms_opt(0, 0, 0)) };
+        let start = |d: Date| d.to_datetime(Time::midnight());
+        let t = if self.time { DateTime::strptime(DATE_TIME, typed).ok() } else { Date::strptime(DATE, typed).ok().map(start) };
         let Some(t) = t.filter(|t| (1..=9999).contains(&t.year())) else {
             return Err(if self.time { "Enter a date and time like 2026-12-31 14:30." } else { "Enter a date like 2026-12-31." }.into());
         };
-        if self.step > 0 && self.time && !(t.hour() * 60 + t.minute()).is_multiple_of(self.step) {
+        if self.step > 0 && self.time && !(t.hour() as u32 * 60 + t.minute() as u32).is_multiple_of(self.step) {
             return Err(format!("Choose a time in steps of {} minutes, counted from midnight.", self.step));
         }
-        let say = |t: NaiveDateTime| t.format(if self.time { DATE_TIME } else { DATE }).to_string();
-        let day = |t: NaiveDateTime| if self.time { t } else { t.date().into() };
+        let say = |t: DateTime| t.strftime(if self.time { DATE_TIME } else { DATE }).to_string();
+        let day = |t: DateTime| if self.time { t } else { start(t.date()) };
         if let Some(m) = self.resolve(&self.min, now).filter(|m| t < day(*m)) {
             return Err(format!("Not before {}.", say(m)));
         }
@@ -411,15 +414,15 @@ impl When {
         if !self.time {
             return Ok(say(t));
         }
-        self.moment(t).map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string()).ok_or_else(|| "The clocks change then: that time does not exist on that day.".into())
+        self.moment(t, now).map(|t| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()).ok_or_else(|| "The clocks change then: that time does not exist on that day.".into())
     }
 
     /// How to write it, and in which zone a time is meant.
     pub fn how(&self) -> String {
-        match (self.time, self.zone) {
+        match (self.time, &self.zone) {
             (false, _) => "YYYY-MM-DD".into(),
             (true, None) => "YYYY-MM-DD HH:MM, your local time".into(),
-            (true, Some(z)) => format!("YYYY-MM-DD HH:MM, the time in {}", z.name()),
+            (true, Some(z)) => format!("YYYY-MM-DD HH:MM, the time in {}", z.iana_name().unwrap_or("UTC")),
         }
     }
 }
@@ -431,7 +434,7 @@ impl Field {
 
     /// Not half typed: a date that is empty or complete, and anything else.
     pub fn settled(&self) -> bool {
-        !matches!((&self.kind, &self.value), (Kind::When(w), Entry::Text(t)) if !t.trim().is_empty() && w.read(t, Utc::now()).is_err())
+        !matches!((&self.kind, &self.value), (Kind::When(w), Entry::Text(t)) if !t.trim().is_empty() && w.read(t, &crate::dates::now()).is_err())
     }
 
     /// Nothing entered.
@@ -461,7 +464,7 @@ impl Field {
                     t.parse::<i64>().map(Value::from).ok().or_else(|| t.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number)).ok_or("Enter a number.")?
                 }
             }
-            (Kind::When(w), Entry::Text(t)) => json!(w.read(t, Utc::now())?),
+            (Kind::When(w), Entry::Text(t)) => json!(w.read(t, &crate::dates::now())?),
             (Kind::Bool, Entry::Bool(b)) => json!(b),
             (Kind::Group(_) | Kind::Grid { .. }, Entry::Chosen(c)) if c.is_empty() => return empty(Some(json!([]))),
             (_, Entry::Chosen(c)) if c.is_empty() => return if matches!(self.kind, Kind::Select { .. } | Kind::Radio(_) | Kind::File { .. }) { empty(None) } else { Ok(None) },
@@ -621,25 +624,34 @@ mod tests {
         w
     }
 
+    fn at(utc: &str, zone: &str) -> ZonedDateTime {
+        utc.parse::<Timestamp>().unwrap().to_zoned_datetime(crate::dates::zone(zone).unwrap())
+    }
+
     #[test]
     fn an_integration_s_dates_are_worked_out() {
-        let now = "2026-01-31T10:20:30Z".parse().unwrap();
+        let now = &at("2026-01-31T10:20:30Z", "UTC");
         let w = a_when(true, json!({"location_timezone": "Asia/Tokyo"})); // 19:20 there
         for (given, want) in [
             ("today", "2026-01-31 00:00"), ("tomorrow", "2026-02-01 00:00"), ("yesterday", "2026-01-30 00:00"), ("+1d", "2026-02-01 00:00"), ("-1w", "2026-01-24 00:00"),
             ("+1m", "2026-02-28 00:00"), ("+2H", "2026-01-31 21:20"), ("-20M", "2026-01-31 19:00"), ("+30S", "2026-01-31 19:21"),
             ("2026-03-01T12:00:00Z", "2026-03-01 21:00"), ("2026-03-01T12:00", "2026-03-01 12:00"), ("2026-03-01", "2026-03-01 00:00"),
         ] {
-            assert_eq!(w.resolve(given, now).unwrap().format(DATE_TIME).to_string(), want, "{given}");
+            assert_eq!(w.resolve(given, now).unwrap().strftime(DATE_TIME).to_string(), want, "{given}");
         }
         for junk in ["", "+", "-", "+d", "+1000d", "+-1d", "+1x", "+é", "é", "next week", "2026-13-01", "99999-01-01"] {
             assert_eq!(w.resolve(junk, now), None, "{junk}");
+        }
+        // a date field takes the day as written, and "today" is this computer's
+        let (day, late) = (a_when(false, json!({})), at("2026-01-31T23:30:00Z", "Asia/Tokyo"));
+        for (given, want) in [("2026-03-01T23:30:00-05:00", "2026-03-01"), ("2026-03-01T00:30:00Z", "2026-03-01"), ("today", "2026-02-01")] {
+            assert_eq!(day.resolve(given, &late).unwrap().strftime(DATE).to_string(), want, "{given}");
         }
     }
 
     #[test]
     fn a_typed_date_is_checked_and_sent_in_utc() {
-        let now = "2026-01-10T10:00:00Z".parse().unwrap();
+        let now = &at("2026-01-10T10:00:00Z", "UTC");
         let day = a_when(false, json!({"min_date": "today", "max_date": "+1w"}));
         assert_eq!(day.read(" 2026-01-17 ", now), Ok("2026-01-17".into()));
         for bad in ["2026-01-01", "2026-01-19", "2026-02-30", "17.1.2026", "today", "2026-01-17 10:00"] {
@@ -648,7 +660,17 @@ mod tests {
         let time = a_when(true, json!({"location_timezone": "Europe/Berlin", "time_interval": 30}));
         assert_eq!(time.read("2026-07-01 14:30", now), Ok("2026-07-01T12:30:00Z".into()));
         assert!(time.read("2026-07-01 14:10", now).unwrap_err().contains("30 minutes"));
-        assert!(time.read("2026-03-29 02:30", now).unwrap_err().contains("does not exist"));
+        // clocks change: in the zone of the field, and in this computer's when it names none
+        for (field, now) in [(json!({"location_timezone": "Europe/Berlin", "time_interval": 30}), now), (json!({"time_interval": 30}), &at("2026-01-10T10:00:00Z", "Europe/Berlin"))] {
+            let time = a_when(true, field);
+            for skipped in ["2026-03-29 02:00", "2026-03-29 02:30"] {
+                assert!(time.read(skipped, now).unwrap_err().contains("does not exist"), "{skipped}");
+            }
+            for (typed, sent) in [("2026-03-29 01:30", "2026-03-29T00:30:00Z"), ("2026-03-29 03:00", "2026-03-29T01:00:00Z"), ("2026-10-25 02:30", "2026-10-25T00:30:00Z"), ("2026-10-25 03:00", "2026-10-25T02:00:00Z")] {
+                assert_eq!(time.read(typed, now).as_deref(), Ok(sent), "{typed}: the earlier one of two");
+            }
+        }
+        assert_eq!(time.how(), "YYYY-MM-DD HH:MM, the time in Europe/Berlin");
         assert!(a_when(true, json!({"location_timezone": "Europe/Berlin", "manual_time_entry": true})).read("2026-07-01 14:11", now).is_ok());
         assert_eq!((a_when(true, json!({"time_interval": 7})).step, a_when(true, json!({"location_timezone": "Mars/Base"})).zone), (60, None));
         let mut f = dialog(json!([{"name": "d", "type": "date"}])).fields.remove(0);

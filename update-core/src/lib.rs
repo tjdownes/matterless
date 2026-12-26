@@ -7,7 +7,8 @@
 //! **What is signed.** The ed25519 signature covers `DOMAIN` followed by the exact bytes of `latest.json` as published (no
 //! canonicalisation, so there is no parser difference to exploit: the bytes checked are the bytes parsed). The signature file
 //! `latest.json.sig` holds the base64 of the 64 raw signature bytes. The public key is the base64 of its 32 raw bytes.
-//! Order of checks in the app: size caps, signature, parse and validate, version strictly newer, platform asset.
+//! Order of checks in the app: size caps, signature, parse and validate, freshness, version strictly newer, platform asset.
+//! **Freshness.** The signed `published_at` is the serial: a manifest older than the newest one this copy has seen is refused (a replay).
 #![forbid(unsafe_code)]
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -28,7 +29,7 @@ const ASSETS_MAX: usize = 32;
 const SCHEMA: u32 = 1;
 const OSES: [&str; 3] = ["macos", "windows", "linux"];
 const ARCHES: [&str; 2] = ["aarch64", "x86_64"];
-const KINDS: [&str; 5] = ["dmg", "msi", "appimage", "deb", "zip"];
+const KINDS: [&str; 4] = ["dmg", "msi", "appimage", "deb"];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Asset {
@@ -36,7 +37,7 @@ pub struct Asset {
     pub os: String,
     /// `std::env::consts::ARCH` names: aarch64, x86_64.
     pub arch: String,
-    /// dmg, msi, appimage, deb or zip.
+    /// dmg, msi, appimage or deb.
     pub kind: String,
     pub url: String,
     /// 64 lowercase hex digits.
@@ -49,11 +50,8 @@ pub struct Asset {
 pub struct Manifest {
     pub schema: u32,
     pub version: String,
-    /// `YYYY-MM-DDTHH:MM:SSZ`.
+    /// `YYYY-MM-DDTHH:MM:SSZ`, when it was signed. This form sorts by time as plain text, so it is also the serial (`check_fresh`).
     pub published_at: String,
-    /// Informational: the oldest version this manifest is meant for. No client acts on it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_version: Option<String>,
     /// Markdown, at most `NOTES_MAX` characters. Shown as plain text.
     pub release_notes: String,
     pub assets: Vec<Asset>,
@@ -63,8 +61,23 @@ pub struct Manifest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
     pub version: String,
+    /// The manifest's: the caller keeps it as `Client::seen` for the next check.
+    pub published_at: String,
     pub notes: String,
     pub asset: Asset,
+}
+
+/// Who asks.
+pub struct Client<'a> {
+    pub version: &'a str,
+    pub os: &'a str,
+    pub arch: &'a str,
+    /// The kind of file this copy was installed from, offered before the others of its system; "" when it does not matter.
+    pub kind: &'a str,
+    /// `published_at` of the newest manifest that made an offer here; anything not in that form counts as none.
+    pub seen: &'a str,
+    /// The latest `published_at` that is believed: now plus the forgiven difference between two clocks, in the same form.
+    pub latest: &'a str,
 }
 
 /// The key of a pair made by `keypair`, as base64 of the 32 raw bytes. All zeros is the placeholder the source ships with.
@@ -152,6 +165,25 @@ fn shape(s: &str, pattern: &[u8]) -> bool {
     s.len() == pattern.len() && s.bytes().zip(pattern).all(|(b, p)| if *p == b'd' { b.is_ascii_digit() } else { b == *p })
 }
 
+fn is_time(s: &str) -> bool {
+    shape(s, b"dddd-dd-ddTdd:dd:ddZ")
+}
+
+/// What `evaluate` says of a manifest older than `Client::seen`: a replay, or what is left after a release was withdrawn.
+pub const OLDER: &str = "the update information is older than what this copy has already seen";
+
+/// Not older than one already seen (an old signed manifest served again would hide a newer release or offer one with known holes), and
+/// not from the future (it would make every later manifest look old).
+fn check_fresh(published_at: &str, seen: &str, latest: &str) -> Result<()> {
+    if published_at > latest {
+        return Err("the update information is dated in the future (is this computer's clock right?)".into());
+    }
+    if is_time(seen) && published_at < seen {
+        return Err(OLDER.into());
+    }
+    Ok(())
+}
+
 fn check_asset(a: &Asset, version: &str) -> Result<()> {
     let ok = OSES.contains(&a.os.as_str()) && ARCHES.contains(&a.arch.as_str()) && KINDS.contains(&a.kind.as_str());
     let hash = a.sha256.len() == 64 && a.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
@@ -168,7 +200,7 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
     }
     let m: Manifest = serde_json::from_slice(bytes).map_err(|e| format!("the update information cannot be read: {e}"))?;
     parse_version(&m.version)?;
-    if m.schema != SCHEMA || !shape(&m.published_at, b"dddd-dd-ddTdd:dd:ddZ") || m.min_version.as_deref().is_some_and(|v| parse_version(v).is_err()) {
+    if m.schema != SCHEMA || !is_time(&m.published_at) {
         return Err("the update information is not in a form this version understands".into());
     }
     if m.release_notes.chars().count() > NOTES_MAX || m.assets.is_empty() || m.assets.len() > ASSETS_MAX {
@@ -183,27 +215,28 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
     Ok(m)
 }
 
-/// The download for this system, the first kind in the order a user of that system expects.
-pub fn select<'a>(m: &'a Manifest, os: &str, arch: &str) -> Option<&'a Asset> {
+/// The download for this system: of kind `prefer`, else the first kind in the order a user of that system expects.
+pub fn select<'a>(m: &'a Manifest, os: &str, arch: &str, prefer: &str) -> Option<&'a Asset> {
     let kinds: &[&str] = match os {
-        "macos" => &["dmg", "zip"],
+        "macos" => &["dmg"],
         "windows" => &["msi"],
         "linux" => &["appimage", "deb"],
         _ => &[],
     };
-    kinds.iter().find_map(|k| m.assets.iter().find(|a| a.os == os && a.arch == arch && a.kind == *k))
+    std::iter::once(&prefer).chain(kinds).find_map(|k| m.assets.iter().find(|a| a.os == os && a.arch == arch && a.kind == *k))
 }
 
-/// The whole decision: signature, parse, newer than `current`, an asset for this system. `Ok(None)`: nothing newer.
-pub fn evaluate(public_key: &str, manifest: &[u8], sig: &[u8], current: &str, os: &str, arch: &str) -> Result<Option<Offer>> {
+/// The whole decision: signature, parse, fresh, newer than this copy, an asset for this system. `Ok(None)`: nothing newer.
+pub fn evaluate(public_key: &str, manifest: &[u8], sig: &[u8], me: &Client) -> Result<Option<Offer>> {
     verify(public_key, manifest, sig)?;
     let m = parse_manifest(manifest)?;
-    if !is_newer(current, &m.version)? {
+    check_fresh(&m.published_at, me.seen, me.latest)?;
+    if !is_newer(me.version, &m.version)? {
         return Ok(None);
     }
     // a newer version with no download for this system is not offered (and is not an error: a failure would be retried every hour)
-    let Some(asset) = select(&m, os, arch).cloned() else { return Ok(None) };
-    Ok(Some(Offer { version: m.version, notes: m.release_notes, asset }))
+    let Some(asset) = select(&m, me.os, me.arch, me.kind).cloned() else { return Ok(None) };
+    Ok(Some(Offer { version: m.version, published_at: m.published_at, notes: m.release_notes, asset }))
 }
 
 #[cfg(test)]
@@ -219,7 +252,7 @@ mod tests {
     }
 
     fn manifest(v: &str) -> Manifest {
-        Manifest { schema: 1, version: v.into(), published_at: "2026-12-21T10:00:00Z".into(), min_version: None, release_notes: "Fixes.".into(), assets: vec![asset(v, "macos", "aarch64", "dmg"), asset(v, "linux", "x86_64", "appimage")] }
+        Manifest { schema: 1, version: v.into(), published_at: "2026-12-21T10:00:00Z".into(), release_notes: "Fixes.".into(), assets: vec![asset(v, "macos", "aarch64", "dmg"), asset(v, "linux", "x86_64", "appimage")] }
     }
 
     fn bytes(m: &Manifest) -> Vec<u8> {
@@ -232,8 +265,10 @@ mod tests {
         (b, s)
     }
 
+    const ME: Client = Client { version: "0.4.0", os: "macos", arch: "aarch64", kind: "", seen: "", latest: "2026-12-22T10:00:00Z" };
+
     fn offer(m: &[u8], sig: &str, current: &str) -> Result<Option<Offer>> {
-        evaluate(&keys().1, m, sig.as_bytes(), current, "macos", "aarch64")
+        evaluate(&keys().1, m, sig.as_bytes(), &Client { version: current, ..ME })
     }
 
     #[test]
@@ -241,8 +276,8 @@ mod tests {
         let (b, s) = signed(&manifest("0.5.0"));
         let o = offer(&b, &s, "0.4.0").unwrap().unwrap();
         assert_eq!((o.version.as_str(), o.asset.kind.as_str(), o.notes.as_str()), ("0.5.0", "dmg", "Fixes."));
-        assert_eq!(evaluate(&keys().1, &b, format!("  {s}\n").as_bytes(), "0.4.0", "linux", "x86_64").unwrap().unwrap().asset.kind, "appimage");
-        assert_eq!(evaluate(&keys().1, &b, s.as_bytes(), "0.4.0", "windows", "x86_64").unwrap(), None); // newer, but nothing for Windows
+        assert_eq!(evaluate(&keys().1, &b, format!("  {s}\n").as_bytes(), &Client { os: "linux", arch: "x86_64", ..ME }).unwrap().unwrap().asset.kind, "appimage");
+        assert_eq!(evaluate(&keys().1, &b, s.as_bytes(), &Client { os: "windows", arch: "x86_64", ..ME }).unwrap(), None); // newer, but nothing for Windows
     }
 
     #[test]
@@ -250,6 +285,40 @@ mod tests {
         for v in ["0.4.0", "0.3.9"] {
             let (b, s) = signed(&manifest(v));
             assert_eq!(offer(&b, &s, "0.4.0").unwrap(), None, "{v}");
+        }
+    }
+
+    #[test]
+    fn a_replayed_or_future_manifest_is_refused_whatever_its_version() {
+        let at = |v: &str, t: &str| signed(&Manifest { published_at: t.into(), ..manifest(v) });
+        let check = |(b, s): &(Vec<u8>, String), seen: &str| evaluate(&keys().1, b, s.as_bytes(), &Client { seen, ..ME });
+        let (old, new) = (at("0.5.0", "2026-12-20T10:00:00Z"), at("0.6.0", "2026-12-21T10:00:00Z"));
+        let seen = check(&new, "").unwrap().unwrap().published_at;
+        assert_eq!(seen, "2026-12-21T10:00:00Z");
+        // the older one is signed and newer than the running 0.4.0, and still refused once the newer one was seen
+        assert!(check(&old, "").unwrap().is_some() && check(&old, &seen).unwrap_err().contains("older"));
+        assert!(check(&at("0.4.0", "2026-12-20T10:00:00Z"), &seen).is_err(), "nor does it say 'up to date'");
+        assert!(check(&new, &seen).unwrap().is_some(), "the same one again is fine");
+        // one second older; and a config value that is not a time is no serial
+        assert!(check(&at("0.7.0", "2026-12-21T09:59:59Z"), &seen).is_err());
+        for junk in ["zzz", "9999", "2026-12-21", "\u{ff12}026-12-21T10:00:00Z"] {
+            assert!(check(&old, junk).unwrap().is_some(), "{junk}");
+        }
+        // the future: up to the forgiven difference
+        assert!(check(&at("0.6.0", ME.latest), "").unwrap().is_some());
+        for t in ["2026-12-22T10:00:01Z", "2027-01-01T00:00:00Z", "2026-99-99T99:99:99Z"] {
+            assert!(check(&at("0.6.0", t), "").unwrap_err().contains("future"), "{t}");
+        }
+        // the date is covered by the signature
+        let b = String::from_utf8(old.0.clone()).unwrap().replace("2026-12-20", "2026-12-21");
+        assert!(check(&(b.into_bytes(), old.1.clone()), &seen).unwrap_err().contains("signature"));
+    }
+
+    #[test]
+    fn a_manifest_cut_anywhere_is_refused() {
+        let (b, s) = signed(&manifest("0.5.0"));
+        for n in 0..b.len() {
+            assert!(offer(&b[..n], &s, "0.4.0").is_err() && parse_manifest(&b[..n]).is_err(), "{n}");
         }
     }
 
@@ -410,9 +479,8 @@ mod tests {
             ("version", edit(&|m| m.version = "5".into())),
             ("version url", edit(&|m| m.version = "0.5.1".into())), // assets still name 0.5.0
             ("date", edit(&|m| m.published_at = "yesterday".into())),
-            ("min version", edit(&|m| m.min_version = Some("x".into()))),
             ("no assets", edit(&|m| m.assets.clear())),
-            ("too many assets", edit(&|m| m.assets = (0..40).map(|i| Asset { kind: "zip".into(), url: format!("https://github.com/tjdownes/matterless/releases/download/v0.5.0/f{i}.zip"), ..asset("0.5.0", "linux", "x86_64", "zip") }).collect())),
+            ("too many assets", edit(&|m| m.assets = (0..40).map(|i| Asset { url: format!("https://github.com/tjdownes/matterless/releases/download/v0.5.0/f{i}.deb"), ..asset("0.5.0", "linux", "x86_64", "deb") }).collect())),
             ("duplicate", edit(&|m| m.assets.push(m.assets[0].clone()))),
             ("os", edit(&|m| m.assets[0].os = "plan9".into())),
             ("arch", edit(&|m| m.assets[0].arch = "arm64".into())),
@@ -438,8 +506,8 @@ mod tests {
         for (name, b) in cases {
             assert!(parse_manifest(&b).is_err(), "{name} was accepted");
         }
-        // a newer schema's extra fields are fine for the same schema (signed data), unknown ones are ignored
-        let with_extra = String::from_utf8(bytes(&good)).unwrap().replacen('{', "{\"note\": \"hi\",", 1);
+        // extra fields are ignored (signed data): one of a newer tool, or the `min_version` older tools could write
+        let with_extra = String::from_utf8(bytes(&good)).unwrap().replacen('{', "{\"note\": \"hi\", \"min_version\": \"0.4.0\",", 1);
         assert!(parse_manifest(with_extra.as_bytes()).is_ok());
     }
 
@@ -457,10 +525,14 @@ mod tests {
         let mut m = manifest("0.5.0");
         m.assets.push(asset("0.5.0", "linux", "x86_64", "deb"));
         m.assets.push(asset("0.5.0", "windows", "x86_64", "msi"));
-        assert_eq!(select(&m, "linux", "x86_64").unwrap().kind, "appimage"); // AppImage before .deb
-        assert_eq!(select(&m, "windows", "x86_64").unwrap().kind, "msi");
-        assert_eq!(select(&m, "macos", "aarch64").unwrap().kind, "dmg");
-        assert!(select(&m, "macos", "x86_64").is_none() && select(&m, "linux", "aarch64").is_none() && select(&m, "freebsd", "x86_64").is_none());
+        let kind = |os, arch, prefer| select(&m, os, arch, prefer).map(|a| a.kind.as_str());
+        assert_eq!(kind("linux", "x86_64", ""), Some("appimage")); // AppImage before .deb
+        assert_eq!(kind("linux", "x86_64", "deb"), Some("deb")); // a copy the .deb installed
+        assert_eq!(kind("windows", "x86_64", ""), Some("msi"));
+        assert_eq!(kind("macos", "aarch64", "deb"), Some("dmg")); // never another system's file
+        for (os, arch) in [("macos", "x86_64"), ("linux", "aarch64"), ("freebsd", "x86_64")] {
+            assert_eq!(kind(os, arch, "deb"), None);
+        }
     }
 
     #[test]

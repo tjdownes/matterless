@@ -6,7 +6,8 @@
 //! The dialog and the handlers are `impl App` blocks at the end (this module is a child of the crate root, so it can reach `App`'s fields).
 
 use super::*;
-use chrono::{DateTime, Datelike, Duration as Span, NaiveTime, SecondsFormat, TimeZone, Utc};
+use jiff::civil::Weekday;
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use serde_json::Value;
 
 /// Longest custom status text (characters), the server's own limit.
@@ -76,23 +77,22 @@ impl Clear {
     }
 
     /// When it ends, counted from `now`: "today" is the end of today's date, "this week" the end of the coming Sunday (both local time).
-    pub fn ends<Tz: TimeZone>(self, now: &DateTime<Tz>) -> Option<DateTime<Tz>> {
+    pub fn ends(self, now: &ZonedDateTime) -> Option<ZonedDateTime> {
         match self {
             Clear::Never => None,
-            Clear::Minutes30 => Some(now.clone() + Span::minutes(30)),
-            Clear::Hour1 => Some(now.clone() + Span::hours(1)),
-            Clear::Hours4 => Some(now.clone() + Span::hours(4)),
+            Clear::Minutes30 => Some(now + 30.minutes()),
+            Clear::Hour1 => Some(now + 1.hour()),
+            Clear::Hours4 => Some(now + 4.hours()),
             Clear::Today => Some(end_of_day(now, 0)),
-            Clear::ThisWeek => Some(end_of_day(now, i64::from(6 - now.weekday().num_days_from_monday()))),
+            Clear::ThisWeek => Some(end_of_day(now, now.weekday().until(Weekday::Sunday).into())),
         }
     }
 }
 
 /// 23:59:59 local, `days` days after today's date (a time that does not exist that day, in a clock change, moves to the next one that does).
-fn end_of_day<Tz: TimeZone>(now: &DateTime<Tz>, days: i64) -> DateTime<Tz> {
-    let day = now.date_naive() + Span::days(days);
-    let at = day.and_time(NaiveTime::from_hms_opt(23, 59, 59).unwrap_or_default());
-    now.timezone().from_local_datetime(&at).latest().unwrap_or_else(|| now.clone() + Span::days(days.max(1)))
+fn end_of_day(now: &ZonedDateTime, days: i64) -> ZonedDateTime {
+    let at = (now.date() + days.days()).at(23, 59, 59, 0);
+    crate::dates::latest(now, at).unwrap_or_else(|| now + (24 * days.max(1)).hours())
 }
 
 /// The base name of an emoji name as the web client stores it: `name` or `name::skin-tone-N` (N 2 to 6); None when it is neither.
@@ -120,7 +120,7 @@ pub fn parse(raw: &Value) -> Option<CustomStatus> {
     let emoji = v["emoji"].as_str().filter(|e| base_emoji(e).is_some()).unwrap_or_default().to_string();
     let text = crate::clean_to(v["text"].as_str().unwrap_or_default(), usize::MAX).trim().chars().take(TEXT_MAX).collect::<String>();
     // Go's zero time ("0001-01-01…", what a status that never expires carries) and anything unreadable count as "no time"
-    let expires = v["expires_at"].as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|d| d.timestamp()).filter(|t| *t > 0);
+    let expires = v["expires_at"].as_str().and_then(|s| s.parse::<Timestamp>().ok()).map(|d| d.as_second()).filter(|t| *t > 0);
     let timed = !matches!(v["duration"].as_str().unwrap_or_default(), "" | "dont_clear");
     let c = CustomStatus { emoji, text, expires, timed };
     (!c.emoji.is_empty() || !c.text.is_empty()).then_some(c)
@@ -132,7 +132,7 @@ pub fn from_props(props: &Value) -> Option<CustomStatus> {
 }
 
 /// The body of `PUT /users/me/status/custom`; None when there is neither emoji nor text, or the emoji name is not valid.
-pub fn set_body<Tz: TimeZone>(emoji: &str, text: &str, clear: Clear, now: &DateTime<Tz>) -> Option<Value> {
+pub fn set_body(emoji: &str, text: &str, clear: Clear, now: &ZonedDateTime) -> Option<Value> {
     let text: String = crate::clean_to(text, usize::MAX).trim().chars().take(TEXT_MAX).collect();
     let emoji = emoji.trim();
     if text.is_empty() && emoji.is_empty() || !emoji.is_empty() && base_emoji(emoji).is_none() {
@@ -140,7 +140,7 @@ pub fn set_body<Tz: TimeZone>(emoji: &str, text: &str, clear: Clear, now: &DateT
     }
     let mut body = serde_json::json!({"emoji": if emoji.is_empty() { DEFAULT_EMOJI } else { emoji }, "text": text, "duration": clear.api()});
     if let Some(end) = clear.ends(now) {
-        body["expires_at"] = Value::String(end.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Secs, true));
+        body["expires_at"] = Value::String(format!("{:.0}", end.timestamp()));
     }
     Some(body)
 }
@@ -169,18 +169,15 @@ impl DndFor {
     }
 
     /// The end as unix seconds; "tomorrow" is 9:00 the next morning, local time (as in the official client).
-    pub fn end<Tz: TimeZone>(self, now: &DateTime<Tz>) -> Option<i64> {
+    pub fn end(self, now: &ZonedDateTime) -> Option<i64> {
         let d = match self {
             DndFor::DontClear => return None,
-            DndFor::Minutes30 => now.clone() + Span::minutes(30),
-            DndFor::Hour1 => now.clone() + Span::hours(1),
-            DndFor::Hours2 => now.clone() + Span::hours(2),
-            DndFor::Tomorrow => {
-                let at = (now.date_naive() + Span::days(1)).and_time(NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default());
-                now.timezone().from_local_datetime(&at).latest().unwrap_or_else(|| now.clone() + Span::hours(24))
-            }
+            DndFor::Minutes30 => now + 30.minutes(),
+            DndFor::Hour1 => now + 1.hour(),
+            DndFor::Hours2 => now + 2.hours(),
+            DndFor::Tomorrow => crate::dates::latest(now, (now.date() + 1.day()).at(9, 0, 0, 0)).unwrap_or_else(|| now + 24.hours()),
         };
-        Some(d.timestamp())
+        Some(d.timestamp().as_second())
     }
 }
 
@@ -223,13 +220,10 @@ pub fn dnd_active(server_says_dnd: bool, end: Option<i64>, now: i64) -> bool {
 }
 
 /// "14:30" (or "2:30 PM") when `end` is today, else with the weekday ("Fri 09:00"), in the time zone of `now`.
-pub fn until_label<Tz: TimeZone>(end: i64, now: &DateTime<Tz>, twelve: bool) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    let Some(e) = DateTime::from_timestamp(end, 0).map(|d| d.with_timezone(&now.timezone())) else { return String::new() };
+pub fn until_label(end: i64, now: &ZonedDateTime, twelve: bool) -> String {
+    let Ok(e) = Timestamp::from_second(end).map(|t| t.to_zoned_datetime(now.time_zone().clone())) else { return String::new() };
     let clock = if twelve { "%-I:%M %p" } else { "%H:%M" };
-    e.format(&if e.date_naive() == now.date_naive() { clock.to_string() } else { format!("%a {clock}") }).to_string()
+    e.strftime(&if e.date() == now.date() { clock.to_string() } else { format!("%a {clock}") }).to_string()
 }
 
 /// What lives for one session.
@@ -291,7 +285,7 @@ pub fn line(c: &CustomStatus) -> String {
 }
 
 pub fn now_unix() -> i64 {
-    Utc::now().timestamp()
+    Timestamp::now().as_second()
 }
 
 /// `App::my_custom` for a caller that may only borrow `me`.
@@ -321,7 +315,7 @@ impl App {
     /// When my Do Not Disturb ends ("until 14:30"), if it is on and the end is known.
     pub fn dnd_label(&self) -> Option<String> {
         let end = self.cstat.dnd_until.filter(|_| self.dnd_now())?;
-        Some(until_label(end, &chrono::Local::now(), self.settings.is_12h(&self.lang)))
+        Some(until_label(end, &ZonedDateTime::now(), self.settings.is_12h(&self.lang)))
     }
 
     pub fn open_cstat_dialog(&mut self) {
@@ -345,7 +339,7 @@ impl App {
     /// Choose Do Not Disturb for `d`: shown at once, sent on its own thread (a refusal comes back as `StatusFailed`).
     pub fn set_dnd(&mut self, d: DndFor) {
         let me = self.my_id().to_string();
-        let end = d.end(&chrono::Local::now());
+        let end = d.end(&crate::dates::now());
         self.my_status_set = Some(std::time::Instant::now());
         self.presence.insert(me.clone(), Presence::Dnd);
         self.cstat.dnd_until = end;
@@ -456,7 +450,7 @@ impl App {
             self.picker = Some((PickFor::Status, String::new(), true));
         }
         if save && !d.saving && (!d.text.trim().is_empty() || !d.emoji.is_empty()) {
-            match set_body(&d.emoji, &d.text, d.clear, &chrono::Local::now()) {
+            match set_body(&d.emoji, &d.text, d.clear, &crate::dates::now()) {
                 Some(body) => {
                     d.saving = true;
                     d.error.clear();
@@ -475,11 +469,10 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::FixedOffset;
     use serde_json::json;
 
-    fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<FixedOffset> {
-        FixedOffset::east_opt(2 * 3600).unwrap().with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap()
+    fn at(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> ZonedDateTime {
+        jiff::civil::date(y, mo, d).at(h, mi, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::fixed(jiff::tz::offset(2))).unwrap()
     }
 
     fn raw(s: &str) -> Value {
@@ -527,8 +520,9 @@ mod tests {
 
     #[test]
     fn clear_after_choices_become_end_times() {
+        let rfc = |t: &ZonedDateTime| t.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
         let now = at(2026, 12, 19, 10, 15); // a Saturday, +02:00
-        let end = |c: Clear| c.ends(&now).map(|d| d.to_rfc3339());
+        let end = |c: Clear| c.ends(&now).map(|d| rfc(&d));
         assert_eq!(end(Clear::Never), None);
         assert_eq!(end(Clear::Minutes30).as_deref(), Some("2026-12-19T10:45:00+02:00"));
         assert_eq!(end(Clear::Hour1).as_deref(), Some("2026-12-19T11:15:00+02:00"));
@@ -536,11 +530,11 @@ mod tests {
         assert_eq!(end(Clear::Today).as_deref(), Some("2026-12-19T23:59:59+02:00"));
         assert_eq!(end(Clear::ThisWeek).as_deref(), Some("2026-12-20T23:59:59+02:00"), "the coming Sunday");
         let sunday = at(2026, 12, 20, 8, 0);
-        assert_eq!(Clear::ThisWeek.ends(&sunday).unwrap().to_rfc3339(), "2026-12-20T23:59:59+02:00");
+        assert_eq!(Clear::ThisWeek.ends(&sunday).map(|d| rfc(&d)).unwrap(), "2026-12-20T23:59:59+02:00");
         let monday = at(2026, 12, 21, 8, 0);
-        assert_eq!(Clear::ThisWeek.ends(&monday).unwrap().to_rfc3339(), "2026-12-27T23:59:59+02:00");
+        assert_eq!(Clear::ThisWeek.ends(&monday).map(|d| rfc(&d)).unwrap(), "2026-12-27T23:59:59+02:00");
         let new_year = at(2026, 12, 31, 23, 0);
-        assert_eq!(Clear::Today.ends(&new_year).unwrap().to_rfc3339(), "2026-12-31T23:59:59+02:00");
+        assert_eq!(Clear::Today.ends(&new_year).map(|d| rfc(&d)).unwrap(), "2026-12-31T23:59:59+02:00");
     }
 
     #[test]
@@ -558,16 +552,16 @@ mod tests {
     #[test]
     fn dnd_end_times() {
         let now = at(2026, 12, 19, 10, 15);
-        let t = now.timestamp();
+        let t = now.timestamp().as_second();
         assert_eq!(DndFor::DontClear.end(&now), None);
         assert_eq!(DndFor::Minutes30.end(&now), Some(t + 1800));
         assert_eq!(DndFor::Hour1.end(&now), Some(t + 3600));
         assert_eq!(DndFor::Hours2.end(&now), Some(t + 7200));
-        assert_eq!(DndFor::Tomorrow.end(&now), Some(at(2026, 12, 20, 9, 0).timestamp()));
+        assert_eq!(DndFor::Tomorrow.end(&now), Some(at(2026, 12, 20, 9, 0).timestamp().as_second()));
         let late = at(2026, 12, 31, 23, 50);
-        assert_eq!(DndFor::Tomorrow.end(&late), Some(at(2027, 1, 1, 9, 0).timestamp()), "across a year end");
+        assert_eq!(DndFor::Tomorrow.end(&late), Some(at(2027, 1, 1, 9, 0).timestamp().as_second()), "across a year end");
         let early = at(2026, 12, 19, 0, 5);
-        assert_eq!(DndFor::Tomorrow.end(&early), Some(at(2026, 12, 20, 9, 0).timestamp()), "always the next date, never later today");
+        assert_eq!(DndFor::Tomorrow.end(&early), Some(at(2026, 12, 20, 9, 0).timestamp().as_second()), "always the next date, never later today");
     }
 
     #[test]
@@ -584,9 +578,9 @@ mod tests {
     #[test]
     fn the_end_time_reads_naturally() {
         let now = at(2026, 12, 19, 10, 15);
-        assert_eq!(until_label(at(2026, 12, 19, 14, 30).timestamp(), &now, false), "14:30");
-        assert_eq!(until_label(at(2026, 12, 19, 14, 30).timestamp(), &now, true), "2:30 PM");
-        assert_eq!(until_label(at(2026, 12, 20, 9, 0).timestamp(), &now, false), "Sun 09:00");
+        assert_eq!(until_label(at(2026, 12, 19, 14, 30).timestamp().as_second(), &now, false), "14:30");
+        assert_eq!(until_label(at(2026, 12, 19, 14, 30).timestamp().as_second(), &now, true), "2:30 PM");
+        assert_eq!(until_label(at(2026, 12, 20, 9, 0).timestamp().as_second(), &now, false), "Sun 09:00");
         assert_eq!(until_label(i64::MAX, &now, false), "");
     }
 

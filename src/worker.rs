@@ -240,10 +240,10 @@ pub(crate) fn compute(ctx: egui::Context, f: impl FnOnce() + Send + 'static) {
 
 /// The update check (spec 072) on the app's pool. It needs no `Client`, so it has no session token and is not dropped at sign-out; `out`
 /// must be the app's own (ungated) channel. While one is already queued or running (started before a server switch) the answer is an error.
-pub(crate) fn check_for_updates(out: &Out, manual: bool) {
+pub(crate) fn check_for_updates(out: &Out, manual: bool, seen: String) {
     let o = out.clone();
     let run = once(&UPDATE_CHECK, Box::new(move || {
-        let result = crate::update::check();
+        let result = crate::update::check(&seen);
         if matches!(result, Ok(Some(_))) {
             crate::update_install::probe(); // the banner asks whether this copy can install it
         }
@@ -261,7 +261,7 @@ static UPDATE_CHECK: AtomicBool = AtomicBool::new(false);
 pub(crate) fn install_update(out: &Out, offer: update_core::Offer, job: Arc<AtomicBool>) {
     let (o, flag) = (out.clone(), job.clone());
     let run = move || {
-        let result = crate::update_install::prepare(&offer, &flag).map(Box::new);
+        let result = crate::update_install::prepare(&offer, &flag);
         o.send(Evt::UpdateStaged(flag, result));
     };
     submit(pool(), Lane::Asked, out, fail!(job; |e| Evt::UpdateStaged(job, Err(e))), Box::new(run));
@@ -349,7 +349,7 @@ struct Session {
     /// Custom emoji pictures: small, and never queued behind big pictures.
     media_emoji: Sender<Key>,
     /// The video the player wants (it must not wait behind posters).
-    play_video: Sender<String>,
+    play_video: Sender<crate::mediathreads::Play>,
     /// Pages of the PDF in the viewer.
     pdf: Sender<Option<crate::pdf::Job>>,
     /// Its own background threads and limits, so that a server that hangs delays nothing of the next one. The threads end with the session,
@@ -624,7 +624,12 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
             _ => None,
         };
         match e {
-            WsEvent::Post(p, kind, _) => live(Evt::PostedLive(*p, kind)),
+            WsEvent::Post(p, kind, data) => {
+                if let Some(t) = teams::team_post(&p, &kind, data) {
+                    live(Evt::TeamPost(t));
+                }
+                live(Evt::PostedLive(*p, kind));
+            }
             WsEvent::PostEdited(p) => live(Evt::PostEdited(*p)),
             WsEvent::Ephemeral(p) => live(Evt::Ephemeral(*p)),
             WsEvent::PostDeleted(id, root) => live(Evt::PostDeleted(id, root)),
@@ -733,8 +738,8 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             };
             let _ = queue.send(key);
         }
-        Cmd::PlayVideo(id) => {
-            let _ = session.play_video.send(id);
+        Cmd::PlayVideo { id, size, burn, closed } => {
+            let _ = session.play_video.send(crate::mediathreads::Play { id, size, burn, closed });
         }
         Cmd::Pdf(job) => {
             let _ = session.pdf.send(job);
@@ -831,7 +836,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             });
         }
         // a file upload is slow: its own thread, like `Upload`; the rest goes to the pool. Both always answer.
-        Cmd::Bookmarks { channel, req: req @ bookmarks::Req::AddFile { .. } } => {
+        Cmd::Bookmarks { channel, req } if req.uploads() => {
             let (c, out) = (c.client.clone(), out.clone());
             thread::spawn(move || {
                 let work = || bookmarks::perform(&c, &channel, req);
@@ -1117,15 +1122,18 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
         }
         Cmd::DraftsFetch(team) => {
             bg(c, out, fail!(team; |e| Evt::DraftsFetched { team, result: Err(e) }), move |c, out| {
+                if let Some((on, secs)) = c.burn_offered() {
+                    out.send(Evt::BurnOffered(on, secs));
+                }
                 let result = c.drafts(&team).map_err(|e| e.to_string());
                 out.send(Evt::DraftsFetched { team, result });
             });
         }
         Cmd::DraftSave { key, channel, root, draft } => {
             let (k, sent) = (key.clone(), draft.clone());
-            bg(c, out, fail!(k, sent; |e| Evt::DraftSaved { key: k, sent, error: Some(e) }), move |c, out| {
-                let error = c.save_draft(&channel, &root, draft.as_ref()).err().map(|e| e.to_string());
-                out.send(Evt::DraftSaved { key, sent: draft, error });
+            bg(c, out, fail!(k, sent; |e| Evt::DraftSaved { key: k, sent, result: Err(e) }), move |c, out| {
+                let result = c.save_draft(&channel, &root, draft.as_ref()).map_err(|e| e.to_string());
+                out.send(Evt::DraftSaved { key, sent: draft, result });
             });
         }
         Cmd::NotifyProps { id, body, prev } => {
@@ -1198,6 +1206,12 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
                 }
             });
         }
+        Cmd::MayAddTo(team) => {
+            bg(c, out, fail!(team; |e| Evt::MayAddTo(team, Err(e))), move |c, out| {
+                let result = crate::profile::load_may_add(c, &team);
+                out.send(Evt::MayAddTo(team, result));
+            });
+        }
         Cmd::Direct(id) => {
             bg(c, out, fail!(id; |e| Evt::ProfileDmFailed { id, error: e }), move |c, out| match c.direct(&id) {
                 Ok(ch) => out.send(Evt::Dm(ch)),
@@ -1233,6 +1247,13 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             bg_rest(c, out, Fail::Silent, move |c, out| {
                 if let Ok(v) = c.team_unread() {
                     out.send(Evt::TeamUnread(teams::parse_unread(&v, c.crt())));
+                }
+            });
+        }
+        Cmd::TeamMuted(team) => {
+            bg_rest(c, out, Fail::Silent, move |c, out| {
+                if let Ok(list) = c.members(&team) {
+                    out.send(Evt::TeamMuted(team, list.into_iter().filter(crate::api::Member::muted).map(|m| m.channel_id).collect()));
                 }
             });
         }
@@ -1461,6 +1482,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
                         (id, n)
                     });
                     out.send(Evt::Names(names.collect()));
+                    out.send(Evt::Deactivated(found.iter().filter(|u| u.delete_at > 0).map(|u| u.id.clone()).collect()));
                     // shortcut: read once, with the name; live `user_updated` events keep it right, one missed while offline stays until restart
                     out.send(Evt::CustomStatuses(found.into_iter().filter_map(|u| Some((u.id, u.custom_status?))).collect()));
                 }
@@ -1582,7 +1604,7 @@ mod tests {
     }
 
     fn say(n: u64) -> Cmd {
-        let pending_id = format!("me:{}:{n}", chrono::Utc::now().timestamp_millis());
+        let pending_id = format!("me:{}:{n}", jiff::Timestamp::now().as_millisecond());
         Cmd::Send { channel: "c1".into(), root: String::new(), msg: n.to_string(), files: vec![], opts: Default::default(), pending_id, send_id: n }
     }
 
@@ -1706,6 +1728,17 @@ mod tests {
         calls().into_iter().for_each(|c| cmds.send(c).unwrap());
         let got: Vec<String> = calls().iter().map(|_| asked.recv_timeout(Duration::from_secs(5)).expect("a request that waited for the old server")).collect();
         assert_eq!(got.iter().filter(|w| w.contains("autocomplete")).count(), 2, "{got:?}");
+    }
+
+    /// Burn-on-read switched on while signed in: known before the list whose gaps it explains.
+    #[test]
+    fn a_draft_list_comes_after_the_burn_on_read_setting() {
+        let base = scripted(|what, body| if what.contains("/config/client") { Some(reply("200 OK", 0, r#"{"EnableBurnOnRead":"true","FeatureFlagBurnOnRead":"true","BurnOnReadDurationSeconds":"600"}"#)) } else { echo(what, body) });
+        let (cmds, rx) = on(&base);
+        cmds.send(Cmd::DraftsFetch("t1".into())).unwrap();
+        let got = until(&rx, "drafts", |e| matches!(e, Evt::DraftsFetched { .. }));
+        // somewhere before the list: an event of another request may come between them
+        assert!(got.iter().any(|e| matches!(e, Evt::BurnOffered(true, 600))));
     }
 
     #[test]
@@ -1890,11 +1923,18 @@ mod tests {
         (Out(tx, egui::Context::default(), None), rx)
     }
 
+    /// A panic in a decoder or a job is caught (`catch_unwind`): with `panic = "abort"` it would end the app instead.
+    #[test]
+    fn the_release_profile_keeps_unwinding() {
+        let release = include_str!("../Cargo.toml").split("[profile.release]").nth(1).unwrap();
+        assert!(release.split("\n[").next().unwrap().lines().any(|l| l.starts_with("panic = \"unwind\"")));
+    }
+
     #[test]
     fn an_update_check_while_one_runs_is_answered() {
         let (o, rx) = out();
         UPDATE_CHECK.store(true, Ordering::SeqCst); // one started before a server switch
-        check_for_updates(&o, true);
+        check_for_updates(&o, true, String::new());
         UPDATE_CHECK.store(false, Ordering::SeqCst);
         assert!(matches!(rx.try_recv(), Ok(Evt::Update { manual: true, result: Err(_) })));
     }

@@ -44,7 +44,7 @@ impl Item for Row {
 }
 
 /// The server's rule for a plugin id, which goes into a path. One of dots only is refused too.
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     (3..=190).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) && id.bytes().any(|b| b != b'.')
 }
 

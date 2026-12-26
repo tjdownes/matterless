@@ -6,6 +6,9 @@ description = "Draws the LaTeX formulas of matterless in a process of its own wi
 license = "GPL-3.0-or-later"
 publish = false
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "matterless-latex"
 path = "src/main.rs"

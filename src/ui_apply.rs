@@ -128,7 +128,13 @@ impl App {
         if let Some((channel, root)) = fa.thread_typing.take() {
             self.say_typing(channel, root);
         }
+        match fa.draft_note.take() {
+            Some((key, true)) => self.restore_mine(&key),
+            Some((key, false)) => self.dismiss_mine(&key),
+            None => {}
+        }
         if let Some((channel, root, msg, files)) = fa.reply.take() {
+            self.draft_sent(&channel, &root, &msg);
             self.status.clear();
             self.forget_undo(1);
             self.recall.push(&typing_scope(&channel, &root), &msg);
@@ -216,8 +222,9 @@ impl App {
                 m.surrender_focus(id); // the message box must not take the space bar meant for the player
             }
         });
-        self.player = Some(player::Player::new(f));
-        self.cmd(Cmd::PlayVideo(f.id.clone()));
+        let p = player::Player::new(f);
+        self.cmd(Cmd::PlayVideo { id: f.id.clone(), size: f.size.max(0) as u64, burn: self.is_burn_file(&f.id), closed: p.closed() });
+        self.player = Some(p);
     }
 
     /// What the panels asked for, applied in the order of `main_ui`. False after a sign-out: nothing else is drawn this frame.

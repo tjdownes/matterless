@@ -5,7 +5,6 @@
 //! table, pager and detail sheet, and the helpers that clean server values.
 use crate::post_view::clean_to;
 use crate::settings::{self, pal};
-use chrono::{Local, TimeZone};
 use eframe::egui::{self, RichText};
 use serde_json::{Value, json};
 
@@ -175,6 +174,7 @@ impl<Q: Paged, R: Item, D> Pager<Q, R, D> {
     }
 
     /// Fixture rows for the screenshot harness.
+    #[cfg(any(test, feature = "demo"))]
     pub(super) fn fill(&mut self, rows: Vec<R>) {
         self.rows = rows;
         self.started = true;
@@ -372,7 +372,7 @@ pub(super) fn title<'a>(display_name: &'a str, name: &'a str) -> &'a str {
 }
 
 pub(super) fn when(ms: i64, twelve: bool) -> String {
-    match Local.timestamp_millis_opt(ms).single() {
+    match crate::when(ms) {
         Some(t) if ms > 0 => settings::format_date_time(&t, twelve, true),
         _ => "-".into(),
     }
@@ -380,8 +380,8 @@ pub(super) fn when(ms: i64, twelve: bool) -> String {
 
 /// "2026-12-17", for a narrow column.
 pub(super) fn day(ms: i64) -> String {
-    match Local.timestamp_millis_opt(ms).single() {
-        Some(t) if ms > 0 => t.format("%Y-%m-%d").to_string(),
+    match crate::when(ms) {
+        Some(t) if ms > 0 => t.strftime("%Y-%m-%d").to_string(),
         _ => "-".into(),
     }
 }

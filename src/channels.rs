@@ -491,6 +491,7 @@ impl App {
     }
 
     /// Screenshot scenes: the window on its Create New Channel form (`taken`: web name refused; `cat`: with a category chosen) or listing the Archived type.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_chans(&mut self, scene: &str) {
         self.open_chans();
         if let Some(d) = self.chans.as_mut() {
@@ -612,6 +613,7 @@ impl App {
         self.unread.remove(id);
         self.drafts.remove(id);
         self.dsync.base.remove(&format!("c:{id}")); // dropped, not deleted: the server hides it
+        self.forget_kept_in(id);
         self.send.kept.remove(id);
         self.attach_stash.remove(id);
         self.send.unsent.retain(|u| u.channel != id);

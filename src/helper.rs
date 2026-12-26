@@ -258,7 +258,7 @@ mod tests {
     fn one_that_its_sandbox_ends_is_told_apart() {
         // while it works, and before it is ready
         for command in [|| sh(r"printf '\000\000\000\000'; read x; kill -SYS $$"), || sh("kill -SYS $$")] {
-            let h = Helper::new(command, LIMIT, 100);
+            let h = Helper::new(command, START_TIME, 100); // (not `LIMIT`: on a busy computer, or while Linux writes a core dump, half a second can pass)
             assert_eq!((h.ask(b"\n".to_vec()), h.pid()), (Answer::Forbidden, None));
         }
     }

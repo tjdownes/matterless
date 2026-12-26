@@ -7,6 +7,9 @@ rust-version = "1.96"
 license = "GPL-3.0-or-later"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 base64 = "0.23.1"
 ed25519-dalek = { version = "3", default-features = false, features = ["fast"] } # BSD-3-Clause; verification and signing, key generation is done by update-tool

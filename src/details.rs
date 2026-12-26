@@ -280,6 +280,8 @@ pub struct Details {
     member_error: String,
     /// A removal or role change waiting for "Confirm".
     confirm: Option<(Person, MemberAct)>,
+    /// Someone to add, waiting for a yes.
+    adding: Option<Me>,
     group: GroupForm,
 }
 
@@ -317,6 +319,7 @@ impl App {
             member_busy: false,
             member_error: String::new(),
             confirm: None,
+            adding: None,
             group: GroupForm::default(),
         });
         if let Some(id) = self.current.clone() {
@@ -326,6 +329,7 @@ impl App {
     }
 
     /// Screenshot scenes: the window as if the server had answered.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_details(&mut self, users: Vec<Me>) {
         let Some(d) = self.details.as_mut() else { return };
         let ids: Vec<String> = users.iter().map(|u| u.id.clone()).collect();
@@ -760,7 +764,7 @@ impl App {
                     for u in d.found.iter().filter(|u| u.id != me && !listed.contains(u.id.as_str()) && safe_id(&u.id).is_ok()).take(6) {
                         crate::kit::list_row(ui, &u.username, 36.0, false, |ui, row| {
                             row.actions(ui, |ui| {
-                                if crate::kit::secondary(ui, "Add", !d.member_busy) {
+                                if crate::kit::secondary(ui, "Add…", !d.member_busy) {
                                     add = Some(u.clone());
                                 }
                             });
@@ -828,9 +832,16 @@ impl App {
                 _ => Cmd::RemoveMember { channel, win, user },
             });
         }
-        if let Some(u) = add {
-            (d.member_busy, d.member_error) = (true, String::new());
-            self.cmd(Cmd::AddMember { channel: d.id.clone(), win: d.win, user: u });
+        d.adding = add.or(d.adding);
+        if let Some(u) = d.adding.take() {
+            let team = self.teams.get(self.team).map_or("", |t| t.display_name.as_str());
+            let mut ask = Some(crate::profile::Target::of(&ch));
+            if crate::profile::confirm_add(ui, &mut ask, &clean_name(&u.username), &crate::dm::title(&u), &clean_to(team, 64)).is_some() {
+                (d.member_busy, d.member_error) = (true, String::new());
+                self.cmd(Cmd::AddMember { channel: d.id.clone(), win: d.win, user: u });
+            } else if ask.is_some() {
+                d.adding = Some(u);
+            }
         }
         if !resp.close {
             self.details = Some(d);
@@ -932,6 +943,37 @@ mod tests {
         app.on_group_converted("g1".into(), 1, "other-team".into(), Ok(Channel { kind: "P".into(), ..group }));
         assert!(!app.channels.iter().any(|c| c.id == "g1"));
         assert_eq!(app.drafts.get("g1").map(String::as_str), Some("unsent"));
+    }
+
+    #[test]
+    fn adding_someone_asks_first_and_names_them_and_the_channel() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        (app.me, *app.channels) = (Some(demo::me()), demo::channels());
+        let c = app.channels.iter().find(|c| c.kind == "O").cloned().unwrap();
+        app.current = Some(c.id.clone());
+        app.open_details();
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.details.as_mut().unwrap().adding = Some(me("u9", "zed"));
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 800.0));
+        let frame = |app: &mut App, events: Vec<egui::Event>| ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| app.details_ui(ui)).textures_delta.clear();
+        let click = |app: &mut App, button: &str| {
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            frame(app, vec![]);
+            frame(app, vec![]);
+            let at = crate::icons::SEEN.with(|s| s.borrow().iter().rev().find(|(n, _)| n == &format!("button {button}")).map(|(_, r)| r.center())).expect("the question is drawn");
+            let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            frame(app, vec![egui::Event::PointerMoved(at), press(true)]);
+            frame(app, vec![press(false)]);
+        };
+        let added = |sent: &std::sync::mpsc::Receiver<Cmd>| sent.try_iter().filter_map(|m| if let Cmd::AddMember { channel, user, .. } = m { Some((channel, user.id)) } else { None }).collect::<Vec<_>>();
+        click(&mut app, "Cancel");
+        assert!(added(&sent).is_empty() && app.details.as_ref().is_some_and(|d| d.adding.is_none()), "no: nothing is sent and the window stays");
+        app.details.as_mut().unwrap().adding = Some(me("u9", "zed"));
+        click(&mut app, "Add to channel");
+        assert_eq!(added(&sent), [(c.id, "u9".to_string())]);
+        assert!(app.details.as_ref().is_some_and(|d| d.member_busy && d.adding.is_none()));
     }
 
     #[test]

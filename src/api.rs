@@ -196,13 +196,13 @@ pub struct Me {
     pub delete_at: i64,
     /// Their time zone (automatic, else manual); only a name the zone database knows is kept.
     #[serde(default, deserialize_with = "zone")]
-    pub timezone: Option<chrono_tz::Tz>,
+    pub timezone: Option<jiff::tz::TimeZone>,
     /// A system administrator (from `roles`).
     #[serde(default, rename = "roles", deserialize_with = "admin")]
     pub admin: bool,
 }
 
-fn zone<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<chrono_tz::Tz>, D::Error> {
+fn zone<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<jiff::tz::TimeZone>, D::Error> {
     Ok(crate::profile::zone_of(&Value::deserialize(d)?))
 }
 
@@ -347,6 +347,11 @@ fn participants<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D
     Ok(v.as_array().into_iter().flatten().filter_map(|u| u["id"].as_str().map(String::from)).collect())
 }
 
+/// Did this person leave their last activity visible? Their profile only says so when it was changed.
+fn shows_last_active(user: &Value) -> bool {
+    !matches!(&user["props"]["show_last_active"], Value::Bool(false)) && user["props"]["show_last_active"] != "false"
+}
+
 fn post_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority::PostProps, D::Error> {
     Ok(crate::priority::PostProps::from_json(&Value::deserialize(d)?))
 }
@@ -477,6 +482,47 @@ pub struct Client {
     sent: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
+/// Most time to make a connection that `Cancel` cannot end yet.
+const CONNECT: Duration = Duration::from_secs(15);
+/// A download of any length goes on while something comes at least this often.
+const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+
+/// Most time for a download of up to `max` bytes, so that one that trickles ends too: ten minutes, and what 256 KB a second need.
+fn download_secs(max: u64) -> u64 {
+    600 + (max >> 18)
+}
+
+/// Ends the downloads made for it (`Client::until`) at once, whatever they wait for: also when the server sends nothing.
+/// shortcut: a connection that is still being made ends by `CONNECT`; ureq has no handle for it.
+#[derive(Default)]
+pub struct Cancel {
+    on: AtomicBool,
+    agent: Mutex<Option<ureq::Agent>>,
+}
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.on.store(true, Ordering::SeqCst);
+        if let Some(a) = self.agent.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            a.shutdown();
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::SeqCst)
+    }
+}
+
+/// Held by whatever wants a download: however it goes (closed, signed out, server switched), the download goes with it.
+#[derive(Default)]
+pub struct CancelOnDrop(pub Arc<Cancel>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
 /// Only https is accepted (http only for localhost), so the password and token never cross the network in the clear.
 pub fn normalize(input: &str) -> R<String> {
@@ -499,7 +545,7 @@ pub fn normalize(input: &str) -> R<String> {
 
 /// 30 s per request, and never follow redirects: the API does not redirect, and a redirect could move credentials to another URL.
 /// `refused` is set by every 401 of Mattermost's own, whichever thread asked: `worker::live_events` alone decides what it means.
-fn agent(base: &str, refused: Arc<AtomicBool>) -> ureq::Agent {
+fn agent(base: &str, refused: Arc<AtomicBool>, connect: Option<Duration>) -> ureq::Agent {
     let note = move |req: ureq::http::Request<ureq::SendBody>, next: ureq::middleware::MiddlewareNext| {
         // the image proxy passes the other site's status on, under Mattermost's own header (`imageproxy/local.go`, `ServeImage`)
         let third_party = req.uri().path().ends_with("/api/v4/image");
@@ -509,7 +555,7 @@ fn agent(base: &str, refused: Arc<AtomicBool>) -> ureq::Agent {
     };
     // Trust what the operating system trusts (including a company CA installed on this computer), not a built-in list.
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).middleware(note).build())
+    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).timeout_connect(connect).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).middleware(note).build())
 }
 
 /// A 401 from Mattermost, not from a gateway in front of it: it puts its version on every answer, also on a refusal (seen on 12.2.1).
@@ -635,6 +681,21 @@ impl std::fmt::Display for RateLimited {
 
 impl Error for RateLimited {}
 
+/// The server said no: its words, as every caller shows them, and its own name for the reason (`model.config.is_valid.site_url.app_error`).
+#[derive(Debug)]
+pub struct Refusal {
+    pub id: String,
+    text: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl Error for Refusal {}
+
 /// `Retry-After` (seconds or an HTTP date, read against the answer's `Date`), else `X-RateLimit-Reset`, else 5 s; 1..=`RETRY_AFTER_MAX`.
 fn retry_after(h: &ureq::http::HeaderMap) -> Duration {
     let text = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::trim);
@@ -708,7 +769,7 @@ impl Client {
     pub fn from_token(url: &str, token: &str) -> R<Self> {
         let base = normalize(url)?;
         let refused = Arc::<AtomicBool>::default();
-        Ok(Self { agent: agent(&base, refused.clone()), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default(), refused, sent: Default::default() })
+        Ok(Self { agent: agent(&base, refused.clone(), None), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default(), refused, sent: Default::default() })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -724,7 +785,7 @@ impl Client {
     fn sign_in(url: &str, path: &str, body: Value) -> R<Self> {
         let base = normalize(url)?;
         let refused = Arc::<AtomicBool>::default();
-        let agent = agent(&base, refused.clone());
+        let agent = agent(&base, refused.clone(), None);
         let mut resp = agent
             .post(format!("{base}/api/v4{path}"))
             .config()
@@ -744,7 +805,7 @@ impl Client {
     /// What a signed-out client may read of the server's settings (the sign-in services it offers).
     pub fn public_config(url: &str) -> R<(String, Value)> {
         let base = normalize(url)?;
-        let v = agent(&base, Default::default()).get(format!("{base}/api/v4/config/client?format=old")).config().timeout_global(Some(Duration::from_secs(SIGN_IN_SECS))).build().call()?.body_mut().read_json()?;
+        let v = agent(&base, Default::default(), None).get(format!("{base}/api/v4/config/client?format=old")).config().timeout_global(Some(Duration::from_secs(SIGN_IN_SECS))).build().call()?.body_mut().read_json()?;
         Ok((base, v))
     }
 
@@ -759,7 +820,7 @@ impl Client {
     }
 
     fn fetch_in(&self, url: String, limit: Duration) -> R<ureq::http::Response<ureq::Body>> {
-        checked(self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(limit)).build().header("Authorization", format!("Bearer {}", self.token)).call()?)
+        checked(self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(limit)).timeout_per_read(Some(SILENCE)).build().header("Authorization", format!("Bearer {}", self.token)).call()?)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> R<T> {
@@ -934,7 +995,7 @@ impl Client {
             Some(t) => format!("/teams/{}/posts/search", safe_id(t)?),
             None => "/posts/search".to_string(),
         };
-        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, chrono::Local::now().offset().local_minus_utc()))?;
+        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, jiff::ZonedDateTime::now().offset().seconds()))?;
         let full = l.order.len() >= crate::searchq::PER_PAGE as usize;
         Ok((newest_first(l), full))
     }
@@ -1060,9 +1121,10 @@ impl Client {
         self.post("/users/search", json!({"term": term}))
     }
 
-    /// People for the Direct Messages window: active accounts of `team` matching `term`, at most 50 (the server's own `limit`).
+    /// People for the Direct Messages window: active accounts of `team` matching `term`, at most 50. The server cuts the list off before
+    /// the app sees it, so deactivated ones asked for as well would push active ones out: `dm.rs` adds those I have a conversation with.
     pub fn search_people(&self, team: &str, term: &str) -> R<Vec<Me>> {
-        self.post("/users/search", json!({"term": term, "team_id": safe_id(team)?, "allow_inactive": false, "limit": 50}))
+        self.post("/users/search", json!({"term": term, "team_id": safe_id(team)?, "limit": 50}))
     }
 
     /// Opens (creating if needed) my direct channel with `other`.
@@ -1221,7 +1283,7 @@ impl Client {
         let mut body = json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids, "pending_post_id": pending_id});
         opts.add_to(&mut body);
         let tried = pending_id.split(':').nth(1).and_then(|ms| ms.parse::<i64>().ok());
-        let mut look = tried.is_some_and(|t| chrono::Utc::now().timestamp_millis() - t > SEND_LATE_MS);
+        let mut look = tried.is_some_and(|t| jiff::Timestamp::now().as_millisecond() - t > SEND_LATE_MS);
         let end = Instant::now() + SEND_WINDOW;
         let left = || end.saturating_duration_since(Instant::now());
         let (mut wait, mut lost) = (Duration::from_secs(1), false);
@@ -1260,7 +1322,7 @@ impl Client {
         let ping = self.fetch_in(format!("{}/api/v4/system/ping", self.base), left().min(SEND_LOOK))?;
         // `tried` by the server's clock, which stamps the posts
         let now = ping.headers().get("date").and_then(|d| d.to_str().ok()).and_then(crate::priority::parse_http_date);
-        let since = (now.map_or(tried, |n| n - (chrono::Utc::now().timestamp_millis() - tried)) - SEND_SLACK_MS).max(1);
+        let since = (now.map_or(tried, |n| n - (jiff::Timestamp::now().as_millisecond() - tried)) - SEND_SLACK_MS).max(1);
         let channel = safe_id(body["channel_id"].as_str().unwrap_or_default())?;
         let mut v: Value = self.fetch_in(format!("{}/api/v4/channels/{channel}/posts?since={}", self.base, since - 1), left().min(SEND_LOOK))?.body_mut().read_json()?;
         let me = body["pending_post_id"].as_str().and_then(|p| p.split(':').next()).unwrap_or_default();
@@ -1284,6 +1346,12 @@ impl Client {
         caps.crt = self.crt_for(server).unwrap_or_else(|_| crate::threads::crt_on(server, None));
         caps.crt_default = server.starts_with("default_").then(|| server == "default_on");
         caps
+    }
+
+    /// Whether burn-on-read is offered now, and its seconds (`None` when unreadable).
+    pub fn burn_offered(&self) -> Option<(bool, u32)> {
+        let caps = crate::priority::Caps::parse(&self.get::<Value>("/config/client?format=old").ok()?);
+        Some((caps.burn, caps.burn_secs))
     }
 
     /// Whether collapsed reply threads are on for me, for the server's `CollapsedThreads` setting.
@@ -1331,8 +1399,8 @@ impl Client {
         Ok(v.as_array().into_iter().flatten().take(crate::draftsync::MAX_LIST).filter_map(ServerDraft::parse).collect())
     }
 
-    /// Write one draft, or (`None`) delete it.
-    pub fn save_draft(&self, channel: &str, root: &str, draft: Option<&Remote>) -> R<()> {
+    /// Write one draft, or (`None`) delete it. Returns the server's time of the stored version (0: none given).
+    pub fn save_draft(&self, channel: &str, root: &str, draft: Option<&Remote>) -> R<i64> {
         let (channel, conn) = (safe_id(channel)?, self.conn.lock().map(|c| c.clone()).unwrap_or_default());
         let auth = format!("Bearer {}", self.token);
         let r = match draft {
@@ -1350,7 +1418,9 @@ impl Client {
                 self.agent.delete(format!("{}/api/v4/users/me/channels/{channel}/drafts{thread}", self.base)).config().http_status_as_error(false).build().header("Authorization", auth).header("Connection-Id", conn).call()?
             }
         };
-        Self::explain(r).map(drop)
+        // (it is stored whatever the answer's body says)
+        let v: Value = Self::explain(r)?.body_mut().read_json().unwrap_or_default();
+        Ok(crate::priority::clamp_ms(v["update_at"].as_i64().unwrap_or(0)))
     }
 
     /// Acknowledge (or take back the acknowledgement of) a post.
@@ -1454,13 +1524,35 @@ impl Client {
 
     /// Replace my profile picture (`POST /users/{id}/image`, a multipart field called `image`). The caller has checked type and size.
     pub fn set_picture(&self, my_id: &str, bytes: &[u8]) -> R<()> {
+        self.send_image(&format!("/users/{}/image", safe_id(my_id)?), bytes)
+    }
+
+    /// Replace a team's icon (`POST /teams/{id}/image`, the same field). The caller has checked type and size.
+    pub fn set_team_icon(&self, team: &str, bytes: &[u8]) -> R<()> {
+        self.send_image(&format!("/teams/{}/image", safe_id(team)?), bytes)
+    }
+
+    /// The server's brand image (`None`: it has none).
+    pub fn brand_image(&self) -> R<Option<Vec<u8>>> {
+        match self.fetch(format!("{}/api/v4/brand/image", self.base), 30) {
+            Ok(mut r) => Ok(Some(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)),
+            Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn set_brand_image(&self, bytes: &[u8]) -> R<()> {
+        self.send_image("/brand/image", bytes)
+    }
+
+    fn send_image(&self, path: &str, bytes: &[u8]) -> R<()> {
         use std::io::Read;
         const EDGE: &str = "matterless-picture-3f9c1d7a5b8e42f6";
         // sent in three pieces: no second copy of the picture in memory
         let (head, tail) = around_image(EDGE);
         let r = self
             .agent
-            .post(format!("{}/api/v4/users/{}/image", self.base, safe_id(my_id)?))
+            .post(format!("{}/api/v4{path}", self.base))
             .config()
             .timeout_global(Some(Duration::from_secs(120)))
             .http_status_as_error(false)
@@ -1549,9 +1641,7 @@ impl Client {
                 Ok(b) => return Ok(b),
                 // only this exact complaint is worth another way of writing the same request
                 Err(e) if e.to_string().contains("cannot be parsed") => {
-                    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-                        eprintln!("matterless: image proxy could not parse the request: trying another way to write it"); // (no address: it comes from message text)
-                    }
+                    crate::store::debug(|| "image proxy could not parse the request: trying another way to write it".into()); // (no address: it comes from message text)
                     last = Some(e);
                 }
                 Err(e) => return Err(e),
@@ -1580,26 +1670,21 @@ impl Client {
         Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
     }
 
-    /// The whole file, at most `max` bytes (a longer one is an error, never a truncated success).
-    pub fn file_bytes(&self, file: &str, max: u64) -> R<Vec<u8>> {
-        self.file_bytes_unless(file, max, &|| false)
+    /// The same sign-in on connections of its own, which `cancel` ends. What was read then may be cut short without an error: ask `is_on`.
+    pub fn until(&self, cancel: &Cancel) -> Client {
+        let c = Client { agent: agent(&self.base, self.refused.clone(), Some(CONNECT)), ..self.clone() };
+        *cancel.agent.lock().unwrap_or_else(PoisonError::into_inner) = Some(c.agent.clone());
+        if cancel.is_on() {
+            cancel.cancel(); // it came before there was anything to end
+        }
+        c
     }
 
-    /// `file_bytes`, given up between two reads once `cancelled` says so.
-    pub fn file_bytes_unless(&self, file: &str, max: u64, cancelled: &dyn Fn() -> bool) -> R<Vec<u8>> {
+    /// The whole file, at most `max` bytes (a longer one is an error, never a truncated success).
+    pub fn file_bytes(&self, file: &str, max: u64) -> R<Vec<u8>> {
         // a big file on a slow link needs more than the usual 30 s
         let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), 120)?;
-        let mut body = r.body_mut().with_config().limit(max).reader();
-        let (mut all, mut buf) = (Vec::new(), vec![0; 64 << 10]);
-        loop {
-            if cancelled() {
-                return Err("cancelled".into());
-            }
-            match std::io::Read::read(&mut body, &mut buf)? {
-                0 => return Ok(all),
-                n => all.extend_from_slice(&buf[..n]),
-            }
-        }
+        Ok(r.body_mut().with_config().limit(max).read_to_vec()?)
     }
 
     /// A link to the file that works without signing in (the server must allow public links).
@@ -1610,13 +1695,18 @@ impl Client {
 
     /// Stream a whole file into `w`, at most `max` bytes (a longer one is an error, never a truncated success); returns the bytes written.
     pub fn download_to(&self, file: &str, max: u64, w: &mut impl std::io::Write) -> R<u64> {
-        let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), 600)?;
+        let mut r = self.fetch(format!("{}/api/v4/files/{}", self.base, safe_id(file)?), download_secs(max))?;
         Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), w)?)
     }
 
     /// `get_value` for an answer that may be larger than ureq's 10 MB default; one over `max` bytes is an error that says so.
-    pub fn get_large(&self, path: &str, max: u64) -> R<Value> {
-        let r = self.agent.get(format!("{}/api/v4{path}", self.base)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+    /// With a `body` it is a POST, and the server may take a while (a search through its log stops after 20 s on each node).
+    pub fn large(&self, path: &str, body: Option<Value>, max: u64) -> R<Value> {
+        let (url, auth, wait) = (format!("{}/api/v4{path}", self.base), format!("Bearer {}", self.token), Some(Duration::from_secs(60)));
+        let r = match body {
+            Some(b) => self.agent.post(url).config().http_status_as_error(false).timeout_global(wait).build().header("Authorization", auth).send_json(b)?,
+            None => self.agent.get(url).config().http_status_as_error(false).timeout_global(wait).build().header("Authorization", auth).call()?,
+        };
         Self::explain(r)?.body_mut().with_config().limit(max).read_json().map_err(|e| format!("could not read the answer (the most read is {} MB): {e}", max >> 20).into())
     }
 
@@ -1643,7 +1733,8 @@ impl Client {
             return Err(RateLimited(retry_after(r.headers())).into()); // the body is just "limit exceeded"
         }
         let v: Value = r.body_mut().read_json().unwrap_or_default();
-        Err(crate::clean_to(&format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")), ERR_MAX).into()) // the server's words: one clean line
+        let text = crate::clean_to(&format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")), ERR_MAX); // the server's words: one clean line
+        Err(Refusal { id: crate::clean_to(v["id"].as_str().unwrap_or(""), 200), text }.into())
     }
 
     /// Change the text of one of my posts.
@@ -1759,9 +1850,14 @@ impl Client {
         Ok(())
     }
 
-    /// When they were last active (milliseconds; 0 when the server does not say).
+    /// When they were last active (milliseconds; 0 when the server does not say, or when they chose not to show it: the server tells it
+    /// all the same and leaves it to the app).
     pub fn last_activity(&self, id: &str) -> R<i64> {
-        Ok(self.call("GET", &format!("/users/{}/status", safe_id(id)?), None)?["last_activity_at"].as_i64().unwrap_or(0))
+        let id = safe_id(id)?;
+        if !shows_last_active(&self.get_value(&format!("/users/{id}"))?) {
+            return Ok(0);
+        }
+        Ok(self.call("GET", &format!("/users/{id}/status"), None)?["last_activity_at"].as_i64().unwrap_or(0))
     }
 
     /// One user's full profile (what the server's privacy settings allow me to see).
@@ -2306,6 +2402,9 @@ fn listing(v: Value) -> R<Value> {
 }
 
 #[cfg(test)]
+mod tls_test;
+
+#[cfg(test)]
 pub(crate) mod tests {
     #[test]
     fn an_unreadable_scheduled_list_is_an_error() {
@@ -2432,6 +2531,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn someone_who_hides_their_last_activity_is_left_alone() {
+        use serde_json::json;
+        for (props, shown) in [(json!({"show_last_active": "false"}), false), (json!({"show_last_active": false}), false), (json!({"show_last_active": "true"}), true), (json!({}), true), (json!(null), true)] {
+            assert_eq!(crate::api::shows_last_active(&json!({"props": props})), shown, "{props}");
+        }
+    }
+
+    #[test]
     fn completion_answers_drop_archived_channels_deactivated_people_and_other_kinds() {
         let v = serde_json::json!([
             {"id": "a", "display_name": "A", "name": "a", "type": "O"},
@@ -2528,8 +2635,21 @@ pub(crate) mod tests {
 
     #[test]
     fn both_connections_can_build_their_certificate_verifier() {
-        let _ = super::agent("https://chat.example.com", Default::default());
         assert!(super::ws_tls().is_ok());
+        // ureq builds its own on the first https request: get as far as an answer that is not TLS
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut c = l.accept().unwrap().0;
+            // the whole hello (one record) first: closing with some of it unread resets the connection on Windows, losing the answer
+            let mut head = [0; 5];
+            c.read_exact(&mut head).unwrap();
+            c.read_exact(&mut vec![0; u16::from_be_bytes([head[3], head[4]]).into()]).unwrap();
+            c.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").unwrap();
+        });
+        let e = super::agent(&url, Default::default(), None).get(&url).call().unwrap_err().to_string();
+        assert!(e.contains("InvalidContentType"), "{e}");
     }
 
     /// Needs the internet. Run with `cargo test -- --ignored`.
@@ -2555,10 +2675,10 @@ pub(crate) mod tests {
         for bad in ["self-signed.badssl.com", "expired.badssl.com", "wrong.host.badssl.com", "untrusted-root.badssl.com"] {
             let e = handshake(bad).expect_err(bad);
             assert!(e.contains("invalid peer certificate"), "{bad}: expected a certificate error, got: {e}");
-            let e = super::agent("https://github.com", Default::default()).get(format!("https://{bad}")).call().expect_err(bad).to_string();
+            let e = super::agent("https://github.com", Default::default(), None).get(format!("https://{bad}")).call().expect_err(bad).to_string();
             assert!(e.contains("invalid peer certificate"), "{bad} over ureq: expected a certificate error, got: {e}");
         }
-        assert!(super::agent("https://github.com", Default::default()).get("https://github.com").call().is_ok());
+        assert!(super::agent("https://github.com", Default::default(), None).get("https://github.com").call().is_ok());
     }
 
     #[test]
@@ -2931,6 +3051,53 @@ pub(crate) mod tests {
         url
     }
 
+    /// A server that begins to answer and then says nothing more, and a sign that it did.
+    pub(crate) fn stuck(reply: &'static [u8]) -> (String, std::sync::mpsc::Receiver<std::net::TcpStream>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                std::io::Write::write_all(&mut c, reply).unwrap();
+                if tx.send(c).is_err() {
+                    break;
+                }
+            }
+        });
+        (url, rx)
+    }
+
+    /// The limit for all of it grows with the size, and does not wait for a server that went silent.
+    #[test]
+    fn a_large_download_may_take_long_but_not_be_silent() {
+        assert_eq!((super::download_secs(0), super::download_secs(1 << 30)), (600, 4696));
+        let (url, there) = stuck(b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\nsome");
+        let t = std::time::Instant::now();
+        assert!(super::Client::from_token(&url, "t").unwrap().download_to("abc", 1 << 30, &mut vec![]).is_err());
+        assert!((super::SILENCE..super::SILENCE * 10).contains(&t.elapsed()) && there.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_cancelled_download_ends_at_once_even_if_the_server_is_silent() {
+        use super::{Arc, Cancel, CancelOnDrop, Client, Duration};
+        use std::time::Instant;
+        for reply in [&b""[..], b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\nsome"] {
+            let (url, there) = stuck(reply);
+            let cancel = Arc::new(Cancel::default());
+            let c = Client::from_token(&url, "t").unwrap().until(&cancel);
+            let get = std::thread::spawn(move || c.file_bytes("abc", 1000).map_err(|e| e.to_string()));
+            let _open = there.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!get.is_finished());
+            let t = Instant::now();
+            drop(CancelOnDrop(cancel.clone()));
+            assert!(get.join().unwrap().is_err() && t.elapsed() < Duration::from_secs(5) && cancel.is_on());
+            // too late to begin
+            assert!(Client::from_token(&url, "t").unwrap().until(&cancel).file_bytes("abc", 1000).is_err());
+            assert!(there.try_recv().is_err());
+        }
+    }
+
     /// A local server that hands every request, with its body, to `handle` ("POST /api/v4/posts") and writes back the whole answer it gives.
     /// None: it hangs up without a word.
     pub(crate) fn scripted(handle: impl Fn(&str, &str) -> Option<String> + Send + Sync + 'static) -> String {
@@ -2965,7 +3132,7 @@ pub(crate) mod tests {
 
     /// `body` as a whole answer with `status`, and `clock` (ms) in its `Date`.
     pub(crate) fn reply(status: &str, clock: i64, body: &str) -> String {
-        let date = chrono::DateTime::from_timestamp_millis(clock).unwrap().format("%a, %d %b %Y %H:%M:%S GMT");
+        let date = jiff::Timestamp::from_millisecond(clock).unwrap().strftime("%a, %d %b %Y %H:%M:%S GMT");
         format!("HTTP/1.1 {status}\r\nDate: {date}\r\nX-Version-Id: 12\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
     }
 
@@ -2983,7 +3150,7 @@ pub(crate) mod tests {
         let state = std::sync::Arc::new(std::sync::Mutex::new(Posting { posts, ..Default::default() }));
         let held = state.clone();
         let base = scripted(move |what, body| {
-            let (now, mut s) = (chrono::Utc::now().timestamp_millis() + AHEAD, held.lock().unwrap());
+            let (now, mut s) = (jiff::Timestamp::now().as_millisecond() + AHEAD, held.lock().unwrap());
             if what == "POST /api/v4/posts" {
                 let mut post: serde_json::Value = serde_json::from_str(body).unwrap();
                 s.tries.push(post["pending_post_id"].as_str().unwrap().into());
@@ -3004,11 +3171,11 @@ pub(crate) mod tests {
     }
 
     fn say(c: &super::Client, text: &str, ago_ms: i64) -> super::R<super::Post> {
-        c.send("c1", "", text, &[], &Default::default(), &format!("me:{}:1", chrono::Utc::now().timestamp_millis() - ago_ms))
+        c.send("c1", "", text, &[], &Default::default(), &format!("me:{}:1", jiff::Timestamp::now().as_millisecond() - ago_ms))
     }
 
     fn held(id: &str, text: &str, ago_ms: i64) -> serde_json::Value {
-        serde_json::json!({"id": id, "user_id": "me", "channel_id": "c1", "root_id": "", "message": text, "create_at": chrono::Utc::now().timestamp_millis() + AHEAD - ago_ms})
+        serde_json::json!({"id": id, "user_id": "me", "channel_id": "c1", "root_id": "", "message": text, "create_at": jiff::Timestamp::now().as_millisecond() + AHEAD - ago_ms})
     }
 
     #[test]
@@ -3060,7 +3227,7 @@ pub(crate) mod tests {
     fn one_send_ends_within_its_window_however_slow_the_server_is() {
         let base = scripted(|what, _| {
             std::thread::sleep(std::time::Duration::from_secs(if what.contains("ping") { 4 } else { 20 }));
-            Some(reply("200 OK", chrono::Utc::now().timestamp_millis(), "{}"))
+            Some(reply("200 OK", jiff::Timestamp::now().as_millisecond(), "{}"))
         });
         let started = std::time::Instant::now();
         assert!(say(&super::Client::from_token(&base, "t").unwrap(), "hi", 60_000).is_err());

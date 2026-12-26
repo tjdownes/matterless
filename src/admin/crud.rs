@@ -273,6 +273,7 @@ impl<R: Item, W, D: Entry<R>> Page<R, W, D> {
     }
 
     /// Screenshot scenes and tests: the list, its first entry open.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self, answer: impl Fn(&Req<W>) -> Result<Ans<R, D>, String>) {
         let same = |e: &str| e.to_string();
         let (seq, _) = self.pager.ask_list();

@@ -129,7 +129,7 @@ pub(crate) fn unread_total(v: &[Value], crt: bool) -> (bool, i64) {
 }
 
 /// Whether a list of the event (`mentions`: whom it names; `followers`: whom it is worth telling as followers of its thread) has me in it.
-fn lists_me(data: &Value, key: &str, me: &str) -> bool {
+pub fn lists_me(data: &Value, key: &str, me: &str) -> bool {
     data[key].as_str().and_then(|s| serde_json::from_str::<Vec<String>>(s).ok()).is_some_and(|l| l.iter().any(|u| u == me))
 }
 
@@ -445,10 +445,6 @@ pub(crate) mod tests {
                     }
                     let path = req.split(' ').nth(1).unwrap_or("");
                     let path = path.trim_start_matches("/api/v4");
-                    if let Some(answer) = special(path) {
-                        let _ = s.write_all(answer.as_bytes());
-                        return;
-                    }
                     let body = match path {
                         "/users/me" => r#"{"id":"me","username":"ann","notify_props":{"desktop":"mention"}}"#,
                         p if p.starts_with("/users/me/teams/unread") => r#"[{"team_id":"t","msg_count":0,"mention_count":2}]"#,
@@ -457,7 +453,11 @@ pub(crate) mod tests {
                         "/users/me/status" => r#"{"user_id":"me","status":"online"}"#,
                         _ => "{}",
                     };
-                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let usual = || format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = s.write_all(special(path).map_or_else(usual, String::from).as_bytes());
+                    // the body of a POST may be unread: closing now would reset the connection, and Windows then throws away the answer too
+                    let _ = s.shutdown(std::net::Shutdown::Write);
+                    let _ = std::io::copy(&mut s, &mut std::io::sink());
                 });
             }
         });

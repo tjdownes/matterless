@@ -4,6 +4,7 @@
 //! Profile card and my own profile (spec 034). The pure rules are at the top, with tests; the windows and handlers are `impl App` blocks
 //! (this module is a child of the crate root, so it can reach `App`'s private fields).
 
+use jiff::{Timestamp, tz::TimeZone};
 use super::*;
 use serde_json::Value;
 
@@ -14,25 +15,36 @@ const POSITION_MAX: usize = 128;
 const PICTURE_MAX: u64 = 10 << 20;
 /// Channels listed under "Add to channel".
 const ADDABLE_MAX: usize = 50;
+/// How long the answer about where I may add members is good for (seconds).
+const MAY_ADD_FRESH: f64 = 300.0;
 
-/// The bytes of a file to upload as my picture: a PNG or JPEG of at most `PICTURE_MAX` bytes. Runs off the UI thread.
+/// Most pixels of a picture I upload: what a server takes unless it was set up otherwise (`MaxImageResolution`, 7680 x 4320).
+const PIXELS_MAX: u64 = 7680 * 4320;
+
+/// The bytes of a file to upload as my picture or a team's icon: a PNG or JPEG of at most `PICTURE_MAX` bytes and `PIXELS_MAX` pixels. The
+/// size is checked before reading, and only the header is decoded. Runs off the UI thread.
 pub fn read_picture(path: &std::path::Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let unreadable = |e: std::io::Error| format!("The file could not be read: {e}");
-    // checked before opening: opening a pipe would wait for ever
-    let meta = std::fs::metadata(path).map_err(unreadable)?;
-    if !meta.is_file() {
-        return Err("Choose a picture file.".into());
+    let too_big = || format!("The picture is bigger than {}.", media::human_size(PICTURE_MAX as i64));
+    let (file, len) = attach::open_file(path)?;
+    if len > PICTURE_MAX {
+        return Err(too_big());
     }
-    let mut bytes = Vec::with_capacity(meta.len().min(PICTURE_MAX + 1) as usize); // (growing step by step would copy it, too)
-    std::fs::File::open(path).map_err(unreadable)?.take(PICTURE_MAX + 1).read_to_end(&mut bytes).map_err(unreadable)?;
+    let mut bytes = Vec::with_capacity(len as usize + 1); // (growing step by step would copy it, too)
+    file.take(PICTURE_MAX + 1).read_to_end(&mut bytes).map_err(|e| format!("The file could not be read: {e}"))?;
     if bytes.len() as u64 > PICTURE_MAX {
-        return Err(format!("The picture is bigger than {}.", media::human_size(PICTURE_MAX as i64)));
+        return Err(too_big()); // it grew meanwhile
     }
-    match image::guess_format(&bytes) {
-        Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg) => Ok(bytes),
-        _ => Err("Choose a PNG or JPEG picture.".into()),
+    let Ok(format @ (image::ImageFormat::Png | image::ImageFormat::Jpeg)) = image::guess_format(&bytes) else { return Err("Choose a PNG or JPEG picture.".into()) };
+    match image::ImageReader::with_format(std::io::Cursor::new(&bytes), format).into_dimensions() {
+        Ok((w, h)) if too_many_pixels(w, h) => Err(format!("The picture has too many pixels ({w} x {h}). Make it smaller first.")),
+        Ok(_) => Ok(bytes),
+        Err(_) => Err("That file is not a readable picture.".into()),
     }
+}
+
+fn too_many_pixels(w: u32, h: u32) -> bool {
+    u64::from(w) * u64::from(h) > PIXELS_MAX
 }
 
 /// Text from the server or from a text box, made safe to show and to send: control and invisible characters dropped, trimmed, cut to `max`.
@@ -56,21 +68,21 @@ struct Details {
     nickname: String,
     position: String,
     email: String,
-    zone: Option<chrono_tz::Tz>,
+    zone: Option<TimeZone>,
     admin: bool,
 }
 
 /// The time zone in a user's `timezone` object (automatic, else manual). The name comes from the server, so it is capped and must be one the
 /// zone database knows: anything else is no zone.
-pub fn zone_of(v: &Value) -> Option<chrono_tz::Tz> {
+pub fn zone_of(v: &Value) -> Option<TimeZone> {
     let auto = matches!(v["useAutomaticTimezone"].as_str(), Some("true")) || v["useAutomaticTimezone"] == true;
     let (first, second) = if auto { ("automaticTimezone", "manualTimezone") } else { ("manualTimezone", "automaticTimezone") };
-    [first, second].iter().filter_map(|k| v[k].as_str()).filter(|n| n.len() <= 64).find_map(|n| n.parse().ok())
+    [first, second].iter().filter_map(|k| v[k].as_str()).filter(|n| n.len() <= 64).find_map(crate::dates::zone)
 }
 
 /// Their clock, "3:04 PM CET" or "15:04 CET".
-fn local_time(zone: chrono_tz::Tz, now: chrono::DateTime<chrono::Utc>, h12: bool) -> String {
-    now.with_timezone(&zone).format(if h12 { "%-I:%M %p %Z" } else { "%H:%M %Z" }).to_string()
+fn local_time(zone: TimeZone, now: Timestamp, h12: bool) -> String {
+    now.to_zoned_datetime(zone).strftime(if h12 { "%-I:%M %p %Z" } else { "%H:%M %Z" }).to_string()
 }
 
 /// "3 hours ago" for someone who is not active now (the server gives 0 when it does not know).
@@ -78,14 +90,82 @@ fn last_online(p: Option<Presence>, seen_ms: i64, now_s: i64) -> Option<String> 
     (matches!(p, Some(Presence::Offline | Presence::Away)) && seen_ms > 0).then(|| crate::update::age(seen_ms / 1000, now_s))
 }
 
-/// The channels a person can be added to, as (id, label): open and private ones that are not archived, by name, at most `max`, and how many
+/// May I add members to a channel while it is public, and while it is private: each has its own permission.
+pub type MayAdd = (bool, bool);
+
+/// For each of my channels in a team, on a worker thread: what my system, team and channel roles allow. Three to five requests.
+pub fn load_may_add(c: &Client, team: &str) -> Result<HashMap<String, MayAdd>, String> {
+    let (_, base) = crate::history::my_permissions(c, team, &[])?;
+    let mine = c.get_value(&format!("/users/me/teams/{}/channels/members", safe_id(team).map_err(|e| e.to_string())?)).map_err(|e| e.to_string())?;
+    let mut names: Vec<String> = mine.as_array().into_iter().flatten().flat_map(channel_roles).collect();
+    names.sort();
+    names.dedup();
+    names.truncate(100); // shortcut: the most one request may name; with more channel schemes than that some channels are not offered here
+    let roles = if names.is_empty() { Value::Null } else { c.post_value("/roles/names", serde_json::json!(names)).map_err(|e| e.to_string())? };
+    Ok(may_add(&base, &roles, &mine))
+}
+
+fn channel_roles(member: &Value) -> Vec<String> {
+    crate::admin::role_names(member["roles"].as_str().unwrap_or(""))
+}
+
+/// `base` and `roles`: the answers of `POST /roles/names` for my system and team roles and for the roles in `mine`, my channel memberships.
+fn may_add(base: &Value, roles: &Value, mine: &Value) -> HashMap<String, MayAdd> {
+    let may = |roles: &Value| (crate::history::allows(roles, "manage_public_channel_members"), crate::history::allows(roles, "manage_private_channel_members"));
+    let base = may(base);
+    let by_role: HashMap<&str, MayAdd> = roles.as_array().into_iter().flatten().filter_map(|r| Some((r["name"].as_str()?, may(&Value::Array(vec![r.clone()]))))).collect();
+    let add = |a: MayAdd, name: &String| by_role.get(name.as_str()).map_or(a, |b| (a.0 || b.0, a.1 || b.1));
+    mine.as_array().into_iter().flatten().filter_map(|m| Some((m["channel_id"].as_str()?.to_string(), channel_roles(m).iter().fold(base, add)))).collect()
+}
+
+/// An open or private channel that is not archived, where `may` says I may add members.
+fn can_add(c: &Channel, may: &HashMap<String, MayAdd>) -> bool {
+    c.delete_at == 0 && safe_id(&c.id).is_ok() && may.get(&c.id).is_some_and(|m| (c.kind == "O" && m.0) || (c.kind == "P" && m.1))
+}
+
+/// A channel in the list of "Add to channel". The handle is the part no other channel of the team has: two may share a name.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Target {
+    id: String,
+    name: String,
+    handle: String,
+    private: bool,
+}
+
+impl Target {
+    pub(crate) fn of(c: &Channel) -> Target {
+        Target { id: c.id.clone(), name: clean_to(if c.display_name.is_empty() { &c.name } else { &c.display_name }, 64), handle: clean_to(&c.name, 64), private: c.kind == "P" }
+    }
+}
+
+/// The channels a person can be added to (`can_add`), by name, at most `max`, and how many
 /// more there are. shortcut: no filter box, so channels past `max` cannot be picked here (use the channel's Details window).
-fn addable(channels: &[Channel], max: usize) -> (Vec<(String, String)>, usize) {
-    let mut v: Vec<_> = channels.iter().filter(|c| matches!(c.kind.as_str(), "O" | "P") && c.delete_at == 0 && safe_id(&c.id).is_ok()).map(|c| (c.id.clone(), clean_name(if c.display_name.is_empty() { &c.name } else { &c.display_name }).to_string())).collect();
-    v.sort_by_cached_key(|(_, l)| l.to_lowercase());
+fn addable(channels: &[Channel], may: &HashMap<String, MayAdd>, max: usize) -> (Vec<Target>, usize) {
+    let mut v: Vec<_> = channels.iter().filter(|c| can_add(c, may)).map(Target::of).collect();
+    v.sort_by_cached_key(|t| (t.name.to_lowercase(), t.handle.clone()));
     let more = v.len().saturating_sub(max);
     v.truncate(max);
     (v, more)
+}
+
+/// The question before someone is added: names them, the channel and the team. Returns the channel once it is answered with yes.
+pub(crate) fn confirm_add(ui: &egui::Ui, ask: &mut Option<Target>, user: &str, title: &str, team: &str) -> Option<Target> {
+    let t = ask.as_ref()?;
+    let (mut yes, mut no) = (false, false);
+    let who = if title.is_empty() || title == user { format!("@{user}") } else { format!("@{user} ({title})") };
+    let o = crate::dialog::Dialog::new("confirm_channel_add", &format!("Add @{user} to {}?", t.name)).no_default().actions().show(ui, |ui, dlg| {
+        dlg.body(ui, |ui, _| drop(ui.label(crate::kit::muted(&format!("{who} joins the {} channel {} (~{}) of the team {team} at once, without being asked, and can read what was written there before.", if t.private { "private" } else { "public" }, t.name, t.handle)))));
+        dlg.footer(ui, |ui| {
+            yes = crate::kit::primary(ui, "Add to channel", true);
+            no = crate::kit::secondary(ui, "Cancel", true);
+        });
+    });
+    if yes { ask.take() } else {
+        if no || o.close {
+            *ask = None;
+        }
+        None
+    }
 }
 
 /// The status line after "Add to channel": names the person and the channel (`who` is never empty: the card falls back to the id).
@@ -101,7 +181,7 @@ fn details(u: &Me) -> Details {
     let full = field(&format!("{} {}", field(&u.first_name, NAME_MAX), field(&u.last_name, NAME_MAX)), 2 * NAME_MAX + 1);
     let nick = field(&u.nickname, NAME_MAX);
     let title = [full, nick.clone(), username.clone()].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
-    Details { nickname: if nick == title { String::new() } else { nick }, title, username, position: field(&u.position, POSITION_MAX), email: field(&u.email, 128), zone: u.timezone, admin: u.admin }
+    Details { nickname: if nick == title { String::new() } else { nick }, title, username, position: field(&u.position, POSITION_MAX), email: field(&u.email, 128), zone: u.timezone.clone(), admin: u.admin }
 }
 
 /// A username that is safe to put after "@" in a message or on the clipboard (what the server allows: letters, digits, `.`, `-`, `_`).
@@ -149,6 +229,8 @@ struct Card {
     seen: i64,
     /// The channel list for "Add to channel" is open.
     picking: bool,
+    /// Asked before adding them to it.
+    confirm: Option<Target>,
 }
 
 /// My own profile window: the text boxes, and whether a save is on its way.
@@ -169,6 +251,8 @@ pub struct ProfileState {
     /// A picture is on its way to the server (kept when the window is closed and opened again, so there is only one at a time).
     uploading: bool,
     picture_error: String,
+    /// Where in this team I may add members, and when that was asked.
+    may_add: Option<(f64, HashMap<String, MayAdd>)>,
 }
 
 impl ProfileState {
@@ -191,10 +275,13 @@ impl App {
         if id == self.my_id() {
             return self.open_my_profile();
         }
-        self.profile.card = Some(Card { id: id.clone(), shown: None, opening: false, error: String::new(), seen: 0, picking: false });
+        self.profile.card = Some(Card { id: id.clone(), shown: None, opening: false, error: String::new(), seen: 0, picking: false, confirm: None });
         self.want_avatars.borrow_mut().push(id.clone());
         self.cmd(Cmd::Profile(id.clone()));
-        self.cmd(Cmd::ProfileSeen(id.clone()));
+        if self.caps.last_active {
+            self.cmd(Cmd::ProfileSeen(id.clone()));
+        }
+        self.ask_may_add();
         self.cmd(Cmd::Statuses(vec![id])); // fresh presence (the poll only covers my direct-message partners)
     }
 
@@ -226,6 +313,30 @@ impl App {
         }
     }
 
+    /// Asked when a card opens, unless the answer is still good. Until it is there "Add to channel" is not offered.
+    fn ask_may_add(&mut self) {
+        let team = self.team_id().map(String::from);
+        if let Some(team) = team.filter(|_| self.profile.may_add.as_ref().is_none_or(|(at, _)| self.now - at > MAY_ADD_FRESH)) {
+            let last = self.profile.may_add.take().map(|(_, m)| m).unwrap_or_default();
+            self.profile.may_add = Some((self.now, last));
+            self.cmd(Cmd::MayAddTo(team));
+        }
+    }
+
+    /// The screenshot scene `cardadd`: the channel list and the question.
+    #[cfg(any(test, feature = "demo"))]
+    pub(crate) fn demo_card_add(&mut self) {
+        let (Some(c), Some((_, may))) = (self.profile.card.as_mut(), &self.profile.may_add) else { return };
+        c.picking = true;
+        c.confirm = addable(&self.channels, may, 1).0.pop();
+    }
+
+    pub fn on_may_add_to(&mut self, team: &str, result: Result<HashMap<String, MayAdd>, String>) {
+        if self.team_id() == Some(team) {
+            self.profile.may_add = result.ok().map(|m| (self.now, m)); // not readable: asked again for the next card
+        }
+    }
+
     pub fn on_profile_seen(&mut self, id: String, at: i64) {
         if let Some(c) = self.profile.card.as_mut().filter(|c| c.id == id) {
             c.seen = at;
@@ -234,6 +345,9 @@ impl App {
 
     /// "Message" failed: the reason goes on the card, nothing else is touched.
     pub fn on_profile_dm_failed(&mut self, id: String, error: String) {
+        if id == self.my_id() {
+            self.status = clean_to(&format!("Could not open your own conversation: {error}"), 240); // that window is closed already
+        }
         if let Some(c) = self.profile.card.as_mut().filter(|c| c.id == id) {
             c.opening = false;
             c.error = clean_to(&error, 200);
@@ -321,14 +435,17 @@ impl App {
         let known = self.names.get(&card.id).map(|n| clean_name(n));
         let presence = self.presence.get(&card.id).copied();
         let custom = self.custom_of(&card.id).map(custom_status::line).filter(|l| !l.is_empty());
-        let (mut message, mut mention, mut copy, mut pick_toggle, mut add_to) = (false, false, false, false, None);
-        let (channels, more) = if card.picking { addable(&self.channels, ADDABLE_MAX) } else { Default::default() };
+        let (mut message, mut mention, mut copy, mut pick_toggle, mut pick) = (false, false, false, false, None);
+        let none = HashMap::new();
+        let may = self.profile.may_add.as_ref().map_or(&none, |(_, m)| m);
+        let offer_add = self.channels.iter().any(|c| can_add(c, may));
+        let (channels, more) = if card.picking { addable(&self.channels, may, ADDABLE_MAX) } else { Default::default() };
         let h12 = self.settings.is_12h(&self.lang);
         let d = card.shown.as_ref().and_then(|r| r.as_ref().ok());
         let name = d.map(|d| d.username.clone()).or(known).unwrap_or_default();
         let title = d.map_or_else(|| format!("@{name}"), |d| d.title.clone());
         let can_mention = !card.opening && d.is_some_and(|d| mentionable(&d.username));
-        let resp = crate::dialog::Dialog::new("profile-card", &title).actions().show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("profile-card", &title).width(420.0).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 ui.horizontal_top(|ui| {
                     avatar(ui, &card.id, &name, 72.0, avatar_texture(&self.avatars, &card.id));
@@ -356,22 +473,28 @@ impl App {
                         Self::row(ui, "Position", &d.position);
                         Self::row(ui, "Email", &d.email);
                         Self::row(ui, "Role", if d.admin { "System admin" } else { "" });
-                        if let Some(z) = d.zone {
-                            Self::row(ui, "Local time", &local_time(z, chrono::Utc::now(), h12));
+                        if let Some(z) = d.zone.clone() {
+                            Self::row(ui, "Local time", &local_time(z, Timestamp::now(), h12));
                             ui.ctx().request_repaint_after(std::time::Duration::from_secs(30)); // the minute moves on while the card is open
                         }
                     }
                 }
-                Self::row(ui, "Last online", &last_online(presence, card.seen, chrono::Utc::now().timestamp()).unwrap_or_default());
+                Self::row(ui, "Last online", &last_online(presence, card.seen, Timestamp::now().as_second()).unwrap_or_default());
                 if card.picking {
                     egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
-                        for (cid, label) in &channels {
-                            if ui.button(label).clicked() {
-                                add_to = Some(cid.clone());
+                        for t in &channels {
+                            let text = format!("{}  ~{}{}", t.name, t.handle, if t.private { " · private" } else { "" });
+                            let r = crate::kit::list_row(ui, &text, 32.0, false, |ui, row| {
+                                row.text(ui, |ui| {
+                                    let mut job = egui::text::LayoutJob::default();
+                                    job.append(&t.name, 0.0, egui::TextFormat::simple(FontId::proportional(14.0), pal().text));
+                                    job.append(&text[t.name.len()..], 0.0, egui::TextFormat::simple(FontId::proportional(12.5), pal().muted));
+                                    ui.add(egui::Label::new(job).truncate());
+                                });
+                            });
+                            if r.on_hover_text(&text).clicked() {
+                                pick = Some(t.clone());
                             }
-                        }
-                        if channels.is_empty() {
-                            ui.label(crate::kit::muted("No channels."));
                         }
                         if more > 0 {
                             ui.label(crate::kit::muted(&format!("{more} more not shown")));
@@ -386,7 +509,7 @@ impl App {
                 message = crate::kit::primary(ui, "Message", !card.opening);
                 mention = crate::kit::secondary(ui, "Mention", can_mention);
                 copy = crate::kit::secondary(ui, "Copy @username", can_mention);
-                pick_toggle = crate::kit::secondary_tip(ui, "Add to channel", true, "Add them to one of your channels (the server decides if you may)");
+                pick_toggle = offer_add && crate::kit::secondary_tip(ui, "Add to channel", true, "Add them to one of your channels");
             });
         });
         let username = card.shown.as_ref().and_then(|r| r.as_ref().ok()).map(|d| d.username.clone()).filter(|u| mentionable(u));
@@ -408,9 +531,11 @@ impl App {
         if pick_toggle {
             card.picking = !card.picking;
         }
-        if let Some(ch) = add_to {
+        card.confirm = pick.or(card.confirm.take());
+        let team = self.teams.get(self.team).map_or("", |t| t.display_name.as_str());
+        if let Some(ch) = confirm_add(ui, &mut card.confirm, &name, d.map_or("", |d| d.title.as_str()), &clean_to(team, 64)) {
             let user = Me { id: id.clone(), username: if name.is_empty() { id.clone() } else { name.clone() }, ..Default::default() };
-            self.cmd(Cmd::AddMember { channel: ch, win: u64::MAX, user }); // no details window has that number: the answer goes to the status line
+            self.cmd(Cmd::AddMember { channel: ch.id, win: u64::MAX, user }); // no details window has that number: the answer goes to the status line
             keep = false;
         }
         if message && !card.opening {
@@ -426,7 +551,7 @@ impl App {
     fn my_profile_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut d) = self.profile.mine.take() else { return };
         let Some(me) = self.me.clone() else { return };
-        let (mut save, mut changed, mut cancel, mut choose) = (false, false, false, false);
+        let (mut save, mut changed, mut cancel, mut choose, mut to_self) = (false, false, false, false, false);
         let email = field(&me.email, 128);
         let sub = format!("@{}{}", field(&me.username, 64), if email.is_empty() { String::new() } else { format!(" · {email}") });
         let mut enter = false;
@@ -462,8 +587,12 @@ impl App {
                 if crate::kit::secondary(ui, "Cancel", !d.saving) {
                     cancel = true;
                 }
+                to_self = crate::kit::secondary_tip(ui, "Message yourself", !changed && !d.saving, "Open the direct message that only you can see");
             });
         });
+        if to_self {
+            self.cmd(Cmd::Direct(me.id.clone()));
+        }
         if choose {
             self.pickers += 1;
             attach::pick(ui.ctx(), &self.attach_tx, Dest::Avatar, self.attach_gen);
@@ -473,7 +602,7 @@ impl App {
             d.error.clear();
             self.cmd(Cmd::PatchMe(body));
         }
-        if !resp.close && !cancel {
+        if !resp.close && !cancel && !to_self {
             self.profile.mine = Some(d);
         }
     }
@@ -551,7 +680,7 @@ mod tests {
     #[test]
     fn the_zone_is_checked_and_automatic_wins_when_on() {
         use serde_json::json;
-        let paris = Some(chrono_tz::Europe::Paris);
+        let paris = crate::dates::zone("Europe/Paris");
         assert_eq!(zone_of(&json!({"useAutomaticTimezone": "true", "automaticTimezone": "Europe/Paris", "manualTimezone": "Asia/Tokyo"})), paris);
         assert_eq!(zone_of(&json!({"useAutomaticTimezone": "false", "automaticTimezone": "Asia/Tokyo", "manualTimezone": "Europe/Paris"})), paris);
         assert_eq!(zone_of(&json!({"useAutomaticTimezone": "true", "automaticTimezone": "", "manualTimezone": "Europe/Paris"})), paris);
@@ -564,9 +693,13 @@ mod tests {
 
     #[test]
     fn the_local_time_follows_the_zone_and_the_clock_style() {
-        let now = chrono::DateTime::from_timestamp(1_800_000_000 + 13 * 3600, 0).unwrap(); // 2027-01-15 21:00 UTC
-        assert_eq!(local_time(chrono_tz::Asia::Tokyo, now, false), "06:00 JST");
-        assert_eq!(local_time(chrono_tz::Asia::Tokyo, now, true), "6:00 AM JST");
+        let now = Timestamp::from_second(1_800_000_000 + 13 * 3600).unwrap(); // 2027-01-15 21:00 UTC
+        assert_eq!(local_time(crate::dates::zone("Asia/Tokyo").unwrap(), now, false), "06:00 JST");
+        assert_eq!(local_time(crate::dates::zone("Asia/Tokyo").unwrap(), now, true), "6:00 AM JST");
+        let summer = Timestamp::from_second(1_815_000_000).unwrap(); // 2027-07-07 22:40 UTC
+        for (zone, t, want) in [("Europe/Paris", now, "22:00 CET"), ("Europe/Paris", summer, "00:40 CEST"), ("America/New_York", summer, "18:40 EDT"), ("Australia/Lord_Howe", now, "08:00 +11"), ("America/Sao_Paulo", now, "18:00 -03"), ("Asia/Calcutta", now, "02:30 IST"), ("UTC", now, "21:00 UTC"), ("Etc/GMT+5", now, "16:00 -05")] {
+            assert_eq!(local_time(zone_of(&serde_json::json!({"manualTimezone": zone})).unwrap(), t, false), want, "{zone}");
+        }
     }
 
     #[test]
@@ -581,10 +714,70 @@ mod tests {
     #[test]
     fn only_live_channels_can_be_added_to() {
         let ch = |id: &str, kind: &str, name: &str, gone: i64| Channel { id: id.repeat(26), kind: kind.into(), display_name: name.into(), name: name.into(), purpose: String::new(), header: String::new(), total_msg_count: 0, last_post_at: 0, delete_at: gone };
-        let (v, more) = addable(&[ch("a", "O", "Zed", 0), ch("b", "P", "alpha", 0), ch("c", "D", "dm", 0), ch("d", "O", "old", 5), ch("e", "G", "grp", 0)], 10);
+        let all = |ids: &str, may| ids.chars().map(|c| (c.to_string().repeat(26), may)).collect::<HashMap<_, _>>();
+        let (v, more) = addable(&[ch("a", "O", "Zed", 0), ch("b", "P", "alpha", 0), ch("c", "D", "dm", 0), ch("d", "O", "old", 5), ch("e", "G", "grp", 0), ch("f", "O", "not mine", 0)], &all("abcde", (true, true)), 10);
         assert_eq!(more, 0);
-        assert_eq!(v.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), ["alpha", "Zed"]);
-        assert_eq!(addable(&[ch("a", "O", "x", 0), ch("b", "O", "y", 0), ch("c", "O", "z", 0)], 1).1, 2);
+        assert_eq!(v.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["alpha", "Zed"]);
+        assert_eq!(addable(&[ch("a", "O", "x", 0), ch("b", "O", "y", 0), ch("c", "O", "z", 0)], &all("abc", (true, false)), 1).1, 2);
+        let twin = |id, handle: &str| Channel { name: handle.into(), ..ch(id, "O", "General", 0) };
+        let (v, _) = addable(&[twin("b", "general-2"), twin("a", "general")], &all("ab", (true, false)), 9);
+        assert_eq!(v.iter().map(|t| (t.name.as_str(), t.handle.as_str())).collect::<Vec<_>>(), [("General", "general"), ("General", "general-2")]);
+        assert!(addable(&[ch("a", "O", "x", 0), ch("b", "P", "y", 0)], &[("a".repeat(26), (false, true)), ("b".repeat(26), (true, false))].into(), 9).0.is_empty(), "the permission for the other kind");
+    }
+
+    #[test]
+    fn someone_is_added_only_after_a_yes_that_enter_does_not_give() {
+        let target = Target { id: "c1".into(), name: "General".into(), handle: "general-2".into(), private: true };
+        let mut ask = Some(target.clone());
+        let ctx = egui::Context::default();
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let frame = |ask: &mut Option<Target>, events: Vec<egui::Event>| {
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            let mut got = None;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| got = confirm_add(ui, ask, "ann", "Ann Archer", "One")).textures_delta.clear();
+            got
+        };
+        for events in [vec![], vec![], vec![key(egui::Key::Enter)], vec![]] {
+            assert_eq!(frame(&mut ask, events), None);
+        }
+        assert!(ask.is_some(), "Enter answers nothing");
+        let at = crate::icons::SEEN.with(|s| s.borrow().iter().find(|(n, _)| n == "button Add to channel").map(|(_, r)| r.center())).expect("drawn");
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut ask, vec![egui::Event::PointerMoved(at), press(true)]);
+        assert_eq!((frame(&mut ask, vec![press(false)]), &ask), (Some(target.clone()), &None));
+        ask = Some(target);
+        for events in [vec![], vec![key(egui::Key::Escape)]] {
+            assert_eq!(frame(&mut ask, events), None);
+        }
+        assert!(ask.is_none(), "Esc says no");
+    }
+
+    #[test]
+    fn where_i_may_add_members_comes_from_all_my_roles() {
+        let role = |name: &str, p: &[&str]| serde_json::json!({"name": name, "permissions": p});
+        let mine = serde_json::json!([{"channel_id": "c1", "roles": "channel_user"}, {"channel_id": "c2", "roles": "channel_user channel_admin"}, {"channel_id": "c3", "roles": null}, 5]);
+        let roles = Value::Array(vec![role("channel_user", &["manage_public_channel_members"]), role("channel_admin", &["manage_private_channel_members"])]);
+        let got = may_add(&Value::Null, &roles, &mine);
+        assert_eq!((got["c1"], got["c2"], got["c3"], got.len()), ((true, false), (true, true), (false, false), 3));
+        let admin = Value::Array(vec![role("system_admin", &["manage_public_channel_members", "manage_private_channel_members"])]);
+        assert_eq!(may_add(&admin, &Value::Null, &mine)["c3"], (true, true));
+    }
+
+    #[test]
+    fn add_to_channel_is_offered_only_for_an_answer_about_this_team() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        app.teams = vec![Team { id: "t1".into(), name: "t1".into(), display_name: "One".into(), delete_at: 0, last_team_icon_update: 0 }];
+        app.open_profile("a".repeat(26));
+        let known = |app: &App| app.profile.may_add.as_ref().map(|(_, m)| m.len());
+        assert_eq!(known(&app), Some(0), "asked, nothing offered yet");
+        let answer = || Ok(HashMap::from([("x".to_string(), (true, true))]));
+        app.on_may_add_to("t2", answer());
+        assert_eq!(known(&app), Some(0));
+        app.on_may_add_to("t1", answer());
+        assert_eq!(known(&app), Some(1));
+        app.on_may_add_to("t1", Err("500".into()));
+        assert_eq!(known(&app), None, "asked again for the next card");
     }
 
     #[test]
@@ -646,11 +839,18 @@ mod tests {
             std::fs::write(d.join(name), bytes).unwrap();
             read_picture(&d.join(name))
         };
-        let png = b"\x89PNG\r\n\x1a\nrest";
-        assert_eq!(file("a", png).unwrap(), png);
-        assert!(file("b", b"\xff\xd8\xffrest").is_ok());
+        let encoded = |format| {
+            let mut out = std::io::Cursor::new(vec![]);
+            image::DynamicImage::new_rgb8(3, 2).write_to(&mut out, format).unwrap();
+            out.into_inner()
+        };
+        let png = encoded(image::ImageFormat::Png);
+        assert_eq!(file("a", &png).unwrap(), png);
+        assert!(file("b", &encoded(image::ImageFormat::Jpeg)).is_ok());
+        assert!(file("e", b"\x89PNG\r\n\x1a\nrest").unwrap_err().contains("not a readable picture"));
+        assert!(!too_many_pixels(7680, 4320) && too_many_pixels(7681, 4320) && too_many_pixels(u32::MAX, u32::MAX));
         assert!(file("c.png", b"GIF89a").unwrap_err().contains("PNG or JPEG"), "the content decides, not the name");
-        let mut big = png.to_vec();
+        let mut big = png;
         big.resize(PICTURE_MAX as usize + 1, 0);
         assert!(file("d", &big).unwrap_err().contains("bigger"));
         assert!(read_picture(&d).is_err(), "a folder");
