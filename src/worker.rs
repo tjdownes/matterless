@@ -544,6 +544,8 @@ fn load(c: Client, fresh: bool, pat: bool, attempt: u64) -> Result<SignedIn, Box
     r
 }
 
+const NEEDS_MFA: &str = "This server requires multi-factor authentication and your account has none yet. Sign in to the server in your browser once to set it up, then sign in here with a code.";
+
 fn load_inner(c: &Client, fresh: bool, pat: bool, attempt: u64) -> Result<SignedIn, Box<dyn Error>> {
     // between the steps: the user gave up or started another sign-in
     let go_on = || if stale(attempt) { Err(CANCELLED) } else { Ok(()) };
@@ -555,7 +557,7 @@ fn load_inner(c: &Client, fresh: bool, pat: bool, attempt: u64) -> Result<Signed
         }
     })?;
     go_on()?;
-    let teams = c.teams()?;
+    let teams = c.teams().map_err(|e| if c.wants_mfa() { NEEDS_MFA.into() } else { e })?;
     go_on()?;
     let order = c.teams_order().ok();
     let caps = c.caps();
@@ -1552,6 +1554,20 @@ mod tests {
             _ => "{}",
         };
         Some(reply("200 OK", 0, body))
+    }
+
+    #[test]
+    fn a_sign_in_without_the_multi_factor_a_server_requires_says_so() {
+        for (id, said) in [("api.context.mfa_required.app_error", true), ("api.context.permissions.app_error", false)] {
+            let (tx, asked) = channel();
+            let base = scripted(move |what, _| {
+                let _ = tx.send(what.to_string());
+                if what == "GET /api/v4/users/me/teams" { Some(reply("403 Forbidden", 0, &format!(r#"{{"id":"{id}"}}"#))) } else { account(what) }
+            });
+            let Err(e) = sign_in(login(&base, ATTEMPT)) else { panic!("signed in") };
+            assert!(matches!(*e, Evt::Err(e) if (e == NEEDS_MFA) == said), "{id}");
+            assert!(asked.try_iter().any(|a| a == LOGOUT), "no session is left behind");
+        }
     }
 
     /// A server that answers like `account`, `/users/me` only once the sender is used or gone, and tells of every request.

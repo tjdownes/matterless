@@ -777,6 +777,12 @@ impl Client {
         Ok(teams)
     }
 
+    /// Whether the server refuses everything (but `/users/me`) because it requires multi-factor authentication and my account has none
+    /// (`MFARequired` in its `app/authentication.go`).
+    pub fn wants_mfa(&self) -> bool {
+        self.call("GET", "/users/me/teams", None).is_err_and(|e| matches!(e.downcast_ref(), Some(Refusal { id, .. }) if id == "api.context.mfa_required.app_error"))
+    }
+
     /// My `teams_order` preference (comma-separated ids; "" when unset). Read only.
     pub fn teams_order(&self) -> R<String> {
         Ok(crate::teams::order_value(&self.call("GET", "/users/me/preferences/teams_order", None)?))

@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Security window: long lists, new secrets for access tokens** (bead mtl-w0ka): sessions and tokens past the first 100 are listed (up to 500), and a token can get a new secret without losing its description and expiry (Mattermost 12.2 and later). Signing in to a server that requires multi-factor authentication with an account that has none now says what to do, instead of "403".
 - **Other servers, small fixes** (bead mtl-gi5j): a server whose database fails for a moment no longer makes the app take its default for collapsed reply threads until the next reconnect, and after a reconnect notifications no longer wait up to a minute because a question before it had failed.
 - **The tests with hostile PDFs go by processor time (developers)** (bead mtl-kks1), so they no longer fail on a busy machine; what ends the helper is still checked.
 - **The message box and the reply box send through the same code (developers)** (bead mtl-x8li): `App::send_post`, and `outbox::refusal` for why something cannot be sent. Nothing changes for users; replies still carry no priority or burn-on-read.

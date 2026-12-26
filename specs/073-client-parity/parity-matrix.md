@@ -178,7 +178,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Change password | have | `PUT /users/{u}/password` | | | help.md "Your account's security"; `src/security.rs` |
 | Multi-factor setup and removal | have | `POST /users/{u}/mfa/generate`, `/mfa` | | | help.md "Your account's security"; `src/security.rs` |
 | Active sessions, revoke | have | `GET /users/{u}/sessions`, `POST .../sessions/revoke` | | | help.md "Your account's security"; `src/security.rs` |
-| Personal access tokens: create, revoke | have | `POST /users/{u}/tokens`, `/tokens/revoke` | create_user_access_token | | help.md "Your account's security"; `src/security.rs` |
+| Personal access tokens: create, revoke, new secret | have | `POST /users/{u}/tokens`, `/tokens/revoke`, `/tokens/rotate` | create_user_access_token | | help.md "Your account's security"; `src/security.rs` |
 | Sign in with password and MFA code | have | `POST /users/login` | | | spec 005; help.md "Signing in" |
 | Sign in with a personal access token | have | | | | spec 005 |
 | Sign in through SSO in a browser (OAuth, SAML button) | have | `GET /oauth/{service}/login`, `/login/sso/saml`, `POST /users/login/desktop_token` | | P3 | `mtl-sgy`; `src/sso.rs`, `signin-helper/` (Linux window); not tried against a real server |

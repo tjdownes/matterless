@@ -12,11 +12,16 @@ use crate::admin::{Answer as Confirmed, Confirm, Secret};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 
-/// The server's longest password (bytes), username, token description (bytes) and most rows asked for.
+/// The server's longest password (bytes), username and token description (bytes).
 const PASSWORD_MAX: usize = 72;
 const USERNAME_MAX: usize = 64;
 const DESCRIPTION_MAX: usize = 255;
+/// Rows shown at first and with each "Show more"; also the size of a page of tokens.
 const ROWS: usize = 100;
+/// The most kept of a list. The server ends the oldest sessions past 500 (`maxSessionsLimit`); tokens have no limit there.
+const LIST_MAX: usize = 500;
+/// What the server calls a program it does not know, this one included.
+const UNKNOWN_APP: &str = "Unknown/0.0";
 /// Longest MFA secret or token taken from the server (it sends 32 and 26 characters).
 const SECRET_MAX: usize = 128;
 /// Largest QR picture (base64 bytes, then pixels per side) the server is believed about.
@@ -81,6 +86,8 @@ pub enum Act {
     MfaRemove,
     Revoke(String),
     TokenCreate { description: String, expires_at: i64 },
+    /// A new secret for a token; its description and expiry stay.
+    TokenRotate { id: String, expires_at: i64 },
     TokenRevoke(String),
     TokenDisable(String),
     TokenEnable(String),
@@ -132,12 +139,29 @@ pub fn perform(c: &Client, req: Req) -> Reply {
     match req {
         Req::Account => Reply::Account(c.get_value("/users/me").and_then(|me| Ok(account(&me, &c.get_value("/config/client?format=old")?))).map_err(e)),
         Req::Sessions => Reply::Sessions(c.get_value("/users/me/sessions").map(|v| sessions(&v)).map_err(e)),
-        Req::Tokens => Reply::Tokens(c.get_value(&format!("/users/me/tokens?page=0&per_page={ROWS}")).map(|v| tokens(&v)).map_err(e)),
+        Req::Tokens => Reply::Tokens(all_tokens(|page| c.get_value(&format!("/users/me/tokens?page={page}&per_page={ROWS}"))).map_err(e)),
         Req::Do(act) => {
             let (method, path, body) = request(&act);
             Reply::Done(outcome(&act, c.raw(method, path, Some(body))))
         }
     }
+}
+
+/// Page after page until a short one, at most `LIST_MAX`. The server gives no order: a token that moved between two pages is listed once.
+fn all_tokens(read: impl Fn(usize) -> crate::api::R<Value>) -> crate::api::R<Vec<Token>> {
+    let mut all: Vec<Token> = vec![];
+    for page in 0..LIST_MAX / ROWS {
+        let v = read(page)?;
+        for t in tokens(&v) {
+            if !all.iter().any(|a| a.id == t.id) {
+                all.push(t);
+            }
+        }
+        if v.as_array().is_none_or(|a| a.len() < ROWS) {
+            break;
+        }
+    }
+    Ok(all)
 }
 
 fn request(act: &Act) -> (&'static str, &'static str, Value) {
@@ -150,6 +174,7 @@ fn request(act: &Act) -> (&'static str, &'static str, Value) {
         Act::MfaRemove => ("PUT", "/users/me/mfa", json!({"activate": false})),
         Act::Revoke(id) => ("POST", "/users/me/sessions/revoke", json!({"session_id": id})),
         Act::TokenCreate { description, expires_at } => ("POST", "/users/me/tokens", json!({"description": description, "expires_at": expires_at})),
+        Act::TokenRotate { id, expires_at } => ("POST", "/users/tokens/rotate", json!({"token_id": id, "expires_at": expires_at})),
         Act::TokenRevoke(id) => ("POST", "/users/tokens/revoke", json!({"token_id": id})),
         Act::TokenDisable(id) => ("POST", "/users/tokens/disable", json!({"token_id": id})),
         Act::TokenEnable(id) => ("POST", "/users/tokens/enable", json!({"token_id": id})),
@@ -194,7 +219,7 @@ fn done(act: &Act, mut v: Value) -> Result<Done, String> {
         Act::MfaActivate(_) => Done::Note("Multi-factor authentication is on."),
         Act::MfaRemove => Done::Note("Multi-factor authentication is off."),
         Act::Revoke(_) => Done::Note("That session was signed out."),
-        Act::TokenCreate { expires_at, .. } => {
+        Act::TokenCreate { expires_at, .. } | Act::TokenRotate { expires_at, .. } => {
             // released servers (10.11 to 11.7) ignore `expires_at` and make a token that lives for ever
             let endless = (*expires_at > 0 && v["expires_at"].as_i64().unwrap_or(0) <= 0).then(|| v["id"].as_str().and_then(|i| safe_id(i).ok()).unwrap_or("").to_string());
             Done::Token { token: take(&mut v["token"])?, endless }
@@ -256,7 +281,7 @@ pub(crate) fn sessions(v: &Value) -> Vec<Sess> {
     let mut list: Vec<Sess> = list_of(v)
         .map(|(x, id)| {
             let p = |k: &str| clean_to(x["props"][k].as_str().unwrap_or(""), 60);
-            let app = [p("browser"), p("platform")].into_iter().find(|s| !s.is_empty());
+            let app = [p("browser"), p("platform")].into_iter().find(|s| !s.is_empty()).map(|a| if a == UNKNOWN_APP { "Unknown program (matterless is listed like this)".into() } else { a });
             let mut label = match (app, p("os")) {
                 (Some(a), o) if !o.is_empty() => format!("{a} on {o}"),
                 (Some(a), _) => a,
@@ -274,7 +299,7 @@ pub(crate) fn sessions(v: &Value) -> Vec<Sess> {
         })
         .collect();
     list.sort_by_key(|s| std::cmp::Reverse(s.active));
-    list.truncate(ROWS);
+    list.truncate(LIST_MAX);
     list
 }
 
@@ -314,6 +339,8 @@ struct Window {
     token: Option<Secret>,
     /// That token was asked to expire and will not: its id ("" if the server gave none).
     endless: Option<String>,
+    /// How often "Show more" was pressed.
+    more: usize,
     confirm: Option<(Confirm, Act)>,
     notice: Option<Result<String, String>>,
 }
@@ -357,16 +384,26 @@ fn failed<T>(ui: &mut egui::Ui, list: &Option<Result<T, String>>) -> bool {
     true
 }
 
+/// Under a list of `n` rows of which `shown` are drawn: a button for more, or that there may be others.
+fn rest(ui: &mut egui::Ui, n: usize, shown: usize, more: &mut usize) {
+    if n > shown {
+        *more += usize::from(crate::kit::secondary(ui, &format!("Show more ({} left)", n - shown), true));
+    } else if n >= LIST_MAX {
+        ui.label(crate::kit::muted(&format!("Only {LIST_MAX} are shown.")));
+    }
+}
+
 /// The page of the open tab. Returns a change to send at once; changes that need a yes are left in `w.confirm`.
 fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) -> Option<Act> {
     let mut act = None;
+    let shown = (w.more + 1) * ROWS;
     match w.tab {
         Tab::Sessions => {
             if failed(ui, &w.sessions) {
                 return None;
             }
             ui.label(crate::kit::muted("Places signed in to your account. The server does not say which one is this app."));
-            for s in w.sessions.iter().flatten().flatten() {
+            for s in w.sessions.iter().flatten().flatten().take(shown) {
                 ui.add_space(6.0);
                 ui.label(RichText::new(&s.label).strong().color(pal().text));
                 ui.label(crate::kit::caption(&format!("Last active {} · signed in {}", date(s.active, h12), date(s.created, h12))));
@@ -381,9 +418,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
                     });
                 }
             }
-            if w.sessions.iter().flatten().flatten().count() >= ROWS {
-                ui.label(crate::kit::muted(&format!("Only the {ROWS} most recently active are shown.")));
-            }
+            rest(ui, w.sessions.iter().flatten().map(Vec::len).sum(), shown, &mut w.more);
             return None;
         }
         _ => {
@@ -527,10 +562,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
             if list.clone().next().is_none() {
                 ui.label(crate::kit::muted("You have no tokens."));
             }
-            if list.clone().count() >= ROWS {
-                ui.label(crate::kit::muted(&format!("Only the first {ROWS} are shown.")));
-            }
-            for t in list {
+            for t in list.take(shown) {
                 ui.add_space(6.0);
                 ui.label(RichText::new(&t.description).strong().color(pal().text));
                 let life = if t.expires > 0 { format!("expires {}", date(t.expires, h12)) } else { "never expires".to_string() };
@@ -540,6 +572,11 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
                     if t.active && crate::kit::secondary(ui, "Disable…", on) {
                         let c = Confirm::new(server, "Disable", &object, "Whatever uses it stops working until it is enabled again.").risk(OWN_TOKEN);
                         w.confirm = Some((c, Act::TokenDisable(t.id.clone())));
+                    }
+                    let expired = t.expires > 0 && t.expires <= jiff::Timestamp::now().as_millisecond();
+                    if t.active && a.tokens_allowed && !expired && crate::kit::secondary(ui, "New secret…", on) {
+                        let c = Confirm::new(server, "Make a new secret for", &object, "The old one stops working at once. The new one is shown once; the expiry stays.").button("Make a new secret").risk(OWN_TOKEN);
+                        w.confirm = Some((c, Act::TokenRotate { id: t.id.clone(), expires_at: t.expires }));
                     }
                     if !t.active && crate::kit::secondary(ui, "Enable", on) {
                         let c = Confirm::new(server, "Enable", &object, "Whatever holds it can sign in as you again.");
@@ -551,6 +588,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window, server: &str, on: bool, h12: bool) ->
                     }
                 }));
             }
+            rest(ui, w.tokens.iter().flatten().map(Vec::len).sum(), shown, &mut w.more);
         }
         Tab::Sessions => {}
     }
@@ -607,7 +645,7 @@ impl App {
             Reply::Done(Ok(Done::Lost(e))) => {
                 let check = match w.tab {
                     Tab::Password => "The password may have been changed: if the old one is refused, use the new one.",
-                    Tab::Tokens => "The change may have been made: check the list. A new token you were not shown should be deleted.",
+                    Tab::Tokens => "The change may have been made: check the list. A new token or secret you were not shown is lost: delete it or make a new secret.",
                     _ => "The change may have been made: check before trying again.",
                 };
                 w.notice = Some(Err(clean_to(&format!("No clear answer from the server. {check} ({e})"), 300)));
@@ -751,6 +789,7 @@ mod tests {
         assert_eq!(line(Act::MfaRemove), r#"PUT /users/me/mfa {"activate":false}"#);
         assert_eq!(line(Act::Revoke(id())), format!(r#"POST /users/me/sessions/revoke {{"session_id":"{}"}}"#, id()));
         assert_eq!(line(Act::TokenCreate { description: "ci".into(), expires_at: 0 }), r#"POST /users/me/tokens {"description":"ci","expires_at":0}"#);
+        assert_eq!(line(Act::TokenRotate { id: id(), expires_at: 7 }), format!(r#"POST /users/tokens/rotate {{"expires_at":7,"token_id":"{}"}}"#, id()));
         for (act, verb) in [(Act::TokenRevoke(id()), "revoke"), (Act::TokenDisable(id()), "disable"), (Act::TokenEnable(id()), "enable")] {
             assert_eq!(line(act), format!(r#"POST /users/tokens/{verb} {{"token_id":"{}"}}"#, id()));
         }
@@ -786,6 +825,41 @@ mod tests {
         let t = tokens(&json!([{"id": a, "description": "c\ni", "is_active": true, "token": "leak"}, {"id": "../no"}]));
         assert_eq!(t, [Token { id: a, description: "ci".into(), active: true, expires: 0 }]);
         assert_eq!(sessions(&json!({"x": 1})), []);
+        assert!(sessions(&json!([{"id": t[0].id, "props": {"browser": "Unknown/0.0", "os": "macOS"}}]))[0].label.contains("matterless"));
+    }
+
+    fn many(from: usize, n: usize) -> Value {
+        (from..from + n).map(|i| json!({"id": format!("{i:026}")})).collect()
+    }
+
+    #[test]
+    fn a_long_list_is_read_to_its_end_and_within_a_limit() {
+        let asked = std::cell::Cell::new(0);
+        let read = |pages: &[(usize, usize)]| {
+            asked.set(0);
+            all_tokens(|p| {
+                asked.set(asked.get() + 1);
+                Ok(pages.get(p).map_or(json!([]), |(from, n)| many(*from, *n)))
+            }).map(|l| l.len()).unwrap()
+        };
+        assert_eq!((read(&[(0, 3)]), asked.get()), (3, 1));
+        assert_eq!((read(&[(0, ROWS), (ROWS - 1, 5)]), asked.get()), (ROWS + 4, 2), "one moved to the next page: listed once");
+        assert_eq!((read(&[(0, ROWS); 99]), asked.get()), (ROWS, LIST_MAX / ROWS), "a server that repeats itself for ever");
+        assert!(all_tokens(|p| if p == 0 { Ok(many(0, ROWS)) } else { Err("timeout".into()) }).is_err(), "half a list is not taken for all");
+        assert_eq!(sessions(&many(0, LIST_MAX + 1)).len(), LIST_MAX);
+    }
+
+    #[test]
+    fn a_long_list_is_drawn_a_part_at_a_time() {
+        let ctx = egui::Context::default();
+        let mut w = Window { tab: Tab::Sessions, sessions: Some(Ok(sessions(&many(0, 250)))), ..Default::default() };
+        let mut rows = |more| {
+            w.more = more;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drop(page(ui, &mut w, "s", true, false)));
+            out.textures_delta.clear();
+            out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Unknown device")).count()
+        };
+        assert!(rows(0) <= ROWS && rows(9) > ROWS);
     }
 
     #[test]
