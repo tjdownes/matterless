@@ -4,6 +4,7 @@
 //! The app's own client against a real Mattermost server on this computer (tools/testserver, docs/testing.md). Ignored by default and
 //! run only with `MATTERLESS_TEST_SERVER` set; no other host is ever contacted. Nothing here touches the keychain or the app's files.
 
+mod admin;
 pub(crate) mod device;
 mod drafts;
 mod live;

@@ -433,12 +433,12 @@ pub(super) fn ask(server: &str, d: &Detail, act: Act) -> (Confirm, Write) {
         Act::RevokeSessions => new("Revoke all sessions of", "They are signed out on every device and must sign in again.").button("Revoke sessions"),
         Act::SetRole("") => demotion(d, has_role(raw_roles(d), ADMIN), new("Take all administrator roles from", "They become a plain member; other roles they hold stay.").button("Take all away").details(admin_roles(d, true).iter().map(|r| format!("Takes away: {}", r.1)).collect())),
         Act::SetRole(r) => {
-            let c = new("Give an administrator role to", "They get it beside the roles they hold.").button("Give role").details(vec![format!("Role: {}", role_label(r))]);
-            if *r == ADMIN { c.risk("A system administrator can read and change everything on the server.").typed(&d.stamp[USERNAME]) } else { c }
+            let c = new("Give an administrator role to", "They get it beside the roles they hold.").button("Give role").details(vec![format!("Role: {}", role_label(r))]).typed(&d.stamp[USERNAME]);
+            if *r == ADMIN { c.risk("A system administrator can read and change everything on the server.") } else { c }
         }
         Act::TakeRole(r) => demotion(d, *r == ADMIN, new("Take an administrator role from", "The other roles they hold stay.").button("Take role away").details(vec![format!("Role: {}", role_label(r))])),
         Act::AddTeam(t) => new("Add", &format!("They join the team {} and see its open channels.", t.name)).button("Add to team").details(vec![format!("Team: {}", t.name)]),
-        Act::TeamAdmin(t, true) => new("Make a team admin of", &format!("They can manage the team {}, its members and its channels.", t.name)).button("Make team admin").details(vec![format!("Team: {}", t.name)]),
+        Act::TeamAdmin(t, true) => new("Make a team admin of", &format!("They can manage the team {}, its members and its channels.", t.name)).button("Make team admin").details(vec![format!("Team: {}", t.name)]).typed(&d.stamp[USERNAME]),
         Act::TeamAdmin(t, false) => new("Remove the team admin role from", &format!("They stay a member of {} but no longer manage it.", t.name)).button("Make member").details(vec![format!("Team: {}", t.name)]),
         Act::LeaveTeam(t) => new("Remove", &format!("They leave the team {} and lose access to its channels.", t.name)).button("Remove from team").details(vec![format!("Team: {}", t.name)]),
         Act::RevokeSession(_, what) => new("Revoke a session of", "That device is signed out and must sign in again.").button("Revoke session").details(vec![format!("Session: {what}")]),
@@ -712,11 +712,13 @@ mod tests {
         let (c, _) = ask("chat.example.com", &d, Act::SetActive(false));
         assert_eq!(c.title(), "Deactivate user @bob (Bob)?");
         assert!(c.prompt().is_none());
-        for act in [Act::SetPassword(Secret("s3cret-pw".into())), Act::SetRole("system_admin")] {
+        let team = |admin| Act::TeamAdmin(Team { id: "t1".into(), name: "Ops".into(), admin: None }, admin);
+        for act in [Act::SetPassword(Secret("s3cret-pw".into())), Act::SetRole("system_admin"), Act::SetRole("system_custom_group_admin"), team(true)] {
             let (c, _) = ask("s", &d, act);
             assert_eq!(c.prompt().as_deref(), Some("Type bob to confirm"));
             assert!(!c.ready() && !c.lines().concat().contains("s3cret"), "the password is never shown");
         }
+        assert!(ask("s", &d, team(false)).0.prompt().is_none());
         let (c, _) = ask("s", &d, Act::Patch(vec![("email", "new@x.io".into())]));
         assert!(c.title().starts_with("Save changes to user @bob"));
         assert_eq!(c.details, ["Email: bob@x.io → new@x.io"]);

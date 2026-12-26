@@ -415,7 +415,7 @@ pub fn ask(server: &str, t: &Target, act: Act) -> (Confirm, Write) {
         }
         Act::Add(u) => new("Add", &format!("@{u} to {object}"), &format!("They become a member of this {what}.")),
         Act::Remove(m) => new("Remove", &of(m), &format!("They lose access to this {what}. Their messages stay.")),
-        Act::Role(m, true) => new("Make admin:", &format!("@{} of {object}", m.username), &format!("They can manage this {what} and its members.")).button("Make admin"),
+        Act::Role(m, true) => new("Make admin:", &format!("@{} of {object}", m.username), &format!("They can manage this {what} and its members.")).button("Make admin").typed(&m.username),
         Act::Role(m, false) => new("Remove admin:", &format!("@{} of {object}", m.username), &format!("They stay a member but can no longer manage this {what}.")).button("Remove admin"),
     };
     (c, Write { space: t.space, id: t.id.to_string(), stamp: t.stamp.to_vec(), act })
@@ -680,6 +680,8 @@ mod tests {
         assert_eq!(c.prompt().as_deref(), Some("Type ops to confirm"));
         let (c, _) = ask("s", &t, Act::Remove(member("u1", false)));
         assert_eq!(c.title(), "Remove @bob from team Ops (~ops)?");
+        let role = |admin: bool| ask("s", &t, Act::Role(member("u1", !admin), admin)).0.prompt();
+        assert!(role(true).as_deref() == Some("Type bob to confirm") && role(false).is_none(), "giving power asks for the name");
         let st = State::default();
         assert!(still_allowed(&st, true, "me", Some(&t), &w));
         assert!(!still_allowed(&st, false, "me", Some(&t), &w) && !still_allowed(&st, true, "me", None, &w));
