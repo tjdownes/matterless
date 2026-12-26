@@ -46,8 +46,8 @@ fn another_place_is_signed_out_and_then_this_app() {
     sign_out(&mut all[0], "Firefox/140.0 on Linux");
     listed(&mut all[0], (0, 1));
     assert!(refused(web.me(), "401") && me.c.me().is_ok());
-    // the one left is this app, under this name (bead mtl-w0ka)
-    sign_out(&mut all[0], "Unknown/0.0");
+    // the one left is this app: the server has no better name for it (bead mtl-w0ka)
+    sign_out(&mut all[0], crate::security::UNKNOWN_LABEL);
     // (told by nobody: each app finds out from a refusal, and asks twice, 30 s apart, before it believes it)
     all[1].app.cmd(Cmd::Statuses(vec![me.id.clone()]));
     within(100, &mut all, "end of both sessions", |d| d.iter().all(|d| !d.app.logged_in));
