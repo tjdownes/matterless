@@ -1067,7 +1067,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
                 let following = match c.thread_info(&team, &id) {
                     // the server answers only for a thread I follow (its answer has no flag saying so), else 404
                     Ok(_) => Some(true),
-                    Err(e) if e.to_string().starts_with("404") => Some(false),
+                    Err(e) if crate::api::status(&e.to_string()) == Some(404) => Some(false),
                     Err(_) => None,
                 };
                 out.send(Evt::ThreadInfo { team, id, following });
@@ -1247,7 +1247,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             let failed = id.clone();
             bg(c, out, fail!(; |e| Evt::EmojiDeleted(failed.clone(), Err((e, false)))), move |c, out| {
                 let done = match c.delete_emoji(&id) {
-                    Err(e) if e.to_string().starts_with("404") => Ok(()), // someone else deleted it: the row goes
+                    Err(e) if crate::api::status(&e.to_string()) == Some(404) => Ok(()), // someone else deleted it: the row goes
                     r => r.map_err(|e| (e.to_string(), crate::api::may_have_happened(e.as_ref()))),
                 };
                 out.send(Evt::EmojiDeleted(id, done));
