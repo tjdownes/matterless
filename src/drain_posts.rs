@@ -289,7 +289,12 @@ impl App {
     }
 
     pub(crate) fn on_members(&mut self, ms: Vec<Member>, read: std::time::Instant) {
-        self.unread.clear(); // rebuilt from the server, so reads on other devices are picked up
+        // Rebuilt from the server, so reads on other devices are picked up; but where I read everything since this list was asked for, what is
+        // known here is newer.
+        self.team_state.read_there.retain(|_, (when, _)| *when > read);
+        let last: HashMap<&str, i64> = self.channels.iter().map(|c| (c.id.as_str(), c.last_post_at)).collect();
+        let newer: HashSet<String> = self.team_state.read_there.iter().filter(|(id, (_, at))| last.get(id.as_str()).is_none_or(|l| l <= at)).map(|(id, _)| id.clone()).collect();
+        self.unread.retain(|id, _| newer.contains(id));
         self.fav.apply_members(&ms);
         self.notif_apply_members(&ms);
         self.load_favs(); // a retry after a failed first ask
@@ -297,7 +302,7 @@ impl App {
         let held = self.unread_state.hold.then(|| self.current.clone()).flatten();
         let channels: HashMap<&str, &Channel> = self.channels.iter().map(|c| (c.id.as_str(), c)).collect();
         for m in ms {
-            if self.on_screen(&m.channel_id) && held.as_deref() != Some(&m.channel_id) {
+            if newer.contains(&m.channel_id) || self.on_screen(&m.channel_id) && held.as_deref() != Some(&m.channel_id) {
                 continue; // being read (under the Admin console, or while the list shows the past, the open channel counts like the others)
             }
             let chan = channels.get(m.channel_id.as_str());

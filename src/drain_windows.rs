@@ -41,7 +41,9 @@ impl App {
             Evt::Cats { team, life, result } => self.on_cats(team, life, result),
             Evt::CatDone { team, life, error } => self.on_cat_done(team, life, error),
             Evt::CatsStale(team) => {
-                if team.is_empty() || self.team_id() == Some(team.as_str()) {
+                if !self.settings.categories_on() {
+                    self.reload_favs();
+                } else if team.is_empty() || self.team_id() == Some(team.as_str()) {
                     self.cats_request();
                 }
             }

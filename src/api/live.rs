@@ -75,7 +75,8 @@ pub enum WsEvent {
     /// The connection is up and answering.
     Connected,
     /// I read channels, here or on another device (`multiple_channels_viewed`).
-    Viewed,
+    /// With them: whom it was sent to ("": not said), and each channel with the time of the last post that is read there (`channel_times`).
+    Viewed(String, Vec<(String, i64)>),
     /// A connection was made: its socket, so that it can be closed from outside.
     Socket(Arc<TcpStream>),
     /// The connection's thread is awake: at least every `WS_TICK`.
@@ -186,8 +187,8 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
 pub(super) const PREFS_LIVE_MAX: usize = 100;
 
 /// `preferences_changed` and `preferences_deleted` carry a JSON list in `data.preferences`, `preference_changed` one object in `data.preference`
-/// (both as strings). Only the sidebar's (favorites too), saved posts, the emoji skin tone, my theme, my recent custom statuses
-/// and my choice of collapsed reply threads are kept;
+/// (both as strings). Only the sidebar's (favorites too), saved posts, the emoji skin tone, my theme, my recent custom statuses,
+/// my choice of collapsed reply threads and the settings the app shares with my account are kept;
 /// anything else (or an unreadable value) is ignored.
 fn prefs_event(v: &Value) -> Option<WsEvent> {
     let one = v["event"] == "preference_changed";
@@ -197,8 +198,8 @@ fn prefs_event(v: &Value) -> Option<WsEvent> {
     let wanted = |p: &Value| match p["category"].as_str() {
         Some("direct_channel_show" | "group_channel_show" | "favorite_channel" | "flagged_post" | "sidebar_settings" | "emoji" | "teams_order" | "theme" | "light_theme" | "dark_theme") => true,
         Some("custom_status") => p["name"] == "recent_custom_statuses",
-        Some("display_settings") => p["name"] == "collapsed_reply_threads" || p["name"] == "sync_theme_with_os",
-        _ => false,
+        Some("display_settings") if p["name"] == "collapsed_reply_threads" || p["name"] == "sync_theme_with_os" => true,
+        _ => crate::serverprefs::synced(p),
     };
     let keep: Vec<Value> = items.into_iter().filter(wanted).collect();
     (!keep.is_empty()).then(|| WsEvent::Prefs(keep, v["event"] == "preferences_deleted"))
@@ -247,7 +248,9 @@ pub(super) fn post_change_event(v: &Value) -> Option<WsEvent> {
         return Some(WsEvent::ChannelChanged(channel_of(v)));
     }
     if v["event"] == "multiple_channels_viewed" {
-        return Some(WsEvent::Viewed);
+        let times = v["data"]["channel_times"].as_object().into_iter().flatten().take(FLAGS_MAX);
+        let user = v["broadcast"]["user_id"].as_str().unwrap_or("").to_string();
+        return Some(WsEvent::Viewed(user, times.filter(|(id, _)| safe_id(id).is_ok()).filter_map(|(id, at)| Some((id.clone(), at.as_i64()?))).collect()));
     }
     if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
         let r: Reaction = serde_json::from_str(v["data"]["reaction"].as_str()?).ok()?;

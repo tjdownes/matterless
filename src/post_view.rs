@@ -1023,6 +1023,8 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint.clone()));
         crate::kit::focus_ring(ui, &r);
         focused |= r.has_focus();
+        #[cfg(test)]
+        crate::icons::SEEN.with(|s| s.borrow_mut().push((format!("tool {hint}"), slot)));
         let r = r.on_hover_text(hint);
         if *tool == Tool::More {
             more = Some(r);

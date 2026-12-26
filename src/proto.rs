@@ -414,6 +414,8 @@ pub(crate) enum Evt {
     Members(String, Vec<Member>, std::time::Instant),
     /// A channel was marked read: where my read mark stood before (None if the server did not say).
     Viewed(String, Option<i64>),
+    /// I read channels, here or on another device: (channel, time of the last post read).
+    ReadThere(String, Vec<(String, i64)>),
     /// My read mark of a channel moved back (live, from any device).
     UnreadAt(String, UnreadAt),
     /// "Mark as unread" ended: (post id, channel, where the read mark stands now or the server's reason).

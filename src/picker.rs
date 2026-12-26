@@ -346,7 +346,7 @@ mod tests {
         frame(&ctx, &mut a, vec![egui::Event::PointerMoved(pos), click(true)]);
         frame(&ctx, &mut a, vec![click(false)]);
         assert_eq!(a.settings.skin_tone, 3);
-        assert!(serverprefs::inflight(&a.sp).contains("emoji"), "sent to the server");
+        assert!(serverprefs::inflight(&a.sp).contains("emoji_skintone"), "sent to the server");
         assert!(a.picker.is_some(), "choosing a tone does not close the picker");
 
         // search and Enter: the hit goes into the box in that tone

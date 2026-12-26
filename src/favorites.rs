@@ -55,6 +55,8 @@ pub struct FavState {
     /// Channels I (un)favorited myself this session: a late copy of the server's list must not undo them.
     touched: HashSet<String>,
     asked: bool,
+    /// The list changed on the server while it was on its way: ask once more.
+    again: bool,
     loaded: bool,
     /// Ids of muted channels, from the member objects of the current team (rebuilt at every refresh).
     pub muted: HashSet<String>,
@@ -97,14 +99,17 @@ impl FavState {
 }
 
 impl App {
-    /// Ask for my favorites once per session (retried at the next channel refresh after a failure).
-    /// Ask for the favorites again (the server's categories stopped being the source).
+    /// Ask for the favorites again: the server's categories stopped being the source, or changed on another device (the web app favorites
+    /// through them, and no preference event tells of it). The answer replaces what is here, except clicks made after this.
     pub fn reload_favs(&mut self) {
+        self.fav.again = self.fav.asked;
         self.fav.loaded = false;
-        self.fav.asked = false;
+        let FavState { touched, busy, .. } = &mut self.fav;
+        touched.retain(|id| busy.contains(&format!("fav:{id}")));
         self.load_favs();
     }
 
+    /// Ask for my favorites once per session (retried at the next channel refresh after a failure).
     pub fn load_favs(&mut self) {
         if !self.fav.loaded && !self.fav.asked {
             self.fav.asked = true;
@@ -119,9 +124,18 @@ impl App {
         if let Ok(ids) = result {
             self.fav.loaded = true;
             if self.cats.favorites_id().is_some() {
+                self.fav.again = false;
                 return; // the Favorites category says which channels are favorites
             }
-            merge_favs(&mut self.fav.favs, &self.fav.touched, ids);
+            let FavState { favs, touched, .. } = &mut self.fav;
+            let mut new: HashSet<String> = favs.intersection(touched).cloned().collect();
+            merge_favs(&mut new, touched, ids);
+            if new != **favs {
+                **favs = new;
+            }
+        }
+        if std::mem::take(&mut self.fav.again) {
+            self.reload_favs();
         }
     }
 
@@ -249,6 +263,30 @@ mod tests {
         assert!(!merge_favs(&mut favs, &touched, ["c".to_string()]));
         let mut full: HashSet<String> = (0..FLAGS_MAX).map(|i| i.to_string()).collect();
         assert!(!merge_favs(&mut full, &HashSet::new(), ["x".to_string()]));
+    }
+
+    /// The web app favorites through the sidebar categories: the only event is one about them, also for an app with its own groups.
+    #[test]
+    fn a_favorite_changed_through_the_categories_elsewhere_is_followed() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        app.settings.server_categories = Some(false);
+        app.cats.reset();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let asked = || rx.try_iter().filter(|c| matches!(c, Cmd::Favs)).count();
+        let favs = |app: &App| { let mut f: Vec<String> = app.fav.favs.iter().cloned().collect(); f.sort(); f };
+        app.fav = FavState { asked: true, ..Default::default() };
+        app.on_favs(Ok(vec!["a".into(), "b".into()]));
+        app.on_favorite_live("c", true);
+        app.reload_favs();
+        app.reload_favs(); // two events in a row: the second asks again when the answer to the first is here
+        assert_eq!(asked(), 1);
+        app.on_favs(Ok(vec!["a".into(), "b".into()]));
+        assert_eq!((asked(), favs(&app)), (1, vec!["a".to_string(), "b".into()]));
+        app.fav.touched.insert("b".into()); // my own click while the answer is on its way
+        app.fav.favs.remove("b");
+        app.on_favs(Ok(vec!["b".into()]));
+        assert_eq!((asked(), favs(&app).len()), (0, 0), "a is gone, and b is as I left it");
     }
 
     #[test]

@@ -222,7 +222,7 @@ impl Live {
                 self.read_status();
                 self.sum_up();
             }
-            WsEvent::Unread(..) | WsEvent::Viewed | WsEvent::Threads => self.dirty = true,
+            WsEvent::Unread(..) | WsEvent::Viewed(..) | WsEvent::Threads => self.dirty = true,
             WsEvent::Status(u, s, end) if mine(&u) => self.dnd = Some((silences(&s), dnd_end_after(&s, end))),
             WsEvent::UserProps(u, ..) if mine(&u) => (self.me_stale, self.dirty) = (true, true),
             WsEvent::MemberMuted(c, u, _) if mine(&u) => {
@@ -867,7 +867,7 @@ pub(crate) mod tests {
     }
 
     const BAD_REQUEST: &str = "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
-    const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    const NOT_FOUND: &str = "HTTP/1.1 404 Not Found\r\nX-Version-Id: 12\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
     const BROKEN: &str = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
     const THREADS_ON: &str = "HTTP/1.1 200 OK\r\nContent-Length: 33\r\nConnection: close\r\n\r\n{\"CollapsedThreads\":\"default_on\"}";
 

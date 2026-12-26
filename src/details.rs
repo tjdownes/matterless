@@ -252,7 +252,7 @@ pub struct Details {
     win: u64,
     /// Answers of older loads (this window or an earlier one) carry another number and are dropped.
     seq: u64,
-    roster: Option<Result<Roster, String>>,
+    pub(crate) roster: Option<Result<Roster, String>>,
     /// Pages of members wanted, and whether one is being loaded after "Load more".
     pages: usize,
     loading_more: bool,

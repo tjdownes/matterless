@@ -15,8 +15,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 Your settings and saved sign-in stay. These things change without you doing anything:
 
-- **Drafts go to your server** where it allows synced drafts, except those typed with Burn on read on. Drafts left unsent from 0.5.0 or earlier stay on this computer until you change them (0.5.0 did not record whether a draft was meant to burn). Off: Settings > Advanced > **Sync drafts with the server**. Turning off **Keep drafts between runs** does not stop it.
+- **Drafts go to your server** where it allows synced drafts, except those typed with Burn on read on. Drafts left unsent from 0.5.0 or earlier stay on this computer until you change them (0.5.0 did not record whether a draft was meant to burn). Off: Settings > Advanced > **Sync drafts with the server (account)**. Turning off **Keep drafts between runs** does not stop it.
 - **Links to posts on X are looked up at X** (`publish.x.com`), which sees your address and which post. Off: Settings > Advanced > **Ask X for previews of its links**. TikTok is never asked. Everything the app contacts is in a table in [docs/help.md](docs/help.md#what-matterless-contacts-and-when).
+- **Settings marked (account) change here at once** when you change them in the web app or on another device: clock, compact messages, link previews, pictures, Ctrl+Enter, draft sync. Draft sync turned on there sends this computer's drafts too.
+- **A channel you read on another device** loses its unread badge here at once.
 - **Pictures of webhooks and bot cards** are now shown. If your server has no image proxy they load by themselves from their sites, which see your address. Off: Settings > Advanced > **Load link pictures straight from their sites when my server has no image proxy**.
 - **It looks for updates** at GitHub about once a day. Off: Settings > Advanced > **Check for updates**.
 - **You turn Away after 5 minutes without input**, and back to Online when you return.
@@ -46,6 +48,12 @@ Your settings and saved sign-in stay. These things change without you doing anyt
 - Left and Right on the volume slider moved the video instead.
 - Saving Your profile could strip a character that Persian and Indic names need (the zero-width non-joiner).
 - A sign-out that did not reach the server was not told, so the session could stay valid there without you knowing.
+- A channel you had read on another device kept its unread badge until the app read the whole list again.
+- With the experimental sidebar categories on, Direct Messages was not a category of its own, and moving a category ended with an error.
+- Favorites changed in the web app showed here only after a restart.
+- "Could not read your team order" appeared, when the teams were read again, for everyone who had never changed that order. The last saved message or favorite, taken away on another device, could stay.
+- Recently used emoji were forgotten at every restart if your account had none saved yet.
+- Most settings kept in your account were not followed when you changed them elsewhere, until a reconnect or a restart.
 
 ### Not tested
 
@@ -53,12 +61,19 @@ Your settings and saved sign-in stay. These things change without you doing anyt
 - **Installing an update from a real release**, on any system.
 - **VoiceOver and other screen readers**: names and keyboard order are checked by tests, not yet by a person.
 - **What needs a paid Mattermost licence**: the delegated administrator roles (System Roles), team override schemes, and teams and channels synced with groups. This was written from Mattermost's source code and never ran against a server with such a licence. If you have one you can use it, and [reports](https://github.com/tjdownes/matterless/issues) are welcome.
-- **What has been tested:** 82 automated tests are written against a real Mattermost 12.2.1 server with its free Entry licence, channel moderation among them; all but one (the weekly repeat of a scheduled message) have been run. [docs/testing.md](docs/testing.md) lists what they cover and what they do not.
+- **What has been tested:** 130 automated tests run against a real Mattermost 12.2.1 server with its free Entry licence. They reach 292 of the 393 built features in the comparison with the web app, some only in part: [docs/server-coverage.md](docs/server-coverage.md) says for each what checks it. [docs/testing.md](docs/testing.md) lists what the tests do not cover.
 
 ### Everything, newest first
 
 Each line says what was checked when it was written. Much of what says "not run against a real server" has been run since: see [docs/testing.md](docs/testing.md).
 
+- **What the test server proves, row by row (developers):** [docs/server-coverage.md](docs/server-coverage.md) lists every built row of the three parity matrices with the test that shows it against a real Mattermost, or why none can. 46 more server tests, most in the whole app on two or three devices; they found the bugs fixed below.
+- **Fixed: a channel read on another device kept its unread badge here** until the app next read the whole list. It goes at once now, unless a newer message came since, and an older list of counts that was still on its way does not bring it back. 0.5.0 has this too.
+- **Fixed: with the server's sidebar categories, Direct Messages was not a category of its own.** The app refused the server's name for it as too long, so your conversations stood in whatever category was last, one taken out of Favorites could not go back, and moving a category ended with an error of the server. In 0.5.0 only with the experimental switch for the server's categories.
+- **Fixed: favorites changed in the web app did not show here** until a restart, where the app's own sidebar groups are used: the server tells of them only as a change of the categories. 0.5.0 has this too.
+- **Fixed: "Could not read your team order" appeared for everyone who had never changed the order of their teams**, and the last saved message or favorite taken away on another device could stay here: the server answers "not found" for an empty list. Such an answer counts only when it is Mattermost's own; one of a proxy in front of it is an error, so that nothing you have is taken for empty and written over. 0.5.0 has this too, the first when the teams are read again.
+- **Fixed: recently used emoji were never saved to your account if it had none yet**, for the same reason: they were forgotten at every restart. 0.5.0 has this too.
+- **Settings shared with your account follow live** when you change them in the web app or on another device: the clock, compact messages, website link previews, pictures that messages link to, Ctrl+Enter, join and leave messages, skin tone, and draft sync. Draft sync switched on there starts here at once too: the drafts on this computer go to your account, after what is there is read. Before, only after a reconnect or a restart; 0.5.0 has this too, except for the sidebar's two (grouping unread channels, the number of direct messages), which it follows.
 - **The help has a table of everything the app contacts, when, and the switch for it** (bead mtl-bk9e): [What matterless contacts, and when](docs/help.md#what-matterless-contacts-and-when). README and help named the wrong place for four switches and left out what loads by itself, such as YouTube thumbnails; the README describes the installers.
 - **The sidebar shows your server's categories by default** (bead mtl-yab0.16): no longer experimental. An installation whose settings file has them off keeps them off; turn them on in **Settings > Sidebar**.
 - **Admin console: giving an administrator role, team admin or channel admin asks you to type the person's username, and removing the brand image asks for `REMOVE`** (bead mtl-stdh). For a name with hidden characters the word is `GRANT`. Before, only system admin did. Not run against a real server yet.

@@ -449,6 +449,8 @@ pub struct State {
     pub unread_soon: bool,
     /// A message was counted here while (or since) the counts were asked for: that answer may lack it.
     pub unread_moved: bool,
+    /// Channels read (maybe on another device) since the last member list was asked for: when, and up to which post (at most `FLAGS_MAX`).
+    pub read_there: HashMap<String, (std::time::Instant, i64)>,
     /// The muted channels of the other teams, once read; `None`: asked for.
     pub muted: HashMap<String, Option<HashSet<String>>>,
     /// The team order the server is known to have (None: not read, so a move must not overwrite it), and how many saves are in flight.

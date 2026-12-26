@@ -666,7 +666,8 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
             WsEvent::Reconnected => live(Evt::Resync),
             WsEvent::Draft(deleted, d) => live(Evt::DraftLive(deleted, d)),
             WsEvent::AuthFailed => {} // perhaps a gateway's: the `Retry` after it asks
-            WsEvent::Viewed | WsEvent::Socket(_) | WsEvent::Tick => {} // for the servers not on screen (`servers_live`)
+            WsEvent::Viewed(user, times) => live(Evt::ReadThere(user, times)),
+            WsEvent::Socket(_) | WsEvent::Tick => {} // for the servers not on screen (`servers_live`)
             WsEvent::Connected => {
                 fails.set(0);
                 live(Evt::Retry(0));

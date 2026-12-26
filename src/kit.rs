@@ -283,6 +283,8 @@ pub fn search_field(ui: &mut egui::Ui, id: egui::Id, text: &mut String, hint: &s
         })
         .inner;
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, hint));
+    #[cfg(test)]
+    icons::SEEN.with(|s| s.borrow_mut().push((format!("field {hint}"), r.rect)));
     let mid = r.rect.center().y;
     icons::paint(ui.painter(), egui::Rect::from_center_size(egui::pos2(r.rect.left() + 18.0, mid), vec2(16.0, 16.0)), Icon::Search, p.muted);
     if !text.is_empty() {
