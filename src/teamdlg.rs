@@ -1143,7 +1143,7 @@ mod tests {
 
     #[test]
     fn a_team_window_counts_as_another_window() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         assert!(!app.any_modal());
         app.open_team_dlg(String::new(), String::new(), Kind::Create(Create::default()), None);
         assert!(app.any_modal() && app.other_windows(), "or another window could open over it");

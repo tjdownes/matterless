@@ -143,12 +143,12 @@ mod tests {
     /// At the largest system text and in the smallest window, with and without a thread: every Send button is inside.
     #[test]
     fn send_stays_in_the_window_at_the_largest_system_text() {
-        use crate::{App, demo};
+        use crate::demo;
         for (scene, sends) in [("main", 1), ("thread", 2)] {
             for window in [MIN_WINDOW, egui::vec2(1280.0, 800.0), egui::vec2(1920.0, 1080.0)] {
                 let ctx = egui::Context::default();
                 ctx.enable_accesskit();
-                let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene(scene)));
+                let mut app = demo::app(&ctx, scene);
                 let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, window / zoom(1.0, scale(u32::MAX), window));
                 let mut found = vec![];
                 for n in 0..20 {

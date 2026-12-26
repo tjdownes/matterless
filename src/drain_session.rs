@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn a_sign_in_link_counts_only_for_the_waiting_attempt_and_once() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.logged_in = false;
         let ctx = egui::Context::default();
         extlink::offer(&app.ext_inbox, "mattermost://chat.example.com/login/desktop?x".into());

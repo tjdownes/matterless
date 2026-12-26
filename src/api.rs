@@ -3187,27 +3187,7 @@ pub(crate) mod tests {
 
     /// A one-shot local server: reads the request, writes `reply`, closes.
     pub(crate) fn serve(reply: Vec<u8>) -> String {
-        use std::io::{Read, Write};
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", l.local_addr().unwrap());
-        std::thread::spawn(move || {
-            if let Ok((mut c, _)) = l.accept() {
-                let mut buf = [0u8; 4096];
-                let mut got = Vec::new();
-                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match c.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => got.extend_from_slice(&buf[..n]),
-                    }
-                }
-                drop(l); // one shot: a second request must be refused, not wait in the backlog while this one drains
-                let _ = c.write_all(&reply);
-                // closing with the request body still unread resets the connection on Windows, losing the reply
-                let _ = c.shutdown(std::net::Shutdown::Write);
-                while matches!(c.read(&mut buf), Ok(1..)) {}
-            }
-        });
-        url
+        crate::testhttp::serve(1, move |_| reply.clone())
     }
 
     /// A client of a local server that answers each path (after `/api/v4`) with what `answer` says, or 404.
@@ -3308,7 +3288,7 @@ pub(crate) mod tests {
     /// A local server that hands every request, with its body, to `handle` ("POST /api/v4/posts") and writes back the whole answer it gives.
     /// None: it hangs up without a word.
     pub(crate) fn scripted(handle: impl Fn(&str, &str) -> Option<String> + Send + Sync + 'static) -> String {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::Write;
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
         let handle = std::sync::Arc::new(handle);
@@ -3316,19 +3296,8 @@ pub(crate) mod tests {
             for mut s in l.incoming().flatten() {
                 let handle = handle.clone();
                 std::thread::spawn(move || {
-                    let mut r = BufReader::new(s.try_clone().unwrap());
-                    let (mut first, mut len) = (String::new(), 0);
-                    r.read_line(&mut first).unwrap();
-                    loop {
-                        let mut line = String::new();
-                        if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                            break;
-                        }
-                        len = line.to_lowercase().strip_prefix("content-length:").map_or(len, |n| n.trim().parse().unwrap());
-                    }
-                    let mut body = vec![0; len];
-                    r.read_exact(&mut body).unwrap();
-                    if let Some(answer) = handle(first.trim_end().trim_end_matches(" HTTP/1.1"), &String::from_utf8(body).unwrap()) {
+                    let r = crate::testhttp::read(&mut std::io::BufReader::new(s.try_clone().unwrap())).unwrap();
+                    if let Some(answer) = handle(&r.line, &String::from_utf8(r.body).unwrap()) {
                         let _ = s.write_all(answer.as_bytes());
                     }
                 });

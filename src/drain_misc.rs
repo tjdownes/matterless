@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn a_failed_completion_is_no_answer_and_the_same_word_is_asked_for_again() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         (app.me, app.channels, app.teams, app.team) = (Some(demo::me()), demo::channels().into(), demo::teams(), 0);
         app.current = Some("c-engineering".into());
         let (tx, rx) = std::sync::mpsc::channel();

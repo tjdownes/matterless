@@ -572,7 +572,7 @@ mod tests {
 
     /// Signed in to two teams, the first open; "ops-1" is a channel of the other one.
     fn two_teams() -> App {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.drain(); // what the demo itself says first
         (app.teams, app.team, app.me) = (demo::teams(), 0, Some(demo::me()));
         *app.channels = demo::channels();

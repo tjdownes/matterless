@@ -1068,7 +1068,7 @@ mod tests {
     #[test]
     fn a_mention_in_the_edit_box_is_plain_text_and_enter_saves() {
         let ctx = egui::Context::default();
-        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
             let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
             ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
@@ -1095,7 +1095,7 @@ mod tests {
     #[test]
     fn esc_cancels_the_edit() {
         let ctx = egui::Context::default();
-        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
             let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
             ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();

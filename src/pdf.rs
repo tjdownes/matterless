@@ -263,10 +263,9 @@ mod tests {
     #[test]
     fn closing_the_viewer_or_changing_the_session_drops_the_pages() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let frame = |app: &mut App| {
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
-            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+            crate::demo::frame(app, vec![]);
         };
         frame(&mut app);
         let (v, ask) = wanting("a");
@@ -285,12 +284,11 @@ mod tests {
 
     #[test]
     fn a_pdf_is_only_asked_for_after_the_click_and_the_worker_hears_that_the_viewer_closed() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
         let frame = |app: &mut App| {
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
-            app.ctx.clone().run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+            crate::demo::frame(app, vec![]);
             sent.try_iter().filter_map(|c| if let Cmd::Pdf(j) = c { Some(j) } else { None }).collect::<Vec<_>>()
         };
         let open = |app: &mut App| app.viewer = Some(file("a", "x.pdf", 9));
@@ -439,7 +437,7 @@ mod tests {
     #[test]
     #[ignore]
     fn the_window_keeps_drawing_while_an_endless_page_is_ended() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         let mut text = String::from("%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 500 500]/Contents 4 0 R/Resources<</XObject<</F 5 0 R>>>>>> endobj\n4 0 obj <</Length 5>>\nstream\n/F Do\nendstream endobj\n");
         for i in 5..15 {
             text += &format!("{i} 0 obj <</Type/XObject/Subtype/Form/BBox[0 0 500 500]/Resources<</XObject<</F {} 0 R>>>>/Length 60>>\nstream\n{}\nendstream endobj\n", i + 1, "/F Do ".repeat(10));
@@ -447,13 +445,12 @@ mod tests {
         text += "15 0 obj <</Type/XObject/Subtype/Form/BBox[0 0 500 500]/Length 12>>\nstream\n0 0 9 9 re f\nendstream endobj\ntrailer <</Root 1 0 R>>\n";
         app.viewer = Some(file("a", "x.pdf", 1));
         app.fl.pdf = Some(wanting("a").0);
-        let (ctx, start) = (app.ctx.clone(), std::time::Instant::now());
+        let start = std::time::Instant::now();
         let work = std::thread::spawn(move || answer(&mut helper_for(FIRST).unwrap(), Arc::new(text.into_bytes()), FIRST, &|| false));
         let mut frames = vec![];
         while !work.is_finished() {
             let t = std::time::Instant::now();
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
-            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+            crate::demo::frame(&mut app, vec![]);
             frames.push(t.elapsed());
             std::thread::sleep(Duration::from_millis(16));
         }
@@ -468,7 +465,7 @@ mod tests {
     #[ignore]
     fn the_real_helper_draws_in_its_sandbox() {
         let draw = |file: &Arc<Vec<u8>>, ask| answer(&mut helper_for(ask).unwrap(), file.clone(), ask, &|| false);
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.demo_pdf(false);
         let file = app.fl.pdf.as_ref().unwrap().demo.clone().unwrap();
         let Ok(Answer::Page { pages: 2, size: (59_500, 84_200), image, words }) = draw(&file, Ask::Draw { page: 0, side: 8420, at: (9999, 0) }) else { panic!("not drawn") };

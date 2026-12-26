@@ -347,10 +347,11 @@ pub type OnClick = Box<dyn FnOnce() + Send + 'static>;
 /// notification is still shown, just without the click). On Linux the server must support actions.
 /// shortcut: on Windows only while the banner is on screen (the library stops listening when it moves to the notification centre);
 /// lifting that needs an app id and a COM activator, registered by the installer.
-pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + Send + 'static) {
+/// False: not queued (a test run).
+pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + Send + 'static) -> bool {
     use std::sync::{OnceLock, mpsc};
     if cfg!(test) {
-        return; // a test run shows nothing on the developer's desktop
+        return false; // a test run shows nothing on the developer's desktop
     }
     static TX: OnceLock<mpsc::Sender<(String, String, bool, OnClick)>> = OnceLock::new();
     let tx = TX.get_or_init(|| {
@@ -365,7 +366,7 @@ pub fn show(title: String, body: String, sound: bool, on_click: impl FnOnce() + 
         });
         tx
     });
-    let _ = tx.send((title, body, sound, Box::new(on_click)));
+    tx.send((title, body, sound, Box::new(on_click))).is_ok()
 }
 
 static DELIVERY_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -435,12 +436,14 @@ fn build(title: &str, body: &str, sound: bool) -> notify_rust::Notification {
 }
 
 /// Whether the notification server knows clicks (one without actions may open a dialog for them instead).
+#[allow(clippy::disallowed_methods)] // only `build` calls it, for `deliver`
 #[cfg(all(unix, not(target_os = "macos")))]
 fn has_actions() -> bool {
     static YES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *YES.get_or_init(|| notify_rust::get_capabilities().is_ok_and(|c| c.iter().any(|c| c == "actions")))
 }
 
+#[allow(clippy::disallowed_methods)] // only `show` calls it
 fn deliver(title: String, body: String, sound: bool, on_click: OnClick) {
     use std::sync::Mutex;
     static SLOTS: Mutex<(Vec<(u64, std::time::Instant)>, u64)> = Mutex::new((Vec::new(), 0));

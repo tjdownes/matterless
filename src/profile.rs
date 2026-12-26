@@ -611,6 +611,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::demo::frames;
 
     fn user(first: &str, last: &str, nick: &str, pos: &str, email: &str) -> Me {
         Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into(), notify_props: None, custom_status: None, delete_at: 0, timezone: None, admin: false }
@@ -782,7 +783,7 @@ mod tests {
 
     #[test]
     fn a_card_takes_only_answers_for_its_own_person() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         let (a, b) = ("a".repeat(26), "b".repeat(26));
         app.open_profile(a.clone());
         app.on_profile_seen(b.clone(), 99);
@@ -794,28 +795,18 @@ mod tests {
         assert_eq!(app.profile.card.as_ref().map(|c| c.seen), Some(0));
     }
 
-    fn frames(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
-        let mut events = Some(events);
-        for _ in 0..4 {
-            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events: events.take().unwrap_or_default(), ..Default::default() };
-            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
-        }
-        crate::icons::SEEN.with(|s| s.borrow().clone())
-    }
-
     /// In a direct message the picture and the name in the header open the other person's card; in a channel the name does nothing.
     #[test]
     fn the_dm_header_picture_and_name_open_the_profile_card() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        frames(&mut app, &ctx, vec![]);
+        let mut app = demo::app(&ctx, "main");
+        frames(&mut app, vec![]);
         app.demo_tick(&ctx);
         let click = |app: &mut App, what: &str| {
-            let seen = frames(app, &ctx, vec![]);
+            let seen = frames(app, vec![]);
             let at = seen.iter().find(|(l, _)| l == what)?.1.center();
             let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-            frames(app, &ctx, vec![egui::Event::PointerMoved(at), press(true), press(false)]);
+            frames(app, vec![egui::Event::PointerMoved(at), press(true), press(false)]);
             Some(())
         };
         click(&mut app, "title").unwrap();
@@ -860,7 +851,7 @@ mod tests {
 
     #[test]
     fn one_upload_at_a_time_and_its_failure_is_shown() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         app.upload_picture("x".into());
         app.drop_team_view();
         assert!(app.profile.uploading);
@@ -879,7 +870,7 @@ mod tests {
     #[test]
     fn look_alike_letters_are_pointed_out_on_a_card_and_before_a_link_opens() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         let draw = |app: &mut App| {
             let mut seen = String::new();
             for _ in 0..4 {

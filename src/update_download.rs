@@ -81,6 +81,9 @@ fn hash_to(from: impl Read, size: u64, to: &mut impl Write, cancel: &AtomicBool)
 /// Fetch the offer's file into a new private folder under the temp folder. `offer` must come from `update::check` (signature verified).
 /// A failed download removes what it wrote; quitting mid-download does not.
 pub fn download(offer: &Offer, cancel: &AtomicBool) -> Result<Verified, String> {
+    if cfg!(test) {
+        return Err("a test run downloads no update".into());
+    }
     let agent = agent(TIMEOUT);
     download_with(offer, &std::env::temp_dir(), cancel, |url| {
         Ok(match open(&agent, url)? {
@@ -162,6 +165,11 @@ mod tests {
     fn offer() -> Offer {
         let url = "https://github.com/tjdownes/matterless/releases/download/v0.9.0/m.dmg".into();
         Offer { version: "0.9.0".into(), published_at: String::new(), notes: String::new(), asset: Asset { os: "macos".into(), arch: "aarch64".into(), kind: "dmg".into(), url, sha256: ABC.into(), size: 3 } }
+    }
+
+    #[test]
+    fn a_test_run_downloads_no_update() {
+        assert!(download(&offer(), &GO).is_err_and(|e| e.contains("test run")));
     }
 
     struct Scratch(PathBuf);

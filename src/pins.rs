@@ -776,7 +776,7 @@ mod tests {
 
     #[test]
     fn a_save_on_another_device_shows_here_and_my_own_click_wins() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         app.teams = crate::demo::teams();
         app.me = Some(serde_json::from_value(serde_json::json!({"id": "me", "username": "me"})).unwrap());
         app.pins = PinState::default();
@@ -808,7 +808,7 @@ mod tests {
 
     #[test]
     fn the_open_saved_window_gets_a_message_saved_elsewhere() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         app.teams = crate::demo::teams();
         app.pins = PinState::default();
         let (tx, rx) = std::sync::mpsc::channel();

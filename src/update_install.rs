@@ -96,7 +96,7 @@ fn installed_at(exe: &Path) -> Option<PathBuf> {
     } else if cfg!(target_os = "linux") {
         appimage().or_else(|| deb_of(exe, Path::new("/var/lib/dpkg/info/matterless.list")))
     } else {
-        msi_of(exe, &dirs::data_local_dir()?)
+        msi_of(exe, &crate::userdirs::data_local()?)
     }
 }
 
@@ -138,6 +138,9 @@ static AT_START: OnceLock<Identity> = OnceLock::new();
 /// Once, at startup of the one running instance: note which program is installed, and (off the UI thread) remove what earlier
 /// updates left behind.
 pub fn startup() {
+    if cfg!(test) {
+        return; // it sweeps the user's temp folder
+    }
     let at = exe().and_then(|e| installed_at(&e));
     let program = at.as_ref().map(|p| if cfg!(target_os = "macos") { p.join(MAC_PROGRAM) } else { p.clone() });
     if let Some(i) = program.and_then(|p| identity(&p)) {
@@ -499,6 +502,9 @@ pub fn schedule(s: Staged) {
 
 /// The last thing `main` does, after the window and the single-instance lock are gone.
 pub fn finish() {
+    if cfg!(test) {
+        return; // a test run replaces no program
+    }
     let pending = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     if let Some(s) = pending {
         let done = apply(&s, check_again, start);

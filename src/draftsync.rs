@@ -1005,7 +1005,7 @@ mod tests {
 
     /// An app with sync on and the team's (empty) list already read; returns the commands it sends.
     fn app() -> (App, std::sync::mpsc::Receiver<Cmd>) {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.me = Some(demo::me());
         (*app.channels, app.teams, app.team) = (demo::channels(), demo::teams(), 0);
         (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());

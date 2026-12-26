@@ -759,7 +759,7 @@ mod tests {
     #[test]
     fn the_unknown_author_of_a_quoted_message_is_looked_up() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let frame = |app: &mut App| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
             ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();

@@ -666,7 +666,7 @@ mod tests {
 
     #[test]
     fn what_is_not_to_be_kept_is_written_for_no_server() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         app.logged_in = true;
         app.server = "https://a.test".into();
         app.stay = true;
@@ -713,7 +713,7 @@ mod tests {
 
     /// Signed in on A, in demo mode (no worker, no keychain, nothing written).
     fn on_a() -> App {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.drain();
         assert!(app.current.is_some() && !app.posts.is_empty() && !app.names.is_empty());
         (app.logged_in, app.stay, app.server, app.user) = (true, true, "https://a.test".into(), "ann".into());
@@ -962,16 +962,10 @@ mod tests {
 
     /// A server that accepts everything: its address, and the first request it gets.
     fn a_server() -> (String, mpsc::Receiver<String>) {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let (url, (tx, rx)) = (format!("http://{}", listener.local_addr().unwrap()), mpsc::channel());
-        thread::spawn(move || {
-            for mut s in listener.incoming().flatten() {
-                let mut buf = vec![0; 8192];
-                let n = s.read(&mut buf).unwrap_or(0);
-                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_lowercase());
-                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
-            }
+        let (tx, rx) = mpsc::channel();
+        let url = crate::testhttp::serve(usize::MAX, move |r| {
+            let _ = tx.send(format!("{}\n{}", r.line, r.head.join("\n")).to_lowercase());
+            crate::testhttp::answer(200, "{}")
         });
         (url, rx)
     }

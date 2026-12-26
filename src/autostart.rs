@@ -54,9 +54,9 @@ fn desktop_entry(program: &str) -> String {
 #[cfg(not(windows))]
 fn entry_file() -> Result<PathBuf, String> {
     let (dir, name) = if cfg!(target_os = "macos") {
-        (dirs::home_dir().map(|h| h.join("Library/LaunchAgents")), "io.github.tjdownes.matterless.plist")
+        (crate::userdirs::home().map(|h| h.join("Library/LaunchAgents")), "io.github.tjdownes.matterless.plist")
     } else {
-        (dirs::config_dir().map(|c| c.join("autostart")), "matterless.desktop")
+        (crate::userdirs::config().map(|c| c.join("autostart")), "matterless.desktop")
     };
     dir.map(|d| d.join(name)).ok_or_else(|| "there is no home folder".into())
 }
@@ -86,6 +86,9 @@ fn write(file: &Path, text: Option<&str>) -> std::io::Result<()> {
 #[cfg(windows)]
 fn apply(program: Option<&str>) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
+    if cfg!(test) {
+        return Ok(()); // the registry has no scratch copy
+    }
     const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     let root = std::env::var_os("SystemRoot").ok_or("there is no SystemRoot")?;
     let reg = |args: &[&str]| {

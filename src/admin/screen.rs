@@ -569,7 +569,7 @@ mod tests {
 
     /// The demo app as a system administrator, with the console open on `page`.
     fn app(ctx: &egui::Context, page: &'static str) -> App {
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(ctx, "main");
         for _ in 0..8 {
             frame(&mut app, ctx, (1280.0, 800.0), vec![]);
         }

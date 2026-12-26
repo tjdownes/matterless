@@ -115,6 +115,7 @@ mod video_proto;
 mod widgets;
 mod webplayer;
 mod update;
+mod userdirs;
 mod update_download;
 mod update_install;
 mod update_key;
@@ -138,6 +139,8 @@ mod wsproxy;
 use ui_frame::FrameActs;
 #[cfg(test)]
 mod perfbench;
+#[cfg(test)]
+mod testhttp;
 #[cfg(test)]
 mod testserver;
 mod rowcache;
@@ -3280,6 +3283,7 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     {
         let (inbox, wake2) = (ext_inbox.clone(), wake.clone());
+        #[allow(clippy::disallowed_methods)] // the one place (this process only: the system-wide handler is what the installed app's Info.plist says)
         url_handler::install(move |u| {
             store::debug(|| format!("open-URL event received ({} bytes)", u.len()));
             extlink::offer(&inbox, u);
@@ -3556,7 +3560,7 @@ mod tests {
     }
 
     fn burn_app() -> App {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         (app.me, *app.channels) = (Some(demo::me()), demo::channels());
         app.logged_in = true;
         app
@@ -3848,7 +3852,7 @@ mod tests {
     #[test]
     fn menus_wait_for_windows_and_closed_conversations_hide_in_both_groupings() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         (app.me, *app.channels) = (Some(demo::me()), demo::channels());
         assert!(!app.menus_blocked());
         app.about = true;
@@ -3912,7 +3916,7 @@ mod tests {
             }
         }
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let draw = |app: &mut App| {
             let mut text = vec![];
             for _ in 0..8 {
@@ -3949,7 +3953,7 @@ mod tests {
             }
         }
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         app.caps.override_name = true;
         let name = format!("{}{}end", "M".repeat(40), "\u{3000}".repeat(30));
         let post: Post = serde_json::from_value(serde_json::json!({"id": "h", "user_id": "u9", "channel_id": demo::MAIN, "message": "x", "create_at": 1_700_000_000_000i64, "props": {"from_webhook": "true", "override_username": name}})).unwrap();
@@ -3972,7 +3976,7 @@ mod tests {
     #[test]
     fn a_live_notice_is_shown_but_is_not_a_message() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         for _ in 0..8 {
             ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
         }
@@ -4013,7 +4017,7 @@ mod tests {
     #[test]
     fn hovering_a_time_shows_the_full_date_and_the_join_switch_remeasures_the_rows() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         for i in 0..8 {
             demo_texts(&ctx, &mut app, f64::from(i) * 0.1, None);
         }
@@ -4062,11 +4066,10 @@ mod tests {
     fn the_real_sidebar_top_row_clears_the_header_divider() {
         for labels in [false, true] {
             let ctx = egui::Context::default();
-            let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+            let mut app = demo::app(&ctx, "main");
             app.settings.top_labels = labels;
             for _ in 0..8 {
-                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
-                ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear(); // egui panics if a TexturesDelta is dropped unhandled
+                crate::demo::frame(&mut app, vec![]);
             }
             assert!(app.logged_in && app.current.as_deref() == Some(demo::MAIN) && app.posts.len() >= 35, "the demo session did not come up");
             let (entry, rects): (f32, [egui::Rect; icons::TOPS.len()]) = ctx.data(|d| d.get_temp(icons::geom_id())).expect("the row was drawn");
@@ -4116,11 +4119,10 @@ mod tests {
     #[test]
     fn a_message_image_is_loaded_only_on_a_click() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let frames = |app: &mut App| {
             for _ in 0..6 {
-                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
-                ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+                crate::demo::frame(app, vec![]);
             }
         };
         frames(&mut app);
@@ -4160,7 +4162,7 @@ mod tests {
     fn a_section_title_keeps_both_buttons_while_the_pointer_is_on_either() {
         for categories in [false, true] {
             let ctx = egui::Context::default();
-            let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+            let mut app = demo::app(&ctx, "main");
             if categories {
                 let cat = |id: &str, kind: &str, name: &str| serde_json::json!({"id": format!("{id:x<26}"), "type": kind, "display_name": name, "channel_ids": []});
                 *app.cats.list = crate::categories::parse(&serde_json::json!([cat("catfav", "favorites", "Favorites"), cat("catchan", "channels", "Channels"), cat("catdm", "direct_messages", "Direct Messages")]));
@@ -4213,7 +4215,7 @@ mod tests {
         for (scene, widths) in [("main", [1280.0, 900.0, 640.0, 520.0, 500.0]), ("thread", [1280.0, 1100.0, 1000.0, 940.0, 900.0])] {
             for width in widths {
                 let ctx = egui::Context::default();
-                let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene(scene)));
+                let mut app = demo::app(&ctx, scene);
                 for _ in 0..8 {
                     icons::SEEN.with(|s| s.borrow_mut().clear());
                     let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))), ..Default::default() };
@@ -4281,7 +4283,7 @@ mod tests {
     /// `before` sets the state the run starts in, `after` is the change that is measured.
     fn toggle_run(scrolled_up: bool, before: impl Fn(&mut App), after: impl Fn(&mut App)) -> (Vec<(f32, f32, f32, f32)>, bool) {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         app.caps = priority::Caps { priority: true, ack: true, persistent: true, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() };
         before(&mut app);
         let mut t = 0.0f64;
@@ -4367,7 +4369,7 @@ mod tests {
     #[test]
     fn the_real_priority_button_opens_its_popover() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         app.caps = priority::Caps { priority: true, ack: true, persistent: true, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() };
         let mut t = 0.0f64;
         let mut frame = |app: &mut App, events: Vec<egui::Event>| {

@@ -970,7 +970,7 @@ pub(crate) mod tests {
     /// A demo window after one frame.
     fn app() -> App {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
         app
     }

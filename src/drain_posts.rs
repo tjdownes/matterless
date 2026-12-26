@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn an_unlisted_direct_message_is_asked_for_a_few_times_and_another_teams_channel_once() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         let post = |channel: &str| -> Post { serde_json::from_value(serde_json::json!({"id": format!("p-{channel}"), "user_id": "someone", "channel_id": channel, "message": "hi"})).unwrap() };
         app.on_posted(post("new-dm"), Some("D".into()));
         app.on_posted(post("other-team"), Some("O".into()));
@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn a_reconnect_asks_what_was_deleted_and_a_stale_page_hides_nothing() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         for _ in 0..8 {
             ctx.run_ui(egui::RawInput::default(), |ui| app.main_ui(ui)).textures_delta.clear();
         }
@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn a_reconnect_asks_what_was_deleted_in_a_channel_that_was_empty_when_opened() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.channels.extend(demo::channels());
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn a_reply_deleted_while_offline_lowers_the_count_only_when_it_was_known_here() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         let post = |id: &str, root: &str, replies: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "someone", "channel_id": "c", "message": "hi", "create_at": 1, "root_id": root, "reply_count": replies})).unwrap() };
         app.posts = vec![post("root", "", 3), post("held", "root", 0)];
         app.counted_replies.insert("counted".into());
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn many_deletes_at_once_do_what_one_by_one_did() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         let post = |id: &str, root: &str, replies: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "someone", "channel_id": "c", "message": "hi", "create_at": 1, "root_id": root, "reply_count": replies})).unwrap() };
         app.posts = vec![post("root", "", 5), post("r1", "root", 0), post("r2", "root", 0), post("other", "", 1), post("o1", "other", 0), post("kept", "", 0)];
         *app.editing.borrow_mut() = Some(("r2".into(), "text".into(), false));

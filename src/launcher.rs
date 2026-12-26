@@ -14,9 +14,10 @@ use zbus::zvariant::Value;
 /// retry. shortcut: a bus that appears later is not noticed until the app restarts.
 static BUS: OnceLock<Option<Connection>> = OnceLock::new();
 
-/// The session bus (also asked by `tray` whether something shows tray icons).
+/// The session bus, never the user's in a test run (also asked by `tray` whether something shows tray icons).
 pub fn bus() -> Option<&'static Connection> {
-    BUS.get_or_init(|| zbus::blocking::connection::Builder::session().ok()?.method_timeout(std::time::Duration::from_secs(1)).build().ok()).as_ref()
+    let connect = || zbus::blocking::connection::Builder::session().ok()?.method_timeout(std::time::Duration::from_secs(1)).build().ok();
+    BUS.get_or_init(|| if cfg!(test) { None } else { connect() }).as_ref()
 }
 
 /// Asks a service on the session bus and reads its answer; None when it is not there, refuses or takes over a second.

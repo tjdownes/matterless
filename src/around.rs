@@ -176,7 +176,7 @@ mod tests {
     use crate::permalink::Link;
 
     fn app() -> (App, String, std::sync::mpsc::Receiver<Cmd>) {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.ctx.clone().run_ui(egui::RawInput::default(), |ui| app.main_ui(ui)).textures_delta.clear();
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
