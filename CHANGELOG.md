@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: a sent message could stay in the message box of your other device** (bead mtl-tay3) when both devices had saved the same draft within the last 2 seconds.
 - **The PDF helper's 768 MB limit also counts what the system adds to each small block** (bead mtl-6s69), so a hostile PDF of millions of tiny parts cannot take more.
 - **Faster first look at messages that name channels you are not in** (bead mtl-hmae): the names the app knows are shared, not copied for each such message.
 - **Searching a PDF full of text no longer makes slow frames** (bead mtl-7acs): its text is made ready on the thread that reads it.

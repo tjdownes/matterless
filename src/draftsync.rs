@@ -548,8 +548,9 @@ impl App {
             self.dsync.held.insert(key.to_string(), hash(self.box_text(key))); // (it ends below, if the box is emptied)
         }
         let mine = self.box_text(key).to_string();
-        // deleted the moment I wrote: whoever did it had not seen that text (longer would bring back what was sent from the other device)
-        let raced = base.mine.is_some_and(|t| self.now - t < DEBOUNCE);
+        // deleted the moment I wrote: whoever did it had not seen that text (longer would bring back what was sent from the other device),
+        // unless all of it is in what they sent
+        let raced = base.mine.is_some_and(|t| self.now - t < DEBOUNCE) && !(sent.contains(mine.trim()) && !mine.is_empty());
         if raced {
             return;
         }
@@ -1202,6 +1203,13 @@ mod tests {
         stored(&mut app, "hello, typed just now", 90_000);
         app.on_draft_live(true, at("hello, typed just now", 90_000));
         assert_eq!(app.draft, "hello, typed just now");
+        // sent there in that moment, all of it: gone here too
+        let post = Post { create_at: 91_000, ..my_post(&app, "hello, typed just now", "") };
+        stored(&mut app, "hello, typed just now", 90_500);
+        app.note_sent(&post);
+        app.on_draft_live(true, at("hello, typed just now", 90_500));
+        assert!(app.draft.is_empty());
+        app.draft = "hello, typed just now".into();
         // seen there and sent a few seconds later: gone here too
         stored(&mut app, "hello, typed just now", 95_000);
         app.now += 3.0;
