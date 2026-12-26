@@ -727,7 +727,7 @@ impl App {
                             crate::kit::empty_state(ui, crate::icons::Icon::People, "No other team you can join");
                         }
                         for r in rows {
-                            crate::kit::list_row(ui, &r.title, 44.0, false, |ui, row| {
+                            crate::kit::list_row(ui, &r.title, 44.0, false, false, |ui, row| {
                                 row.actions(ui, |ui| {
                                     if crate::kit::primary(ui, "Join", !d.busy) {
                                         join = Some(r.id.clone());

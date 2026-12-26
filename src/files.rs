@@ -868,7 +868,7 @@ impl App {
                 let note_room = NOTE_H * (self.fl.busy.len() + usize::from(self.fl.note.is_some())) as f32;
                 crate::kit::scroll_top(egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
                     for r in &dlg.rows {
-                        crate::kit::list_row(ui, &r.name, 56.0, false, |ui, row| {
+                        crate::kit::list_row(ui, &r.name, 56.0, false, false, |ui, row| {
                             let burn = burning.contains(r.id.as_str()) || self.burn.files.borrow().contains(&r.id);
                             row.actions(ui, |ui| {
                                 if burn {
