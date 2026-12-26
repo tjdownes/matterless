@@ -110,7 +110,7 @@ pub struct Synced {
     pub deleted: bool,
 }
 
-/// The unsent messages of one user on one server, oldest first. At most `MAX_DRAFTS`, each at most `MAX_DRAFT_CHARS` characters (cut), none blank.
+/// The unsent messages of one user on one server, oldest first. At most `MAX_DRAFTS`, each at most `MAX_DRAFT_BYTES` (cut), none blank.
 /// They are only loaded for the same `owner` (server and user id) that wrote them. They live in the settings file, which is private to
 /// this user (folder 0700, file 0600, see `write_private`); never in the keychain.
 #[derive(Serialize, Deserialize, PartialEq, Clone, Default)]
@@ -119,20 +119,24 @@ pub struct Drafts {
     pub items: Vec<Draft>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub server: Vec<Synced>,
+    /// Texts typed here that a version from another device took words out of: one per draft, until it is restored or dismissed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Draft>,
+    /// Drafts not written to the server until their text changes (key, hash of the text), see `draftsync::SyncState::held`.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub held: std::collections::HashMap<String, u64>,
     /// Drafts that were pushed out by the limit and are still in a box: not saved again until their text changes (else the limit would churn).
     #[serde(skip)]
     pushed_out: std::collections::HashMap<String, String>,
 }
 
 pub const MAX_DRAFTS: usize = 50;
-pub const MAX_DRAFT_CHARS: usize = 16_000;
+/// As much as a box takes from another device (`draftsync::MAX_BYTES`), so a merged text comes back whole.
+pub const MAX_DRAFT_BYTES: usize = 65_536;
 
-/// `s` cut to `MAX_DRAFT_CHARS` characters (no copy).
+/// `s` cut to `MAX_DRAFT_BYTES`, between two code points (no copy).
 fn cut(s: &str) -> &str {
-    if s.len() <= MAX_DRAFT_CHARS {
-        return s; // no need to count characters
-    }
-    s.char_indices().nth(MAX_DRAFT_CHARS).map_or(s, |(i, _)| &s[..i])
+    &s[..s.floor_char_boundary(MAX_DRAFT_BYTES)]
 }
 
 impl Drafts {
@@ -146,6 +150,8 @@ impl Drafts {
             self.owner = owner.to_string();
             self.items.clear();
             self.server.clear();
+            self.kept.clear();
+            self.held.clear();
             self.pushed_out.clear();
         }
         let now: std::collections::HashMap<&str, &str> = live.iter().filter(|(_, t)| !t.trim().is_empty()).map(|(k, t)| (k.as_str(), cut(t))).collect();
@@ -153,28 +159,39 @@ impl Drafts {
         self.items.retain(|d| now.contains_key(d.key.as_str())); // a changed one is moved to the end below
         changed |= self.items.len() != before;
         for (k, _) in live {
-            let Some(text) = now.get(k.as_str()) else { continue };
-            if self.pushed_out.get(k.as_str()).is_some_and(|t| t == text) {
-                continue;
-            }
-            self.pushed_out.remove(k.as_str());
-            match self.items.iter().position(|d| d.key == *k) {
-                Some(i) if self.items[i].text == *text => {}
-                found => {
-                    if let Some(i) = found {
-                        self.items.remove(i);
-                    }
-                    self.items.push(Draft { key: k.clone(), text: text.to_string(), at: unix_now(), channel: String::new() });
-                    changed = true;
-                }
-            }
+            changed |= now.get(k.as_str()).is_some_and(|text| self.put(k, text));
         }
+        changed
+    }
+
+    /// One draft that is not blank; whether that changed anything.
+    pub fn put(&mut self, key: &str, text: &str) -> bool {
+        let text = cut(text);
+        if self.pushed_out.get(key).is_some_and(|t| t == text) {
+            return false;
+        }
+        self.pushed_out.remove(key);
+        let found = self.items.iter().position(|d| d.key == key);
+        if found.is_some_and(|i| self.items[i].text == text) {
+            return false;
+        }
+        let channel = found.map(|i| self.items.remove(i).channel).unwrap_or_default();
+        self.items.push(Draft { key: key.to_string(), text: text.to_string(), at: unix_now(), channel });
         while self.items.len() > MAX_DRAFTS {
             let old = self.items.remove(0);
             self.pushed_out.insert(old.key, old.text);
-            changed = true;
         }
-        changed
+        true
+    }
+
+    /// Note the recoverable texts (cut and bounded like the drafts, the newest stay). `(changed, some of them went)`.
+    pub fn set_kept(&mut self, mut kept: Vec<&Draft>) -> (bool, bool) {
+        kept.sort_by(|a, b| (a.at, &a.key).cmp(&(b.at, &b.key)));
+        let new: Vec<Draft> = kept.iter().skip(kept.len().saturating_sub(MAX_DRAFTS)).map(|d| Draft { text: cut(&d.text).to_string(), ..(*d).clone() }).collect();
+        let went = self.kept.iter().any(|d| !new.contains(d));
+        let changed = self.kept != new;
+        self.kept = new;
+        (changed, went)
     }
 
     /// Only the deletions still to be confirmed: what may be kept when drafts themselves may not.
@@ -609,11 +626,11 @@ mod tests {
         assert_eq!(d.items.last().unwrap().key, "c:59");
         assert!(!d.update("o1", &l), "a second look at the same boxes must change nothing");
         assert_eq!(d.items[0].key, "c:10");
-        // each at most 16000 characters, cut on a character boundary
-        let long = "é".repeat(MAX_DRAFT_CHARS + 500);
+        // each at most 64 KiB, cut on a character boundary
+        let long = format!("a{}", "é".repeat(MAX_DRAFT_BYTES));
         let mut d = Drafts::default();
         d.update("o", &[("c:x".to_string(), long.as_str())]);
-        assert_eq!(d.items[0].text.chars().count(), MAX_DRAFT_CHARS);
+        assert_eq!(d.items[0].text.len(), MAX_DRAFT_BYTES - 1);
         assert!(!d.update("o", &[("c:x".to_string(), long.as_str())])); // the same long text is not "changed" every frame
     }
 

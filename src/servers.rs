@@ -340,20 +340,20 @@ impl App {
     }
 
     /// Why a switch would lose something, if it would.
-    fn switch_blocker(&self) -> Option<&'static str> {
-        let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).any(|t| !t.trim().is_empty());
-        if self.servers.removing.is_some() {
+    pub(crate) fn switch_blocker(&self) -> Option<String> {
+        let typed = || [self.draft.as_str(), self.thread.as_ref().map_or("", |t| t.draft.as_str())].into_iter().chain(self.drafts.values().map(String::as_str)).chain(self.thread_drafts.values().map(String::as_str)).chain(self.dsync.kept.values().map(|k| k.draft.text.as_str())).any(|t| !t.trim().is_empty());
+        let why = if self.servers.removing.is_some() {
             Some("A server is being removed: answer the keychain prompt first, or restart the app.") // also keeps its token from being used, or saved again, meanwhile
         } else if !self.servers.storing.is_empty() {
             Some("Your saved sign-in is still being changed: answer the keychain prompt first, or restart the app.") // whether the session can be kept is not known yet
         } else if self.quit_would_drop() {
             Some("Save or discard what you typed in the Admin console first.")
-        } else if self.pickers > 0 || self.all_atts().next().is_some() {
+        } else if self.pickers > 0 || self.all_atts().any(|a| !self.kept_on_server(a)) {
             Some("Send or remove the attached files first.")
         } else if self.sched.pending() {
             Some("A scheduled message is still being saved or was refused: finish it (open its team) first.")
-        } else if self.send.burn_channels().any(|c| !if self.current.as_deref() == Some(c) { &self.draft } else { self.drafts.get(c).map_or("", String::as_str) }.trim().is_empty()) {
-            Some("Burn-on-read text is never saved: send or clear it first.")
+        } else if let Some(key) = self.waiting_burn_text() {
+            return Some(format!("Burn-on-read text is never saved, and some waits in {}. Open it and send or clear the text, or choose Restore or Dismiss above the box. Signing out drops it.", self.box_name(&key)));
         } else if !self.send.unsent.is_empty() || !self.send.in_flight.is_empty() {
             Some("A message is not sent yet: wait for it, or delete it.")
         } else if self.editing.borrow().is_some() {
@@ -364,7 +364,8 @@ impl App {
             Some("Drafts are not kept on this computer: send or clear your unsent text first.")
         } else {
             None
-        }
+        };
+        why.map(String::from)
     }
 
     /// The settings to write now. Signed out, the current server is only known from the file (`load` reads it).
@@ -372,14 +373,28 @@ impl App {
         if self.logged_in && !self.server.is_empty() {
             self.config(&self.server)
         } else {
-            Config { name: self.servers.name.clone(), others: self.servers.others.clone(), ..load() }
+            Config { name: self.servers.name.clone(), others: self.others_to_save(), ..load() }
         }
+    }
+
+    /// The servers I am not on, as they may be written: what the settings say not to keep is kept for none of them.
+    pub(crate) fn others_to_save(&self) -> Vec<Profile> {
+        let mut others = self.servers.others.clone();
+        for p in &mut others {
+            if self.settings.forget_drafts {
+                p.drafts = p.drafts.without_text();
+            }
+            if self.settings.forget_drafts || self.settings.forget_searches {
+                (p.recent_searches, p.recent_owner) = Default::default();
+            }
+        }
+        others
     }
 
     /// Leave the current server for another (`Act::Switch`) or for an empty sign-in form (`Act::Add`).
     pub(crate) fn switch_server(&mut self, act: Act) {
         if let Some(why) = self.switch_blocker() {
-            self.status = why.into();
+            self.status = why;
             return;
         }
         if !self.edit_stash.is_empty() && self.servers.discard_asked.as_ref() != Some(&self.edit_stash) {
@@ -640,6 +655,25 @@ mod tests {
     fn two() -> Config {
         let b = Profile { server: "https://b.test".into(), name: "Bee".into(), username: "bob".into(), stay_signed_in: false, token_login: true, last_team: "tb".into(), drafts: draft("https://b.test\nu2", "for b"), ..Default::default() };
         Config { server: "https://a.test".into(), username: "ann".into(), last_team: "ta".into(), drafts: draft("https://a.test\nu1", "for a"), recent_searches: vec!["a secret".into()], others: vec![b], ..Default::default() }
+    }
+
+    #[test]
+    fn what_is_not_to_be_kept_is_written_for_no_server() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        app.logged_in = true;
+        app.server = "https://a.test".into();
+        app.stay = true;
+        app.draft_store = draft("https://a.test\nu1", "words for a");
+        (app.recent_searches, app.recent_owner) = (vec!["looked for a".into()], "a".into());
+        app.servers.others = vec![Profile { recent_searches: vec!["looked for b".into()], recent_owner: "b".into(), ..two().others.remove(0) }];
+        for (drafts, searches) in [(true, true), (true, false), (false, true)] {
+            (app.settings.forget_drafts, app.settings.forget_searches) = (!drafts, !searches);
+            let file = serde_json::to_string(&app.config("https://a.test")).unwrap();
+            for text in ["words for a", "for b"] {
+                assert_eq!(file.contains(&format!("\"{text}\"")), drafts, "{text}: {drafts} {searches}");
+            }
+            assert_eq!(file.matches("looked for").count(), if drafts && searches { 2 } else { 0 }, "{drafts} {searches}");
+        }
     }
 
     #[test]

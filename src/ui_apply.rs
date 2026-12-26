@@ -128,7 +128,13 @@ impl App {
         if let Some((channel, root)) = fa.thread_typing.take() {
             self.say_typing(channel, root);
         }
+        match fa.draft_note.take() {
+            Some((key, true)) => self.restore_mine(&key),
+            Some((key, false)) => self.dismiss_mine(&key),
+            None => {}
+        }
         if let Some((channel, root, msg, files)) = fa.reply.take() {
+            self.draft_sent(&channel, &root, &msg);
             self.status.clear();
             self.forget_undo(1);
             self.recall.push(&typing_scope(&channel, &root), &msg);

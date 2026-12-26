@@ -613,6 +613,7 @@ impl App {
         self.unread.remove(id);
         self.drafts.remove(id);
         self.dsync.base.remove(&format!("c:{id}")); // dropped, not deleted: the server hides it
+        self.forget_kept_in(id);
         self.send.kept.remove(id);
         self.attach_stash.remove(id);
         self.send.unsent.retain(|u| u.channel != id);

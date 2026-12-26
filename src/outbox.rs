@@ -66,6 +66,9 @@ impl App {
     /// Show the message as pending and hand it to the worker.
     pub(crate) fn post_message(&mut self, channel: String, root: String, msg: String, files: Vec<Att>, opts: priority::SendOpts) {
         let pending_id = format!("{}:{}:{}", self.my_id(), jiff::Timestamp::now().as_millisecond(), self.send.next_id);
+        if opts.burn {
+            self.dsync.burned_here.insert(pending_id.clone());
+        }
         self.send.unsent.push(Unsent { channel, root, msg, files, opts, pending_id, send_id: 0, error: None });
         self.dispatch(self.send.unsent.len() - 1);
         // the sender sees the pending row, also from further up
