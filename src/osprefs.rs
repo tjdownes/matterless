@@ -2,8 +2,8 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The system's settings the app follows: reduced motion and the size of text (mtl-q0k), and the 12 or 24-hour clock (mtl-7h3), which counts
-//! while the app's own is "Follow system". The first two add to the app's own settings: motion is reduced when either asks for it, and the Text size setting multiplies the system's, unless that is switched off in
-//! Settings, and only as far as the window has room (`zoom`).
+//! while the app's own is "Follow system". The first two add to the app's own settings: motion is reduced when either asks for it, and the
+//! Text size setting multiplies the system's, unless that is switched off in Settings, and only as far as the window has room (`zoom`).
 //! Read at the start and each time the window gets the focus (one changes them in another window). Reduced motion: macOS, Windows, and Linux
 //! through the settings portal. Text size: Windows, and GNOME on Wayland (on X11 the window system's scale already has it).
 //! macOS has no text size for apps to read: its setting covers only the apps that take part, by name.
