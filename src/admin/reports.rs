@@ -290,7 +290,7 @@ fn save(c: &Client, file: File, stopped: &dyn Fn() -> bool) -> Result<Ans, Strin
         }
     };
     let dir = crate::files::downloads_dir().ok_or("there is no Downloads folder")?;
-    let (saved, _) = crate::files::save_with(&dir, true, &name, false, |f| {
+    let (saved, _) = crate::files::save_with(&dir, true, &name, false, &Default::default(), |f| {
         // both hold private server data: readable by the owner only
         #[cfg(unix)]
         {

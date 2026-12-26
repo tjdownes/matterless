@@ -3120,12 +3120,12 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.clean_open_dir(); // first: a save has the rest of the exit to clean up after itself
         latex::forget(&self.ctx); // ends its helper process
         if !self.badge.is_empty() {
             desktop::set_badge(""); // a launcher count would otherwise outlive the app (Linux)
         }
         self.flush_prefs(true);
-        self.clean_open_dir();
         self.give_up_pending();
         self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
