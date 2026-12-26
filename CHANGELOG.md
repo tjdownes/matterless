@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Jump to an old message, small fixes** (bead mtl-iiz4): a message edited while you were offline shows its new text once a page around a linked message contains it, a thread's reply count is no longer one too low when such a page is faster than the live event, and replies of a thread deleted meanwhile do not come back with a page.
 - **The Files window drops the files of a message that burned or was deleted, also when the app never loaded that message** (bead mtl-tuf0), with its picture and an open preview. Before, only files of messages it knew went.
 - **Fixed: a question about a link stayed open, with the link's words, after its burn-on-read message burned** (bead mtl-g0d9). It now closes with any message that burns, because the app does not know which one it came from.
 - **Fixed: a crafted progressive JPEG could get past the memory limit of thumbnails**, and a scheduled message's open menu or keyboard focus was lost when its row scrolled far out of view (bead mtl-g0d9).
