@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **The worker's 786-line list of commands is split into one function per family (developers)** (bead mtl-8uld), in `src/worker/run.rs`. Which commands run in order, and which in the background, is unchanged.
 - **The message box and the reply box send through the same code (developers)** (bead mtl-x8li): `App::send_post`, and `outbox::refusal` for why something cannot be sent. Nothing changes for users; replies still carry no priority or burn-on-read.
 - **Security: a sign-out counts even if you quit before answering the keychain's question** (bead mtl-wk81). The app notes the server's address (never the token), does not use that saved sign-in any more, and deletes it at the next start. Before, signing out of a personal access token this way signed you in again, and the sign-in of a server you replaced stayed in the keychain for good.
 - **Drafts on several devices, small fixes** (bead mtl-lxop): the app hears at once when an admin turns burn-on-read on or off, and does not guess what a deleted draft was while it cannot read that setting. A burn-on-read message you scheduled, or one whose answer was lost on the way, no longer turns the next draft burn-on-read. "Not shared with your other devices" ends when the server stops offering burn-on-read, or when the whole text is in a draft from another device. An earlier text kept from a channel you left no longer stops switching servers once drafts are not saved.
