@@ -83,7 +83,7 @@ impl Action {
 pub fn count_tokens(c: &Client) -> Result<u64, String> {
     let v = c.get_value("/users/tokens/non_compliant/count").map_err(|e| {
         let e = e.to_string();
-        if e.starts_with("404") { "This server cannot do this: it needs Mattermost 12.0 or newer.".into() } else { e }
+        if crate::api::status(&e) == Some(404) { "This server cannot do this: it needs Mattermost 12.0 or newer.".into() } else { e }
     })?;
     v["count"].as_u64().ok_or_else(|| "The server did not say how many tokens there are.".into())
 }

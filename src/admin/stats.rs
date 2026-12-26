@@ -128,7 +128,7 @@ fn edition_lines(license: &Value, server: Result<&Value, String>, ping: Result<&
     l.push(("Server health", match ping {
         Ok(p) => text(&p["status"]).unwrap_or_else(|| NA.into()),
         // the server answers 500 when it finds itself unhealthy
-        Err(why) if why.starts_with("500") => "Unhealthy".into(),
+        Err(why) if crate::api::status(&why) == Some(500) => "Unhealthy".into(),
         Err(why) => format!("{NA} ({why})"),
     }));
     if licensed {

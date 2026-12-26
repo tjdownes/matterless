@@ -172,7 +172,7 @@ fn username(typed: &str) -> Option<String> {
 /// The user with this (typed) name, as the server has them; the answer has a valid id.
 pub(super) fn user_named(c: &Client, typed: &str) -> Result<Value, String> {
     let name = username(typed).ok_or("That is not a username. Nothing was changed.")?;
-    let u = c.get_value(&format!("/users/username/{name}")).map_err(|x| if x.to_string().starts_with("404") { format!("There is no user @{name}. Nothing was changed.") } else { x.to_string() })?;
+    let u = c.get_value(&format!("/users/username/{name}")).map_err(|x| if crate::api::status(&x.to_string()) == Some(404) { format!("There is no user @{name}. Nothing was changed.") } else { x.to_string() })?;
     let ok = u["username"].as_str() == Some(name.as_str()) && u["id"].as_str().is_some_and(|i| safe_id(i).is_ok());
     if ok { Ok(u) } else { Err("unexpected answer".into()) }
 }
