@@ -19,6 +19,8 @@ mod video_proto;
 mod pdf_proto;
 mod text;
 
+#[path = "../../latex-helper/src/heap.rs"]
+mod heap;
 #[path = "../../latex-helper/src/inherited.rs"]
 mod inherited;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -31,9 +33,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::kurbo::Affine;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{RenderCache, RenderSettings, render_into};
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::{self, Read};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use video_proto::{EXIT_TOO_LARGE, MAX_MEDIA, R_DONE, R_ERROR, R_FRAME, R_HELLO, R_META, R_TEXT, VERSION, write_msg};
 
@@ -42,50 +42,8 @@ const MAX_MEMORY: usize = 768 << 20;
 /// Nested forms and groups recurse: more than the 8 MB a main thread has.
 const STACK: usize = 64 << 20;
 
-struct Capped;
-static USED: AtomicUsize = AtomicUsize::new(0);
-
-/// Count `n` more bytes. Too many end the process here and now: a null answer would abort it, and macOS writes a crash report for that.
-fn take(n: usize) {
-    if USED.fetch_add(n, Ordering::Relaxed).saturating_add(n) > MAX_MEMORY {
-        // SAFETY: ends the process without running anything else
-        unsafe { libc::_exit(EXIT_TOO_LARGE) }
-    }
-}
-
-/// An answer of the system: none means that `RLIMIT_AS` came first (Linux), which is too much memory as well.
-fn got(p: *mut u8) -> *mut u8 {
-    if p.is_null() {
-        // SAFETY: ends the process without running anything else
-        unsafe { libc::_exit(EXIT_TOO_LARGE) }
-    }
-    p
-}
-
-// SAFETY: every call goes to the system allocator unchanged, or does not return.
-unsafe impl GlobalAlloc for Capped {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        take(l.size());
-        got(unsafe { System.alloc(l) })
-    }
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        take(l.size());
-        got(unsafe { System.alloc_zeroed(l) })
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        unsafe { System.dealloc(p, l) };
-        USED.fetch_sub(l.size(), Ordering::Relaxed);
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
-        take(new);
-        let q = got(unsafe { System.realloc(p, l, new) });
-        USED.fetch_sub(l.size(), Ordering::Relaxed);
-        q
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Capped = Capped;
+static ALLOCATOR: heap::Capped = heap::Capped::new(MAX_MEMORY, EXIT_TOO_LARGE);
 
 /// From here on: no new file, socket or process, no file growth, no core dump, and ten seconds of processor time. Stdin and stdout stay
 /// open. The limits are hard, so nothing in this process can raise them again. Tried out before it is trusted: if one does not hold, no
@@ -98,7 +56,7 @@ fn lock_down() -> Result<(), String> {
         (libc::RLIMIT_CORE, 0),
         (libc::RLIMIT_NPROC, 0),
         (libc::RLIMIT_NOFILE, 0),
-        #[cfg(target_os = "linux")] // also what the allocator below does not see (macOS refuses this one)
+        #[cfg(target_os = "linux")] // also what the allocator does not see (macOS refuses this one)
         (libc::RLIMIT_AS, 2 * MAX_MEMORY as u64),
     ];
     for (what, max) in limits {
@@ -221,6 +179,24 @@ fn main() {
         _ => "it could not be read".into(), // the renderer panicked, or there was no thread
     };
     refuse(&e);
+}
+
+#[cfg(test)]
+mod heap_tests {
+    /// Counted by their size alone, this many of one byte would fit many times over.
+    #[test]
+    fn many_tiny_blocks_reach_the_limit() {
+        let me = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "--ignored", "heap_tests::tiny_pieces"]).output().unwrap();
+        assert_eq!(me.status.code(), Some(super::EXIT_TOO_LARGE));
+    }
+
+    #[test]
+    #[ignore = "run by many_tiny_blocks_reach_the_limit"]
+    fn tiny_pieces() {
+        for _ in 0..super::MAX_MEMORY / 16 {
+            std::mem::forget(std::hint::black_box(Box::new(1u8)));
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

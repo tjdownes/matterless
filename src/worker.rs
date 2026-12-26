@@ -350,6 +350,8 @@ struct Session {
     media_emoji: Sender<Key>,
     /// The video the player wants (it must not wait behind posters).
     play_video: Sender<crate::mediathreads::Play>,
+    /// The last videos of both threads.
+    videos: VideoCache,
     /// Pages of the PDF in the viewer.
     pdf: Sender<Option<crate::pdf::Job>>,
     /// Its own background threads and limits, so that a server that hangs delays nothing of the next one. The threads end with the session,
@@ -588,9 +590,9 @@ fn install(SignedIn { client: c, pat, me, teams, order, caps, .. }: SignedIn, se
     let video_cache = cache.clone();
     let media_video = media_loop(&c, out, &stop, move |c, out, key| load_poster(c, out, &video_cache, key));
     let media_emoji = media_loop(&c, out, &stop, load_emoji);
-    let play_video = spawn_play_thread(c.clone(), out.clone(), stop.clone(), cache);
+    let play_video = spawn_play_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
     let pdf = crate::pdf::spawn_thread(c.clone(), out.clone(), stop.clone());
-    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video, pdf, pool: Pool::new(POOL_THREADS, POOL_KEPT, POOL_QUEUE), busy: Busy::default() });
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video, videos: cache, pdf, pool: Pool::new(POOL_THREADS, POOL_KEPT, POOL_QUEUE), busy: Busy::default() });
 }
 
 /// When the server is asked if my session is over: at most this often after a hint, this often without one, and how long after a yes again.
@@ -745,6 +747,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
         Cmd::PlayVideo { id, size, burn, closed } => {
             let _ = session.play_video.send(crate::mediathreads::Play { id, size, burn, closed });
         }
+        Cmd::ForgetVideos(ids) => crate::mediathreads::forget_videos(&session.videos, ids),
         Cmd::Pdf(job) => {
             let _ = session.pdf.send(job);
         }

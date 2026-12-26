@@ -906,7 +906,7 @@ mod tests {
 
     #[test]
     fn inline_formulas_keep_their_source_through_the_markdown_steps() {
-        let known = markdown::Known { users: ["bob".to_string()].into(), ..Default::default() };
+        let known = markdown::Known { users: std::rc::Rc::new(["bob".to_string()].into()), ..Default::default() };
         let on = ctx_with(true, true);
         let text = "hi @bob :smile: $a_1 * b_2 :smile: @bob ![x](y) `q` $ and\n**$\\#1$** `$no$`";
         let (out, spots) = prepare(&on, text, &known);

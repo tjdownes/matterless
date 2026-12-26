@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! What this process may use, whatever a formula does. All unsafe code of this crate is here, in `inherited` and in `sandbox`.
+//! What this process may use, whatever a formula does. All unsafe code of this crate is here, in `heap`, in `inherited`
+//! and in `sandbox`.
 //!
-//! - Memory: the allocator below ends the process before it goes over `MEMORY`. It is ours because macOS has no limit that
+//! - Memory: the allocator in `heap` ends the process before it goes over `MEMORY`. It is ours because macOS has no limit that
 //!   works: `RLIMIT_AS` and `RLIMIT_DATA` are accepted there, but 2 GB in small pieces went past them (measured on macOS 27). Linux
 //!   (`RLIMIT_AS`) and Windows (a job object) limit the process as well.
 //! - Files and network: on macOS and Linux what the app left open for its children is closed (the system's graphics code does that with its
@@ -14,9 +15,6 @@
 //!   process that hangs).
 //! - Traces: on macOS and Linux a crash, also a stack overflow, is a plain exit, so macOS writes no crash report; there is no core file.
 //!   (On Linux, once the program is sealed, the sandbox ends one that aborts: SIGSYS.)
-
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// The exit code when there is no more memory.
 const OUT_OF_MEMORY: i32 = 3;
@@ -32,55 +30,8 @@ const PROCESS_MEMORY: usize = 2 * MEMORY;
 #[cfg(unix)]
 const LIFE: u64 = 600;
 
-struct Capped;
-
 #[global_allocator]
-static HEAP: Capped = Capped;
-static USED: AtomicUsize = AtomicUsize::new(0);
-
-/// What an allocation is counted as: with 16 bytes of the allocator's own (one byte takes 32 from glibc), or many tiny ones would count for
-/// far less than they take.
-fn cost(layout: Layout) -> usize {
-    (layout.size().max(layout.align()) + 16).next_multiple_of(16)
-}
-
-/// Ends the process at once: nothing is cleaned up, allocated or reported.
-#[allow(unsafe_code)]
-fn quit(code: i32) -> ! {
-    // SAFETY: no arguments but the code; `_exit` may be called anywhere, also in a signal handler and in an allocator.
-    #[cfg(unix)]
-    unsafe {
-        libc::_exit(code)
-    }
-    // SAFETY: the handle is this process itself.
-    #[cfg(windows)]
-    unsafe {
-        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-        let _ = TerminateProcess(GetCurrentProcess(), code as u32);
-        std::process::abort()
-    }
-}
-
-// SAFETY: every call goes to the system's allocator unchanged, or does not return. (The provided `realloc` and `alloc_zeroed` are built on
-// these two, so they count the same.)
-#[allow(unsafe_code)]
-unsafe impl GlobalAlloc for Capped {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if USED.fetch_add(cost(layout), Relaxed).saturating_add(cost(layout)) > MEMORY {
-            quit(OUT_OF_MEMORY);
-        }
-        let at = unsafe { System.alloc(layout) };
-        if at.is_null() {
-            quit(OUT_OF_MEMORY); // the limit of the whole process came first
-        }
-        at
-    }
-
-    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-        USED.fetch_sub(cost(layout), Relaxed);
-        unsafe { System.dealloc(at, layout) }
-    }
-}
+static HEAP: crate::heap::Capped = crate::heap::Capped::new(MEMORY, OUT_OF_MEMORY);
 
 /// Before anything is read. None: a limit could not be set, and nothing must be drawn.
 #[cfg(unix)]
@@ -158,7 +109,7 @@ pub fn time_used() -> std::time::Duration {
 /// The memory in use.
 #[cfg(test)]
 pub fn memory() -> usize {
-    USED.load(Relaxed)
+    HEAP.used()
 }
 
 #[cfg(test)]
@@ -182,12 +133,13 @@ mod tests {
         }
     }
 
-    /// Memory that `Capped` does not count, and other processes.
+    /// Memory that `HEAP` does not count, and other processes.
     #[cfg(windows)]
     #[test]
     #[ignore = "run by the_limits_hold"]
     #[allow(unsafe_code)]
     fn the_job_holds() {
+        use std::alloc::{GlobalAlloc, Layout, System};
         let starts = || Command::new(std::env::current_exe().unwrap()).arg("--list").output().is_ok_and(|o| o.status.success());
         let all = Layout::from_size_align(PROCESS_MEMORY, 16).unwrap();
         // SAFETY: the size is not 0, and what was given out goes back once, with the same layout.

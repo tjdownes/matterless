@@ -304,12 +304,13 @@ impl App {
     /// With collapsed reply threads these counts are root posts only: replies are summed up by `notify_missed_threads`.
     pub(crate) fn notify_missed(&mut self, ms: &[Member]) {
         let Some((since, before)) = self.missed.take() else { return };
+        let channels: HashMap<&str, &Channel> = self.channels.iter().map(|c| (c.id.as_str(), c)).collect();
         let found = ms
             .iter()
             .filter(|m| !(self.window_focused && self.on_screen(&m.channel_id)))
             .filter_map(|m| {
-                let c = self.channels.iter().find(|c| c.id == m.channel_id)?;
-                let n = self.missed_in(&m.channel_id, (c.total_msg_count, m.msg_count, m.mention_count), since, &before);
+                let c = channels.get(m.channel_id.as_str())?;
+                let n = self.missed_in(&m.channel_id, &c.kind, (c.total_msg_count, m.msg_count, m.mention_count), since, &before);
                 (n > 0).then(|| Missed { n, channel: m.channel_id.clone(), root: String::new(), place: clean_name(&self.label(c)) })
             })
             .collect();
@@ -319,13 +320,14 @@ impl App {
     /// The same for the teams that are not open, when the list of all my channels has just been read.
     fn notify_missed_away(&mut self) {
         let Some((since, before)) = self.notif.away_before.take() else { return };
+        let here: HashSet<&str> = self.channels.iter().map(|c| c.id.as_str()).collect();
         let found = self
             .notif
             .away
             .iter()
-            .filter(|(id, a)| Some(a.team.as_str()) != self.team_id() && !self.channels.iter().any(|c| c.id == **id))
+            .filter(|(id, a)| Some(a.team.as_str()) != self.team_id() && !here.contains(id.as_str()))
             .filter_map(|(id, a)| {
-                let n = self.missed_in(id, (a.total, a.seen, a.mentions), since, &before);
+                let n = self.missed_in(id, "", (a.total, a.seen, a.mentions), since, &before);
                 (n > 0).then(|| self.away_title(id)).flatten().map(|place| Missed { n, channel: id.clone(), root: String::new(), place })
             })
             .collect();
@@ -333,10 +335,11 @@ impl App {
     }
 
     /// How many messages of a channel are worth telling (see `notify::missed`). `since`: when the connection came back.
-    fn missed_in(&self, id: &str, now: (i64, i64, i64), since: f64, before: &UnreadCounts) -> i64 {
+    /// `kind`: the channel's type, empty for one of another team.
+    fn missed_in(&self, id: &str, kind: &str, now: (i64, i64, i64), since: f64, before: &UnreadCounts) -> i64 {
         let props = self.props_of(id);
         // of a group message at "mention" the counts do not say whether I am named (the server counts every one)
-        let unsure = props.desktop == Level::Mention && self.channels.iter().any(|c| c.id == id && c.kind == "G");
+        let unsure = props.desktop == Level::Mention && kind == "G";
         if unsure || self.last_notified.get(id).is_some_and(|t| *t >= since) {
             return 0; // (or told live already)
         }
@@ -870,7 +873,7 @@ mod tests {
     fn a_group_message_at_mention_is_left_out_of_the_summary() {
         let mut app = two_teams();
         let c = app.channels.iter().find(|c| c.kind == "G").unwrap().clone();
-        let n = |app: &App| app.missed_in(&c.id, (9, 0, 9), 1.0, &HashMap::new());
+        let n = |app: &App| app.missed_in(&c.id, &c.kind, (9, 0, 9), 1.0, &HashMap::new());
         assert_eq!(n(&app), 9);
         app.notif.member.insert(c.id.clone(), ChannelProps { desktop: Level::Mention, ..Default::default() });
         assert_eq!(n(&app), 0);
