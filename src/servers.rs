@@ -864,14 +864,13 @@ mod tests {
         // (a group's own fields come as `group.field`, below)
         let mut all: Vec<(String, String)> = fields!(App of app =>
         tx, rx, login, logged_in, boot, gate, ext_inbox, ext_pending, quit_hold, ext_focus, me, teams, team, channels, current, posts, names,
-        deactivated, asked, draft, status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, list, panel, recall, alerts,
+        deactivated, lookups, draft, status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, list, panel, recall, alerts,
         settings, settings_open, admin, applied_theme, lang, last, recent_searches, recent_owner, last_notified, window_focused, badge,
         badge_focused, tray, md, prepared, links, draft_store, dsync, missed, pics, media, edit, post_dlg, sched, history, unburned, burn_files,
         picker, search, about, logo, chan, dm, details, details_seq, crt_owed, pins, bm, fl, threads, profile, security, fav, rows, sp, cats,
         chan_rev, row_cache, notif, unread_state, jump, visits, team_state, attach, attach_tx, attach_rx, who, cstat, recent, drafts_fp,
         drafts_open, prefs_dirty, prefs_saved_at, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, boxes, reactions_in_flight, caps,
-        send, burn, dels, frame, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, drafts, now, lookups_blocked_until,
-        pending, server, servers,
+        send, burn, dels, frame, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, drafts, now, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -896,6 +895,7 @@ mod tests {
         part("boxes", fields!(composer::Boxes of &app.boxes => preview, ids, last, refocus));
         part("who", fields!(drain_misc::Who of &app.who => presence, presence_asked, my_status_set, typing, typing_sent));
         part("panel", fields!(ui_thread::Panel of &app.panel => drafts, heights, jump, last, focus));
+        part("lookups", fields!(drain_misc::Lookups of &app.lookups => asked, pending, blocked_until));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }

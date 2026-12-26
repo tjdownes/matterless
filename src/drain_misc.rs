@@ -22,6 +22,16 @@ pub struct Who {
     pub typing_sent: (String, f64),
 }
 
+/// User names to ask the server for.
+#[derive(Default)]
+pub struct Lookups {
+    pub asked: HashSet<String>,
+    /// User ids to look up, sent as one request per frame.
+    pub pending: Vec<String>,
+    /// Do not retry name lookups before this time.
+    pub blocked_until: f64,
+}
+
 impl App {
     pub(crate) fn on_recent(&mut self, l: Vec<(String, u32)>) {
         self.recent.loaded = true;
@@ -83,9 +93,9 @@ impl App {
 
     pub(crate) fn on_names_failed(&mut self, ids: Vec<String>) {
         for id in ids {
-            self.asked.remove(&id);
+            self.lookups.asked.remove(&id);
         }
-        self.lookups_blocked_until = self.now + 10.0;
+        self.lookups.blocked_until = self.now + 10.0;
         self.ctx.request_repaint_after(std::time::Duration::from_secs(11));
     }
 

@@ -216,7 +216,7 @@ impl App {
     }
 
     pub(crate) fn on_me(&mut self, m: Me) {
-        self.asked.insert(m.id.clone());
+        self.lookups.asked.insert(m.id.clone());
         self.names.insert(m.id.clone(), m.username.clone());
         self.notif.prefs = notify::Prefs::of(&m);
         self.me = Some(m);

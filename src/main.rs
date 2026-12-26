@@ -385,7 +385,8 @@ struct App {
     names: sidebar::Tracked<HashMap<String, String>>,
     /// People whose account is deactivated, as far as their record was read (`dm.rs`).
     deactivated: HashSet<String>,
-    asked: HashSet<String>,
+    /// User names to ask the server for.
+    lookups: drain_misc::Lookups,
     draft: String,
     status: String,
     /// The last status line that reports a success (`notice`), so it is not drawn as an error.
@@ -552,10 +553,6 @@ struct App {
     drafts: drafts::DraftMap,
     /// Seconds since start, refreshed each frame (egui clock).
     now: f64,
-    /// Do not retry name lookups before this time.
-    lookups_blocked_until: f64,
-    /// User ids to look up, sent as one request per frame.
-    pending: Vec<String>,
     /// Normalized server URL of the signed-in session (keychain key).
     server: String,
     /// The other servers (spec 077).
@@ -651,7 +648,7 @@ impl App {
             posts: vec![],
             names: Default::default(),
             deactivated: Default::default(),
-            asked: HashSet::new(),
+            lookups: Default::default(),
             draft: String::new(),
             status: String::new(),
             switcher: None,
@@ -752,8 +749,6 @@ impl App {
             tray: Default::default(),
             drafts: Default::default(),
             now: 0.0,
-            lookups_blocked_until: 0.0,
-            pending: vec![],
             server: String::new(),
             servers: servers::State::new(cfg.name, cfg.others),
         };
@@ -845,8 +840,8 @@ impl App {
     }
 
     fn lookup(&mut self, id: &str) {
-        if self.now >= self.lookups_blocked_until && !self.names.contains_key(id) {
-            admit_lookup(&mut self.asked, &mut self.pending, id);
+        if self.now >= self.lookups.blocked_until && !self.names.contains_key(id) {
+            admit_lookup(&mut self.lookups.asked, &mut self.lookups.pending, id);
         }
     }
 
@@ -916,7 +911,7 @@ impl App {
     }
 
     fn flush_lookups(&mut self) {
-        for ids in std::mem::take(&mut self.pending).chunks(LOOKUP_BATCH) {
+        for ids in std::mem::take(&mut self.lookups.pending).chunks(LOOKUP_BATCH) {
             self.cmd(Cmd::Users(ids.to_vec()));
         }
     }
