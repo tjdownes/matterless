@@ -4,6 +4,11 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: the number beside a team's icon missed mentions in replies when collapsed reply threads are off** (bead mtl-upuy).
+- **Fixed: a message deleted while you were offline could stay in a channel that had been empty when you opened it** (bead mtl-hhtn).
+- **The Files window says so when the server lists only the newest 100 files** (bead mtl-bfhp), as Mattermost does without a search engine.
+- **Browse channels lists all archived channels, up to 5000**, not the first 200 (bead mtl-yab0.20), and says so when some are missing.
+- **More tests against the local server (developers)**: channel management, two servers at once, emails, single sign-on offers, plugin switches, weekly scheduled messages and image links; [docs/testing.md](docs/testing.md) has the list.
 - **Dates and time zones come from `jiff`** (bead mtl-wsqc) instead of chrono and chrono-tz, which nobody maintains any more. Dates look the same; the time zone rules of other people's clocks are the current ones (2026f). After you change the time zone of your computer, the times shown follow within 5 minutes instead of at once; scheduled messages, reminders and "clear after" use the new zone immediately.
 - **Tests: self-signed and wrong-host certificates are refused** by the live connection, requests and the update check, against a server on this computer (developers).
 - **The demo mode's code is no longer in release builds**, and notes for developers (single instance off, no update key, update settings not saved) reach the terminal only with `MATTERLESS_DEBUG=1` (bead mtl-su11).
