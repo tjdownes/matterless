@@ -380,7 +380,7 @@ fn acknowledgement_and_burn_events_are_read_and_junk_is_ignored() {
 #[test]
 fn live_preference_events_keep_only_the_sidebar_ones_and_are_bounded() {
     let ev = |name: &str, key: &str, text: String| serde_json::json!({"event": name, "data": {key: text}});
-    let list = r#"[{"category":"direct_channel_show","name":"u1","value":"false"},{"category":"theme","name":"","value":"x"}]"#;
+    let list = r#"[{"category":"direct_channel_show","name":"u1","value":"false"},{"category":"tutorial_step","name":"u1","value":"x"}]"#;
     match super::post_change_event(&ev("preferences_changed", "preferences", list.into())) {
         Some(super::WsEvent::Prefs(l, false)) => assert_eq!(l.len(), 1),
         _ => panic!("changed"),
@@ -390,7 +390,8 @@ fn live_preference_events_keep_only_the_sidebar_ones_and_are_bounded() {
     assert!(matches!(super::post_change_event(&ev("preference_changed", "preference", tone.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1));
     let one = r#"{"category":"sidebar_settings","name":"limit_visible_dms_gms","value":"40"}"#;
     assert!(matches!(super::post_change_event(&ev("preference_changed", "preference", one.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1));
-    assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"theme"}]"#.into())).is_none());
+    assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"tutorial_step"}]"#.into())).is_none());
+    assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"theme","name":"","value":"{}"}]"#.into())).is_some());
     assert!(super::post_change_event(&ev("preferences_changed", "preferences", "not json".into())).is_none());
     assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"favorite_channel","name":"c1","value":"true"}]"#.into())).is_some());
     let list = r#"[{"category":"flagged_post","name":"p1","value":"true"},{"category":"display_settings","name":"collapsed_reply_threads","value":"on"},{"category":"display_settings","name":"name_format","value":"username"}]"#;

@@ -419,7 +419,7 @@ impl When {
     pub fn how(&self) -> String {
         match (self.time, &self.zone) {
             (false, _) => "YYYY-MM-DD".into(),
-            (true, None) => "YYYY-MM-DD HH:MM, your local time".into(),
+            (true, None) => format!("YYYY-MM-DD HH:MM, {}", crate::dates::whose()),
             (true, Some(z)) => format!("YYYY-MM-DD HH:MM, the time in {}", z.iana_name().unwrap_or("UTC")),
         }
     }

@@ -7,13 +7,17 @@
 //! This module is a child of the crate root, so it can reach `App`'s private fields.
 
 use super::*;
-use crate::settings::{Clock, Density, SendMode, Settings};
+use crate::forms::Source;
+use crate::forms_ui::Menu;
+use crate::settings::{Account, Clock, Density, Look, Outcome, SendMode, Settings};
 use serde_json::Value;
 
 /// Longest list of mention words (characters) we send or show.
 pub const KEYS_CHARS: usize = 200;
 /// Most preferences read from one answer (the list also holds every saved post and favorite).
 const SCAN_MAX: usize = 50_000;
+/// Most themes kept (one for all teams, and one per team that has its own).
+const THEMES_MAX: usize = 500;
 /// The preferences the app reads and writes: (category, name).
 const SYNCED: [(&str, &str); 10] = [
     ("display_settings", "military_time"),
@@ -195,13 +199,15 @@ const LEVELS: [&str; 3] = ["all", "mention", "none"];
 const BOOLS: [&str; 2] = ["true", "false"];
 const COMMENTS: [&str; 3] = ["any", "root", "never"];
 
-/// A value for one of my notify settings in a form the server takes, or None.
+/// A value for one of my account's settings (see `account_body`) in a form the server takes, or None.
 pub fn notify_value(key: &str, value: &str) -> Option<String> {
     let one_of = |a: &[&str]| a.contains(&value).then(|| value.to_string());
     match key {
         "desktop" | "push" => one_of(&LEVELS),
         "email" | "first_name" | "channel" => one_of(&BOOLS),
         "comments" => one_of(&COMMENTS),
+        "timezone" if value.is_empty() => Some(String::new()),
+        "timezone" => crate::dates::zone(value).and_then(|z| crate::dates::name(&z).map(String::from)),
         "mention_keys" => {
             let words: Vec<String> = value.split(',').map(|w| w.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()).filter(|w| !w.is_empty()).collect();
             let joined: String = words.join(",").chars().take(KEYS_CHARS).collect();
@@ -210,6 +216,45 @@ pub fn notify_value(key: &str, value: &str) -> Option<String> {
         _ => None,
     }
 }
+
+/// The body of `PUT /users/me/patch` that changes one of my account's settings: a notify setting, or "timezone" (the name of a zone, "" for
+/// automatic, which tells the server this computer's; the server takes the whole map, with text for the switch, as the web app sends it).
+pub fn account_body(me: &crate::api::Me, key: &str, value: &str) -> Option<Value> {
+    if key != "timezone" {
+        return Some(serde_json::json!({"notify_props": notify_body(me, key, value)?}));
+    }
+    let zone = notify_value(key, value)?;
+    let system = jiff::tz::TimeZone::system();
+    let here = if zone.is_empty() { crate::dates::name(&system).unwrap_or_default() } else { "" };
+    Some(serde_json::json!({"timezone": {"useAutomaticTimezone": zone.is_empty().to_string(), "automaticTimezone": here, "manualTimezone": zone}}))
+}
+
+/// Settings > Display: the time zone of my account, automatic (this computer's) or one from the list.
+pub fn time_zone(ui: &mut egui::Ui, a: &Account, o: &mut Outcome) {
+    static ZONES: std::sync::LazyLock<Source> = std::sync::LazyLock::new(|| Source::Options(dates::names().into_iter().map(|n| (n.replace('_', " "), n)).collect()));
+    let zone = a.me.map(|m| m.timezone.clone()).unwrap_or_default();
+    let mut auto = !zone.manual;
+    ui.add_enabled_ui(a.me.is_some() && !a.saving, |ui| {
+        if kit::switch_row(ui, "Set the time zone automatically (account)", "Uses this computer's. Off: times here, in the web app and in your server's emails follow the zone you choose.", &mut auto).changed() {
+            let system = jiff::tz::TimeZone::system();
+            o.notify = Some(("timezone", if auto { String::new() } else { dates::name(&system).unwrap_or("UTC").to_string() })); // as the web app: start from here
+        }
+        if zone.manual {
+            let name = zone.chosen.as_ref().and_then(dates::name).map(String::from);
+            let chosen: Vec<String> = name.into_iter().collect();
+            let known: Vec<_> = chosen.iter().map(|n| (n.clone(), n.clone())).collect(); // one that is not in the list, such as Etc/UTC
+            let menu = Menu { salt: egui::Id::unique("time_zone"), hint: "Choose a time zone", chosen: &chosen, multi: false, source: &ZONES, known: &known };
+            if let Some((_, zone)) = menu.show(ui, (&Default::default(), &[])) {
+                o.notify = Some(("timezone", zone));
+            }
+            if chosen.is_empty() {
+                ui.label(kit::caption(UNKNOWN_ZONE));
+            }
+        }
+    });
+}
+
+const UNKNOWN_ZONE: &str = "This app does not know the zone chosen in your account, so times here are this computer's.";
 
 /// My notify settings with one changed: the whole map, because the server replaces it. Only text values are carried over.
 pub fn notify_body(me: &crate::api::Me, key: &str, value: &str) -> Option<Value> {
@@ -238,19 +283,44 @@ pub fn notify_get<'a>(me: Option<&crate::api::Me>, key: &str, allowed: impl Into
 pub struct PrefsState {
     inflight: HashSet<&'static str>,
     queued: HashMap<&'static str, Vec<Item>>,
-    /// A change to my notification settings is being saved.
+    /// A change to my account's notification settings or time zone is being saved.
     pub notify_busy: bool,
+    /// The themes set in my account, by team ("": every other team); None until my preferences are here.
+    themes: Option<HashMap<String, Look>>,
+    /// My preferences are being read.
+    asked: bool,
+    /// The categories written since then: that answer may be older than the write.
+    wrote: HashSet<&'static str>,
     /// Sent with a change; constant since `App::start_over`: a sign-out drops the app with its channels, so no older answer arrives (bead mtl-wged).
     pub epoch: u64,
 }
 
+impl PrefsState {
+    /// A `theme` preference, from the list at sign-in or live. One that is not a theme counts as not set, as in the web app.
+    pub fn note_theme(&mut self, p: &Value, deleted: bool) {
+        let (Some(themes), Some(team)) = (self.themes.as_mut(), p["name"].as_str().filter(|n| n.is_empty() || safe_id(n).is_ok())) else { return };
+        if themes.len() >= THEMES_MAX && !themes.contains_key(team) {
+            return;
+        }
+        match p["value"].as_str().filter(|_| !deleted).and_then(crate::custom_theme::of_account) {
+            Some(look) => drop(themes.insert(team.to_string(), look)),
+            None => drop(themes.remove(team)),
+        }
+    }
+}
+
 impl App {
-    /// Ask for my preferences (after sign-in).
+    /// Ask for my preferences (after sign-in, and when the connection is back), unless they are on their way.
     pub fn load_prefs(&mut self) {
+        if std::mem::replace(&mut self.sp.asked, true) {
+            return;
+        }
+        self.sp.wrote.clear();
         self.cmd(Cmd::Prefs);
     }
 
     pub fn on_prefs(&mut self, r: Result<Vec<Value>, String>) {
+        self.sp.asked = false;
         // a failure is not worth a message: the app keeps what it has and asks again in a while (draft sync waits for the answer)
         if r.is_err() {
             self.dsync.prefs_retry_at = Some(self.now + 60.0);
@@ -260,13 +330,27 @@ impl App {
             (self.dsync.prefs_known, self.dsync.dirty) = (true, true);
             let lost = self.rows.adopt(closed_conversations(&list));
             self.note_lost(lost);
-            let skip = inflight(&self.sp);
+            self.sp.themes = Some(HashMap::new());
+            list.iter().take(SCAN_MAX).filter(|p| p["category"] == "theme").for_each(|p| self.sp.note_theme(p, false));
+            let mut skip = inflight(&self.sp);
+            skip.extend(&self.sp.wrote);
             let new = merged(&self.settings, &list, &skip);
             if new != self.settings {
                 self.settings = new;
                 self.save_settings();
             }
         }
+    }
+
+    /// What to draw with: the theme in Settings, or with "Use my Mattermost theme" the one my account has for the open team, else for all teams,
+    /// else the server's default (`getTheme` in the web app). The one in Settings also serves until I am signed in and my preferences are here.
+    /// shortcut: newer servers can keep a light and a dark theme that follow the system (`sync_theme_with_os`); bead mtl-27yj.
+    pub fn look(&self) -> Look {
+        let Some(themes) = self.sp.themes.as_ref().filter(|_| self.settings.account_theme) else {
+            return (self.settings.theme, self.settings.custom_theme);
+        };
+        let own = self.team_id().and_then(|t| themes.get(t));
+        own.or_else(|| themes.get("")).copied().unwrap_or((self.caps.default_theme.unwrap_or(crate::settings::Theme::Denim), None))
     }
 
     pub fn save_settings(&mut self) {
@@ -305,6 +389,7 @@ impl App {
 
     fn send_prefs(&mut self, cat: &'static str, items: Vec<Item>) {
         self.sp.inflight.insert(cat);
+        self.sp.wrote.insert(cat);
         self.cmd(Cmd::PrefsPut { me: self.my_id().to_string(), cat, items });
     }
 
@@ -322,7 +407,7 @@ impl App {
         }
     }
 
-    /// Change one of my account's notification settings.
+    /// Change one of my account's notification settings, or its time zone (`account_body`).
     pub fn patch_notify(&mut self, key: &str, value: &str) {
         if self.sp.notify_busy {
             return;
@@ -343,7 +428,7 @@ impl App {
                 self.me = Some(m);
             }
             Ok(_) => {}
-            Err(e) => self.status = format!("Could not save the notification settings: {}", clean_to(&e, 200)),
+            Err(e) => self.status = format!("Could not save the setting on the server: {}", clean_to(&e, 200)),
         }
     }
 }
@@ -457,6 +542,113 @@ mod tests {
         assert_eq!(notify_get(Some(&m), "desktop", LEVELS, "mention"), "all");
         assert_eq!(notify_get(Some(&me(serde_json::json!({"desktop": "bogus"}))), "desktop", LEVELS, "mention"), "mention");
         assert_eq!(notify_get(None, "channel", BOOLS, "true"), "true");
+    }
+
+    #[test]
+    fn the_time_zone_is_sent_as_the_web_app_sends_it_and_read_back() {
+        let m = me(serde_json::json!({}));
+        let body = account_body(&m, "timezone", "asia/tokyo").unwrap();
+        assert_eq!(body, serde_json::json!({"timezone": {"useAutomaticTimezone": "false", "automaticTimezone": "", "manualTimezone": "Asia/Tokyo"}}));
+        let read = |v: &Value| crate::profile::Zone::from(v.clone());
+        assert_eq!(read(&body["timezone"]).chosen, crate::dates::zone("Asia/Tokyo"));
+        let auto = account_body(&m, "timezone", "").unwrap();
+        assert_eq!((&auto["timezone"]["useAutomaticTimezone"], &auto["timezone"]["manualTimezone"]), (&Value::from("true"), &Value::from("")));
+        assert_eq!(read(&auto["timezone"]), crate::profile::Zone { zone: read(&auto["timezone"]).zone, ..Default::default() });
+        assert!(account_body(&m, "timezone", "../etc/passwd").is_none() && account_body(&m, "timezone", "Mars/Base").is_none());
+        // a manual zone nobody knows, and one left over from before automatic was chosen
+        let mars = read(&serde_json::json!({"useAutomaticTimezone": "false", "manualTimezone": "Mars/Base", "automaticTimezone": "Asia/Tokyo"}));
+        assert!(mars.manual && mars.chosen.is_none(), "not automatic, and not the other one either");
+        let left = read(&serde_json::json!({"useAutomaticTimezone": "true", "manualTimezone": "Asia/Tokyo"}));
+        assert!(!left.manual && left.chosen.is_none());
+        // Settings says so, instead of "automatic"
+        for (zone, said) in [(mars, true), (left, false), (read(&body["timezone"]), false)] {
+            let mine = Me { timezone: zone, ..me(serde_json::json!({})) };
+            let a = Account { me: Some(&mine), saving: false, no_push: false, no_email: false };
+            let mut out = egui::Context::default().run_ui(Default::default(), |ui| time_zone(ui, &a, &mut Outcome::default()));
+            out.textures_delta.clear();
+            let seen = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == UNKNOWN_ZONE));
+            assert_eq!(seen, said, "{:?}", mine.timezone);
+        }
+        assert_eq!(account_body(&me(serde_json::json!({"desktop": "all"})), "push", "none").unwrap()["notify_props"]["push"], "none");
+    }
+
+    #[test]
+    fn my_accounts_zone_moves_the_times_on_screen_and_goes_with_the_account() {
+        let mut app = demo::app(&egui::Context::default(), "main");
+        demo::frame(&mut app, vec![]);
+        let tokyo = crate::profile::Zone::from(serde_json::json!({"useAutomaticTimezone": "false", "manualTimezone": "Asia/Tokyo"}));
+        let mine = Me { timezone: tokyo, ..app.me.clone().unwrap() };
+        app.on_my_props(Some(Box::new(mine))); // chosen on another device
+        demo::frame(&mut app, vec![]);
+        assert_eq!(when(0).unwrap().hour(), 9);
+        app.me = None;
+        demo::frame(&mut app, vec![]);
+        assert_eq!(crate::dates::here(), jiff::tz::TimeZone::system());
+    }
+
+    #[test]
+    fn the_accounts_theme_is_the_open_teams_else_the_common_one_else_the_servers() {
+        use crate::settings::{ONYX, Theme, pal};
+        let mut app = demo::app(&egui::Context::default(), "main");
+        demo::frame(&mut app, vec![]);
+        let team = app.team_id().unwrap().to_string();
+        let theme = |name: &str, value: &str| pref("theme", name, value.into());
+        app.settings.account_theme = true;
+        assert_eq!(app.look(), (Theme::Dark, None), "the preferences are not here yet");
+        app.on_prefs(Ok(vec![]));
+        assert_eq!(app.look(), (Theme::Denim, None));
+        app.caps.default_theme = Some(Theme::Quartz);
+        assert_eq!(app.look(), (Theme::Quartz, None));
+        app.on_prefs(Ok(vec![theme("", r##"{"type":"custom","centerChannelBg":"#010203"}"##), theme(&team, r#"{"type":"Onyx"}"#), theme("../x", r#"{"type":"Indigo"}"#)]));
+        demo::frame(&mut app, vec![]);
+        assert_eq!((app.look(), pal()), ((Theme::Onyx, None), ONYX));
+        app.on_prefs_live(vec![theme(&team, "")], true); // deleted on another device
+        demo::frame(&mut app, vec![]);
+        assert_eq!((app.look().0, pal().ground), (Theme::Custom, egui::Color32::from_rgb(1, 2, 3)));
+        app.on_prefs_live(vec![theme("", r#"{"type":"Denim"}"#)], false);
+        assert_eq!(app.look(), (Theme::Denim, None));
+        app.settings.account_theme = false;
+        demo::frame(&mut app, vec![]);
+        assert_eq!((app.look(), pal()), ((Theme::Dark, None), crate::settings::DARK), "the theme in Settings was not touched");
+        app.settings.account_theme = true;
+        app.on_prefs(Ok((0..THEMES_MAX + 9).map(|n| theme(&format!("t{n}"), r#"{"type":"Onyx"}"#)).collect()));
+        assert_eq!(app.sp.themes.as_ref().unwrap().len(), THEMES_MAX);
+        let before = crate::custom_theme::PARSED.get();
+        app.on_prefs_live(vec![theme("one-more", r#"{"type":"Onyx"}"#)], false);
+        assert_eq!(crate::custom_theme::PARSED.get(), before, "no room: not even parsed");
+        app.load_prefs();
+        app.sp.wrote.insert("emoji");
+        app.sign_out();
+        assert!(app.settings.account_theme && app.sp.themes.is_none() && !app.sp.asked && app.sp.wrote.is_empty(), "they go with the session");
+        assert_eq!(app.look(), (Theme::Dark, None));
+    }
+
+    /// What changed while the connection was down is read again: one request for a reconnect, which does not undo what I set meanwhile.
+    #[test]
+    fn a_reconnect_reads_the_preferences_again() {
+        use crate::settings::Theme;
+        let mut app = demo::app(&egui::Context::default(), "main");
+        demo::frame(&mut app, vec![]);
+        app.on_prefs(Ok(vec![]));
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let asked = || rx.try_iter().filter(|c| matches!(c, Cmd::Prefs)).count();
+        app.on_resync();
+        app.on_resync(); // that request is still on its way
+        assert_eq!(asked(), 1);
+        app.write_prefs(vec![Item { cat: "display_settings", name: "military_time", value: "true".into(), prev: app.settings.clone() }]);
+        app.settings.clock = Clock::H24;
+        app.on_prefs_put("display_settings", vec![], None);
+        app.settings.account_theme = true;
+        app.on_prefs(Ok(vec![pref("theme", "", r#"{"type":"Onyx"}"#.into()), pref("display_settings", "military_time", "false".into())]));
+        assert_eq!((app.look(), app.settings.clock), ((Theme::Onyx, None), Clock::H24), "the answer may be older than my change");
+        app.on_resync();
+        assert_eq!(asked(), 1);
+        app.on_prefs(Err("offline".into()));
+        assert_eq!(app.look(), (Theme::Onyx, None), "a failure keeps what is known");
+        app.now += 61.0;
+        app.draft_sync_tick();
+        assert_eq!(asked(), 1, "and it is tried again");
     }
 
     #[test]

@@ -26,6 +26,8 @@ pub struct Heights {
     width: f32,
     /// Join and leave notices are filtered out of the list these heights were measured in.
     hides_joins: bool,
+    /// The zone they were measured in: it decides where a day begins.
+    zone: Option<jiff::tz::TimeZone>,
     /// Rows laid out (not culled) since the last `begin`; the regression test and the benchmark read it.
     pub laid: usize,
     /// Rows laid out since the start, over every pass of every frame (the cold-frame test counts the first frame's work).
@@ -108,9 +110,13 @@ impl Heights {
         self.map.is_empty()
     }
 
-    /// The join/leave switch changes which rows follow which (day dividers, grouping): measure again, whoever flipped it.
-    pub fn filter(&mut self, hides_joins: bool) {
-        if std::mem::replace(&mut self.hides_joins, hides_joins) != hides_joins {
+    /// The join/leave switch and the time zone change which rows follow which (day dividers, grouping): measure again, whoever changed them.
+    pub fn filter(&mut self, hides_joins: bool, zone: &jiff::tz::TimeZone) {
+        let moved = self.zone.as_ref() != Some(zone);
+        if moved {
+            self.zone = Some(zone.clone());
+        }
+        if std::mem::replace(&mut self.hides_joins, hides_joins) != hides_joins || moved {
             self.clear();
         }
     }

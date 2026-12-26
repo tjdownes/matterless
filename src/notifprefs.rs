@@ -257,10 +257,10 @@ impl App {
         true
     }
 
-    /// My account changed (here or on another device): the names and settings that decide what mentions me.
+    /// My account changed (here or on another device): the names and settings that decide what mentions me, and the time zone.
     pub(crate) fn on_my_props(&mut self, new: Option<Box<Me>>) {
         let Some((new, me)) = new.zip(self.me.as_mut()).filter(|(n, m)| n.id == m.id) else { return };
-        (me.username, me.first_name, me.notify_props) = (new.username, new.first_name, new.notify_props);
+        (me.username, me.first_name, me.notify_props, me.timezone) = (new.username, new.first_name, new.notify_props, new.timezone);
         self.notif.prefs = Prefs::of(me);
     }
 

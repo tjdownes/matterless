@@ -34,7 +34,7 @@ pub enum Theme {
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Clock {
-    /// Follow the system locale.
+    /// Follow the system (`osprefs::twelve_hour`).
     #[default]
     System,
     H12,
@@ -109,6 +109,9 @@ pub struct Settings {
     pub theme: Theme,
     #[serde(deserialize_with = "lenient")]
     pub custom_theme: Option<crate::custom_theme::Custom>,
+    /// Off by default: draw with the theme set in my account (`App::look`) instead of the two above.
+    #[serde(deserialize_with = "lenient")]
+    pub account_theme: bool,
     #[serde(deserialize_with = "lenient")]
     pub clock: Clock,
     #[serde(deserialize_with = "lenient")]
@@ -308,7 +311,7 @@ impl Theme {
     }
 }
 
-/// What decides the palettes: `Settings::theme` and `custom_theme`.
+/// What decides the palettes: `Settings::theme` and `custom_theme`, or the theme of my account in the same form.
 pub type Look = (Theme, Option<crate::custom_theme::Custom>);
 
 impl Settings {
@@ -346,12 +349,12 @@ impl Settings {
         match self.clock {
             Clock::H12 => true,
             Clock::H24 => false,
-            Clock::System => locale_prefers_12h(lang),
+            Clock::System => crate::osprefs::twelve_hour().unwrap_or_else(|| locale_prefers_12h(lang)),
         }
     }
 }
 
-/// shortcut: a short list of locales that use a 12-hour clock, read from the environment; upgrade to the OS setting if it matters.
+/// For a system that does not say which clock it uses. shortcut: a short list of locales with a 12-hour clock, see `osprefs`.
 /// An unknown or empty locale (a GUI app often has none) gives 12 hours, which is what the app showed before this setting existed.
 pub fn locale_prefers_12h(lang: &str) -> bool {
     let l = lang.split(['.', '@']).next().unwrap_or("").replace('-', "_");
@@ -832,7 +835,7 @@ const TABS: [(Tab, &str); 6] = [(Tab::Display, "Display"), (Tab::Sidebar, "Sideb
 /// My account, as far as the window needs it.
 pub struct Account<'a> {
     pub me: Option<&'a crate::api::Me>,
-    /// A change to the account's notification settings is on its way to the server.
+    /// A change to the account's notification settings or time zone is on its way to the server.
     pub saving: bool,
     /// The server sends no push notifications / no email at all: the setting is shown, but cannot be changed.
     pub no_push: bool,
@@ -845,7 +848,7 @@ pub struct Outcome {
     pub close: bool,
     /// "Open security settings" was clicked.
     pub security: bool,
-    /// A change to my account's notification settings: (key, value) for `serverprefs::notify_body`.
+    /// A change to my account's notification settings or time zone: (key, value) for `serverprefs::account_body`.
     pub notify: Option<(&'static str, String)>,
     /// The size of the content, for the test that it never changes.
     pub size: egui::Vec2,
@@ -901,20 +904,25 @@ fn acct_bool(ui: &mut egui::Ui, a: &Account, label: &str, key: &'static str, def
     });
 }
 
-fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
+fn display_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome) {
     let c = &mut o.changed;
     let mut themes = vec![(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::System, "Follow system"), (Theme::Denim, "Denim"), (Theme::Sapphire, "Sapphire"), (Theme::Quartz, "Quartz"), (Theme::Indigo, "Indigo"), (Theme::Onyx, "Onyx")];
     if s.custom_theme.is_some() {
         themes.push((Theme::Custom, "Custom"));
     }
-    *c |= choice(ui, "Theme", &mut s.theme, &themes);
-    *c |= crate::custom_theme::ui(ui, s);
-    note(ui, "Denim to Onyx are Mattermost's presets. For custom colours, press Copy Theme Colors in the web app (Settings, Display, Theme, Custom theme) and paste them here. The theme is kept on this computer: the one set in your account is not used.");
+    *c |= kit::switch_row(ui, "Use my Mattermost theme", "The one set in your account in the web app, for the open team. It is only read, never changed. Off: the theme below.", &mut s.account_theme).changed();
+    ui.add_enabled_ui(!s.account_theme, |ui| {
+        *c |= choice(ui, "Theme", &mut s.theme, &themes);
+        *c |= crate::custom_theme::ui(ui, s);
+    });
+    note(ui, "Denim to Onyx are Mattermost's presets. For custom colours, press Copy Theme Colors in the web app (Settings, Display, Theme, Custom theme) and paste them here. The theme chosen here is kept on this computer.");
     ui.add_space(8.0);
     if choice(ui, "Clock (account)", &mut s.clock, &[(Clock::System, "Follow system"), (Clock::H12, "12-hour"), (Clock::H24, "24-hour")]) {
         s.clock_set = true;
         *c = true;
     }
+    crate::serverprefs::time_zone(ui, a, o);
+    let c = &mut o.changed;
     *c |= choice(ui, "Message display (account)", &mut s.density, &[(Density::Standard, "Standard"), (Density::Compact, "Compact")]);
     *c |= choice(ui, "Text size", &mut s.text_size, &[(TextSize::Small, "Small"), (TextSize::Default, "Default"), (TextSize::Large, "Large"), (TextSize::ExtraLarge, "Extra large")]);
     if cfg!(any(test, not(target_os = "macos"))) {
@@ -932,7 +940,6 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     *c |= kit::switch_row(ui, "Show the time on every message", "", &mut s.always_timestamps).changed();
     ui.add_space(8.0);
     na(ui, "Teammate name display", "names are shown as usernames.");
-    na(ui, "Time zone", "times use this computer's time zone.");
     na(ui, "Collapsed reply threads", "replies are shown in the channel, and the Threads window lists the threads you follow.");
     na(ui, "Channel display", "the message list always uses the full width.");
     na(ui, "Language", "the app is in English only.");
@@ -1147,7 +1154,7 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) ->
             }
         });
         page_pane(ui, area, SIDEBAR_W, ("settings_page", *tab as u8), |ui| match *tab {
-            Tab::Display => display_tab(ui, s, &mut o),
+            Tab::Display => display_tab(ui, s, acct, &mut o),
             Tab::Sidebar => sidebar_tab(ui, s, &mut o),
             Tab::Notifications => notifications_tab(ui, s, acct, &mut o),
             Tab::Advanced => advanced_tab(ui, s, &mut o),
@@ -1216,7 +1223,7 @@ mod tests {
                 let mut changed: Vec<String> = new.iter().filter(|(k, v)| old[*k] != **v).map(|(k, _)| k.clone()).collect();
                 assert_eq!(o.changed, !changed.is_empty(), "{label}");
                 changed.extend(o.notify.map(|(k, v)| {
-                    assert_eq!(v, (!on).to_string(), "{label}");
+                    assert!(v == (!on).to_string() || k == "timezone" && crate::dates::zone(&v).is_some(), "{label}: {v}");
                     format!("account {k}")
                 }));
                 assert_eq!(changed.len(), 1, "{label}: {changed:?}");
@@ -1230,6 +1237,8 @@ mod tests {
             }
         }
         let want = [
+            ("Use my Mattermost theme", "account_theme"),
+            ("Set the time zone automatically (account)", "account timezone"),
             ("Follow the system text size", "ignore_system_text"),
             ("Website link previews (account)", "hide_link_previews"),
             ("Show pictures that messages link to (account)", "hide_inline_images"),

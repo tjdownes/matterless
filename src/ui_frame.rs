@@ -114,12 +114,13 @@ impl App {
         // Before the login early-return, so signing out resets the title and badge instead of leaking the count.
         self.update_badge(ui.ctx());
         self.sweep_burns(ui.ctx());
-        let look = (self.settings.theme, self.settings.custom_theme);
+        let look = self.look();
         let schemes = match self.applied_theme {
             Some((l, schemes)) if l == look => schemes,
             _ => {
-                ui.ctx().set_theme(self.settings.theme_preference()); // "system" is left to egui, which follows the OS while running
-                set_visuals(ui.ctx(), &self.settings)
+                let of = settings::Settings { theme: look.0, custom_theme: look.1, ..Default::default() };
+                ui.ctx().set_theme(of.theme_preference()); // "system" is left to egui, which follows the OS while running
+                set_visuals(ui.ctx(), &of)
             }
         };
         self.applied_theme = Some((look, schemes));
@@ -131,6 +132,7 @@ impl App {
         let screen = if self.boot.splash() { 0 } else if !self.logged_in { 1 } else { 2 };
         ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_screen"), screen, motion::SLOW));
         settings::set_view(&self.settings);
+        dates::choose(self.me.as_ref().and_then(|m| m.timezone.chosen.as_ref()));
         latex::tick(ui.ctx(), false);
         embeds::set_direct_auto(!self.settings.ask_before_direct_pictures);
         // "ask before loading from other sites" switches the lookups off too
