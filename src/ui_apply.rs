@@ -169,30 +169,30 @@ impl App {
         self.flush_lookups();
         // Ask once for each picture that is not known yet.
         // at most NEW_AVATARS a frame: the rest are asked again by the next frame (their rows still lack the picture)
-        for id in std::mem::take(&mut *self.want_avatars.borrow_mut()).into_iter().take(NEW_AVATARS) {
-            if let std::collections::hash_map::Entry::Vacant(e) = self.avatars.entry(id.clone()) {
+        for id in std::mem::take(&mut *self.pics.want_avatars.borrow_mut()).into_iter().take(NEW_AVATARS) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.pics.avatars.entry(id.clone()) {
                 e.insert(PicState::Loading);
                 self.cmd(Cmd::Media(Key::Avatar(id)));
             }
         }
         self.evict_avatars();
         self.ask_team_icons();
-        for (id, want) in std::mem::take(&mut *self.want_files.borrow_mut()) {
+        for (id, want) in std::mem::take(&mut *self.pics.want_files.borrow_mut()) {
             if self.burn.gone_files.contains(&id) {
                 continue; // whatever still lists it: its message burned
             }
-            if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.pics.files.entry(id.clone()) {
                 e.insert(PicState::Loading);
-                self.file_last_drawn.insert(id.clone(), self.frame);
+                self.pics.files_drawn.insert(id.clone(), self.frame);
                 self.cmd(Cmd::Media(match want {
                     Want::Video => Key::Video(id),
-                    Want::Gif if !self.still_only.contains(&id) => Key::Gif(id),
+                    Want::Gif if !self.pics.still_only.contains(&id) => Key::Gif(id),
                     Want::Gif | Want::Picture => Key::Picture(id),
                 }));
             }
         }
-        for id in std::mem::take(&mut *self.seen_files.borrow_mut()) {
-            self.file_last_drawn.insert(id, self.frame);
+        for id in std::mem::take(&mut *self.pics.seen_files.borrow_mut()) {
+            self.pics.files_drawn.insert(id, self.frame);
         }
         self.evict_pictures();
         if self.custom.reread_due(self.now) {

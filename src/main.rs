@@ -95,6 +95,7 @@ mod pdf;
 mod pdf_proto;
 mod pdf_text;
 mod pdf_view;
+mod pics;
 mod pins;
 mod savedlist;
 mod scheduled;
@@ -159,6 +160,7 @@ use categories::{CatState, SideActs};
 use favorites::FavState;
 use files::State as FileState;
 use notifprefs::NotifState;
+use pics::{Anim, NEW_AVATARS, PicState, Want};
 use pins::PinState;
 use proto::{Cmd, Evt, Key};
 use search::{PostSearch, SearchRow};
@@ -349,71 +351,12 @@ struct Thread {
     filling: Option<Vec<Post>>,
 }
 
-/// Which of the decoded pictures to drop: only `Ready` ones count against `max` (a picture that is loading or failed costs nothing and
-/// is kept, so it is never requested again and again), the least recently drawn go first, and nothing drawn in the last few frames or
-/// being viewed is dropped (otherwise a screen with more pictures than the limit would refetch them in a loop).
-fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: Option<&str>) -> Vec<String> {
-    if ready.len() <= max {
-        return vec![];
-    }
-    let mut candidates: Vec<&(String, u64)> = ready.iter().filter(|(id, last)| Some(id.as_str()) != viewing && last + 3 < frame).collect();
-    candidates.sort_by_key(|(_, last)| *last);
-    candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
-}
-
-/// Animated pictures kept decoded at once (each can hold up to 32 MB of textures).
-const MAX_ANIMATED: usize = 4;
-
 const MAX_POSTS: usize = 500;
 /// "Load earlier messages" stops offering more once this many are held (10 000 posts cost about 240 MB); reopening the channel starts from the latest again.
 const HISTORY_MAX: usize = 3000;
-/// Avatars decoded at once, and most new avatar requests in one frame.
-const MAX_AVATARS: usize = 300;
-const NEW_AVATARS: usize = 20;
-/// Attached pictures kept as textures (about 4 MB each at most).
-const MAX_PICTURES: usize = 16;
-/// Video posters kept as textures, apart from the pictures (at most 1.6 MB each): a dropped one costs a download of up to 16 MB.
-const MAX_POSTERS: usize = 64;
-/// Webhook pictures kept as textures, apart from the attached ones: decoded at 96 px (36 KB each, about 9 MB in all).
-const MAX_ICONS: usize = 256;
-
 /// A time (ms) in the time zone times are shown in.
 fn when(ms: i64) -> Option<jiff::ZonedDateTime> {
     Some(jiff::Timestamp::from_millisecond(ms).ok()?.to_zoned_datetime(dates::here()))
-}
-
-/// What to fetch for a file that is shown.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Want {
-    Picture,
-    Video,
-    Gif,
-}
-
-/// A decoded animation: one texture per frame, how long each shows, and when it started (egui time) so it plays in a loop.
-struct Anim {
-    frames: Vec<egui::TextureHandle>,
-    delays: Vec<u32>,
-    born: f64,
-}
-
-impl Anim {
-    /// The frame to show at `now` and when to draw again (None in reduced-motion mode: the first frame, no timer).
-    fn at(&self, now: f64) -> (&egui::TextureHandle, Option<std::time::Duration>) {
-        if settings::still() {
-            return (&self.frames[0], None);
-        }
-        let (i, wait) = media::frame_at(&self.delays, now - self.born);
-        (&self.frames[i.min(self.frames.len() - 1)], Some(std::time::Duration::from_secs_f64(wait.clamp(0.01, 10.0))))
-    }
-}
-
-/// Where a picture stands (avatars: initials are drawn until, and unless, it is `Ready`).
-enum PicState {
-    Loading,
-    Ready(egui::TextureHandle),
-    Animated(Anim),
-    Missing,
 }
 
 /// By channel id: the message total as last known and the mentions waiting.
@@ -529,23 +472,8 @@ struct App {
     dsync: draftsync::SyncState,
     /// When the connection came back, and the unread counts from when it dropped, to tell what arrived while it was down (`missed_starts`).
     missed: Option<(f64, UnreadCounts)>,
-    avatars: HashMap<String, PicState>,
-    /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
-    team_icons: HashMap<String, (i64, PicState)>,
-    /// Attached pictures by file id; at most `MAX_PICTURES` kept (posters: `MAX_POSTERS`, webhook pictures: `MAX_ICONS`), least recently drawn dropped first.
-    files: HashMap<String, PicState>,
-    /// Pictures that failed for a passing reason: tries so far and when the next is due (`drain_media.rs`).
-    picture_retry: HashMap<Key, (usize, f64)>,
-    /// GIFs whose animation failed: from then on only their still preview is asked for.
-    still_only: std::collections::HashSet<String>,
-    file_last_drawn: HashMap<String, u64>,
-    /// Frame each sidebar avatar was last drawn at (for dropping the least recent textures).
-    avatar_drawn: std::cell::RefCell<HashMap<String, u64>>,
-    want_files: std::cell::RefCell<Vec<(String, Want)>>,
-    video_len: HashMap<String, i64>,
-    video_ok: bool,
-    seen_files: std::cell::RefCell<Vec<String>>,
-    preview_ok: std::cell::RefCell<HashSet<String>>,
+    /// The pictures held, and what this frame asks for.
+    pics: pics::Pics,
     /// The picture shown larger, if any.
     viewer: Option<FileInfo>,
     /// The video player over the window, if open (one video at a time), and the volume it keeps between videos.
@@ -722,7 +650,6 @@ struct App {
     drops: u32,
     drops_healed: u32,
     frame: u64,
-    want_avatars: std::cell::RefCell<Vec<String>>,
     /// Heights of message rows from the last frame, so rows far off screen are skipped instead of laid out.
     row_heights: rowcache::Heights,
     /// The same for the thread panel's replies.
@@ -772,7 +699,7 @@ struct App {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.avatars, want_avatars: &$app.want_avatars, files: &$app.files, want_files: &$app.want_files, now: $app.now, video_len: &$app.video_len, video_ok: $app.video_ok, seen_files: &$app.seen_files, previews: &$app.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.thread_drafts }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.known, known_gen: $app.known_gen, guard: &$app.guard, avatars: &$app.pics.avatars, want_avatars: &$app.pics.want_avatars, files: &$app.pics.files, want_files: &$app.pics.want_files, now: $app.now, video_len: &$app.pics.video_len, video_ok: $app.pics.video_ok, seen_files: &$app.pics.seen_files, previews: &$app.pics.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.thread_drafts }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -892,18 +819,7 @@ impl App {
             draft_store: cfg.drafts,
             dsync: Default::default(),
             missed: None,
-            avatars: HashMap::new(),
-            team_icons: HashMap::new(),
-            files: HashMap::new(),
-            picture_retry: HashMap::new(),
-            still_only: Default::default(),
-            file_last_drawn: HashMap::new(),
-            avatar_drawn: Default::default(),
-            want_files: Default::default(),
-            video_len: Default::default(),
-            video_ok: video::helper_path().is_some(),
-            seen_files: Default::default(),
-            preview_ok: Default::default(),
+            pics: pics::Pics { video_ok: video::helper_path().is_some(), ..Default::default() },
             viewer: None,
             player: None,
             video_prefs: Default::default(),
@@ -1011,7 +927,6 @@ impl App {
             drops: 0,
             drops_healed: 0,
             frame: 0,
-            want_avatars: Default::default(),
             row_heights: Default::default(),
             thread_heights: Default::default(),
             anchor: Default::default(),
@@ -1152,51 +1067,6 @@ impl App {
         let missing: Vec<String> = self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me)).filter(|id| !self.names.contains_key(*id)).map(String::from).collect();
         for id in missing {
             self.lookup(&id);
-        }
-    }
-
-    /// Keep at most MAX_AVATARS decoded avatars: the sidebar's least recently drawn go first (see `pictures_to_evict`; pictures only the
-    /// message list draws carry no stamp and count as drawn now).
-    fn evict_avatars(&mut self) {
-        let drawn = self.avatar_drawn.borrow();
-        let ready: Vec<(String, u64)> = self.avatars.iter().filter(|(_, st)| matches!(st, PicState::Ready(_))).map(|(id, _)| (id.clone(), drawn.get(id).copied().unwrap_or(self.frame))).collect();
-        let drop_ids = pictures_to_evict(&ready, MAX_AVATARS, self.frame, Some(self.my_id()));
-        drop(drawn);
-        for id in drop_ids {
-            self.avatars.remove(&id);
-            self.avatar_drawn.borrow_mut().remove(&id);
-        }
-    }
-
-    /// Ask once for the icon of each team that has one (`last_team_icon_update` > 0), and again when it changes; forget the pictures of
-    /// teams that are gone. One entry per team, so the cache is as small as the list of teams.
-    fn ask_team_icons(&mut self) {
-        let ask = teams::icons_to_ask(&self.teams, |id| self.team_icons.get(id).map(|e| e.0));
-        self.team_icons.retain(|id, _| self.teams.iter().any(|t| t.id == *id && t.last_team_icon_update > 0));
-        for (id, stamp) in ask {
-            // a changed icon keeps showing the old picture until the new one arrives (no flicker back to the initials)
-            let state = match self.team_icons.remove(&id) {
-                Some((_, PicState::Ready(old))) => PicState::Ready(old),
-                _ => PicState::Loading,
-            };
-            self.team_icons.insert(id.clone(), (stamp, state));
-            self.cmd(Cmd::Media(Key::TeamIcon(id, stamp)));
-        }
-    }
-
-    /// Keep at most `MAX_PICTURES` attached pictures, `MAX_POSTERS` video posters and `MAX_ICONS` webhook pictures decoded in memory (see
-    /// `pictures_to_evict`).
-    fn evict_pictures(&mut self) {
-        let ready = self.files.iter().filter(|(_, st)| matches!(st, PicState::Ready(_) | PicState::Animated(_))).map(|(id, _)| (id.clone(), self.file_last_drawn.get(id).copied().unwrap_or(0)));
-        let (icons, files): (Vec<_>, Vec<_>) = ready.partition(|(id, _)| embeds::is_icon_key(id));
-        let (posters, pictures): (Vec<_>, Vec<_>) = files.into_iter().partition(|(id, _)| self.video_len.contains_key(id)); // (known since the poster was made)
-        let viewing = self.viewer.as_ref().map(|f| f.id.as_str());
-        let mut gone = pictures_to_evict(&pictures, MAX_PICTURES, self.frame, viewing);
-        gone.extend(pictures_to_evict(&posters, MAX_POSTERS, self.frame, None));
-        gone.extend(pictures_to_evict(&icons, MAX_ICONS, self.frame, None));
-        for id in gone {
-            self.files.remove(&id);
-            self.file_last_drawn.remove(&id);
         }
     }
 
@@ -1883,7 +1753,7 @@ impl App {
                 embeds::Embed::Quote { .. } => vec![],
             };
             for u in urls {
-                embeds::forget(u, &mut self.files, &mut self.preview_ok.borrow_mut());
+                embeds::forget(u, &mut self.pics.files, &mut self.pics.preview_ok.borrow_mut());
             }
         }
         self.row_heights.remove(&p.id);
@@ -1897,11 +1767,11 @@ impl App {
         }
         self.burn.gone_files.insert(id.to_string());
         self.fl.drop_row(id);
-        self.files.remove(id);
-        self.file_last_drawn.remove(id);
-        self.video_len.remove(id);
-        self.seen_files.borrow_mut().retain(|x| x != id);
-        self.want_files.borrow_mut().retain(|(x, _)| x != id);
+        self.pics.files.remove(id);
+        self.pics.files_drawn.remove(id);
+        self.pics.video_len.remove(id);
+        self.pics.seen_files.borrow_mut().retain(|x| x != id);
+        self.pics.want_files.borrow_mut().retain(|(x, _)| x != id);
         if self.viewer.as_ref().is_some_and(|v| v.id == id) {
             self.viewer = None;
             self.close_pdf(); // not at the next frame: a hidden window may not draw one for a long time
@@ -2563,26 +2433,6 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn webhook_pictures_and_video_posters_do_not_crowd_out_attached_ones() {
-        let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), None);
-        let t = ctx.load_texture("t", egui::ColorImage::new([1, 1], vec![Color32::BLACK]), Default::default());
-        for i in 0..30 {
-            app.files.insert(format!("icon:https://x.example/{i}"), PicState::Ready(t.clone()));
-            app.files.insert(format!("file{i}"), PicState::Ready(t.clone()));
-        }
-        for i in 0..MAX_POSTERS + 5 {
-            app.files.insert(format!("video{i}"), PicState::Ready(t.clone()));
-            app.video_len.insert(format!("video{i}"), 1000);
-        }
-        app.frame = 100;
-        app.evict_pictures();
-        let icons = app.files.keys().filter(|k| embeds::is_icon_key(k)).count();
-        let posters = app.files.keys().filter(|k| k.starts_with("video")).count();
-        assert_eq!((icons, posters, app.files.len() - icons - posters), (30, MAX_POSTERS, MAX_PICTURES));
-    }
-
-    #[test]
     fn name_lookups_are_bounded() {
         let (mut asked, mut pending) = (HashSet::new(), Vec::new());
         assert!(admit_lookup(&mut asked, &mut pending, "a"));
@@ -2627,22 +2477,6 @@ mod tests {
         assert_eq!(filter(&l, "DES", 10), [1, 2]);
         assert_eq!(filter(&l, "o", 2), [0, 3]); // prefixes (off-topic, ops) before substrings
         assert!(filter(&l, "zzz", 10).is_empty());
-    }
-
-    #[test]
-    fn pictures_are_evicted_only_when_ready_unseen_and_over_the_limit() {
-        let ready = |v: &[(&str, u64)]| v.iter().map(|(i, l)| (i.to_string(), *l)).collect::<Vec<_>>();
-        // under the limit: nothing
-        assert!(pictures_to_evict(&ready(&[("a", 1), ("b", 2)]), 2, 100, None).is_empty());
-        // over the limit: the least recently drawn go first, just enough of them
-        let all = ready(&[("a", 10), ("b", 5), ("c", 20), ("d", 1)]);
-        assert_eq!(pictures_to_evict(&all, 2, 100, None), ["d", "b"]);
-        // anything drawn in the last 3 frames is protected, even if that leaves us over the limit (no refetch loop)
-        let busy = ready(&[("a", 99), ("b", 98), ("c", 97), ("d", 96)]);
-        assert_eq!(pictures_to_evict(&busy, 2, 100, None), ["d"]);
-        assert!(pictures_to_evict(&ready(&[("a", 100), ("b", 99), ("c", 98)]), 1, 100, None).is_empty());
-        // the picture in the viewer is never dropped
-        assert_eq!(pictures_to_evict(&all, 2, 100, Some("d")), ["b", "a"]);
     }
 
     #[test]
@@ -2816,7 +2650,7 @@ mod tests {
         let file = app.posts[0].metadata.files[0].clone();
         app.viewer = Some(file.clone());
         app.player = Some(player::Player::new(&file));
-        app.files.insert("f-1".into(), PicState::Missing);
+        app.pics.files.insert("f-1".into(), PicState::Missing);
         app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
         let ctx = app.ctx.clone();
         app.link_ask = Some(("secret.example".into(), "https://b.example/".into()));
@@ -2828,7 +2662,7 @@ mod tests {
         app.scrub_burn(&burn_post("a", "u-ann", "secret"));
         assert!(app.link_ask.take().is_some() && app.jump.is_none());
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
-        assert!(!app.files.contains_key("f-1") && app.prepared.borrow().is_empty());
+        assert!(!app.pics.files.contains_key("f-1") && app.prepared.borrow().is_empty());
         assert!(app.burn.burned.contains("a") && !app.burn.burns.contains_key("a"));
         assert!(app.announce.1.starts_with("Message burned"));
         // the formulas also go for any other message that is deleted or changed, and with the switch
@@ -2870,12 +2704,12 @@ mod tests {
                 app.on_animation("gif".into(), Ok(media::Animation { frames: vec![(rgba(), 50), (rgba(), 50)] }));
                 app.on_video_length("video".into(), 9);
                 app.on_picture(Key::Video("video".into()), Ok(rgba()));
-                ["still", "gif", "video"].iter().filter(|id| app.files.contains_key(**id)).count() + app.video_len.len()
+                ["still", "gif", "video"].iter().filter(|id| app.pics.files.contains_key(**id)).count() + app.pics.video_len.len()
             };
-            let ask = |app: &mut App| ["still", "gif", "video"].iter().for_each(|id| drop(app.files.insert(id.to_string(), PicState::Loading)));
+            let ask = |app: &mut App| ["still", "gif", "video"].iter().for_each(|id| drop(app.pics.files.insert(id.to_string(), PicState::Loading)));
             ask(&mut app);
             assert_eq!(arrive(&mut app), 4);
-            assert!(matches!((&app.files["still"], &app.files["gif"]), (PicState::Ready(_), PicState::Animated(_))));
+            assert!(matches!((&app.pics.files["still"], &app.pics.files["gif"]), (PicState::Ready(_), PicState::Animated(_))));
             ask(&mut app);
             if !here {
                 app.posts.clear();
@@ -2916,13 +2750,13 @@ mod tests {
         let Evt::Posts(_, page) = e else { unreachable!() };
         assert_eq!(page[0].message, "secret");
         app.posts = page;
-        app.files.insert("f-1".into(), PicState::Loading);
+        app.pics.files.insert("f-1".into(), PicState::Loading);
         app.forget_history(); // another channel is opened
         let note = format!("{:?}", app.burn.opened.borrow()["a"]);
         assert!(!note.contains("secret") && note.contains("f-1") && note.contains("https://a.example/"), "{note}");
         app.drop_post("a".into(), String::new());
         app.on_picture(Key::Picture("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
-        assert!(!app.files.contains_key("f-1") && app.burn.burned.contains("a") && app.burn.opened.borrow().is_empty());
+        assert!(!app.pics.files.contains_key("f-1") && app.burn.burned.contains("a") && app.burn.opened.borrow().is_empty());
         assert!(sent.try_iter().any(|c| matches!(c, Cmd::ForgetVideos(ids) if ids == ["f-1"])));
         // a late event about it notes nothing, and the notes are bounded
         app.note_burn_files(&burn_post("a", &me, "secret"));
@@ -3353,13 +3187,13 @@ mod tests {
         let id = last.id.clone();
         frames(&mut app);
         assert_eq!(app.prepared.borrow()[&id].images, [url]);
-        let asked = |app: &App| app.files.keys().any(|k| k.ends_with(url));
+        let asked = |app: &App| app.pics.files.keys().any(|k| k.ends_with(url));
         assert!(!asked(&app), "fetched without a click");
-        app.preview_ok.borrow_mut().insert(url.into()); // what the button does
+        app.pics.preview_ok.borrow_mut().insert(url.into()); // what the button does
         frames(&mut app);
         assert!(asked(&app), "the click did not load it (is the post on screen?)");
         // edited to plain text: the old picture is not offered (or fetched) any more
-        app.files.clear();
+        app.pics.files.clear();
         app.posts.last_mut().expect("demo posts").message = "no picture now".into();
         frames(&mut app);
         assert!(!asked(&app), "a picture of the text before the edit");

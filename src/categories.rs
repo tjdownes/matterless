@@ -1236,7 +1236,7 @@ impl App {
         let person = if lead == Some(icons::Lead::Person) { dm_other(&c.name, self.my_id()) } else { None };
         let art = lead.map(|lead| RowArt {
             lead,
-            pic: person.and_then(|u| avatar_texture(&self.avatars, u)).map(|t| t.id()),
+            pic: person.and_then(|u| avatar_texture(&self.pics.avatars, u)).map(|t| t.id()),
             color: avatar_color(person.unwrap_or("")),
             presence: person.and_then(|u| self.presence.get(u).copied()).unwrap_or(Presence::Offline),
         });
@@ -1252,9 +1252,9 @@ impl App {
         if let Some(u) = person
             && ui.is_rect_visible(r.rect)
         {
-            self.avatar_drawn.borrow_mut().insert(u.to_string(), self.frame);
-            if !self.avatars.contains_key(u) {
-                self.want_avatars.borrow_mut().push(u.to_string()); // only rows on screen ask, so only the people shown are fetched
+            self.pics.avatars_drawn.borrow_mut().insert(u.to_string(), self.frame);
+            if !self.pics.avatars.contains_key(u) {
+                self.pics.want_avatars.borrow_mut().push(u.to_string()); // only rows on screen ask, so only the people shown are fetched
             }
         }
         if r.clicked() {

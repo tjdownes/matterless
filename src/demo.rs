@@ -241,7 +241,7 @@ impl crate::App {
             _ => {
                 self.last_channels.insert(team_id().into(), MAIN.into());
                 self.burn.members.insert(MAIN.into(), 4); // as many as the details window lists
-                self.files.insert(CHART.into(), crate::PicState::Loading); // (a picture nobody asked for is dropped)
+                self.pics.files.insert(CHART.into(), crate::PicState::Loading); // (a picture nobody asked for is dropped)
                 for e in events(scene) {
                     tx.try_send(e).expect("the queue holds the fixtures");
                 }

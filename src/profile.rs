@@ -291,7 +291,7 @@ impl App {
             return self.open_my_profile();
         }
         self.profile.card = Some(Card { id: id.clone(), shown: None, opening: false, error: String::new(), seen: 0, picking: false, confirm: None });
-        self.want_avatars.borrow_mut().push(id.clone());
+        self.pics.want_avatars.borrow_mut().push(id.clone());
         self.cmd(Cmd::Profile(id.clone()));
         if self.caps.last_active {
             self.cmd(Cmd::ProfileSeen(id.clone()));
@@ -463,7 +463,7 @@ impl App {
         let resp = crate::dialog::Dialog::new("profile-card", &title).width(420.0).actions().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 ui.horizontal_top(|ui| {
-                    avatar(ui, &card.id, &name, 72.0, avatar_texture(&self.avatars, &card.id));
+                    avatar(ui, &card.id, &name, 72.0, avatar_texture(&self.pics.avatars, &card.id));
                     ui.vertical(|ui| {
                         if let Some(d) = d.filter(|d| d.title != d.username) {
                             ui.label(RichText::new(format!("@{}", d.username)).color(pal().muted));
@@ -575,7 +575,7 @@ impl App {
             dlg.body(ui, |ui, _| {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        avatar(ui, &me.id, &me.username, 56.0, avatar_texture(&self.avatars, &me.id));
+                        avatar(ui, &me.id, &me.username, 56.0, avatar_texture(&self.pics.avatars, &me.id));
                         let label = if self.profile.uploading { "Uploading…" } else { "Change picture…" };
                         choose = crate::kit::secondary_tip(ui, label, !self.profile.uploading && self.pickers == 0, "A PNG or JPEG of at most 10 MB; it changes at once, without Save");
                     });

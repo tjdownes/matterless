@@ -20,7 +20,7 @@ impl App {
                             let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click_and_drag());
                             let active = i == self.team;
                             let badge = if active { teams::Badge::None } else { teams::badge(self.team_unread.get(&t.id)) };
-                            let icon = match self.team_icons.get(&t.id) {
+                            let icon = match self.pics.team_icons.get(&t.id) {
                                 Some((_, PicState::Ready(tex))) => Some(tex),
                                 _ => None,
                             };

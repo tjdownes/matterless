@@ -339,10 +339,10 @@ impl App {
                         let x = av.right() + 10.0;
                         match row {
                             Recent::Person(u) => {
-                                avatar_at(ui, av, &u.id, &u.username, avatar_texture(&self.avatars, &u.id));
-                                self.avatar_drawn.borrow_mut().insert(u.id.clone(), self.frame);
-                                if !self.avatars.contains_key(&u.id) {
-                                    self.want_avatars.borrow_mut().push(u.id.clone());
+                                avatar_at(ui, av, &u.id, &u.username, avatar_texture(&self.pics.avatars, &u.id));
+                                self.pics.avatars_drawn.borrow_mut().insert(u.id.clone(), self.frame);
+                                if !self.pics.avatars.contains_key(&u.id) {
+                                    self.pics.want_avatars.borrow_mut().push(u.id.clone());
                                 }
                                 if let Some(p) = self.presence.get(&u.id) {
                                     let col = match p {

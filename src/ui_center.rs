@@ -96,12 +96,12 @@ impl App {
                     let title_w = ui.painter().layout_no_wrap(shown_title.to_string(), FontId::proportional(16.0), pal().text).size().x.ceil() + 2.0;
                     let title_w = title_w.min((full - 44.0).max(24.0));
                     if let (Some(id), Some(c)) = (&person, cur) {
-                        if !self.avatars.contains_key(id) {
-                            self.want_avatars.borrow_mut().push(id.clone());
+                        if !self.pics.avatars.contains_key(id) {
+                            self.pics.want_avatars.borrow_mut().push(id.clone());
                         }
                         let (rect, pic) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::CLICK); // (no Tab stop: the name is one)
-                        avatar_at(ui, rect, id, &self.label(c), avatar_texture(&self.avatars, id));
-                        self.avatar_drawn.borrow_mut().insert(id.clone(), self.frame); // (on screen: keep it from being evicted)
+                        avatar_at(ui, rect, id, &self.label(c), avatar_texture(&self.pics.avatars, id));
+                        self.pics.avatars_drawn.borrow_mut().insert(id.clone(), self.frame); // (on screen: keep it from being evicted)
                         #[cfg(test)]
                         icons::SEEN.with(|s| s.borrow_mut().push(("title-avatar".into(), rect)));
                         if pic.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("View profile").clicked() {

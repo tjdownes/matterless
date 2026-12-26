@@ -74,7 +74,7 @@ fn app_with(ctx: &egui::Context, posts: usize) -> App {
     }
     for n in 0..300 {
         let t = texture(ctx, &format!("av{n}"), 64);
-        app.avatars.insert(id("u", n), PicState::Ready(t));
+        app.pics.avatars.insert(id("u", n), PicState::Ready(t));
     }
     let ch = id("c", 1);
     app.current = Some(ch.clone());
@@ -878,7 +878,7 @@ fn perf_sidebar_dms() {
     let ctx = egui::Context::default();
     let mut app = app_with(&ctx, 0);
     app.current = None;
-    app.avatars.clear();
+    app.pics.avatars.clear();
     let (tx, rx) = std::sync::mpsc::channel();
     app.tx = tx;
     let mut t = 1.0;
@@ -889,7 +889,7 @@ fn perf_sidebar_dms() {
         ms.push(frame_ev(&ctx, &mut app, t, 1280.0, vec![]).0);
         per_frame.push(rx.try_iter().count());
     }
-    println!("sidebar 500 DMs, no avatars loaded: frame {}; commands per frame (first 30 frames) {per_frame:?}; avatars wanted now {}", stats(&ms), app.avatars.len());
+    println!("sidebar 500 DMs, no avatars loaded: frame {}; commands per frame (first 30 frames) {per_frame:?}; avatars wanted now {}", stats(&ms), app.pics.avatars.len());
     // five simulated minutes at 1 frame/s
     let mut cmds = 0;
     let mut statuses = 0;
@@ -909,7 +909,7 @@ fn perf_sidebar_dms() {
         frame_ev(&ctx, &mut app, t, 1280.0, vec![egui::Event::PointerMoved(egui::pos2(150.0, 300.0)), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -120.0 - k as f32), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]);
         asked += rx.try_iter().count();
     }
-    println!("sidebar scrolled through 40 steps: {asked} commands, wanted avatars {}", app.avatars.len());
+    println!("sidebar scrolled through 40 steps: {asked} commands, wanted avatars {}", app.pics.avatars.len());
 }
 
 /// 1000 posts that all carry a priority label, acknowledgements and (a quarter) burn-on-read; 250 timers; the sweep itself.

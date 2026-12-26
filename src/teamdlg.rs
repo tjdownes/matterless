@@ -1032,7 +1032,7 @@ impl App {
                 }
             }
             Kind::Settings(d) => {
-                let icon = match self.team_icons.get(&t.team) {
+                let icon = match self.pics.team_icons.get(&t.team) {
                     Some((_, PicState::Ready(tex))) => Some(tex),
                     _ => None,
                 };

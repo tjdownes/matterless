@@ -878,7 +878,7 @@ impl App {
                                 let info = preview::row_info(r);
                                 if preview::can_view(&info) && crate::kit::secondary_tip(ui, "Preview", true, "See it here") {
                                     view = Some(info);
-                                } else if self.video_ok && preview::can_play(&info, false) && crate::kit::secondary_tip(ui, "Play", true, "Play it here") {
+                                } else if self.pics.video_ok && preview::can_play(&info, false) && crate::kit::secondary_tip(ui, "Play", true, "Play it here") {
                                     play = Some(info);
                                 }
                                 if public_link && crate::kit::secondary_tip(ui, "Copy public link", true, preview::LINK_HINT) {
@@ -902,15 +902,15 @@ impl App {
                             let (rect, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
                             ui.painter().rect_filled(rect, CornerRadius::same(6), pal().ground);
                             if r.thumb && ui.is_rect_visible(rect) {
-                                self.seen_files.borrow_mut().push(r.id.clone());
-                                match self.files.get(&r.id) {
+                                self.pics.seen_files.borrow_mut().push(r.id.clone());
+                                match self.pics.files.get(&r.id) {
                                     Some(PicState::Ready(t)) => {
                                         let nat = t.resolution_vec2();
                                         let k = (44.0 / nat.x.max(1.0)).min(44.0 / nat.y.max(1.0));
                                         let shown = egui::Rect::from_center_size(rect.center(), nat * k);
                                         ui.painter().image(t.id(), shown, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                                     }
-                                    None => self.want_files.borrow_mut().push((r.id.clone(), Want::Picture)),
+                                    None => self.pics.want_files.borrow_mut().push((r.id.clone(), Want::Picture)),
                                     _ => {}
                                 }
                             } else {

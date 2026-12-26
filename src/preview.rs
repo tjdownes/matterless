@@ -143,8 +143,8 @@ impl App {
 
     /// A GIF's still thumbnail has the same id as the GIF itself: forget it, so the viewer fetches the animation.
     pub(crate) fn drop_still(&mut self, f: &FileInfo) {
-        if is_gif(f) && f.size <= media::GIF_MAX_BYTES as i64 && !matches!(self.files.get(&f.id), Some(PicState::Animated(_))) {
-            self.files.remove(&f.id);
+        if is_gif(f) && f.size <= media::GIF_MAX_BYTES as i64 && !matches!(self.pics.files.get(&f.id), Some(PicState::Animated(_))) {
+            self.pics.files.remove(&f.id);
         }
     }
 
@@ -164,11 +164,11 @@ impl App {
         // ask for what is shown, when it is not here or on its way
         if picture {
             self.fl.preview = None;
-            if !self.files.contains_key(&f.id) {
+            if !self.pics.files.contains_key(&f.id) {
                 let animated = is_gif(&f) && f.size <= media::GIF_MAX_BYTES as i64;
-                self.want_files.borrow_mut().push((f.id.clone(), if animated { Want::Gif } else { Want::Picture }));
+                self.pics.want_files.borrow_mut().push((f.id.clone(), if animated { Want::Gif } else { Want::Picture }));
             }
-            self.seen_files.borrow_mut().push(f.id.clone());
+            self.pics.seen_files.borrow_mut().push(f.id.clone());
         } else if pdf {
             self.fl.preview = None;
             self.fl.pdf.get_or_insert_with(|| crate::pdf_view::View::new(&f.id));
@@ -191,7 +191,7 @@ impl App {
             .show(ui.ctx(), |ui| {
                 crate::a11y::window(ui, &f.name);
                 if picture {
-                    let shown = match self.files.get(&f.id) {
+                    let shown = match self.pics.files.get(&f.id) {
                         Some(PicState::Animated(a)) => {
                             let (t, wait) = a.at(self.now);
                             if let Some(wait) = wait {
@@ -208,7 +208,7 @@ impl App {
                         let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75) / natural.y.max(1.0)).clamp(0.01, 2.0);
                         ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
                     } else {
-                        let missing = matches!(self.files.get(&f.id), Some(PicState::Missing));
+                        let missing = matches!(self.pics.files.get(&f.id), Some(PicState::Missing));
                         ui.add_space(crate::kit::CONTROL_H); // the close button must not cover the status text
                         let _status = ui.label(RichText::new(if missing { "This picture could not be loaded." } else { "Loading picture…" }).color(pal().muted));
                         #[cfg(test)]
@@ -359,11 +359,11 @@ mod tests {
     #[test]
     fn a_gifs_still_thumbnail_is_dropped_before_viewing() {
         let mut app = app();
-        app.files.insert("g".into(), PicState::Missing);
-        app.files.insert("p".into(), PicState::Missing);
+        app.pics.files.insert("g".into(), PicState::Missing);
+        app.pics.files.insert("p".into(), PicState::Missing);
         app.drop_still(&file("g", "a.gif", "image/gif", true));
         app.drop_still(&file("p", "a.png", "image/png", true));
-        assert!(!app.files.contains_key("g") && app.files.contains_key("p"));
+        assert!(!app.pics.files.contains_key("g") && app.pics.files.contains_key("p"));
     }
 
     #[test]

@@ -790,7 +790,7 @@ mod tests {
         assert_eq!(app.url, "https://b.test");
         assert!(!app.logged_in && app.server.is_empty() && app.me.is_none());
         assert!(app.posts.is_empty() && app.channels.is_empty() && app.teams.is_empty() && app.names.is_empty() && app.current.is_none());
-        assert!(app.draft.is_empty() && app.thread.is_none() && app.files.is_empty() && app.avatars.is_empty());
+        assert!(app.draft.is_empty() && app.thread.is_none() && app.pics.files.is_empty() && app.pics.avatars.is_empty());
         assert_eq!(app.ctx.data_mut(|d| d.get_temp::<String>(undo)), None);
         assert_eq!(app.ext_pending.take(true, std::time::Instant::now()), None);
         assert_eq!(app.servers.total(), (false, 0));
@@ -868,8 +868,7 @@ mod tests {
         ctx, demo, thread, more_history, loading_older, history_known, window, post_cap, thread_drafts, recall, counted_replies, alerts, settings,
         settings_open, admin, applied_theme, lang, last_team, last_channels, recent_searches, recent_owner, restore, remember_dirty,
         remember_saved_at, remember_warned, last_notified, window_focused, badge, badge_focused, tray, md, prepared, known, known_key, known_at,
-        known_gen, guard, link_ask, link_ok, draft_store, dsync, missed, avatars, team_icons, files, picture_retry, still_only, file_last_drawn,
-        avatar_drawn, want_files, video_len, video_ok, seen_files, preview_ok, viewer, player, video_prefs, yt, web, inline, placed, editing,
+        known_gen, guard, link_ask, link_ok, draft_store, dsync, missed, pics, viewer, player, video_prefs, yt, web, inline, placed, editing,
         confirm_post, post_dlg, sched, history, unburned, burn_files, picker, search, about, logo, chans, dm, details, details_seq, chan_owed,
         crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache,
         notif, unread_state, jump, thread_jump, last_thread, visits, focus_reply, confirm_chan, teams_dlg, confirm_team, team_dlg, team_seq,
@@ -877,9 +876,9 @@ mod tests {
         attachments, attach_stash, thread_attach, attach_tx, attach_rx, pickers, my_status_set, cstat, recent, recent_top, recent_loaded,
         recent_dirty, drafts_fp, drafts_open, recent_saved_at, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass,
         mass_focus, mass_counts, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight,
-        caps, send, burn, edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops, drops_healed, frame, want_avatars, row_heights,
-        thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update,
-        unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
+        caps, send, burn, edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops, drops_healed, frame, row_heights, thread_heights,
+        anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, unknown_channels, drafts, now,
+        lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -888,6 +887,7 @@ mod tests {
         part("send", fields!(priority::SendState of &app.send => opts, kept, in_flight, echo_warn, unsent, next_id));
         part("burn", fields!(priority::BurnState of &app.burn => burns, opened, gone_files, burned, act_busy, members, asked, skew, secs));
         part("comp", fields!(autocomplete::State of &app.comp => open, dismissed, remote, sent, due, seq, click, rect));
+        part("pics", fields!(pics::Pics of &app.pics => avatars, team_icons, files, retry, still_only, files_drawn, avatars_drawn, want_avatars, want_files, seen_files, video_len, video_ok, preview_ok));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }
@@ -948,10 +948,10 @@ mod tests {
             // caches and pictures
             app.names.insert(t(), t());
             let texture = app.ctx.load_texture("LEAK", egui::ColorImage::filled([1, 1], egui::Color32::RED), Default::default());
-            for map in [&mut app.avatars, &mut app.files] {
+            for map in [&mut app.pics.avatars, &mut app.pics.files] {
                 map.insert(t(), PicState::Ready(texture.clone()));
             }
-            app.team_icons.insert(t(), (1, PicState::Ready(texture)));
+            app.pics.team_icons.insert(t(), (1, PicState::Ready(texture)));
             app.counted_replies.insert(t());
             app.last_notified.insert(t(), 1.0);
             app.team_unread.insert(t(), (1, 1));

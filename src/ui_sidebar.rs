@@ -151,8 +151,8 @@ impl App {
             let my_custom = self.my_custom().map(custom_status::line).unwrap_or_default();
             let has_custom = self.my_custom().is_some();
             let dnd_end = self.dnd_label().unwrap_or_default();
-            if !self.avatars.contains_key(self.my_id()) {
-                self.want_avatars.borrow_mut().push(self.my_id().to_string());
+            if !self.pics.avatars.contains_key(self.my_id()) {
+                self.pics.want_avatars.borrow_mut().push(self.my_id().to_string());
             }
             // the picture, its presence dot and the name are one button that opens the account menu
             let row = egui::Rect::from_min_max(foot.left_top() + vec2(8.0, 4.0), egui::pos2(foot.right() - 102.0, foot.top() + 44.0));
@@ -167,7 +167,7 @@ impl App {
             if r.has_focus() {
                 ui.painter().rect_stroke(row, CornerRadius::same(8), Stroke::new(2.0, pal().accent), egui::StrokeKind::Inside);
             }
-            avatar_at(ui, a, self.my_id(), name, avatar_texture(&self.avatars, self.my_id()));
+            avatar_at(ui, a, self.my_id(), name, avatar_texture(&self.pics.avatars, self.my_id()));
             let dot = a.right_bottom() - vec2(3.0, 3.0);
             ui.painter().circle_filled(dot, 6.0, if r.hovered() { pal().raised } else { pal().panel });
             if mine == Presence::Offline {

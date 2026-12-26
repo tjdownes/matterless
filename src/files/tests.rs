@@ -136,11 +136,11 @@ fn a_burned_file_leaves_the_window_and_is_not_asked_for_again() {
             app.demo_files(rows());
         }
         assert_eq!(app.fl.dlg.as_ref().unwrap().rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["f-2"]);
-        app.want_files.borrow_mut().push(("f-1".into(), Want::Picture)); // whatever else may list it
+        app.pics.want_files.borrow_mut().push(("f-1".into(), Want::Picture)); // whatever else may list it
         (0..3).for_each(|_| frame(&mut app));
         assert_eq!(asked("f-1"), 0);
         app.on_picture(Key::Picture("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
-        assert!(!app.files.contains_key("f-1") && app.files.contains_key("f-2"));
+        assert!(!app.pics.files.contains_key("f-1") && app.pics.files.contains_key("f-2"));
     }
 }
 
@@ -163,13 +163,13 @@ fn a_file_leaves_the_window_with_a_message_that_was_never_loaded() {
         app.open_files();
         app.demo_files(rows());
         for id in ["f-1", "f-2"] {
-            app.files.insert(id.into(), PicState::Loading);
+            app.pics.files.insert(id.into(), PicState::Loading);
         }
         app.viewer = Some(FileInfo { id: "f-1".into(), ..Default::default() });
         app.drop_post("gone".into(), String::new());
         let listed = |app: &App| app.fl.dlg.as_ref().unwrap().rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
         assert_eq!(listed(&app), ["f-2", "f-3"]);
-        assert!(app.viewer.is_none() && !app.files.contains_key("f-1") && app.files.contains_key("f-2"));
+        assert!(app.viewer.is_none() && !app.pics.files.contains_key("f-1") && app.pics.files.contains_key("f-2"));
         app.fl.dlg.as_mut().unwrap().loading = true; // a page that was on its way
         app.demo_files(rows());
         assert_eq!(listed(&app), ["f-2", "f-3"]);
