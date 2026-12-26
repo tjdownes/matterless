@@ -132,16 +132,14 @@ impl App {
     /// The live connection came up (0) or failed `fails` times in a row.
     pub(crate) fn on_retry(&mut self, fails: u32) {
         self.ws_fails = fails;
+        if fails > 0 {
+            self.note_drop();
+        }
         self.drops = self.drops.wrapping_add(u32::from(fails > 0));
     }
 
     pub(crate) fn on_resync(&mut self) {
         self.drafts_stale();
-        // without a channel list there is nothing to compare with: what waited before the start is not "missed"
-        if self.missed.is_none() && !self.channels.is_empty() {
-            let counts = self.channels.iter().map(|c| (c.id.clone(), (c.total_msg_count, self.unread.get(&c.id).map_or(0, |u| u.1)))).collect();
-            self.missed = Some((self.now, counts));
-        }
         self.missed_starts();
         self.cmd(Cmd::MyProps); // first: the summary is made by these settings
         self.ask_status();

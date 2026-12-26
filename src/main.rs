@@ -517,7 +517,7 @@ struct App {
     draft_store: store::Drafts,
     /// What the server holds of my drafts (see `draftsync`).
     dsync: draftsync::SyncState,
-    /// Unread counts when the connection came back (and when), to tell what arrived while it was down.
+    /// Unread counts when the connection dropped (and when), to tell what arrived while it was down: set when it is back (`missed_starts`).
     missed: Option<(f64, UnreadCounts)>,
     avatars: HashMap<String, PicState>,
     /// Team icons by team id: the `last_team_icon_update` each was asked for, and its picture. One entry per team (an old stamp is replaced).
@@ -1654,7 +1654,7 @@ impl App {
             }
         }
         self.unknown_channels.clear();
-        self.missed = None;
+        (self.missed, self.notif.at_drop) = (None, None);
         self.close_notif_dialog_for(None); // its channel belongs to the team that is being left
         self.unread.clear(); // counted for the old team's channels; the new team's member list rebuilds it (other teams' counts are on the rail)
         self.drop_editor();

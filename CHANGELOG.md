@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: "While you were offline" could stay away** (bead mtl-ri2c) when the connection had dropped twice within a few seconds, as on a bad network. The unread counts were right, but nothing told you about the messages. What was known is now noted when the connection drops, not when it is back.
 - **Fixed: a sent message could stay in the message box of your other device** (bead mtl-tay3) when both devices had saved the same draft within the last 2 seconds.
 - **Signing out builds a fresh app, as switching servers does** (bead mtl-zisg), instead of emptying about 130 things one by one, so nothing of an account can be forgotten; a test compares every field with a newly started app. Signing in again now opens the channel you were in, as after a restart. Section folds and other small display states start over, live connections to your other servers reconnect, and a notification of the session that ended no longer opens its channel after you sign in again.
 - **The rule for what of a draft goes to the server is one tested function** (bead mtl-jf8r), and a message box is named by a type instead of a text that starts with `c:` or `t:`; the settings file is unchanged.

@@ -33,8 +33,10 @@ pub struct NotifState {
     away: HashMap<String, Away>,
     /// When they were last asked for.
     away_asked: Option<f64>,
-    /// When the connection came back, and the counts of `away` from before: until the list has been read again.
+    /// When the connection dropped, and the counts of `away` from before: until the list has been read again.
     away_before: Option<(f64, UnreadCounts)>,
+    /// When the connection dropped, and the counts of the open team's channels and of `away` then.
+    pub(crate) at_drop: Option<(f64, UnreadCounts, UnreadCounts)>,
     /// What arrived while offline, for one summary, and when that is shown at the latest.
     found: Vec<Missed>,
     tell_by: Option<f64>,
@@ -291,12 +293,25 @@ impl App {
         notify::apply_mode(notify::decide(&incoming, &props, &self.notif.prefs), self.settings.notify, &incoming, &props)
     }
 
-    /// A reconnect: remember what is known of the teams that are not open, to compare the next list with, and start one summary.
+    /// The connection dropped: remember what is known, to compare the first lists after the reconnect with. (Not when it is back: it may be a
+    /// while until everything is read again, and a list read before that knows what was missed already.)
+    pub(crate) fn note_drop(&mut self) {
+        // without a channel list there is nothing to compare with: what waited before the start is not "missed"
+        if self.notif.at_drop.is_none() && !self.channels.is_empty() {
+            let here = self.channels.iter().map(|c| (c.id.clone(), (c.total_msg_count, self.unread.get(&c.id).map_or(0, |u| u.1)))).collect();
+            let away = self.notif.away.iter().map(|(id, a)| (id.clone(), (a.total, a.mentions))).collect();
+            self.notif.at_drop = Some((self.now, here, away));
+        }
+    }
+
+    /// A reconnect: the next lists are compared with what was known, for one summary.
     pub(crate) fn missed_starts(&mut self) {
         (self.notif.tell_by, self.notif.status_known) = (Some(self.now + MISSED_WAIT), false);
-        if self.notif.away_before.is_none() && !self.notif.away.is_empty() {
-            let counts = self.notif.away.iter().map(|(id, a)| (id.clone(), (a.total, a.mentions))).collect();
-            self.notif.away_before = Some((self.now, counts));
+        self.note_drop(); // (events were lost without a drop, or another team was opened since)
+        let Some((since, here, away)) = self.notif.at_drop.take() else { return };
+        self.missed.get_or_insert((since, here));
+        if self.notif.away_before.is_none() && !away.is_empty() {
+            self.notif.away_before = Some((since, away));
         }
     }
 
@@ -334,7 +349,7 @@ impl App {
         self.missed_found(found);
     }
 
-    /// How many messages of a channel are worth telling (see `notify::missed`). `since`: when the connection came back.
+    /// How many messages of a channel are worth telling (see `notify::missed`). `since`: when the connection dropped.
     /// `kind`: the channel's type, empty for one of another team.
     fn missed_in(&self, id: &str, kind: &str, now: (i64, i64, i64), since: f64, before: &UnreadCounts) -> i64 {
         let props = self.props_of(id);
@@ -700,8 +715,8 @@ mod tests {
         assert!(app.notif.found.is_empty());
         for (status, alerts) in [("dnd", true), ("ooo", true), ("online", false)] {
             app.now += 100.0;
-            app.missed = None;
             app.missed_starts();
+            app.missed = None; // (this is about the other teams)
             app.alerts = alerts;
             answer(&mut app, later(40, 17, 19));
             assert!(app.missed_due().is_none() && app.notif.tell_by.is_some());
@@ -709,6 +724,38 @@ mod tests {
             assert!(app.missed_due().is_none() && app.notif.tell_by.is_none(), "{status}: not later either");
             answer(&mut app, later(30, 17, 9));
         }
+    }
+
+    /// After a connection that held only for a moment the app reads everything again 10 s after the next one: a list that comes before that
+    /// must not make what was missed look known.
+    #[test]
+    fn a_list_read_before_the_resync_does_not_hide_what_was_missed() {
+        let mut app = two_teams();
+        (app.missed, app.alerts, app.now) = (None, true, 100.0);
+        let c = app.channels.iter().find(|c| c.kind == "D").unwrap().clone();
+        let list = |app: &mut App, new: i64| {
+            app.channels.iter_mut().find(|x| x.id == c.id).unwrap().total_msg_count = c.total_msg_count + new;
+            app.on_members(vec![serde_json::from_value(json!({"channel_id": c.id, "msg_count": c.total_msg_count, "mention_count": new})).unwrap()]);
+        };
+        list(&mut app, 0);
+        app.on_retry(1);
+        app.on_retry(2); // still what was known at the drop
+        app.on_retry(0);
+        list(&mut app, 2);
+        answer(&mut app, Some(ops(json!({}))));
+        app.now = 110.0;
+        app.on_resync();
+        (app.threads.missed, app.notif.away_before) = (None, None);
+        list(&mut app, 2);
+        assert_eq!(app.notif.found.iter().map(|m| (m.n, m.channel.as_str())).collect::<Vec<_>>(), [(2, c.id.as_str())]);
+        // the next drop starts from what is known then, and a team opened meanwhile has no counts from before
+        app.on_retry(1);
+        app.on_resync();
+        list(&mut app, 2);
+        assert_eq!(app.notif.found.len(), 1);
+        app.on_retry(1);
+        app.select_team(1);
+        assert!(app.notif.at_drop.is_none());
     }
 
     #[test]
