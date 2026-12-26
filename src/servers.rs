@@ -194,6 +194,12 @@ impl App {
         });
     }
 
+    /// Delete the saved sign-in of `server`; what is not confirmed before the app ends is made up for at the next start.
+    pub(crate) fn forget_saved(&mut self, server: &str) {
+        let forget = store::Forget::ask(server); // (now: the thread may have to wait for an earlier question)
+        self.change_store(false, move || forget.run(store::token_clear));
+    }
+
     fn store_answers(&mut self) {
         while let Some((saves, rx)) = self.servers.storing.front() {
             let r = match rx.try_recv() {
@@ -234,7 +240,7 @@ impl App {
 
     /// Before the app ends: let the store finish, or a sign-out could leave the token behind, and finish a removal whose token is
     /// deleted: its session must end too, which gets 5 more seconds.
-    /// shortcut: at most `max`; a system prompt open longer than that leaves the store as it was.
+    /// shortcut: at most `max`; a system prompt open longer than that leaves the store as it was (a delete is tried again at the next start).
     pub(crate) fn finish_servers(&mut self, max: Duration) {
         let mut end = std::time::Instant::now() + max;
         loop {
@@ -317,7 +323,7 @@ impl App {
         if !saved.server.is_empty() && saved.server != server {
             if self.servers.others.is_empty() {
                 let old = take(&mut saved.server);
-                self.change_store(false, move || store::token_clear(&old)); // do not leave the previous server's token behind
+                self.forget_saved(&old); // do not leave the previous server's token behind
             } else {
                 self.servers.others.push(saved.take_active());
                 self.draft_store = Default::default();

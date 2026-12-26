@@ -914,6 +914,7 @@ impl App {
         theme(&ctx);
         let mut app = Self::with_config(ctx, ext_inbox, Config::load(), demo.is_none());
         app.demo = demo;
+        store::to_forget().iter().for_each(|s| app.forget_saved(s));
         if app.demo.is_some() {
             app.demo_start(app.events.0.clone());
         }
@@ -1336,8 +1337,7 @@ impl App {
         self.server.clear();
         self.status.clear();
         if !keep_saved {
-            let server = server.clone();
-            self.change_store(false, move || store::token_clear(&server));
+            self.forget_saved(&server);
         }
         if store::storage() == store::Storage::Off {
             // With the keychain off an old saved sign-in (from a normal run) cannot be cleared here, so make sure a later normal launch

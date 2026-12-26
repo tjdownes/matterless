@@ -16,8 +16,12 @@ impl App {
         if let Err(e) = self.config(&server).save() {
             self.status = e;
         }
-        let (stay, pat, to) = (self.stay, self.token_login, server.clone());
-        self.change_store(stay, move || if stay { set(&to, &token, pat) } else { store::token_clear(&to) });
+        if self.stay {
+            let (pat, to, old) = (self.token_login, server.clone(), store::Forget::waiting(&server));
+            self.change_store(true, move || set(&to, &token, pat).and_then(|()| old.done()));
+        } else {
+            self.forget_saved(&server);
+        }
         self.server = server;
         self.claim_recent_searches();
         self.restore_drafts(); // before the first channel opens: it takes its draft from here
@@ -91,7 +95,7 @@ impl App {
             self.status = "Your personal access token was rejected: it may have been revoked, or your administrator turned tokens off. Enter a new one to sign in.".into();
         } else if expired {
             self.status = "Your session expired. Please log in again.".into();
-            self.change_store(false, move || store::token_clear(&url));
+            self.forget_saved(&url);
         } else {
             // the saved sign-in is kept
             let what = if unreachable { "reach" } else { "sign in to" };

@@ -258,7 +258,7 @@ fn remove_stale_temp_files(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let ours = name.starts_with("config.tmp") || name.starts_with("config.prev.tmp") || name.starts_with("session.tmp");
+        let ours = name.starts_with("config.tmp") || name.starts_with("config.prev.tmp") || name.starts_with("session.tmp") || name.starts_with("forget.tmp");
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(60));
         if ours && old {
             let _ = fs::remove_file(e.path());
@@ -414,12 +414,14 @@ fn file_set(p: &Path, server: &str, value: &str) -> io::Result<()> {
     write_private(p, serde_json::to_string_pretty(&all)?.as_bytes(), true)
 }
 
-fn file_clear(p: &Path, server: &str) -> io::Result<()> {
+/// `only`: not when another value is there by now.
+fn file_clear(p: &Path, server: &str, only: Option<&str>) -> io::Result<()> {
     let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = file_read(p)?;
-    if all.remove(server).is_none() {
+    if !all.get(server).is_some_and(|v| only.is_none_or(|o| o == v)) {
         return Ok(());
     }
+    all.remove(server);
     if all.is_empty() {
         return match fs::remove_file(p) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -427,6 +429,71 @@ fn file_clear(p: &Path, server: &str) -> io::Result<()> {
         };
     }
     write_private(p, serde_json::to_string_pretty(&all)?.as_bytes(), true)
+}
+
+/// The servers whose saved sign-in must go from the keychain, until the keychain says it is gone: the system may ask the user first, and
+/// the app may quit with that question open. Addresses only, each with a number that tells one request from a later one. (The other
+/// stores ask nobody, so their deletes are never left waiting.)
+fn forget_file() -> Option<PathBuf> {
+    (storage() == Storage::Keychain).then(|| Some(crate::userdirs::config()?.join("matterless").join("forget.json")))?
+}
+
+/// The delete of a saved sign-in, noted on disk before the keychain is asked. Unanswered or refused, it is made again at the next start;
+/// until then `token_get` finds nothing for that server.
+pub struct Forget {
+    file: Option<PathBuf>,
+    server: String,
+    mark: Option<String>,
+}
+
+impl Forget {
+    pub fn ask(server: &str) -> Self {
+        Self::ask_in(forget_file(), server)
+    }
+
+    fn ask_in(file: Option<PathBuf>, server: &str) -> Self {
+        let mark = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()).to_string();
+        if let Some(Err(e)) = file.as_deref().map(|p| file_set(p, server, &mark)) {
+            debug(|| format!("a delete could not be noted: {e}")); // it is still made now
+        }
+        Self { file, server: server.to_string(), mark: Some(mark) }
+    }
+
+    /// What is still to be deleted for `server`, if anything: a sign-in saved over it is its end too.
+    pub fn waiting(server: &str) -> Self {
+        Self::waiting_in(forget_file(), server)
+    }
+
+    fn waiting_in(file: Option<PathBuf>, server: &str) -> Self {
+        let mark = file.as_deref().and_then(|p| file_get(p, server).ok()?);
+        Self { file, server: server.to_string(), mark }
+    }
+
+    /// `clear` is `token_clear`.
+    pub fn run(self, clear: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
+        clear(&self.server)?;
+        self.done()
+    }
+
+    /// The entry is gone or replaced. A delete asked for since then still counts.
+    pub fn done(self) -> Result<(), String> {
+        let (Some(p), Some(mark)) = (&self.file, &self.mark) else { return Ok(()) };
+        file_clear(p, &self.server, Some(mark)).map_err(|e| format!("could not note that your saved sign-in was changed: {e}"))
+    }
+}
+
+/// The servers whose delete was not confirmed in an earlier run.
+pub fn to_forget() -> Vec<String> {
+    forget_file().and_then(|p| file_read(&p).ok()).unwrap_or_default().into_keys().collect()
+}
+
+/// An unreadable list is an error: the sign-in could be one that must not be used again.
+fn unless_forgotten<T>(file: Option<&Path>, server: &str, get: impl FnOnce() -> Result<Option<T>, String>) -> Result<Option<T>, String> {
+    match file.map_or(Ok(None), |p| file_get(p, server)) {
+        Ok(None) => get(),
+        Ok(Some(_)) => Ok(None),
+        Err(e) => Err(format!("could not read which saved sign-ins to delete: {e}")),
+    }
 }
 
 #[allow(clippy::disallowed_methods)] // every caller asks `storage` first
@@ -448,7 +515,7 @@ fn decode(stored: &str) -> (String, bool) {
     }
 }
 
-/// `Ok(None)` when nothing is saved; `Err` when the keychain itself failed (locked, denied, unavailable).
+/// `Ok(None)` when nothing is saved, or it is to be deleted (`Forget`); `Err` when the keychain itself failed (locked, denied, unavailable).
 /// On success: the token and whether it is a personal access token.
 pub fn token_get(server: &str) -> Result<Option<(String, bool)>, String> {
     match storage() {
@@ -459,11 +526,11 @@ pub fn token_get(server: &str) -> Result<Option<(String, bool)>, String> {
         }
         Storage::Keychain => {}
     }
-    match entry(server).and_then(|e| e.get_password()) {
+    unless_forgotten(forget_file().as_deref(), server, || match entry(server).and_then(|e| e.get_password()) {
         Ok(t) => Ok(Some(decode(&t))),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(format!("could not read your saved sign-in from the keychain: {e}")),
-    }
+    })
 }
 
 pub fn token_set(server: &str, token: &str, pat: bool) -> Result<(), String> {
@@ -484,12 +551,12 @@ pub fn token_clear(server: &str) -> Result<(), String> {
         Storage::Off => return Ok(()),
         Storage::File => {
             let p = session_file().ok_or("no settings folder on this system")?;
-            return file_clear(&p, server).map_err(|e| format!("could not remove your saved sign-in from the session file: {e}"));
+            return file_clear(&p, server, None).map_err(|e| format!("could not remove your saved sign-in from the session file: {e}"));
         }
         Storage::Keychain => {
             // A sign-in left in the development session file by an earlier run must not outlive a sign-out here. (Never the reverse.)
             if let Some(p) = session_file().filter(|p| p.exists()) {
-                let _ = file_clear(&p, server);
+                let _ = file_clear(&p, server, None);
             }
         }
     }
@@ -511,6 +578,7 @@ mod tests {
         assert_eq!(serde_json::to_value(Config::load()).unwrap(), serde_json::to_value(Config::default()).unwrap());
         assert_eq!(Config::default().save(), Ok(()));
         assert_eq!(token_get("https://example.test"), Ok(None));
+        assert!(forget_file().is_none() && to_forget().is_empty());
     }
 
     #[test]
@@ -540,12 +608,12 @@ mod tests {
             assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(fs::metadata(file.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         }
-        file_clear(&file, "https://a").unwrap();
+        file_clear(&file, "https://a", None).unwrap();
         assert_eq!(file_get(&file, "https://a").unwrap(), None);
         assert!(file_get(&file, "https://b").unwrap().is_some());
-        file_clear(&file, "https://b").unwrap();
+        file_clear(&file, "https://b", None).unwrap();
         assert!(!file.exists()); // nothing left: no empty file lying around
-        file_clear(&file, "https://b").unwrap(); // clearing again is fine
+        file_clear(&file, "https://b", None).unwrap(); // clearing again is fine
         // a damaged file is reported, never silently replaced (that would lose the other servers' sign-ins)
         let bad = file.parent().unwrap().join("bad.json");
         fs::write(&bad, "not json").unwrap();
@@ -563,6 +631,52 @@ mod tests {
             assert_eq!(fs::metadata(&loose).unwrap().permissions().mode() & 0o777, 0o700);
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_delete_nobody_answered_is_made_later_and_its_sign_in_never_used() {
+        let d = crate::userdirs::temp().join("forget-test");
+        let (p, a) = (d.join("matterless").join("forget.json"), "https://a.example");
+        let file = || Some(p.clone());
+        let saved = || unless_forgotten(Some(&p), a, || Ok(Some("token")));
+        assert_eq!(saved(), Ok(Some("token")));
+        // asked for, and the app quits, or the user says no: noted, with nothing secret, for the owner only
+        drop(Forget::ask_in(file(), a));
+        assert_eq!(saved(), Ok(None));
+        assert!(Forget::ask_in(file(), a).run(|_| Err("denied".into())).is_err());
+        assert_eq!(saved(), Ok(None));
+        let text = fs::read_to_string(&p).unwrap();
+        let noted: Sessions = serde_json::from_str(&text).unwrap();
+        assert!(noted.len() == 1 && noted[a].parse::<u128>().is_ok(), "{text}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(&p), mode(p.parent().unwrap())), (0o600, 0o700));
+        }
+        // the next start makes it
+        Forget::ask_in(file(), a).run(|s| { assert_eq!(s, a); Ok(()) }).unwrap();
+        assert!(!p.exists() && saved() == Ok(Some("token")));
+        // a new sign-in saved over it ends it, unless I signed out again before that was saved
+        for again in [false, true] {
+            drop(Forget::ask_in(file(), a));
+            let save = Forget::waiting_in(file(), a);
+            if again {
+                drop(Forget::ask_in(file(), a));
+            }
+            save.done().unwrap();
+            assert_eq!(saved().unwrap().is_none(), again);
+        }
+        // a sign-in that nothing was waiting for leaves a later delete alone
+        fs::remove_file(&p).unwrap();
+        let save = Forget::waiting_in(file(), a);
+        drop(Forget::ask_in(file(), a));
+        save.done().unwrap();
+        assert_eq!(saved(), Ok(None));
+        // unreadable: no sign-in is used
+        fs::write(&p, "{").unwrap();
+        assert!(saved().is_err());
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
