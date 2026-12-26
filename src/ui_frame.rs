@@ -313,6 +313,35 @@ mod tests {
         frame(app, ctx, vec![]);
     }
 
+    /// eframe calls `logic` alone, outside a pass, when the system withholds the frame it was asked for.
+    #[test]
+    fn events_are_read_while_no_frame_is_drawn_and_only_then_outside_the_frame() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        frame(&mut app, &ctx, vec![]); // signed in
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        (app.rx, app.events) = (rx, worker::Out(tx, ctx.clone(), None));
+        let drawn = |app: &mut App| ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.events.send(Evt::Typing("c".into(), "u".into(), std::time::Instant::now()));
+            app.unseen_tick(ui.ctx());
+            assert!(app.rx.try_recv().is_ok(), "a drawn frame reads the events itself");
+        }).textures_delta.clear();
+        drawn(&mut app);
+        drawn(&mut app);
+        let out = app.events.clone();
+        // more answers than there is room for: their thread waits
+        let answers = std::thread::spawn(move || (0..5).for_each(|i| out.send(Evt::Names(vec![(format!("n{i}"), "x".into())]))));
+        let started = std::time::Instant::now();
+        while !answers.is_finished() && started.elapsed().as_secs() < 10 {
+            let _ = ctx.run_logic(&egui::RawInput { focused: true, ..Default::default() }, |ctx| app.unseen_tick(ctx));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(answers.is_finished(), "the threads do not wait for a frame");
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.unseen_tick(ctx));
+        assert!((0..5).all(|i| app.names.contains_key(&format!("n{i}"))), "nothing is lost");
+        drawn(&mut app);
+    }
+
     #[test]
     fn closing_a_window_returns_the_keyboard_to_the_message_box() {
         use egui::{Key, Modifiers as M};

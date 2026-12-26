@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: a covered window could stop taking in messages** (bead mtl-hxf4) where the system neither draws it nor says that it is covered (Wayland). Messages, notifications and the unread count waited until the window was seen again. Checked with a test, not on Wayland.
 - **Custom status: until a date and time, your account's recent statuses, and statuses changed while you were offline** (bead mtl-q084). A folded category opens when a channel is dropped on it. Not run against a real server.
 - **Admin console: a saved password or key can be emptied** (bead mtl-b37.29): **Empty it** under the SMTP password and the S3 keys, saved with the other changes. Not run against a real server.
 - **Use my Mattermost theme follows the system where your account's theme does** (bead mtl-27yj): on newer servers with a light and a dark theme, within the themes the server allows. Not tried against such a server yet. Custom themes also colour the "New messages" line, mentions of you and unread channels, when they have colours for them.

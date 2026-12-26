@@ -748,6 +748,8 @@ struct App {
     announce_flip: bool,
     /// Time of the last `logic` call, to advance `now` while the window is hidden (egui's clock stands still then).
     last_tick: std::time::Instant,
+    /// egui's time then: `unseen_tick`.
+    last_tick_at: f64,
     /// Sender for events from desktop callbacks (a clicked notification).
     events: Out,
     /// The update check: the offer on screen, the schedule, the saved time and skipped version (`update.rs`, `update_ui.rs`).
@@ -1140,6 +1142,7 @@ impl App {
             announce: Default::default(),
             announce_flip: false,
             last_tick: std::time::Instant::now(),
+            last_tick_at: -1.0,
             events: out2,
             update: update::State { active: update::enabled(), last_check: cfg.last_check, skipped: cfg.skipped_version, seen: cfg.update_seen, next_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(update::delay(cfg.last_check, update::now()))), install: if std::env::args_os().any(|a| a == update_install::FAILED_FLAG) { update::Install::Failed(update_install::FAILED_LINE.into()) } else { update::Install::Idle }, ..Default::default() },
             alerts: cfg.notifications,
@@ -2314,9 +2317,24 @@ impl App {
         }
     }
 
-    /// What goes on while the window is hidden, where no frame is drawn.
-    fn hidden_tick(&mut self, ctx: &egui::Context) {
-        self.window_focused = false; // nobody is looking: notify even for the open channel
+    /// What goes on while no frame is drawn: the window is hidden, or the system does not ask for one and does not say why (Wayland, for a
+    /// covered window). eframe then calls `logic` outside a pass, where egui's clock stands still. The events must be read there too, or the
+    /// threads that wait for room in a full queue would wait until the window is seen again.
+    fn unseen_tick(&mut self, ctx: &egui::Context) {
+        let dt = self.last_tick.elapsed().as_secs_f64();
+        self.last_tick = std::time::Instant::now();
+        let (hidden, at, focused) = ctx.input(|i| (i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true), i.time, i.raw.focused));
+        let hidden = hidden || self.tray.hidden;
+        let undrawn = std::mem::replace(&mut self.last_tick_at, at) == at;
+        if !hidden && !undrawn {
+            return;
+        }
+        self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
+        self.hidden_tick(ctx, focused && !hidden); // nobody looks at a hidden window: notify even for the open channel
+    }
+
+    fn hidden_tick(&mut self, ctx: &egui::Context, focused: bool) {
+        self.window_focused = focused;
         self.drain();
         latex::tick(ctx, true);
         self.update_badge(ctx);
@@ -2982,13 +3000,7 @@ impl eframe::App for App {
         self.open_external_links(ctx);
         self.poll_sso_window(ctx);
         self.update_tick(ctx);
-        let dt = self.last_tick.elapsed().as_secs_f64();
-        self.last_tick = std::time::Instant::now();
-        let hidden = self.tray.hidden || ctx.input(|i| i.viewport().occluded == Some(true) || i.viewport().minimized == Some(true));
-        if hidden {
-            self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
-            self.hidden_tick(ctx);
-        }
+        self.unseen_tick(ctx);
         self.tray_tick(ctx);
         self.quit_hold.store(self.quit_would_drop(), Ordering::Relaxed); // (`ui` does not run while hidden)
     }

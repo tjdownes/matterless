@@ -734,7 +734,7 @@ mod tests {
         // hidden
         keep_secret(&ctx);
         scrub(&ctx);
-        app.hidden_tick(&ctx);
+        app.hidden_tick(&ctx, false);
         assert!(!has_secret(&ctx));
         // a refetch, of the channel and of a thread, when something was held
         let posts = app.posts.clone();
