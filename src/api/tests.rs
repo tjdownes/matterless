@@ -197,18 +197,27 @@ fn thread_urls_check_their_ids() {
 fn channel_events_ask_for_a_refetch() {
     for e in ["channel_updated", "channel_converted", "channel_restored", "channel_deleted"] {
         let v = serde_json::from_str::<super::Value>(&format!(r#"{{"event":"{e}","data":{{}}}}"#)).unwrap();
-        assert!(matches!(super::post_change_event(&v), Some(super::WsEvent::ChannelChanged)), "{e}");
+        assert!(matches!(super::post_change_event(&v), Some(super::WsEvent::ChannelChanged(_))), "{e}");
+    }
+}
+
+#[test]
+fn a_change_of_a_channel_names_it() {
+    // (as the server sends them: to the channel, or to the team with the channel in the data)
+    for (event, to, data) in [("channel_updated", "c1", ""), ("channel_converted", "", "c1"), ("channel_restored", "", "c1"), ("channel_deleted", "c1", "c1"), ("channel_deleted", "", "c1")] {
+        let e = super::json!({"event": event, "data": {"channel_id": data}, "broadcast": {"channel_id": to}});
+        assert!(matches!(super::post_change_event(&e), Some(super::WsEvent::ChannelChanged(Some(c))) if c == "c1"), "{event}");
     }
 }
 
 #[test]
 fn membership_events_name_their_user() {
     let ev = |e: &str, d: &str| serde_json::from_str::<super::Value>(&format!(r#"{{"event":"{e}","data":{d}}}"#)).unwrap();
-    assert!(matches!(super::post_change_event(&ev("user_added", r#"{"user_id":"u1"}"#)), Some(super::WsEvent::ChannelMember(Some(u), None)) if u == "u1"));
-    assert!(matches!(super::post_change_event(&ev("user_added", r#"{"user_id":"u1","team_id":"t1"}"#)), Some(super::WsEvent::ChannelMember(_, Some(t))) if t == "t1"));
+    assert!(matches!(super::post_change_event(&ev("user_added", r#"{"user_id":"u1"}"#)), Some(super::WsEvent::ChannelMember(Some(u), None, None)) if u == "u1"));
+    assert!(matches!(super::post_change_event(&ev("user_added", r#"{"user_id":"u1","team_id":"t1"}"#)), Some(super::WsEvent::ChannelMember(_, Some(t), None)) if t == "t1"));
     // to the removed user: channel_id and remover_id, no user_id; the channel-scoped copy names the user
-    assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"channel_id":"c","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(None, None))));
-    assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"user_id":"u2","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(Some(u), None)) if u == "u2"));
+    assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"channel_id":"c","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(None, None, Some(c))) if c == "c"));
+    assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"user_id":"u2","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(Some(u), None, None)) if u == "u2"));
 }
 
 #[test]

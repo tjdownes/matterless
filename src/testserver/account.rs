@@ -132,7 +132,7 @@ fn a_muted_category_mutes_its_channels_on_both_devices() {
     [&inside, &outside].iter().for_each(|r| drop(me.c.join_channel(&r.id).unwrap()));
     let made = me.c.post_value(&format!("/users/{}/teams/{team}/channels/categories", me.id), json!({"user_id": me.id, "team_id": team, "display_name": "Quiet", "type": "custom", "channel_ids": [inside.id]})).unwrap();
     let id = made["id"].as_str().unwrap().to_string();
-    let on = || Device::with(&s.url, &me.c, Config { settings: Settings { server_categories: true, ..Default::default() }, ..Default::default() });
+    let on = || Device::with(&s.url, &me.c, Config { settings: Settings { server_categories: Some(true), ..Default::default() }, ..Default::default() });
     let mut all = [on(), on()];
     let category = |d: &Device| d.app.cats.list.iter().find(|c| c.id == id).map(|c| c.muted);
     until(&mut all, "the category", |d| d.iter().all(|d| category(d) == Some(false)));

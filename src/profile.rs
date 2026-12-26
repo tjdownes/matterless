@@ -449,7 +449,7 @@ impl App {
         let Some(mut card) = self.profile.card.take() else { return };
         let known = self.names.get(&card.id).map(|n| clean_name(n));
         let presence = self.who.presence.get(&card.id).copied();
-        let custom = self.custom_of(&card.id).map(custom_status::line).filter(|l| !l.is_empty());
+        let custom = self.custom_of(&card.id).cloned();
         let (mut message, mut mention, mut copy, mut pick_toggle, mut pick) = (false, false, false, false, None);
         let none = HashMap::new();
         let may = self.profile.may_add.as_ref().map_or(&none, |(_, m)| m);
@@ -472,8 +472,8 @@ impl App {
                             let (col, text) = presence_look(p);
                             ui.label(RichText::new(format!("{} {text}", if p == Presence::Offline { "○" } else { "●" })).size(12.5).color(col));
                         }
-                        if let Some(l) = &custom {
-                            ui.label(RichText::new(l).size(13.0).color(pal().body)).on_hover_text(l);
+                        if let Some(c) = &custom {
+                            custom_status::show_line(ui, &c.emoji, &c.text, 13.0, &self.custom);
                         }
                     });
                 });

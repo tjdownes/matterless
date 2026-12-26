@@ -643,8 +643,8 @@ impl App {
 
     /// Ask for the categories of the current team (once at a time).
     pub fn cats_request(&mut self) {
-        if !self.settings.server_categories {
-            return; // the experimental option is off: no category request of any kind
+        if !self.settings.categories_on() || self.demo.is_some() {
+            return; // the option is off: no category request of any kind (and demo mode sends nothing, so none would be answered)
         }
         let (Some(team), me) = (self.team_id().map(String::from), self.my_id().to_string()) else { return };
         if !me.is_empty() && self.cats.request() {
@@ -653,7 +653,7 @@ impl App {
     }
 
     pub fn on_cats(&mut self, team: String, life: u64, result: Result<Fetched, String>) {
-        if self.team_id() != Some(team.as_str()) || life != self.cats.life || !self.settings.server_categories {
+        if self.team_id() != Some(team.as_str()) || life != self.cats.life || !self.settings.categories_on() {
             return; // another team's, an earlier life's, or the option was turned off meanwhile
         }
         if self.cats.on_fetched(result) {
@@ -1242,11 +1242,13 @@ impl App {
         });
         let blocked = self.menus_blocked();
         let status = dm_other(&c.name, self.my_id()).filter(|_| c.kind == "D").and_then(|u| if u == self.my_id() { self.my_custom() } else { self.custom_of(u) });
-        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && (self.drafts.others.get(&c.id).is_some_and(|d| !d.trim().is_empty()) || self.has_failed(&c.id)), art, more: !blocked, drag: cat.is_some() && !blocked, status: status.map_or("", |s| crate::custom_status::glyph(&s.emoji)) });
+        let status_pic = status.and_then(|s| crate::custom_status::picture(ui, &s.emoji, 15.0, &self.custom));
+        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && (self.drafts.others.get(&c.id).is_some_and(|d| !d.trim().is_empty()) || self.has_failed(&c.id)), art, more: !blocked, drag: cat.is_some() && !blocked, status: match status {
+            Some(s) if status_pic.is_some() => &s.emoji,
+            s => s.map_or("", |s| crate::custom_status::glyph(&s.emoji)),
+        }, status_pic });
         let r = match status {
-            Some(s) => r.on_hover_ui(|ui| {
-                ui.label(crate::custom_status::line(s));
-            }),
+            Some(s) => r.on_hover_ui(|ui| crate::custom_status::show_line(ui, &s.emoji, &s.text, 14.0, &self.custom)),
             None => r,
         };
         if let Some(u) = person
@@ -1820,7 +1822,6 @@ mod tests {
             frame(&mut app, &ctx, vec![]);
             app.demo_tick(&ctx);
         }
-        app.settings.server_categories = true;
         *app.cats.list = vec![cat("fav", Kind::Favorites, Sort::Alpha, &[]), cat("mine", Kind::Custom, Sort::Alpha, &[]), cat("chs", Kind::Channels, Sort::Alpha, &[])]; // (Channels, long with the demo's channels, goes last: off screen)
         let seen = frame(&mut app, &ctx, vec![]);
         let rect = |seen: &[(String, egui::Rect)], n: &str| seen.iter().find(|(l, _)| l == n).map(|(_, r)| *r).unwrap_or_else(|| panic!("{n} not drawn"));

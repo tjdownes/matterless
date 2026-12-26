@@ -54,16 +54,16 @@ pub enum WsEvent {
     Scheduled,
     /// A followed thread changed (new reply, read, follow or unfollow, here or on another device): the thread list is out of date.
     Threads,
-    /// A channel was renamed, edited, converted or restored (`channel_updated`, `channel_converted`, `channel_restored`): refetch the list.
-    ChannelChanged,
+    /// A channel was renamed, edited, converted or restored (`channel_updated`, `channel_converted`, `channel_restored`) or deleted (`channel_deleted`): refetch the list. Carries the channel.
+    ChannelChanged(Option<String>),
     /// The bookmarks of this channel changed.
     Bookmarks(String),
     /// My settings for a channel changed (`channel_member_updated`; muted here, by a muted category or on another device): (channel id, user id, muted).
     MemberMuted(String, String, crate::notify::ChannelProps),
     /// Somebody added a custom emoji (`emoji_added`).
     EmojiAdded(crate::custom_emoji::Emoji),
-    /// I was added to or removed from a channel, or one was deleted (`user_added`, `user_removed`, `channel_deleted`): refetch the list. Carries the user and the team the event names (`None` when it names none).
-    ChannelMember(Option<String>, Option<String>),
+    /// I was added to or removed from a channel, or one was deleted (`user_added`, `user_removed`, `channel_deleted`): refetch the list. Carries the user, the team and the channel the event names (`None` when it names none).
+    ChannelMember(Option<String>, Option<String>, Option<String>),
     /// A team event (`added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`).
     Team(crate::teams::TeamEvent),
     /// The server's settings changed (`config_changed`): whether burn-on-read is offered now, and its seconds.
@@ -210,6 +210,12 @@ pub fn typing_scope(channel: &str, root: &str) -> String {
     if root.is_empty() { channel.to_string() } else { format!("{channel}/{root}") }
 }
 
+/// The channel an event is about: the server sends it there, or names it in the data when it goes to a team or a person.
+fn channel_of(v: &Value) -> Option<String> {
+    let to = v["broadcast"]["channel_id"].as_str().filter(|c| !c.is_empty());
+    to.or_else(|| v["data"]["channel_id"].as_str()).filter(|c| safe_id(c).is_ok()).map(String::from)
+}
+
 /// `post_edited` / `post_deleted` events: `data.post` is the whole post as a JSON string. Anything else (or an unreadable post) is ignored.
 pub(super) fn post_change_event(v: &Value) -> Option<WsEvent> {
     if matches!(v["event"].as_str(), Some("draft_created" | "draft_updated" | "draft_deleted")) {
@@ -217,7 +223,7 @@ pub(super) fn post_change_event(v: &Value) -> Option<WsEvent> {
         return ServerDraft::parse(&d).map(|d| WsEvent::Draft(v["event"] == "draft_deleted", Box::new(d)));
     }
     if matches!(v["event"].as_str(), Some("channel_updated" | "channel_converted" | "channel_restored")) {
-        return Some(WsEvent::ChannelChanged);
+        return Some(WsEvent::ChannelChanged(channel_of(v)));
     }
     if v["event"] == "emoji_added" {
         let e: Value = serde_json::from_str(v["data"]["emoji"].as_str()?).ok()?;
@@ -231,14 +237,14 @@ pub(super) fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if matches!(v["event"].as_str(), Some("user_added" | "user_removed")) {
         let key = |k: &str| v["data"][k].as_str().map(String::from);
-        return Some(WsEvent::ChannelMember(key("user_id"), key("team_id")));
+        return Some(WsEvent::ChannelMember(key("user_id"), key("team_id"), channel_of(v)));
     }
     if matches!(v["event"].as_str(), Some("channel_bookmark_created" | "channel_bookmark_updated" | "channel_bookmark_deleted" | "channel_bookmark_sorted")) {
         let channel = v["broadcast"]["channel_id"].as_str().filter(|c| safe_id(c).is_ok())?;
         return Some(WsEvent::Bookmarks(channel.to_string()));
     }
     if v["event"] == "channel_deleted" {
-        return Some(WsEvent::ChannelChanged);
+        return Some(WsEvent::ChannelChanged(channel_of(v)));
     }
     if v["event"] == "multiple_channels_viewed" {
         return Some(WsEvent::Viewed);

@@ -123,9 +123,10 @@ pub struct Settings {
     pub notify: NotifyMode,
     #[serde(deserialize_with = "lenient")]
     pub sound: bool,
-    /// Experimental, off by default: use the server's sidebar categories (reads them and writes changes back to the server).
+    /// Use the server's sidebar categories (reads them and writes changes back to the server), as chosen here; `None`: never saved, so on
+    /// (`categories_on`). Files written before that was the default all say `false`, chosen or not: they keep it.
     #[serde(deserialize_with = "lenient")]
-    pub server_categories: bool,
+    pub server_categories: Option<bool>,
     /// Do not keep unsent drafts on the disk (off by default: drafts are kept between runs, see `store::Drafts`).
     #[serde(deserialize_with = "lenient")]
     pub forget_drafts: bool,
@@ -226,6 +227,10 @@ pub struct Settings {
 pub const DM_LIMITS: [u8; 4] = [10, 15, 20, 40];
 
 impl Settings {
+    pub fn categories_on(&self) -> bool {
+        self.server_categories != Some(false)
+    }
+
     /// The direct messages shown: the saved limit when it is one of the offered numbers, else 20 (what the web app does).
     pub fn dm_shown(&self) -> usize {
         if DM_LIMITS.contains(&self.dm_limit) { self.dm_limit as usize } else { 20 }
@@ -967,15 +972,16 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome
 }
 
 fn sidebar_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
-    let own = !s.server_categories;
-    let desc = if own { "Off: an unread channel stays in its own section." } else { "Not used while your server's sidebar categories are on: they have their own folding and order." };
-    ui.add_enabled_ui(own, |ui| o.changed |= switch_not(ui, "Group unread channels separately (account)", desc, &mut s.ungroup_unreads));
+    o.changed |= switch_not(ui, "Group unread channels separately (account)", "Off: an unread channel stays in its own section. Not used while your server's sidebar categories are shown: they have their own order.", &mut s.ungroup_unreads);
     ui.add_space(8.0);
     o.changed |= switch_not(ui, "Show profile pictures and icons in the sidebar", "Off: the plain list with a dot or ring in front of each name.", &mut s.plain_sidebar);
     ui.add_space(8.0);
     o.changed |= kit::switch_row(ui, "Show text labels on the top buttons", "Off: icons only (Jump to, Threads, Browse channels, Saved messages); hover one for its name.", &mut s.top_labels).changed();
     ui.add_space(8.0);
-    o.changed |= kit::switch_row(ui, "Use my server's sidebar categories (experimental)", "Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.", &mut s.server_categories).changed();
+    let mut on = s.categories_on();
+    if kit::switch_row(ui, "Use my server's sidebar categories", "Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Off: the app's own grouping, and nothing is read or written.", &mut on).changed() {
+        (s.server_categories, o.changed) = (Some(on), true);
+    }
     ui.add_space(8.0);
     na(ui, "Number of direct messages to show", "every direct message conversation is listed.");
 }
@@ -1221,7 +1227,7 @@ mod tests {
     fn each_settings_switch_changes_its_own_field_only() {
         use egui::accesskit::{Action, ActionRequest, NodeId, Role, Toggled, TreeId};
         let me: crate::api::Me = serde_json::from_value(serde_json::json!({"id": "u", "username": "me"})).unwrap();
-        let start = Settings { tray: true, ..Default::default() }; // (the row under it is greyed out without)
+        let start = Settings { tray: true, server_categories: Some(true), ..Default::default() }; // (the row under the tray's is greyed out without; a choice never made is not "on")
         let frame = |ctx: &egui::Context, s: &mut Settings, tab: Tab, press: Option<NodeId>| {
             ctx.enable_accesskit();
             let events = press.map(|target_node| egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None })).into_iter().collect();
@@ -1272,7 +1278,7 @@ mod tests {
             ("Group unread channels separately (account)", "ungroup_unreads"),
             ("Show profile pictures and icons in the sidebar", "plain_sidebar"),
             ("Show text labels on the top buttons", "top_labels"),
-            ("Use my server's sidebar categories (experimental)", "server_categories"),
+            ("Use my server's sidebar categories", "server_categories"),
             ("Play a sound", "sound"),
             ("My first name triggers a mention", "account first_name"),
             ("@channel, @all and @here trigger a mention", "account channel"),
@@ -1489,6 +1495,12 @@ mod tests {
         assert_eq!(s, Settings::default());
         let s: Settings = serde_json::from_str(r#"{"theme":"Light","sound":true}"#).unwrap();
         assert!(s.theme == Theme::Light && s.sound && s.notify == NotifyMode::Mentions);
+        // the server's sidebar categories: on, unless the file says otherwise
+        for (file, on) in [("{}", true), (r#"{"server_categories":null}"#, true), (r#"{"server_categories":false}"#, false), (r#"{"server_categories":true}"#, true)] {
+            let s: Settings = serde_json::from_str(file).unwrap();
+            let again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert!(s.categories_on() == on && again == s, "{file}");
+        }
     }
 
     #[test]

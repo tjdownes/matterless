@@ -142,7 +142,7 @@ impl Snapshot {
         Snapshot { seq, newest: rows.iter().map(|r| r.last_reply_at).max().unwrap_or(0), rows: rows.iter().map(|r| (r.id.clone(), (r.unread, r.mentions))).collect() }
     }
 
-    /// A live reply I was notified of: it is not news any more.
+    /// A live reply: it is not news any more.
     fn told(&mut self, root: &str, mention: bool) {
         let e = self.rows.entry(root.to_string()).or_default();
         *e = (e.0 + 1, e.1 + i64::from(mention));
@@ -191,6 +191,10 @@ pub struct ThreadsState {
     /// The thread I marked unread: nothing marks it read again until I open it anew.
     hold: Option<String>,
     pub(crate) missed: Option<Snapshot>,
+    /// The list as it was when the connection dropped, with the live replies since.
+    at_drop: Option<Snapshot>,
+    /// Live replies that `rows` may not have yet: the last list request made before each, its thread, and whether it names me. At most `FOLLOW_MAX`.
+    live: Vec<(u64, String, bool)>,
     /// The thread last opened and how many replies were unread then (opening reads them).
     fresh: Option<(String, i64)>,
 }
@@ -199,6 +203,34 @@ impl ThreadsState {
     /// Forget everything but the request counter: it keeps counting, so an answer for an old team or session can never match.
     pub fn reset(&mut self) {
         *self = ThreadsState { seq: self.seq, ..Default::default() };
+    }
+
+    /// The connection dropped: remember the list, to sum up what is missed (the first of several drops counts, as in `App::note_drop`).
+    pub(crate) fn note_drop(&mut self, crt: bool) {
+        // (a list that failed to load says nothing about what was unread)
+        if crt && self.at_drop.is_none() && self.loaded && (self.error.is_none() || !self.rows.is_empty()) && !self.disabled {
+            self.at_drop = Some(self.known());
+        }
+    }
+
+    /// A reconnect: the next list asked for is compared with what was known at the first drop that no list was compared with yet.
+    pub(crate) fn back(&mut self) {
+        let at_drop = self.at_drop.take();
+        self.missed = self.missed.take().or(at_drop).map(|m| Snapshot { seq: self.seq, ..m });
+    }
+
+    fn known(&self) -> Snapshot {
+        let mut s = Snapshot::of(self.seq, &self.rows);
+        self.live.iter().for_each(|(_, root, mention)| s.told(root, *mention));
+        s
+    }
+
+    /// A live reply was counted here, so it is not one that was missed.
+    pub(crate) fn counted_live(&mut self, root: &str, mention: bool) {
+        self.missed.iter_mut().chain(&mut self.at_drop).for_each(|s| s.told(root, mention));
+        if self.live.len() < FOLLOW_MAX {
+            self.live.push((self.seq, root.to_string(), mention));
+        }
     }
 
     /// The unread count for the sidebar (nothing when the feature is absent).
@@ -307,21 +339,6 @@ impl App {
         }
     }
 
-    pub(crate) fn threads_told(&mut self, root: &str, mention: bool) {
-        if let Some(m) = self.threads.missed.as_mut().filter(|_| !root.is_empty()) {
-            m.told(root, mention);
-        }
-    }
-
-    /// The connection was down: remember the list, to sum up what the next one adds.
-    pub(crate) fn threads_snapshot(&mut self) {
-        let t = &mut self.threads;
-        // (a list that failed to load says nothing about what was unread)
-        if self.caps.crt && t.loaded && (t.error.is_none() || !t.rows.is_empty()) && !t.disabled && t.missed.is_none() {
-            t.missed = Some(Snapshot::of(t.seq, &t.rows));
-        }
-    }
-
     /// A live event says some thread changed (new reply, read elsewhere, follow changed): read the list again soon.
     pub fn threads_stale(&mut self) {
         self.threads.stale = true;
@@ -344,12 +361,16 @@ impl App {
         if self.team_id() != Some(team.as_str()) || self.threads.seq != seq {
             return; // another team, or an older request than the last one
         }
-        // the first list asked for after the reconnect settles it: if that fails there is no summary, not a late one
+        // the first list asked for after the reconnect settles it: if the server refuses that there is no summary, not a late one; without
+        // an answer (the connection is gone again) the next list does
+        let answered = result.as_ref().map_or_else(|e| crate::api::status(e).is_some(), |_| true);
+        let mut told = false;
         if before.is_empty()
-            && let Some(m) = self.threads.missed.take_if(|m| seq > m.seq)
+            && let Some(m) = self.threads.missed.take_if(|m| seq > m.seq && answered)
             && let Ok(page) = &result
         {
             self.notify_missed_threads(&m, &page.rows);
+            told = true;
         }
         let t = &mut self.threads;
         t.busy = false;
@@ -371,6 +392,10 @@ impl App {
                     // the Unreads tab keeps no row read since (one read elsewhere, below the first page, stays until the tab is reopened)
                     old.retain(|r| !t.unread_only || r.unread > 0);
                     t.rows = refresh(old, page.rows, t.more);
+                    t.live.retain(|l| l.0 >= seq); // the others were here before this list was asked for
+                    if told && t.at_drop.is_some() {
+                        t.at_drop = Some(t.known()); // dropped again meanwhile: the next summary goes on from this list
+                    }
                 } else {
                     merge_more(&mut t.rows, page.rows);
                 }
@@ -1018,15 +1043,96 @@ mod tests {
         let answer = |app: &mut App, r| app.on_threads_list(team.clone(), app.threads.seq, String::new(), r);
         app.fetch_threads(String::new());
         answer(&mut app, Err("500 x".into()));
-        app.threads_snapshot();
+        app.note_drop();
+        app.threads.back();
         assert!(app.threads.missed.is_none(), "a failed load is not a list");
         app.fetch_threads(String::new());
         answer(&mut app, Ok(Page::default()));
-        app.threads_snapshot();
+        app.note_drop();
+        app.threads.back();
         assert!(app.threads.missed.is_some());
+        app.fetch_threads(String::new());
+        answer(&mut app, Err("connection refused".into()));
+        assert!(app.threads.missed.is_some(), "gone again: the next list tells it");
         app.fetch_threads(String::new());
         answer(&mut app, Err("500 x".into()));
         assert!(app.threads.missed.is_none(), "no late summary");
+    }
+
+    /// A connection that keeps dropping: replies missed in followed threads are told once, whichever list brings them.
+    #[test]
+    fn replies_missed_over_several_drops_are_told_once() {
+        let start = || {
+            let mut app = demo::app(&egui::Context::default(), "main");
+            app.drain();
+            (app.teams, app.team, app.me, app.caps.crt, app.now) = (demo::teams(), 0, Some(demo::me()), true, 100.0);
+            *app.channels = demo::channels();
+            app.notif = Default::default();
+            app.notif.prefs = notify::Prefs::of(&serde_json::from_value(json!({"id": "me", "username": "tj", "notify_props": {"desktop": "mention", "desktop_threads": "all"}})).unwrap());
+            list(&mut app, 1);
+            app
+        };
+        // the answer to a request made now: `n` unread replies
+        fn list(app: &mut App, n: i64) {
+            app.fetch_threads(String::new());
+            answer(app, Ok(n));
+        }
+        fn answer(app: &mut App, n: Result<i64, &str>) {
+            let channel = app.channels.iter().find(|c| c.kind == "O").unwrap().id.clone();
+            let page = n.map(|n| Page { rows: vec![Row { channel, unread: n, ..row("root", 10 + n) }], ..Default::default() }).map_err(String::from);
+            app.on_threads_list(app.team_id().unwrap().to_string(), app.threads.seq, String::new(), page);
+        }
+        fn summed(app: &App) -> i64 {
+            app.missed_replies("root")
+        }
+        // back for a moment: the list is read again before the resync
+        let mut app = start();
+        app.on_retry(1);
+        app.on_retry(0);
+        list(&mut app, 4);
+        assert_eq!(summed(&app), 0);
+        app.on_retry(1);
+        app.on_retry(0);
+        app.on_resync();
+        list(&mut app, 6);
+        assert_eq!(summed(&app), 5);
+        list(&mut app, 8);
+        assert_eq!(summed(&app), 5, "settled");
+
+        // dropped again before the list was here: it is told, and the next summary goes on from it, also with a reply told live after it was asked for
+        let mut app = start();
+        app.on_retry(1);
+        app.on_resync();
+        app.fetch_threads(String::new());
+        app.on_retry(1);
+        answer(&mut app, Ok(3));
+        assert_eq!(summed(&app), 2);
+        app.fetch_threads(String::new());
+        app.threads.counted_live("root", false);
+        app.on_resync();
+        answer(&mut app, Ok(3)); // asked for before the reconnect
+        list(&mut app, 6);
+        assert_eq!(summed(&app), 4, "2, and 2 of the 3 since: one was live");
+
+        // the first list never came
+        let mut app = start();
+        app.on_retry(1);
+        app.on_resync();
+        app.fetch_threads(String::new());
+        app.on_retry(1);
+        answer(&mut app, Err("connection reset"));
+        app.on_resync();
+        list(&mut app, 5);
+        assert_eq!(summed(&app), 4);
+
+        // a live reply just before the drop is not in the list yet
+        let mut app = start();
+        app.threads.counted_live("root", false);
+        app.on_retry(1);
+        app.on_resync();
+        list(&mut app, 2);
+        assert_eq!(summed(&app), 0);
+        assert!(app.threads.live.is_empty() && app.threads.at_drop.is_none());
     }
 
     #[test]
