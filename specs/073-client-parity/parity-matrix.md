@@ -26,7 +26,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Confirm before @all/@channel/@here in a big channel | have | `GET /channels/{c}/stats` | member | | help.md "Before notifying a whole channel"; `mtl-8x9x` |
 | Slash commands: list, autocomplete, run, ephemeral answer | have | `GET /teams/{t}/commands`, `POST /commands/execute` | | | spec 033; `src/commands.rs` |
 | Slash commands that open a dialog (integrations) | have (every field kind but text previews) | `POST /actions/dialogs/submit`, `lookup`, `execute`, `WS open_dialog` | | P3 | `mtl-511m`, `mtl-hqwa`; `src/interact.rs`, `src/forms.rs` |
-| Scheduled posts (schedule, list, edit, delete, send now) | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
+| Scheduled posts (schedule, weekly repeat, list, edit, delete, send now) | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd`, `mtl-1dl1` |
 | Drafts kept locally (channel and thread), restored after restart | have | | | | spec 049; help.md "Drafts"; `src/drafts.rs` |
 | Drafts synced with the server (other devices) | partial | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts[/{root}]`, `WS draft_*` | `AllowSyncedDrafts` | P3 | spec 074; text, priority and files (not files alone: the server keeps no draft without text), at most 4 MiB of draft text held; `src/draftsync.rs` |
 | File upload: picker, drop, upload at once, progress, retry, limits | have | `POST /files` | upload_file | | spec 016, 058; help.md "Sending files" |
@@ -183,7 +183,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Sign in with a personal access token | have | | | | spec 005 |
 | Sign in through SSO in a browser (OAuth, SAML button) | have | `GET /oauth/{service}/login`, `/login/sso/saml`, `POST /users/login/desktop_token` | | P3 | `mtl-sgy`; `src/sso.rs`, `signin-helper/` (Linux window); not tried against a real server |
 | Stay signed in (token in the OS keychain), sign out | have | `POST /users/logout` | | | spec 008; help.md |
-| Language, time zone, display settings | partial | `PUT /users/me/preferences` | | P3 | `specs/059-settings-parity`; time zone `mtl-vsd`, languages `mtl-sjr` |
+| Language, time zone, display settings | partial | `PUT /users/me/preferences` | | P3 | `specs/059-settings-parity`; time zone built (`mtl-vsd`, `PUT /users/me/patch`), languages `mtl-sjr` |
 
 ## 8. Calls
 
@@ -233,7 +233,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 |---|---|---|---|---|---|
 | Dark, Light, follow system | have | | | | spec 045, 059; `src/settings.rs` (`Theme`) |
 | Mattermost preset themes (Denim, Sapphire, Quartz, Indigo, Onyx) and custom colours (paste a theme) | have | | | | `src/settings.rs`, `src/custom_theme.rs`; `mtl-v3dq` |
-| Use the theme set in the account | missing | `GET /users/me/preferences` (theme) | | P3 | `mtl-qwzp` |
+| Use the theme set in the account | have | `GET /users/me/preferences` (theme) | | P3 | `src/serverprefs.rs` (`look`); `mtl-qwzp`; light and dark pair of newer servers `mtl-27yj` |
 | Compact and standard message display | have | preference | | | `specs/059-settings-parity` |
 
 ## 12. Teams and servers
@@ -294,12 +294,12 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 8. Calls | 0 | 0 | 0 | 2 | 0 | n/a |
 | 9. Keyboard shortcuts | 12 | 0 | 0 | 1 | 12 | 100% |
 | 10. Accessibility | 8 | 2 | 0 | 0 | 10 | 90% |
-| 11. Themes | 3 | 0 | 1 | 0 | 4 | 75% |
+| 11. Themes | 4 | 0 | 0 | 0 | 4 | 100% |
 | 12. Teams and servers | 4 | 1 | 0 | 0 | 5 | 90% |
 | 13. Deep links | 4 | 0 | 0 | 0 | 4 | 100% |
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
 | 15. Performance and offline behaviour | 6 | 1 | 0 | 0 | 7 | 93% |
 
-**Total: 166 have, 12 partial, 1 missing, 12 out. Score 96.1% of the 179 rows in scope.**
+**Total: 167 have, 12 partial, 0 missing, 12 out. Score 96.6% of the 179 rows in scope.**
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

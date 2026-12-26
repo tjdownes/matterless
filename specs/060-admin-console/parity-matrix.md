@@ -46,7 +46,7 @@ Score = (have + half of partial) / rows in scope, over sections 1 and 2; `built`
 | Saved (flagged) messages | have | `GET /users/{u}/posts/flagged` | | 025 |
 | Recent mentions | have | `POST /teams/{t}/posts/search` with `@me` terms | | 069, mtl-i46 |
 | Drafts (persisted, synced) | partial | `/users/{u}/drafts`, `PUT /teams/{t}/drafts` | | 049; list and server sync are built, with priority and files; a draft of files alone is not synced (the server keeps none without text) |
-| Scheduled messages | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | | `mtl-9zd`; setting up weekly repeats is not offered |
+| Scheduled messages | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | | `mtl-9zd`; weekly repeat `mtl-1dl1` |
 | Post reminders ("Remind") | have | `POST /users/{u}/posts/{p}/reminder` | | mtl-1xm |
 | Forward a message | have | `POST /posts` with permalink | | mtl-1xm |
 | Message priority + persistent notifications + acknowledgement | have | `POST /posts` metadata.priority, `POST /users/{u}/posts/{p}/ack` | | `src/priority.rs`; mtl-h3d |

@@ -106,15 +106,11 @@ pub struct Me {
     #[serde(default)]
     pub delete_at: i64,
     /// Their time zone (automatic, else manual); only a name the zone database knows is kept.
-    #[serde(default, deserialize_with = "zone")]
-    pub timezone: Option<jiff::tz::TimeZone>,
+    #[serde(default)]
+    pub timezone: crate::profile::Zone,
     /// A system administrator (from `roles`).
     #[serde(default, rename = "roles", deserialize_with = "admin")]
     pub admin: bool,
-}
-
-fn zone<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<jiff::tz::TimeZone>, D::Error> {
-    Ok(crate::profile::zone_of(&Value::deserialize(d)?))
 }
 
 fn admin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {

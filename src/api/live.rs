@@ -186,7 +186,7 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
 pub(super) const PREFS_LIVE_MAX: usize = 100;
 
 /// `preferences_changed` and `preferences_deleted` carry a JSON list in `data.preferences`, `preference_changed` one object in `data.preference`
-/// (both as strings). Only the sidebar's (favorites too), saved posts, the emoji skin tone and my choice of collapsed reply threads are kept;
+/// (both as strings). Only the sidebar's (favorites too), saved posts, the emoji skin tone, my theme and my choice of collapsed reply threads are kept;
 /// anything else (or an unreadable value) is ignored.
 fn prefs_event(v: &Value) -> Option<WsEvent> {
     let one = v["event"] == "preference_changed";
@@ -194,7 +194,7 @@ fn prefs_event(v: &Value) -> Option<WsEvent> {
     let parsed: Value = serde_json::from_str(text).ok()?;
     let items = if one { vec![parsed] } else { parsed.as_array()?.iter().take(PREFS_LIVE_MAX).cloned().collect() };
     let wanted = |p: &Value| match p["category"].as_str() {
-        Some("direct_channel_show" | "group_channel_show" | "favorite_channel" | "flagged_post" | "sidebar_settings" | "emoji" | "teams_order") => true,
+        Some("direct_channel_show" | "group_channel_show" | "favorite_channel" | "flagged_post" | "sidebar_settings" | "emoji" | "teams_order" | "theme") => true,
         Some("display_settings") => p["name"] == "collapsed_reply_threads",
         _ => false,
     };

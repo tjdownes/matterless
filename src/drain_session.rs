@@ -160,6 +160,7 @@ impl App {
         self.retry_commands();
         self.custom.reconnected();
         self.flags_resync();
+        self.load_prefs();
         self.ask_away();
         self.presence_asked = -1000.0; // events may have been missed: ask again now
         if let Some(t) = self.team_id().map(String::from) {

@@ -83,7 +83,7 @@ Features newer than the last release are listed under Unreleased in the changelo
 **Messaging**
 - Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS), taskbar badge (Windows) and launcher count (Linux), and the same count in the window title.
 - Formatted messages: tables, task lists, code blocks with copy and a language label and syntax colours for common languages, LaTeX formulas where the server allows them (not in 0.5.0; experimental and off by default: Settings > Display > Show LaTeX formulas (experimental). The library that reads them is young, so a separate small program with hard limits on memory and time draws them), images written in a message loaded on a click, Show more, large emoji-only messages, colour emoji.
-- Reactions (with who reacted), custom emoji (shown as pictures in messages too; add and delete them from the emoji picker where your account may), emoji skin tones, recall of sent messages (Ctrl/Cmd+Up), edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar) and follow you to your other devices (where the server allows it), scheduled messages (where the server is licensed for them: schedule, list, edit, reschedule, send now, delete), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
+- Reactions (with who reacted), custom emoji (shown as pictures in messages too; add and delete them from the emoji picker where your account may), emoji skin tones, recall of sent messages (Ctrl/Cmd+Up), edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar) and follow you to your other devices (where the server allows it), scheduled messages (where the server is licensed for them: schedule, repeat every week, list, edit, reschedule, send now, delete), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
 - Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, bot cards with their buttons and menus, forms opened by integrations, and private "only visible to you" messages, files that upload as soon as you attach them (drop, paperclip, paste).
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them; a burn-on-read message loads no card or link pictures from other sites).
 
@@ -100,9 +100,9 @@ Features newer than the last release are listed under Unreleased in the changelo
 - Save and Open received files with an allow-list of types and a content check, with progress and Cancel; preview pictures (next and previous) and text files in the app; copy public links where the server allows them.
 
 **You**
-- Presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row, the DM header and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (not yet tried on Windows and Linux).
+- Times in your account's time zone (automatic or chosen), presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row, the DM header and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (not yet tried on Windows and Linux).
 - A menu bar or tray icon with the unread badge, closing to it, and start at login (all off by default; the Windows and Linux parts are only built in CI).
-- Dark, light and Mattermost's Denim, Sapphire, Quartz, Indigo and Onyx themes, custom colours pasted from a Mattermost theme, text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
+- Dark, light and Mattermost's Denim, Sapphire, Quartz, Indigo and Onyx themes, custom colours pasted from a Mattermost theme, the theme set in your account (off by default), text size, Reduce motion, keyboard access and screen-reader names, contrast checked against WCAG AA.
 
 **Experimental or not finished**
 - Sidebar categories and the Admin console preview (a full screen beside the team icons; Edition, Statistics, System Roles and Server Logs pages read-only; permissions, team override schemes and channel moderation can be changed; Users can also add and change accounts, team memberships and sessions; teams and channels can be changed; bot accounts, webhooks, slash commands, OAuth apps and installed plugins can be managed, server settings can be viewed and changed, and connection tests and maintenance actions (caches, config reload, database connections, email invites, public link salt, non-compliant tokens) run, each confirmed; the rest placeholders) are off by default.
@@ -253,8 +253,8 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/permalink.rs` | Message links: building, recognising links to this server and the others of the list, jumping to a message |
 | `src/around.rs` | The messages around a linked one, when it is too far back to page to |
 | `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader names and live regions, a test that every control in the demo scenes has a name |
-| `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings) and my notification settings |
-| `src/custom_theme.rs` | Custom colours: reads a pasted Mattermost theme, derives the palettes, contrast warnings |
+| `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings), the theme set there, and my notification settings and time zone |
+| `src/custom_theme.rs` | Custom colours: reads a pasted Mattermost theme or the account's, derives the palettes, contrast warnings |
 | `src/settings.rs` | Preferences (theme, clock, density, notifications), the theme palettes and the fixed-size Settings window |
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
@@ -291,7 +291,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `assets/` | Bundled Inter font and the emoji name list, with their licenses; `assets/logo/` holds the logo and app icon files |
 | `src/dm.rs` | The Direct Messages window: people search, 1 to 7 picks, recent conversations |
 | `src/jumbo.rs`, `src/motion.rs` | Large emoji-only messages; the one place for motion (and Reduce motion) |
-| `src/osprefs.rs` | The system's reduced-motion and text-size settings |
+| `src/osprefs.rs` | The system's reduced-motion, text-size and 12/24-hour settings |
 | `src/rowcache.rs` | Measured row heights and the cull for the long message lists |
 | `src/userdirs.rs`, `clippy.toml` | The user's folders, a scratch copy in a test run; the calls that are refused elsewhere ([docs/testing.md](docs/testing.md)) |
 | `src/testhttp.rs` | Tests: the one small HTTP server |

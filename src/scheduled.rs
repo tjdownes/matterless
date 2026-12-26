@@ -13,8 +13,10 @@ use serde_json::{json, Value};
 /// shortcut: at most this many are listed (the soonest first); page the list if someone schedules more.
 const MAX_LIST: usize = 200;
 
-/// One waiting message. `raw` is the server's object: an edit sends it back with only the text and time changed, so priority, files,
-/// burn-on-read and weekly repeat are kept.
+const WEEKLY: &str = "Repeat every week";
+
+/// One waiting message. `raw` is the server's object: an edit sends it back with only the text, time and weekly repeat changed, so priority,
+/// files and burn-on-read are kept.
 #[derive(Clone, Debug)]
 pub struct Item {
     pub(crate) id: String,
@@ -36,9 +38,15 @@ impl Item {
             .then(|| Item { id, channel, root, message: s("message"), at: v["scheduled_at"].as_i64().unwrap_or(0), error: s("error_code"), raw: v.clone() })
     }
 
-    /// Weekly ones are never "sent now": that would end or fork the series (as the web app).
-    fn weekly(&self) -> bool {
-        self.raw["repeat_type"].as_str().is_some_and(|r| !r.is_empty())
+    /// How it repeats: "weekly", or something a newer server has. Such ones are never "sent now": that would end or fork the series (as the
+    /// web app).
+    fn repeats(&self) -> Option<&str> {
+        self.raw["repeat_type"].as_str().filter(|r| !r.is_empty())
+    }
+
+    /// The name of its repeat switch.
+    fn repeat_label(&self) -> String {
+        self.repeats().filter(|r| *r != "weekly").map_or_else(|| WEEKLY.into(), |r| format!("Repeats ({})", clean_to(r, 20)))
     }
 
     /// May it still be edited, rescheduled or sent? Otherwise only deleted.
@@ -80,18 +88,35 @@ fn edit_time(field: &str, original: i64, now: &ZonedDateTime) -> Option<i64> {
     }
 }
 
+/// What a save changes about the repeat: nothing (None), the zone to repeat in, or "" to end it. A series whose time stays is not touched:
+/// one made elsewhere may be in another zone, or repeat in a way this app does not know.
+fn repeat(on: bool, item: Option<&Item>, at_ms: i64, now: &ZonedDateTime) -> Option<String> {
+    let old = item.filter(|i| i.repeats().is_some());
+    match (old, on) {
+        (Some(_), false) => Some(String::new()),
+        (None, false) => None,
+        (Some(i), true) if i.at == at_ms => None,
+        (_, true) => crate::dates::name(now.time_zone()).map(String::from),
+    }
+}
+
 /// A 4xx answer (as `Client::explain` words it): the server refused, so nothing was posted. 408 and 499 say nothing of the kind.
 pub(crate) fn refused(error: &str) -> bool {
     matches!(crate::api::status(error), Some(n @ 400..=498) if n != 408)
 }
 
 /// What the server answered that lost what `asked` (a request body) wanted: burn-on-read or priority. `got` is a post or a stored
-/// scheduled message, which keeps its priority at the top level. An unreadable answer counts as lost.
+/// scheduled message, which keeps its priority at the top level. An unreadable answer counts as lost. The weekly repeat: `lost_repeat`.
 fn lost(asked: &Value, got: &Value) -> Option<String> {
     let prio = |v: &Value| priority::Prio::from_json(v).unwrap_or_default();
     let opts = priority::SendOpts { burn: asked["type"] == "burn_on_read", prio: prio(&asked["metadata"]["priority"]), ..Default::default() };
     let kept = if got["priority"].is_object() { &got["priority"] } else { &got["metadata"]["priority"] };
     priority::unapplied_to(&opts, got["type"] == "burn_on_read", prio(kept))
+}
+
+/// `asked` wanted a repeat that the stored message `got` does not have.
+fn lost_repeat(asked: &Value, got: &Value) -> bool {
+    asked["repeat_type"].as_str().is_some_and(|r| !r.is_empty() && got["repeat_type"] != r)
 }
 
 /// The server's `{team: [...], "directChannels": [...]}`, soonest first.
@@ -101,14 +126,33 @@ fn parse(v: &Value) -> Vec<Item> {
     list
 }
 
-/// The body of `POST /posts/schedule`. The server reads `priority` when it sends and `metadata.priority` when it checks permission.
-pub(crate) fn new_body(channel: &str, root: &str, msg: &str, file_ids: &[String], opts: &priority::SendOpts, at_ms: i64) -> Value {
+/// The body of `POST /posts/schedule` (`repeat`: every week, in that zone). The server reads `priority` when it sends and `metadata.priority` when it checks permission.
+pub(crate) fn new_body(channel: &str, root: &str, msg: &str, file_ids: &[String], opts: &priority::SendOpts, at_ms: i64, repeat: Option<&str>) -> Value {
     let mut body = json!({"channel_id": channel, "root_id": root, "message": msg, "file_ids": file_ids, "scheduled_at": at_ms});
     opts.add_to(&mut body);
     if let Some(p) = body["metadata"].get("priority").cloned() {
         body["priority"] = p;
     }
+    set_repeat(&mut body, repeat);
     body
+}
+
+/// Apply what `repeat` said. An empty type ends a series (leaving it out would keep it); a type that is there stays.
+fn set_repeat(body: &mut Value, repeat: Option<&str>) {
+    let Some(zone) = repeat else { return };
+    if zone.is_empty() {
+        body["repeat_type"] = json!("");
+    } else if body["repeat_type"].as_str().is_none_or(str::is_empty) {
+        body["repeat_type"] = json!("weekly");
+    }
+    body["repeat_timezone"] = json!(zone);
+}
+
+/// The body of `PUT /posts/schedule/{id}`: the server's copy with what was changed.
+fn edited(mut raw: Value, text: &str, at_ms: i64, repeat: Option<&str>) -> Value {
+    (raw["message"], raw["scheduled_at"]) = (json!(text), json!(at_ms));
+    set_repeat(&mut raw, repeat);
+    raw
 }
 
 /// The body of `POST /posts` for "send now".
@@ -130,9 +174,9 @@ pub(crate) fn now_body(it: &Item, pending_id: &str) -> Value {
 /// What the worker is asked to do.
 pub enum Op {
     List { team: String },
-    /// `uids`: the box's file cards, so that exactly these leave the box when the server has the message.
-    Create { channel: String, root: String, msg: String, file_ids: Vec<String>, uids: Vec<u64>, opts: priority::SendOpts, at_ms: i64 },
-    Update { team: String, item: Box<Item>, text: String, at_ms: i64 },
+    /// `repeat`, here and in `Update`: see the function `repeat`. `uids`: the box's file cards, so that exactly these leave the box when the server has the message.
+    Create { channel: String, root: String, msg: String, file_ids: Vec<String>, uids: Vec<u64>, opts: priority::SendOpts, at_ms: i64, repeat: Option<String> },
+    Update { team: String, item: Box<Item>, text: String, at_ms: i64, repeat: Option<String> },
     Delete { id: String },
     SendNow { me: String, team: String, item: Box<Item> },
 }
@@ -167,7 +211,7 @@ type TakeBack = (String, String);
 
 pub enum Ans {
     List { team: String, result: Result<Vec<Item>, String> },
-    /// `lost`: the server has it, but without its burn-on-read or priority.
+    /// `lost`: the server has it, but without its burn-on-read, priority or repeat.
     Created { channel: String, root: String, msg: String, uids: Vec<u64>, at_ms: i64, error: Option<String>, lost: bool },
     /// A save ended.
     Updated(Result<(), Refusal>),
@@ -202,15 +246,15 @@ pub fn run(c: &Client, op: Op) -> Ans {
             let result = result.map_err(text);
             Ans::List { team, result }
         }
-        Op::Create { channel, root, msg, file_ids, uids, opts, at_ms } => {
-            let body = new_body(&channel, &root, &msg, &file_ids, &opts, at_ms);
+        Op::Create { channel, root, msg, file_ids, uids, opts, at_ms, repeat } => {
+            let body = new_body(&channel, &root, &msg, &file_ids, &opts, at_ms, repeat.as_deref());
             let (error, lost) = match c.schedule(body.clone()) {
-                Ok(got) => (None, lost(&body, &got).is_some()),
+                Ok(got) => (None, lost(&body, &got).is_some() || lost_repeat(&body, &got)),
                 Err(e) => (Some(text(e)), false),
             };
             Ans::Created { channel, root, msg, uids, at_ms, error, lost }
         }
-        Op::Update { team, item, text, at_ms } => Ans::Updated(update(c, &team, &item, &text, at_ms)),
+        Op::Update { team, item, text, at_ms, repeat } => Ans::Updated(update(c, &team, &item, &text, at_ms, repeat.as_deref())),
         Op::Delete { id } => Ans::Done(c.unschedule(&id).map(|()| "Scheduled message deleted.").map_err(|e| format!("Could not delete the scheduled message: {e}"))),
         Op::SendNow { me, team, item } => match send_now(c, &me, &team, &item) {
             Ok(Some((warn, take_back))) => Ans::Unapplied { warn, take_back },
@@ -234,10 +278,13 @@ fn unchanged(item: &Item, fresh: Option<Item>) -> Result<Item, Refusal> {
     Ok(fresh)
 }
 
-fn update(c: &Client, team: &str, item: &Item, text: &str, at_ms: i64) -> Result<(), Refusal> {
-    let mut body = current(c, team, item)?.raw;
-    (body["message"], body["scheduled_at"]) = (json!(text), json!(at_ms));
-    Ok(c.reschedule(&item.id, body).map_err(|e| e.to_string())?)
+fn update(c: &Client, team: &str, item: &Item, text: &str, at_ms: i64, repeat: Option<&str>) -> Result<(), Refusal> {
+    let body = edited(current(c, team, item)?.raw, text, at_ms, repeat);
+    let got = c.reschedule(&item.id, body.clone()).map_err(|e| e.to_string())?;
+    if repeat.is_some() && lost_repeat(&body, &got) {
+        return Err(Refusal { why: "The server saved the message without its repeat.".into(), newer: Item::parse(&got).map(Box::new) });
+    }
+    Ok(())
 }
 
 /// Post, then remove the scheduled copy (the web app's order: a failed post loses nothing). The list is read again first, so a message
@@ -317,9 +364,10 @@ pub enum Side {
 }
 
 pub enum Dlg {
-    New { channel: String, root: String, when: String },
+    New { channel: String, root: String, when: String, weekly: bool },
     /// `team`: whose list it is from; a refused save can come back after a team switch.
-    Edit { team: String, item: Box<Item>, text: String, when: String, error: Option<String> },
+    /// `opened`: `when` as the app filled it in; equal to it, the time is untouched. `weekly`: it repeats, weekly or as it did.
+    Edit { team: String, item: Box<Item>, text: String, when: String, opened: String, weekly: bool, error: Option<String> },
     Confirm { item: Box<Item>, send: bool },
 }
 
@@ -383,7 +431,7 @@ impl App {
                         self.clear_scheduled_box(&channel, &root, &msg, &uids);
                         let when = self.sched_time(at_ms);
                         if lost {
-                            self.status = format!("Scheduled for {when}, but the server did not keep burn-on-read or priority: it would be sent as a normal message. Delete it in Scheduled if that matters.");
+                            self.status = format!("Scheduled for {when}, but the server did not keep its burn-on-read, priority or weekly repeat. Delete it in Scheduled if that matters.");
                         } else {
                             self.notice(format!("Message scheduled for {when}."));
                         }
@@ -398,20 +446,25 @@ impl App {
                     return;
                 };
                 self.status = format!("Could not change the scheduled message: {why}");
-                if let Some(Dlg::Edit { team, mut item, mut text, mut when, .. }) = edit {
+                if let Some(Dlg::Edit { team, mut item, mut text, mut when, mut opened, mut weekly, .. }) = edit {
                     let mut error = why;
                     if let Some(newer) = newer {
                         let now = crate::dates::now();
-                        if when == stamp(item.at, &now) {
-                            when = stamp(newer.at, &now); // an untouched time follows the other device
+                        let fresh = stamp(newer.at, &now);
+                        if when == opened {
+                            when = fresh.clone(); // an untouched time follows the other device
                         }
+                        opened = fresh;
                         error = format!("{error} It now reads: \"{}\". Save again to replace it with yours.", notify::preview(newer.shown(), 120));
                         if text == item.message {
                             text = newer.message.clone(); // untouched text must not put the old one back
                         }
+                        if weekly == item.repeats().is_some() {
+                            weekly = newer.repeats().is_some();
+                        }
                         item = newer;
                     }
-                    self.sched.edit = Some(Dlg::Edit { team, item, text, when, error: Some(error) });
+                    self.sched.edit = Some(Dlg::Edit { team, item, text, when, opened, weekly, error: Some(error) });
                 }
             }
             Ans::Done(result) => {
@@ -500,11 +553,11 @@ impl App {
         } else if let Some(why) = self.box_problem(&channel, &root) {
             self.status = why.into();
         } else {
-            self.post_dlg = Some(PostDlg::Scheduled(Dlg::New { channel, root, when: forward::tomorrow_morning() }));
+            self.post_dlg = Some(PostDlg::Scheduled(Dlg::New { channel, root, when: forward::tomorrow_morning(), weekly: false }));
         }
     }
 
-    fn create_scheduled(&mut self, channel: &str, root: &str, at_ms: i64) {
+    fn create_scheduled(&mut self, channel: &str, root: &str, at_ms: i64, repeat: Option<String>) {
         if let Some(why) = self.box_problem(channel, root) {
             self.status = why.into();
             return;
@@ -515,7 +568,7 @@ impl App {
         self.sched.busy = Some((channel.into(), root.into()));
         self.status = "Scheduling…".into();
         self.comp = None; // the box is read-only now: no suggestion may be put into it
-        self.cmd(Cmd::Sched(Op::Create { channel: channel.into(), root: root.into(), msg, file_ids, uids, opts, at_ms }));
+        self.cmd(Cmd::Sched(Op::Create { channel: channel.into(), root: root.into(), msg, file_ids, uids, opts, at_ms, repeat }));
     }
 
     pub(crate) fn sched_side(&mut self, act: Side) {
@@ -536,16 +589,32 @@ impl App {
         self.post_dlg = Some(PostDlg::Scheduled(match act {
             Side::Edit(_) => {
                 let when = stamp(item.at, &crate::dates::now());
-                Dlg::Edit { team: self.sched.team.clone(), text: item.message.clone(), item, when, error: None }
+                Dlg::Edit { team: self.sched.team.clone(), text: item.message.clone(), weekly: item.repeats().is_some(), item, opened: when.clone(), when, error: None }
             }
             Side::Send(_) => Dlg::Confirm { item, send: true },
             _ => Dlg::Confirm { item, send: false },
         }));
     }
 
+    /// May this one repeat? The server refuses files and burn-on-read in a series, and a zone without a name; it ends one whatever its switch says.
+    fn may_repeat(&self, d: &Dlg) -> bool {
+        let plain = match d {
+            Dlg::New { channel, root, .. } => self.box_of(channel, root).is_some_and(|b| b.1.is_empty()) && !(root.is_empty() && self.send.opts.burn),
+            Dlg::Edit { item, .. } if item.repeats().is_some() => return true,
+            Dlg::Edit { item, .. } => item.raw["type"] != "burn_on_read" && item.raw["file_ids"].as_array().is_none_or(Vec::is_empty),
+            Dlg::Confirm { .. } => false,
+        };
+        plain && self.caps.weekly && crate::dates::name(&crate::dates::here()).is_some()
+    }
+
     /// Draw one of the windows; `false`: it is done.
     pub(crate) fn sched_dlg(&mut self, ui: &mut egui::Ui, d: &mut Dlg) -> bool {
         let now = crate::dates::now();
+        // the zone changed while this was open: an untouched time is shown in the new one, not read in it
+        if let Dlg::Edit { item, when, opened, .. } = d && when == opened {
+            *opened = stamp(item.at, &now);
+            when.clone_from(opened);
+        }
         // milliseconds
         let at = match &*d {
             Dlg::New { when, .. } => reminder_time(when, &now).map(|s| s * 1000),
@@ -564,24 +633,33 @@ impl App {
             Dlg::Confirm { item, send: true } => everyone(&item.message),
             Dlg::Confirm { .. } => None,
         };
+        let may_repeat = self.may_repeat(d);
+        let label = if let Dlg::Edit { item, .. } = &*d { item.repeat_label() } else { WEEKLY.into() };
+        let repeats = |ui: &mut egui::Ui, weekly: &mut bool| {
+            if may_repeat {
+                let note = if label == WEEKLY { "On the same day and at the same time, until you change or delete it." } else { "This app can only keep it or switch it off." };
+                kit::switch_row(ui, &label, note, weekly);
+            }
+        };
         let (mut go, mut cancel) = (false, false);
         let out = match d {
-            Dlg::New { when, .. } => dialog::Dialog::new("sched_new", "Schedule message").actions().show(ui, |ui, dlg| {
+            Dlg::New { when, weekly, .. } => dialog::Dialog::new("sched_new", "Schedule message").actions().show(ui, |ui, dlg| {
                 let first = dlg.first_frame;
                 dlg.body(ui, |ui, _| {
                     if let Some(w) = warn {
                         kit::banner(ui, kit::Tone::Info, w);
                     }
                     go = when_field(ui, when, first, at);
+                    repeats(ui, weekly);
                 });
                 dlg.footer(ui, |ui| {
                     go |= kit::primary(ui, "Schedule", at.is_some());
                     cancel = kit::secondary(ui, "Cancel", true);
                 });
             }),
-            Dlg::Edit { item, text, when, error, .. } => {
+            Dlg::Edit { item, text, when, weekly, error, .. } => {
                 let ok = at.is_some() && (!text.trim().is_empty() || item.raw["file_ids"].as_array().is_some_and(|f| !f.is_empty()));
-                dialog::Dialog::new("sched_edit", "Edit scheduled message").actions().dirty(*text != item.message).show(ui, |ui, dlg| {
+                dialog::Dialog::new("sched_edit", "Edit scheduled message").actions().dirty(*text != item.message || *weekly != item.repeats().is_some()).show(ui, |ui, dlg| {
                     let first = dlg.first_frame;
                     dlg.body(ui, |ui, area| {
                         ui.label(kit::caption(&format!("To: {name}")));
@@ -591,11 +669,12 @@ impl App {
                         if let Some(w) = warn {
                             kit::banner(ui, kit::Tone::Info, w);
                         }
-                        egui::ScrollArea::vertical().id_salt("sched_text").max_height((area.y - if error.is_some() { 170.0 } else { 90.0 }).max(60.0)).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("sched_text").max_height((area.y - if error.is_some() { 170.0 } else { 90.0 } - if may_repeat { 50.0 } else { 0.0 }).max(60.0)).show(ui, |ui| {
                             crate::a11y::name(&ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).char_limit(MAX_POST)), "Message");
                         });
                         // Enter in the one-line time field saves
                         go = when_field(ui, when, first, at) && ok;
+                        repeats(ui, weekly);
                     });
                     dlg.footer(ui, |ui| {
                         go |= kit::primary(ui, "Save", ok);
@@ -624,16 +703,17 @@ impl App {
             return !cancel && !out.close;
         }
         match d {
-            Dlg::New { channel, root, .. } => {
+            Dlg::New { channel, root, weekly, .. } => {
                 if let Some(at) = at {
-                    self.create_scheduled(channel, root, at);
+                    self.create_scheduled(channel, root, at, repeat(*weekly && may_repeat, None, at, &now));
                 }
             }
-            Dlg::Edit { team, item, text, when, .. } => {
+            Dlg::Edit { team, item, text, when, opened, weekly, .. } => {
                 if let Some(at_ms) = at {
+                    let repeat = repeat(*weekly, Some(&**item), at_ms, &now);
                     self.sched.busy = Some(Default::default());
-                    self.sched.edit = Some(Dlg::Edit { team: team.clone(), item: item.clone(), text: text.clone(), when: when.clone(), error: None });
-                    self.cmd(Cmd::Sched(Op::Update { team: team.clone(), item: item.clone(), text: text.clone(), at_ms }));
+                    self.sched.edit = Some(Dlg::Edit { team: team.clone(), item: item.clone(), text: text.clone(), when: when.clone(), opened: opened.clone(), weekly: *weekly, error: None });
+                    self.cmd(Cmd::Sched(Op::Update { team: team.clone(), item: item.clone(), text: text.clone(), at_ms, repeat }));
                 }
             }
             Dlg::Confirm { item, send } => {
@@ -690,7 +770,7 @@ impl App {
                         if ui.add_enabled(open, egui::Button::new("Edit or reschedule…")).clicked() {
                             fa.sched = Some(Side::Edit(it.id.clone()));
                         }
-                        if !it.weekly() && ui.add_enabled(open, egui::Button::new("Send now…")).clicked() {
+                        if it.repeats().is_none() && ui.add_enabled(open, egui::Button::new("Send now…")).clicked() {
                             fa.sched = Some(Side::Send(it.id.clone()));
                         }
                         if crate::kit::menu_danger(ui, "Delete…") {
@@ -709,7 +789,7 @@ impl App {
                             holds = Some(it.id.clone());
                         }
                         let tip = |ui: &mut egui::Ui| {
-                            let weekly = if it.weekly() { ", every week" } else { "" };
+                            let weekly = it.repeats().map(|r| if r == "weekly" { ", every week".into() } else { format!(", {}", it.repeat_label().to_lowercase()) }).unwrap_or_default();
                             let failed = it.problem().map(|why| format!(". Not sent: {why}")).unwrap_or_default();
                             ui.label(format!("{title}, {}{weekly}{failed}", self.sched_time(it.at)));
                         };
@@ -745,17 +825,18 @@ pub(crate) mod tests {
         assert_eq!(parse(&v).iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert!(parse(&json!(null)).is_empty());
         let it = &parse(&json!({"t": [item("a", json!({"error_code": "channel_archived", "repeat_type": "weekly"}))]}))[0];
-        assert!(!it.alive() && it.weekly() && it.problem() == Some("the channel is archived"));
+        assert!(!it.alive() && it.repeats() == Some("weekly") && it.problem() == Some("the channel is archived"));
     }
 
     #[test]
     fn priority_and_burn_go_with_a_scheduled_message_and_with_send_now() {
         let opts = priority::SendOpts { channel: "c".into(), prio: priority::Prio { level: priority::Level::Urgent, ack: true, persistent: false }, burn: true };
-        let b = new_body("c", "", "m", &["f".into()], &opts, 5);
+        let b = new_body("c", "", "m", &["f".into()], &opts, 5, None);
         assert_eq!((b["scheduled_at"].as_i64(), b["type"].as_str(), b["file_ids"][0].as_str()), (Some(5), Some("burn_on_read"), Some("f")));
         assert_eq!(b["priority"], b["metadata"]["priority"]);
         assert_eq!(b["priority"]["requested_ack"], true);
-        assert!(new_body("c", "", "m", &[], &Default::default(), 5).get("priority").is_none());
+        let plain = new_body("c", "", "m", &[], &Default::default(), 5, None);
+        assert!(plain.get("priority").is_none() && plain.get("repeat_type").is_none());
         let it = Item::parse(&item("a", json!({"type": "burn_on_read", "priority": b["priority"], "file_ids": ["f"]}))).unwrap();
         let p = now_body(&it, "me:a");
         assert_eq!((p["type"].as_str(), p["metadata"]["priority"]["priority"].as_str(), p["pending_post_id"].as_str(), p.get("scheduled_at")), (Some("burn_on_read"), Some("urgent"), Some("me:a"), None));
@@ -814,7 +895,7 @@ pub(crate) mod tests {
         app.draft = "later".into();
         app.open_schedule("c-engineering".into(), String::new());
         assert!(matches!(app.post_dlg, Some(PostDlg::Scheduled(Dlg::New { .. }))));
-        app.create_scheduled("c-engineering", "", 9_000);
+        app.create_scheduled("c-engineering", "", 9_000, None);
         assert!(app.sched.holds("c-engineering", "") && app.draft == "later");
         let done = |msg: &str, error: Option<&str>| Ans::Created { channel: "c-engineering".into(), root: String::new(), msg: msg.into(), uids: vec![], at_ms: 9_000, error: error.map(str::to_string), lost: false };
         app.on_scheduled(done("later", Some("403 Forbidden: no")));
@@ -962,6 +1043,70 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_weekly_repeat_is_set_kept_and_ended() {
+        let now: ZonedDateTime = "2027-11-01T00:00[America/New_York]".parse().unwrap();
+        let berlin = Item::parse(&item("a", json!({"repeat_type": "weekly", "repeat_timezone": "Europe/Berlin"}))).unwrap();
+        assert_eq!(repeat(true, None, 5, &now).as_deref(), Some("America/New_York"));
+        assert_eq!(repeat(true, Some(&berlin), berlin.at, &now), None, "only the text changed");
+        assert_eq!(repeat(true, Some(&berlin), 5, &now).as_deref(), Some("America/New_York"), "the time was typed in this zone");
+        assert_eq!((repeat(false, Some(&berlin), berlin.at, &now).as_deref(), repeat(false, None, 5, &now)), (Some(""), None));
+        let fields = |b: &Value| [b.get("repeat_type").cloned(), b.get("repeat_timezone").cloned()];
+        let body = new_body("c", "", "m", &[], &Default::default(), 5, Some("Europe/Paris"));
+        assert_eq!(fields(&body), [Some(json!("weekly")), Some(json!("Europe/Paris"))]);
+        assert_eq!(fields(&edited(body.clone(), "m", 5, Some(""))), [Some(json!("")), Some(json!(""))], "left out, the server would go on");
+        // a text edit changes nothing else: neither a repeat this app does not know, nor a message of a server that has none
+        for extra in [json!({"repeat_type": "daily", "repeat_timezone": "Europe/Berlin"}), json!({}), json!({"repeat_type": "", "repeat_timezone": ""})] {
+            let it = Item::parse(&item("a", extra)).unwrap();
+            let new = edited(it.raw.clone(), "new", it.at, repeat(it.repeats().is_some(), Some(&it), it.at, &now).as_deref());
+            assert_eq!((fields(&new), &new["message"]), (fields(&it.raw), &json!("new")));
+        }
+        let daily = Item::parse(&item("a", json!({"repeat_type": "daily", "repeat_timezone": "Europe/Berlin"}))).unwrap();
+        let moved = edited(daily.raw.clone(), "hi", 5, repeat(true, Some(&daily), 5, &now).as_deref());
+        assert_eq!(fields(&moved), [Some(json!("daily")), Some(json!("America/New_York"))], "a new time, still daily");
+        assert_eq!((daily.repeat_label().as_str(), berlin.repeat_label().as_str()), ("Repeats (daily)", WEEKLY));
+        // the server's answer
+        assert!(lost_repeat(&body, &json!({"id": "a"})) && lost_repeat(&body, &json!({"repeat_type": ""})) && lost_repeat(&body, &Value::Null));
+        assert!(!lost_repeat(&body, &body) && !lost_repeat(&json!({"repeat_type": ""}), &Value::Null) && !lost_repeat(&json!({}), &Value::Null));
+    }
+
+    #[test]
+    fn an_untouched_time_stays_when_the_zone_changes_under_the_window() {
+        let mut app = app();
+        let it = Item::parse(&item("a", json!({"scheduled_at": 4_000_000_000_000i64}))).unwrap();
+        let draw = |app: &mut App, zone: &str, d: &mut Dlg| {
+            crate::dates::choose(crate::dates::zone(zone).as_ref());
+            app.ctx.clone().run_ui(Default::default(), |ui| { app.sched_dlg(ui, d); }).textures_delta.clear();
+            let Dlg::Edit { item, when, .. } = d else { unreachable!() };
+            (when.clone(), edit_time(when, item.at, &crate::dates::now()))
+        };
+        let mut d = Dlg::Edit { team: String::new(), item: Box::new(it.clone()), text: "hi".into(), when: "x".into(), opened: "x".into(), weekly: false, error: None };
+        let paris = draw(&mut app, "Europe/Paris", &mut d);
+        let tokyo = draw(&mut app, "Asia/Tokyo", &mut d);
+        assert_eq!((paris.1, tokyo.1), (Some(it.at), Some(it.at)));
+        assert_ne!(paris.0, tokyo.0, "shown in the new zone");
+        if let Dlg::Edit { when, .. } = &mut d { *when = "2099-01-01 10:00".into() }
+        assert_eq!(draw(&mut app, "Europe/Paris", &mut d).0, "2099-01-01 10:00", "what was typed stays");
+        crate::dates::choose(None);
+    }
+
+    #[test]
+    fn a_repeat_is_offered_where_the_server_takes_it_and_can_always_be_ended() {
+        let mut app = app();
+        app.draft = "later".into();
+        let new = || Dlg::New { channel: "c-engineering".into(), root: String::new(), when: String::new(), weekly: false };
+        let edit = |extra: Value| { let item = Box::new(Item::parse(&item("a", extra)).unwrap()); Dlg::Edit { team: String::new(), text: String::new(), when: String::new(), opened: String::new(), weekly: item.repeats().is_some(), item, error: None } };
+        crate::dates::choose(crate::dates::zone("Europe/Paris").as_ref()); // the system's may have no name
+        assert!(!app.may_repeat(&new()) && !app.may_repeat(&edit(json!({}))), "the server has it switched off");
+        assert!(app.may_repeat(&edit(json!({"repeat_type": "weekly"}))));
+        app.caps.weekly = true;
+        assert!(app.may_repeat(&new()) && app.may_repeat(&edit(json!({}))));
+        assert!(!app.may_repeat(&edit(json!({"type": "burn_on_read"}))) && !app.may_repeat(&edit(json!({"file_ids": ["f"]}))));
+        app.send.opts.burn = true;
+        assert!(!app.may_repeat(&new()));
+        crate::dates::choose(None);
+    }
+
+    #[test]
     fn a_reply_without_burn_or_priority_is_reported() {
         let burn = json!({"type": "burn_on_read"});
         let urgent = json!({"metadata": {"priority": {"priority": "urgent", "requested_ack": false}}});
@@ -1009,10 +1154,10 @@ pub(crate) mod tests {
     fn only_its_own_answer_releases_a_box() {
         let mut app = app();
         app.draft = "later".into();
-        app.create_scheduled("c-engineering", "", 9_000);
+        app.create_scheduled("c-engineering", "", 9_000, None);
         app.on_err("something else failed".into());
         assert!(app.sched.holds("c-engineering", ""), "or it could be sent now and again later");
-        let op = Op::Create { channel: "c-engineering".into(), root: String::new(), msg: "later".into(), file_ids: vec![], uids: vec![], opts: Default::default(), at_ms: 9_000 };
+        let op = Op::Create { channel: "c-engineering".into(), root: String::new(), msg: "later".into(), file_ids: vec![], uids: vec![], opts: Default::default(), at_ms: 9_000, repeat: None };
         app.on_scheduled(op.failed("not signed in"));
         assert!(app.sched.busy.is_none() && app.draft == "later");
     }
@@ -1025,7 +1170,7 @@ pub(crate) mod tests {
         assert!(unchanged(&old, Some(old.clone())).is_ok() && unchanged(&old, None).is_err());
         let refusal = unchanged(&old, Some(theirs)).unwrap_err();
         let here = app.team_id().unwrap().to_string();
-        app.sched.edit = Some(Dlg::Edit { team: "elsewhere".into(), item: Box::new(old.clone()), text: "hi".into(), when: "2030-01-01 10:00".into(), error: None });
+        app.sched.edit = Some(Dlg::Edit { team: "elsewhere".into(), item: Box::new(old.clone()), text: "hi".into(), when: "2030-01-01 10:00".into(), opened: String::new(), weekly: false, error: None });
         app.sched.busy = Some(Default::default());
         let newer = || Refusal { why: "changed".into(), newer: Some(Box::new(Item::parse(&item("a", json!({"message": "theirs", "update_at": 2}))).unwrap())) };
         app.on_scheduled(Ans::Updated(Err(newer())));
@@ -1033,14 +1178,14 @@ pub(crate) mod tests {
         assert!(app.post_dlg.is_none(), "not in another team");
         let Some(Dlg::Edit { text, .. }) = app.sched.edit.take() else { panic!("kept") };
         assert_eq!(text, "theirs", "untouched text follows the newer copy, or Save again would put the old one back");
-        app.sched.edit = Some(Dlg::Edit { team: here, item: Box::new(old), text: "mine".into(), when: "2030-01-01 10:00".into(), error: None });
+        app.sched.edit = Some(Dlg::Edit { team: here, item: Box::new(old), text: "mine".into(), when: "2030-01-01 10:00".into(), opened: String::new(), weekly: false, error: None });
         app.sched.busy = Some(Default::default());
         app.on_scheduled(Ans::Updated(Err(refusal)));
         app.sched_sync();
-        let Some(PostDlg::Scheduled(Dlg::Edit { team, item, text, when, error: Some(error) })) = app.post_dlg.take() else { panic!("the window is back") };
+        let Some(PostDlg::Scheduled(Dlg::Edit { team, item, text, when, opened, weekly, error: Some(error) })) = app.post_dlg.take() else { panic!("the window is back") };
         assert_eq!((item.message.as_str(), text.as_str(), when.as_str()), ("theirs", "mine", "2030-01-01 10:00"));
         assert!(error.contains("theirs"), "{error}");
-        app.sched.edit = Some(Dlg::Edit { team, item, text, when, error: None });
+        app.sched.edit = Some(Dlg::Edit { team, item, text, when, opened, weekly, error: None });
         app.on_scheduled(Ans::Updated(Ok(())));
         app.sched_sync();
         assert!(app.post_dlg.is_none() && app.sched.edit.is_none());

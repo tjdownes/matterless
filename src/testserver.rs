@@ -292,7 +292,7 @@ fn direct_message_draft_sync_and_scheduled_post() {
     assert!(!bob.drafts(&team).unwrap().iter().any(|d| d.channel == channel.id));
 
     let tomorrow = now_ms() + 86_400_000;
-    let made = bob.schedule(crate::scheduled::new_body(&channel.id, "", "later", &[], &SendOpts::default(), tomorrow)).unwrap();
+    let made = bob.schedule(crate::scheduled::new_body(&channel.id, "", "later", &[], &SendOpts::default(), tomorrow, None)).unwrap();
     let id = made["id"].as_str().expect("scheduled post id");
     assert!(bob.scheduled(&team).unwrap().to_string().contains(id));
     bob.unschedule(id).unwrap();
@@ -740,7 +740,7 @@ fn scheduled_posts_keep_priority_and_burn_on_read() {
     };
     let create = |msg: &str, burn: bool| {
         let opts = SendOpts { prio: if burn { Prio::default() } else { prio }, burn, ..Default::default() };
-        let op = Op::Create { channel: channel.id.clone(), root: String::new(), msg: msg.into(), file_ids: vec![], uids: vec![], opts, at_ms: tomorrow };
+        let op = Op::Create { channel: channel.id.clone(), root: String::new(), msg: msg.into(), file_ids: vec![], uids: vec![], opts, at_ms: tomorrow, repeat: None };
         match scheduled::run(&bob, op) {
             SchedAns::Created { error, lost, .. } => (error, lost),
             _ => unreachable!(),
@@ -749,20 +749,20 @@ fn scheduled_posts_keep_priority_and_burn_on_read() {
     assert_eq!(create("urgent later", false), (None, false), "priority was not kept");
     assert_eq!(create("burn later", true), (None, false), "burn-on-read was not kept");
     let of = |msg: &str| list().into_iter().find(|i| i.message == msg);
-    let update = |item: Item, text: &str| match scheduled::run(&bob, Op::Update { team: team.clone(), item: Box::new(item), text: text.into(), at_ms: tomorrow + 60_000 }) {
+    let update = |item: Item, text: &str, repeat: Option<&str>| match scheduled::run(&bob, Op::Update { team: team.clone(), item: Box::new(item), text: text.into(), at_ms: tomorrow + 60_000, repeat: repeat.map(String::from) }) {
         SchedAns::Updated(r) => r.map_err(|e| e.why),
         _ => unreachable!(),
     };
     let old = of("urgent later").unwrap();
-    update(old.clone(), "urgent, edited").unwrap();
-    assert!(refused(update(old, "from an old copy"), "changed on another device"), "an edit of a copy that has changed since was saved");
+    update(old.clone(), "urgent, edited", None).unwrap();
+    assert!(refused(update(old, "from an old copy", None), "changed on another device"), "an edit of a copy that has changed since was saved");
     let edited = of("urgent, edited").unwrap();
     assert_eq!(Prio::from_json(&edited.raw["priority"]), Some(prio), "the edit lost the priority");
 
     // repeated notifications need someone to notify: a direct message (never sent here, it would go on notifying)
     let dm = bob.direct(&alice.me().unwrap().id).unwrap().id;
     let opts = SendOpts { prio: Prio { persistent: true, ack: false, ..prio }, ..Default::default() };
-    let op = Op::Create { channel: dm.clone(), root: String::new(), msg: "insist".into(), file_ids: vec![], uids: vec![], opts, at_ms: tomorrow };
+    let op = Op::Create { channel: dm.clone(), root: String::new(), msg: "insist".into(), file_ids: vec![], uids: vec![], opts, at_ms: tomorrow, repeat: None };
     let SchedAns::Created { error, lost, .. } = scheduled::run(&bob, op) else { unreachable!() };
     let SchedAns::List { result, .. } = scheduled::run(&bob, Op::List { team: team.clone() }) else { unreachable!() };
     let mine: Vec<Item> = result.unwrap().into_iter().filter(|i| i.channel == dm && i.message == "insist").collect();
@@ -774,11 +774,9 @@ fn scheduled_posts_keep_priority_and_burn_on_read() {
 
     let me = bob.me().unwrap().id;
     let send_now = |item: &Item| scheduled::run(&bob, Op::SendNow { me: me.clone(), team: team.clone(), item: Box::new(item.clone()) });
-    // repeated every week (set elsewhere: the app cannot): an edit here keeps the series
-    let mut weekly = scheduled::new_body(&channel.id, "", "every week", &[], &SendOpts::default(), tomorrow);
-    (weekly["repeat_type"], weekly["repeat_timezone"]) = (json!("weekly"), json!("Europe/Berlin"));
-    bob.schedule(weekly).unwrap();
-    update(of("every week").unwrap(), "every week, edited").unwrap();
+    // repeated every week: an edit keeps the series
+    bob.schedule(scheduled::new_body(&channel.id, "", "every week", &[], &SendOpts::default(), tomorrow, Some("Europe/Berlin"))).unwrap();
+    update(of("every week").unwrap(), "every week, edited", None).unwrap();
     let weekly = of("every week, edited").unwrap();
     assert_eq!((&weekly.raw["repeat_type"], &weekly.raw["repeat_timezone"]), (&json!("weekly"), &json!("Europe/Berlin")));
     // a second device sends it too, right after: the server takes the second for the same message (one with a priority: see mtl-jhyo)
@@ -801,6 +799,43 @@ fn scheduled_posts_keep_priority_and_burn_on_read() {
     assert_eq!(burn.message, "", "the text was sent before it was opened");
     assert_eq!(alice.reveal(&burn.id).unwrap().0.message, "burn later");
     alice.burn(&burn.id).unwrap();
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn a_scheduled_message_can_start_and_stop_repeating_every_week() {
+    let Some(s) = Server::get() else { return };
+    let (alice, bob) = (s.login("alice"), s.login("bob"));
+    let (team, channel) = room(&alice, &bob);
+    assert!(bob.caps().weekly, "the server's feature flag is off (tools/testserver/compose.yaml)");
+    let at_ms = now_ms() + 86_400_000;
+    let create = |msg: &str, burn: bool, repeat: Option<&str>| {
+        let opts = SendOpts { burn, ..Default::default() };
+        let op = Op::Create { channel: channel.id.clone(), root: String::new(), msg: msg.into(), file_ids: vec![], uids: vec![], opts, at_ms, repeat: repeat.map(String::from) };
+        let SchedAns::Created { error, .. } = scheduled::run(&bob, op) else { unreachable!() };
+        error
+    };
+    let of = |msg: &str| {
+        let SchedAns::List { result, .. } = scheduled::run(&bob, Op::List { team: team.clone() }) else { unreachable!() };
+        result.unwrap().into_iter().find(|i| i.channel == channel.id && i.message == msg)
+    };
+    let set = |msg: &str, repeat: Option<&str>| {
+        let op = Op::Update { team: team.clone(), item: Box::new(of(msg).unwrap()), text: msg.into(), at_ms, repeat: repeat.map(String::from) };
+        let SchedAns::Updated(r) = scheduled::run(&bob, op) else { unreachable!() };
+        r.map_err(|e| e.why).unwrap();
+        let raw = of(msg).unwrap().raw;
+        [&raw["repeat_type"], &raw["repeat_timezone"]].map(|v| v.as_str().unwrap_or_default().to_string())
+    };
+    assert_eq!(create("weekly", false, Some("Europe/Paris")), None);
+    assert_eq!(of("weekly").unwrap().raw["repeat_type"], "weekly");
+    assert_eq!(set("weekly", None)[0], "weekly", "a text edit ended the series");
+    assert_eq!(set("weekly", Some(""))[0], "", "the series goes on");
+    assert_eq!(create("once", false, None), None);
+    assert_eq!(set("once", Some("America/New_York")), ["weekly", "America/New_York"]);
+    assert!(create("burn", true, Some("Europe/Paris")).is_some_and(|e| scheduled::refused(&e)), "burn-on-read may repeat now: offer it");
+    for msg in ["weekly", "once"] {
+        bob.unschedule(&of(msg).unwrap().id).unwrap();
+    }
 }
 
 /// What a live connection told the app, up to and with the first event `last` accepts: the counts and the notifications, in order.

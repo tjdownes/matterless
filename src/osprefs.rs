@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The system's accessibility settings the app follows (mtl-q0k): reduced motion, and the size of text. They add to the app's own
-//! settings: motion is reduced when either asks for it, and the Text size setting multiplies the system's, unless that is switched off in
-//! Settings, and only as far as the window has room (`zoom`).
+//! The system's settings the app follows: reduced motion and the size of text (mtl-q0k), and the 12 or 24-hour clock (mtl-7h3), which counts
+//! while the app's own is "Follow system". The first two add to the app's own settings: motion is reduced when either asks for it, and the
+//! Text size setting multiplies the system's, unless that is switched off in Settings, and only as far as the window has room (`zoom`).
 //! Read at the start and each time the window gets the focus (one changes them in another window). Reduced motion: macOS, Windows, and Linux
 //! through the settings portal. Text size: Windows, and GNOME on Wayland (on X11 the window system's scale already has it).
 //! macOS has no text size for apps to read: its setting covers only the apps that take part, by name.
+//! Clock: macOS, Windows, and GNOME through the portal. Elsewhere, and until it is read, the locale's name decides (`settings::is_12h`).
+//! shortcut: KDE and other desktops have no such setting for the portal to give, only the locale's time format (`nl_langinfo`, unsafe code);
+//! put that in a crate of its own when the list of locales is wrong for someone.
 
 use eframe::egui;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 
 static REDUCED: AtomicBool = AtomicBool::new(false);
 static TEXT_PERCENT: AtomicU32 = AtomicU32::new(100);
+/// 0: not known, 1: 24 hours, 2: 12 hours.
+static CLOCK: AtomicU8 = AtomicU8::new(0);
 static READ_ONCE: AtomicBool = AtomicBool::new(false);
 
 /// Once a drawn frame, not in demo mode (its pictures must not depend on this computer).
@@ -25,6 +30,9 @@ pub fn follow(ctx: &egui::Context) {
     let read = move || {
         let last = (REDUCED.load(Relaxed), TEXT_PERCENT.load(Relaxed));
         let now = known(last, (reduced_motion(), text_percent()));
+        if let Some(clock) = read_clock().map(|twelve| 1 + u8::from(twelve)) && CLOCK.swap(clock, Relaxed) != clock {
+            ctx.request_repaint();
+        }
         if now != last {
             REDUCED.store(now.0, Relaxed);
             TEXT_PERCENT.store(now.1, Relaxed);
@@ -53,6 +61,14 @@ pub fn text_scale() -> f32 {
     scale(TEXT_PERCENT.load(Relaxed))
 }
 
+/// The system's clock has 12 hours (None: it did not say).
+pub fn twelve_hour() -> Option<bool> {
+    match CLOCK.load(Relaxed) {
+        0 => None,
+        n => Some(n == 2),
+    }
+}
+
 /// The smallest window everything fits in, with a thread open too, at zoom 1.
 pub const MIN_WINDOW: egui::Vec2 = egui::vec2(900.0, 500.0);
 
@@ -76,6 +92,42 @@ fn reduced_motion() -> Option<bool> {
 #[cfg(target_os = "macos")]
 fn text_percent() -> Option<u32> {
     None
+}
+
+/// How the user has the system write the time. Never asked in a test run.
+#[allow(clippy::disallowed_methods)] // the one place
+fn read_clock() -> Option<bool> {
+    if cfg!(test) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSDateFormatter, NSLocale, ns_string};
+        // "j" stands for the hour as the user has it, the 24-hour switch in System Settings included
+        let pattern = NSDateFormatter::dateFormatFromTemplate_options_locale(ns_string!("j"), 0, Some(&NSLocale::autoupdatingCurrentLocale()))?;
+        pattern_is_12h(&pattern.to_string())
+    }
+    #[cfg(windows)]
+    {
+        pattern_is_12h(&taskbar_badge::system::short_time()?)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let format = String::try_from(crate::launcher::setting("org.gnome.desktop.interface", "clock-format")?).ok()?;
+        matches!(format.as_str(), "12h" | "24h").then(|| format == "12h")
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    None
+}
+
+/// Whether a time pattern (`h:mm tt`, `HH 'Uhr'`) counts to 12. What is in quotes is text.
+#[cfg(any(test, target_os = "macos", windows))]
+fn pattern_is_12h(pattern: &str) -> Option<bool> {
+    pattern.split('\'').step_by(2).flat_map(str::chars).find_map(|c| match c {
+        'h' | 'K' => Some(true),
+        'H' | 'k' => Some(false),
+        _ => None,
+    })
 }
 
 #[cfg(windows)]
@@ -120,6 +172,14 @@ mod tests {
     fn the_system_settings_can_be_read() {
         let _ = reduced_motion();
         assert_ne!(text_percent(), Some(0));
+    }
+
+    #[test]
+    fn a_time_pattern_says_which_clock_it_is() {
+        for (pattern, want) in [("h a", Some(true)), ("Bh\u{6642}", Some(true)), ("h:mm tt", Some(true)), ("K:mm a", Some(true)), ("HH 'Uhr'", Some(false)), ("'h' HH.mm", Some(false)), ("HH:mm", Some(false)), ("'h'", None), ("", None)] {
+            assert_eq!(pattern_is_12h(pattern), want, "{pattern}");
+        }
+        assert_eq!((read_clock(), twelve_hour()), (None, None), "a test run does not ask the system");
     }
 
     #[test]

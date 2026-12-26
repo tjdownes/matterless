@@ -993,9 +993,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             });
         }
         // user-triggered and possibly slow: in the pool, with its own result event
-        Cmd::SearchPosts { team, terms, all, page } => {
+        Cmd::SearchPosts { team, terms, all, page, tz_offset } => {
             bg(c, out, fail!(team, terms; |e| Evt::SearchResults { team, terms, all, page, result: Err(e) }), move |c, out| {
-                let result = c.search_posts(if all { None } else { Some(&team) }, &terms, page, all).map_err(|e| e.to_string());
+                let result = c.search_posts(if all { None } else { Some(&team) }, &terms, page, all, tz_offset).map_err(|e| e.to_string());
                 out.send(Evt::SearchResults { team, terms, all, page, result });
             });
         }
@@ -1181,9 +1181,9 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             });
         }
         Cmd::NotifyPatch { key, value, epoch } => {
-            // the whole map is replaced by the server, so change one key of the fresh copy (another device may have changed the rest)
+            // the server replaces the whole map of notification settings, so change one key of the fresh copy (another device may have changed the rest)
             bg(c, out, fail!(; |e| Evt::NotifyPatched { epoch, result: Err(e) }), move |c, out| {
-                let r = c.me().map_err(|e| e.to_string()).and_then(|m| serverprefs::notify_body(&m, &key, &value).ok_or_else(|| "the server did not give your current notification settings".to_string())).and_then(|body| c.patch_me(serde_json::json!({"notify_props": body})).map_err(|e| e.to_string()));
+                let r = c.me().map_err(|e| e.to_string()).and_then(|m| serverprefs::account_body(&m, &key, &value).ok_or_else(|| "the server did not give your current notification settings".to_string())).and_then(|body| c.patch_me(body).map_err(|e| e.to_string()));
                 out.send(Evt::NotifyPatched { epoch, result: r });
             });
         }

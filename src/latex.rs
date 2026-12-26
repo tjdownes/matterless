@@ -750,7 +750,7 @@ mod tests {
         assert!(scrubbed_by(&ctx, || app.on_deleted(0, vec![("unknown".into(), String::new())])));
         // the switch
         app.settings_open = Some(settings::Tab::default());
-        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -250.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -400.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
         let scroll = vec![vec![egui::Event::PointerMoved(egui::pos2(700.0, 500.0))], vec![], vec![wheel]]; // it is below the first screenful
         let pos = frames(&mut app, scroll).expect("the switch");
         keep_secret(&ctx);

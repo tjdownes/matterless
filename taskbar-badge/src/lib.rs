@@ -87,11 +87,21 @@ pub fn set_overlay(hwnd: isize, label: &str) {
 #[cfg(windows)]
 pub mod system {
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SSHORTTIME};
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
-    use windows::core::w;
+    use windows::core::{PCWSTR, w};
+
+    /// The short time as set in Settings > Time & language > Language & region ("h:mm tt", "HH:mm").
+    pub fn short_time() -> Option<String> {
+        let mut text = [0u16; 80]; // the longest there can be, its NUL included
+        // SAFETY: no locale name means the user's own; the call writes at most `text.len()` units into `text`, which lives through it.
+        let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SSHORTTIME, Some(&mut text[..])) };
+        let n = usize::try_from(n).ok()?.checked_sub(1)?; // 0: it failed; else the length with the NUL
+        Some(String::from_utf16_lossy(text.get(..n)?))
+    }
 
     /// Milliseconds since the last input anywhere in this session.
     pub fn idle_ms() -> Option<u32> {

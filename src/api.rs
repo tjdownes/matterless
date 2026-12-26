@@ -593,13 +593,13 @@ impl Client {
     /// One page (from 0) of posts matching `terms`, newest first, at most `PER_PAGE`, and whether the page was full. With a team: its
     /// channels I am in; with none: all my teams (and archived channels when `include_deleted`). The server understands `from:`, `in:`,
     /// `on:`, `before:`, `after:`, quotes, `-` and `*` itself.
-    pub fn search_posts(&self, team: Option<&str>, terms: &str, page: u32, include_deleted: bool) -> R<(Vec<Post>, bool)> {
+    pub fn search_posts(&self, team: Option<&str>, terms: &str, page: u32, include_deleted: bool, tz_offset: i32) -> R<(Vec<Post>, bool)> {
         // no team: the search across all my teams (newer servers); an older one answers with an error, which the window shows
         let path = match team {
             Some(t) => format!("/teams/{}/posts/search", safe_id(t)?),
             None => "/posts/search".to_string(),
         };
-        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, jiff::ZonedDateTime::now().offset().seconds()))?;
+        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, tz_offset))?;
         let full = l.order.len() >= crate::searchq::PER_PAGE as usize;
         Ok((newest_first(l), full))
     }
@@ -1082,8 +1082,9 @@ impl Client {
         self.call("POST", "/posts/schedule", Some(body))
     }
 
-    pub fn reschedule(&self, id: &str, body: Value) -> R<()> {
-        self.call("PUT", &format!("/posts/schedule/{}", safe_id(id)?), Some(body)).map(drop)
+    /// The same.
+    pub fn reschedule(&self, id: &str, body: Value) -> R<Value> {
+        self.call("PUT", &format!("/posts/schedule/{}", safe_id(id)?), Some(body))
     }
 
     pub fn unschedule(&self, id: &str) -> R<()> {

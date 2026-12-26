@@ -175,7 +175,7 @@ pub(crate) enum Cmd {
     Recent,
     SaveRecent(String, String),
     /// Search messages: team id, the terms as typed, whether to search all teams and archived channels, and the page (from 0).
-    SearchPosts { team: String, terms: String, all: bool, page: u32 },
+    SearchPosts { team: String, terms: String, all: bool, page: u32, tz_offset: i32 },
     /// People for `from:` suggestions: best effort, an error is not shown.
     SuggestPeople(String),
     Dm(String),
