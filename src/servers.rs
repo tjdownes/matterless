@@ -866,18 +866,17 @@ mod tests {
         tx, rx, login, logged_in, boot, gate, ext, quit_hold, me, teams, team, channels, current, posts, names, deactivated, lookups, draft,
         status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, list, panel, recall, alerts, settings, settings_open,
         admin, applied_theme, lang, last, find, last_notified, window_focused, badge, badge_focused, tray, md, prepared, links, drafts, dsync,
-        missed, pics, media, edit, post_dlg, sched, history, unburned, burn_files, picker, about, logo, chan, dm, details, details_seq, crt_owed,
-        pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump, visits, team_state, attach,
-        attach_tx, attach_rx, who, cstat, recent, prefs_dirty, prefs_saved_at, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, boxes,
-        reactions_in_flight, caps, send, burn, dels, frame, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, now,
-        server, servers,
+        missed, pics, media, edit, post_dlg, sched, history, picker, about, logo, chan, dm, details, details_seq, crt_owed, pins, bm, fl, threads,
+        profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump, visits, team_state, attach, attach_tx, attach_rx,
+        who, cstat, recent, prefs_dirty, prefs_saved_at, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, boxes, reactions_in_flight,
+        caps, send, burn, dels, frame, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, now, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
             all.extend(parts.into_iter().map(|(n, v)| (format!("{group}.{n}"), v)));
         };
         part("send", fields!(priority::SendState of &app.send => opts, kept, in_flight, echo_warn, unsent, next_id));
-        part("burn", fields!(priority::BurnState of &app.burn => burns, opened, gone_files, burned, act_busy, members, asked, skew, secs));
+        part("burn", fields!(priority::BurnState of &app.burn => burns, opened, gone_files, burned, act_busy, members, asked, skew, secs, unburned, files));
         part("comp", fields!(autocomplete::State of &app.comp => open, dismissed, remote, sent, due, seq, click, rect));
         part("pics", fields!(pics::Pics of &app.pics => avatars, team_icons, files, retry, still_only, files_drawn, avatars_drawn, want_avatars, want_files, seen_files, video_len, video_ok, preview_ok));
         part("login", fields!(ui_login::Form of &app.login => url, user, pass, mfa, pat, stay, use_token, busy, sso));
@@ -946,8 +945,8 @@ mod tests {
             (app.login.pass, app.login.mfa, app.login.pat) = (t(), t(), t());
             (app.find.recent, app.find.owner) = (vec![t()], t());
             // burn-on-read
-            app.unburned = Some((t(), t()));
-            app.burn_files.borrow_mut().insert(t());
+            app.burn.unburned = Some((t(), t()));
+            app.burn.files.borrow_mut().insert(t());
             app.burn.burned.insert(t());
             app.burn.opened.borrow_mut().insert(t(), post.clone());
             app.burn.gone_files.insert(t());

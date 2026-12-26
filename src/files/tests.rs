@@ -106,7 +106,7 @@ fn the_window_offers_no_save_for_a_burn_file_loaded_or_only_recorded() {
     assert_eq!((frame(&mut app), frame(&mut app)), (0, 0));
     app.posts = vec![serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "type": "burn_on_read", "metadata": {"files": [{"id": "f-1", "name": "a.png"}]}})).unwrap()];
     assert_eq!(frame(&mut app), 1);
-    app.burn_files.borrow_mut().insert("f-2".into());
+    app.burn.files.borrow_mut().insert("f-2".into());
     assert_eq!(frame(&mut app), 2);
     app.posts.clear();
     assert_eq!(frame(&mut app), 1);

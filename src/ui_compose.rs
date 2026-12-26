@@ -61,14 +61,14 @@ impl App {
             if !self.status.is_empty() {
                 ui.colored_label(crate::forward::status_color(&self.status, &self.ok_status), &self.status);
             }
-            if let Some((_, id)) = self.unburned.clone().filter(|(c, _)| self.current.as_deref() == Some(c.as_str())) {
+            if let Some((_, id)) = self.burn.unburned.clone().filter(|(c, _)| self.current.as_deref() == Some(c.as_str())) {
                 ui.horizontal(|ui| {
                     ui.colored_label(pal().error, "The server did not apply burn-on-read: your last message is a normal message.");
                     if kit::danger(ui, "Delete message", true) {
                         self.edit.confirm = Some((id, None));
                     }
                     if kit::secondary(ui, "Dismiss", true) {
-                        self.unburned = None;
+                        self.burn.unburned = None;
                     }
                 });
             }

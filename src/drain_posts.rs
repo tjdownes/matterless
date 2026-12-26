@@ -37,7 +37,7 @@ impl App {
         self.status = warn;
         // a plain post that was meant to burn: offer to take it back (another warning must not clear an earlier offer)
         if o.burn && !priority::is_burn(p) && !p.id.is_empty() {
-            self.unburned = Some((p.channel_id.clone(), p.id.clone()));
+            self.burn.unburned = Some((p.channel_id.clone(), p.id.clone()));
         }
     }
 

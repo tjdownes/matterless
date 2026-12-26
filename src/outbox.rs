@@ -270,7 +270,7 @@ mod tests {
         // `first`: "echo" before the failure, or "fail" before the echo
         let mut run = |opts: &priority::SendOpts, first: &str| {
             app.status.clear();
-            app.unburned = None;
+            app.burn.unburned = None;
             app.post_message("c-engineering".into(), String::new(), "hi".into(), vec![], opts.clone());
             let (p, id) = (echo(&app, first), app.send.unsent[0].send_id);
             if first == "fail" {
@@ -281,7 +281,7 @@ mod tests {
             let early = std::mem::take(&mut app.status);
             fail(&mut app, id);
             assert!(app.send.unsent.is_empty() && app.send.in_flight.is_empty() && app.send.echo_warn.is_empty());
-            (early, app.status.clone(), app.unburned.is_some())
+            (early, app.status.clone(), app.burn.unburned.is_some())
         };
         assert!(matches!(run(&urgent, "echo"), (e, l, false) if e.is_empty() && l.contains("urgent")));
         assert!(matches!(run(&urgent, "fail"), (e, l, false) if e.contains("urgent") && l.is_empty()));

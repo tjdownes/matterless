@@ -478,7 +478,7 @@ impl App {
                 (self.sched.busy, self.sched.stale) = (None, true);
                 self.status = warn;
                 if take_back.is_some() {
-                    self.unburned = take_back; // a priority warning must not clear an earlier offer
+                    self.burn.unburned = take_back; // a priority warning must not clear an earlier offer
                 }
             }
         }
@@ -1115,9 +1115,9 @@ pub(crate) mod tests {
         let mut app = app();
         app.sched.busy = Some(Default::default());
         app.on_scheduled(Ans::Unapplied { warn: "not burned".into(), take_back: Some(("c-engineering".into(), "p1".into())) });
-        assert!(app.sched.busy.is_none() && app.status == "not burned" && app.unburned.is_some());
+        assert!(app.sched.busy.is_none() && app.status == "not burned" && app.burn.unburned.is_some());
         app.on_scheduled(Ans::Unapplied { warn: "no priority".into(), take_back: None });
-        assert!(app.status == "no priority" && app.unburned.is_some());
+        assert!(app.status == "no priority" && app.burn.unburned.is_some());
     }
 
     #[test]

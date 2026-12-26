@@ -696,7 +696,7 @@ impl App {
     /// Is this file attached to a burn-on-read post that is seen by this session (`burn_files`, which also covers the Files window, search and the lists) or on screen? Such files are view only: no Save, no
     /// Open, so no copy of one is ever written to Downloads or to the open folder.
     pub fn is_burn_file(&self, id: &str) -> bool {
-        self.burn_files.borrow().contains(id) || self.burn_files_shown().any(|f| f == id)
+        self.burn.files.borrow().contains(id) || self.burn_files_shown().any(|f| f == id)
     }
 
     /// Ids of the files of the burn-on-read posts loaded now.
@@ -869,7 +869,7 @@ impl App {
                 crate::kit::scroll_top(egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
                     for r in &dlg.rows {
                         crate::kit::list_row(ui, &r.name, 56.0, false, |ui, row| {
-                            let burn = burning.contains(r.id.as_str()) || self.burn_files.borrow().contains(&r.id);
+                            let burn = burning.contains(r.id.as_str()) || self.burn.files.borrow().contains(&r.id);
                             row.actions(ui, |ui| {
                                 if burn {
                                     ui.label(RichText::new("view only").size(11.0).color(pal().faint));

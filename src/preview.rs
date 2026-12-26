@@ -369,7 +369,7 @@ mod tests {
     #[test]
     fn a_burn_file_gets_no_public_link_and_stale_answers_are_dropped() {
         let mut app = app();
-        app.burn_files.borrow_mut().insert("b".into());
+        app.burn.files.borrow_mut().insert("b".into());
         app.copy_public_link("b");
         assert_eq!(app.fl.link_seq, 0);
         app.copy_public_link("a");

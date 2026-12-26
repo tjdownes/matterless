@@ -445,11 +445,6 @@ struct App {
     post_dlg: Option<forward::PostDlg>,
     sched: scheduled::State,
     history: history::HistoryState,
-    /// A post that was sent as burn-on-read but came back as a normal one: the banner above the box offers to delete it.
-    unburned: Option<(String, String)>,
-    /// Ids of files that belong to a burn-on-read post I have seen (recorded before the post is sealed, so a Files-window row for one is
-    /// still view only). At most `BURN_FILES_MAX`; cleared at sign-out. shortcut: at the cap new ids are not added, which is only a risk after 5,000 such files.
-    burn_files: std::cell::RefCell<HashSet<String>>,
     /// The emoji picker for a reaction: (post id, search text, needs focus).
     picker: Option<(PickFor, String, bool)>,
     /// The About window is open, and the logo picture it and the login screen show.
@@ -660,9 +655,7 @@ impl App {
             post_dlg: None,
             sched: Default::default(),
             history: Default::default(),
-            unburned: None,
             ok_status: String::new(),
-            burn_files: Default::default(),
             picker: None,
             find: search::State { recent: searchq::clean_recent(cfg.recent_searches), owner: cfg.recent_owner, ..Default::default() },
             about: false,
@@ -1416,8 +1409,8 @@ impl App {
         if self.history.open.as_ref().is_some_and(|h| ids.contains(&h.post)) {
             self.history.open = None;
         }
-        if self.unburned.as_ref().is_some_and(|(_, u)| ids.contains(u)) {
-            self.unburned = None;
+        if self.burn.unburned.as_ref().is_some_and(|(_, u)| ids.contains(u)) {
+            self.burn.unburned = None;
         }
     }
 
@@ -1579,7 +1572,7 @@ impl App {
     /// Nor is one that burns while the connection is down and its channel is not open: the reconnect asks for the deletions of the open channel only.
     fn note_burn_files(&self, p: &Post) {
         if priority::is_burn(p) {
-            let mut set = self.burn_files.borrow_mut();
+            let mut set = self.burn.files.borrow_mut();
             let room = BURN_FILES_MAX.saturating_sub(set.len());
             set.extend(p.metadata.files.iter().map(|f| f.id.clone()).take(room));
             let mut opened = self.burn.opened.borrow_mut();
@@ -2612,7 +2605,7 @@ mod tests {
         app.fl.note = None;
         app.file_action("f-1", "a.png", false);
         assert!(app.fl.note.is_some(), "Save is refused for an unknown post's burn file");
-        app.burn_files.borrow_mut().clear();
+        app.burn.files.borrow_mut().clear();
         assert!(!app.is_burn_file("f-1"));
     }
 
@@ -2642,24 +2635,24 @@ mod tests {
         app.events.send(Evt::Posted(plain, 7));
         app.drain();
         assert!(app.status.contains("did not apply burn-on-read"));
-        assert_eq!(app.unburned.as_ref().map(|(c, i)| (c.as_str(), i.as_str())), Some(("c-engineering", "n1")));
+        assert_eq!(app.burn.unburned.as_ref().map(|(c, i)| (c.as_str(), i.as_str())), Some(("c-engineering", "n1")));
         // a later warning that is not about burning keeps the offer
         let urgent = priority::SendOpts { channel: "c-engineering".into(), prio: priority::Prio { level: priority::Level::Urgent, ..Default::default() }, ..Default::default() };
         app.send.in_flight.insert(9, urgent);
         app.events.send(Evt::Posted(serde_json::from_value(serde_json::json!({"id": "n3", "user_id": "u-tj", "channel_id": "c-engineering", "message": "x"})).unwrap(), 9));
         app.drain();
-        assert!(app.status.contains("urgent") && app.unburned.as_ref().is_some_and(|(_, i)| i == "n1"));
+        assert!(app.status.contains("urgent") && app.burn.unburned.as_ref().is_some_and(|(_, i)| i == "n1"));
         // an honoured send says nothing
         app.status.clear();
-        app.unburned = None;
+        app.burn.unburned = None;
         app.send.in_flight.insert(8, burn);
         app.events.send(Evt::Posted(burn_post("n2", "u-tj", "x"), 8));
         app.drain();
-        assert!(app.status.is_empty() && app.unburned.is_none());
+        assert!(app.status.is_empty() && app.burn.unburned.is_none());
         // deleting the post clears the banner
-        app.unburned = Some(("c-engineering".into(), "n1".into()));
+        app.burn.unburned = Some(("c-engineering".into(), "n1".into()));
         app.drop_post("n1".into(), String::new());
-        assert!(app.unburned.is_none());
+        assert!(app.burn.unburned.is_none());
     }
 
     /// Row and section menus stay shut under any window; a closed conversation leaves the categories' rows too, and a message opens it again.
