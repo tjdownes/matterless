@@ -35,6 +35,8 @@ pub struct NotifState {
     away_asked: Option<f64>,
     /// When the connection came back, and the counts of `away` from before: until the list has been read again.
     away_before: Option<(f64, UnreadCounts)>,
+    /// The counts of the open team's channels and of `away` when the connection dropped, with what was told since.
+    pub(crate) at_drop: Option<(UnreadCounts, UnreadCounts)>,
     /// What arrived while offline, for one summary, and when that is shown at the latest.
     found: Vec<Missed>,
     tell_by: Option<f64>,
@@ -211,10 +213,12 @@ impl App {
             let v = self.verdict(p, kind);
             self.maybe_notify(p, kind, v);
             // so a reconnect counts only what arrives after this (as for the open team in `on_posted`)
+            let (total, mentions) = (i64::from(!(self.caps.crt && !p.root_id.is_empty())), i64::from(v.mention));
             if let Some(a) = self.notif.away.get_mut(&p.channel_id) {
-                a.total += i64::from(!(self.caps.crt && !p.root_id.is_empty()));
-                a.mentions += i64::from(v.mention);
+                a.total += total;
+                a.mentions += mentions;
             }
+            self.counted_live(&p.channel_id, total, mentions);
         } else if self.notif.away_asked.is_none_or(|t| self.now - t >= AWAY_EVERY) {
             self.ask_away(); // perhaps I joined it since: the next message there can notify
         }
@@ -291,12 +295,35 @@ impl App {
         notify::apply_mode(notify::decide(&incoming, &props, &self.notif.prefs), self.settings.notify, &incoming, &props)
     }
 
-    /// A reconnect: remember what is known of the teams that are not open, to compare the next list with, and start one summary.
+    /// The connection dropped: remember what is known, to compare the first lists after the reconnect with. (Not when it is back: it may be a
+    /// while until everything is read again, and a list read before that knows what was missed already.)
+    pub(crate) fn note_drop(&mut self) {
+        // without a channel list there is nothing to compare with: what waited before the start is not "missed"
+        if self.notif.at_drop.is_none() && !self.channels.is_empty() {
+            let here = self.channels.iter().map(|c| (c.id.clone(), (c.total_msg_count, self.unread.get(&c.id).map_or(0, |u| u.1)))).collect();
+            let away = self.notif.away.iter().map(|(id, a)| (id.clone(), (a.total, a.mentions))).collect();
+            self.notif.at_drop = Some((here, away));
+        }
+    }
+
+    /// A reconnect: the next lists are compared with what was known, for one summary.
     pub(crate) fn missed_starts(&mut self) {
         (self.notif.tell_by, self.notif.status_known) = (Some(self.now + MISSED_WAIT), false);
-        if self.notif.away_before.is_none() && !self.notif.away.is_empty() {
-            let counts = self.notif.away.iter().map(|(id, a)| (id.clone(), (a.total, a.mentions))).collect();
-            self.notif.away_before = Some((self.now, counts));
+        self.note_drop(); // (events were lost without a drop, or another team was opened since)
+        let Some((here, away)) = self.notif.at_drop.take() else { return };
+        // (counts of an earlier drop that no list was compared with yet are the ones to go by)
+        self.missed = Some((self.now, self.missed.take().map_or(here, |m| m.1)));
+        let away = self.notif.away_before.take().map_or(away, |b| b.1);
+        self.notif.away_before = (!away.is_empty()).then_some((self.now, away));
+    }
+
+    /// A live message was counted here, so it is not one that was missed: the counts from before take it too.
+    pub(crate) fn counted_live(&mut self, channel: &str, total: i64, mentions: i64) {
+        let n = &mut self.notif;
+        let dropped = n.at_drop.iter_mut().flat_map(|(here, away)| [here, away]);
+        let waiting = self.missed.iter_mut().chain(&mut n.away_before).map(|m| &mut m.1);
+        for c in dropped.chain(waiting).filter_map(|m| m.get_mut(channel)) {
+            *c = (c.0 + total, c.1 + mentions);
         }
     }
 
@@ -314,6 +341,10 @@ impl App {
                 (n > 0).then(|| Missed { n, channel: m.channel_id.clone(), root: String::new(), place: clean_name(&self.label(c)) })
             })
             .collect();
+        // dropped again meanwhile: the next summary goes on from this list
+        if let Some((here, _)) = &mut self.notif.at_drop {
+            here.extend(ms.iter().filter_map(|m| Some((m.channel_id.clone(), (channels.get(m.channel_id.as_str())?.total_msg_count, m.mention_count)))));
+        }
         self.missed_found(found);
     }
 
@@ -331,6 +362,9 @@ impl App {
                 (n > 0).then(|| self.away_title(id)).flatten().map(|place| Missed { n, channel: id.clone(), root: String::new(), place })
             })
             .collect();
+        if let Some((_, before)) = &mut self.notif.at_drop {
+            *before = self.notif.away.iter().map(|(id, a)| (id.clone(), (a.total, a.mentions))).collect(); // (as in `notify_missed`)
+        }
         self.missed_found(found);
     }
 
@@ -700,8 +734,8 @@ mod tests {
         assert!(app.notif.found.is_empty());
         for (status, alerts) in [("dnd", true), ("ooo", true), ("online", false)] {
             app.now += 100.0;
-            app.missed = None;
             app.missed_starts();
+            app.missed = None; // (this is about the other teams)
             app.alerts = alerts;
             answer(&mut app, later(40, 17, 19));
             assert!(app.missed_due().is_none() && app.notif.tell_by.is_some());
@@ -709,6 +743,113 @@ mod tests {
             assert!(app.missed_due().is_none() && app.notif.tell_by.is_none(), "{status}: not later either");
             answer(&mut app, later(30, 17, 9));
         }
+    }
+
+    /// After a connection that held only for a moment the app reads everything again 10 s after the next one: a list that comes before that
+    /// must not make what was missed look known.
+    #[test]
+    fn a_list_read_before_the_resync_does_not_hide_what_was_missed() {
+        let mut app = two_teams();
+        (app.missed, app.alerts, app.now) = (None, true, 100.0);
+        let c = app.channels.iter().find(|c| c.kind == "D").unwrap().clone();
+        let list = |app: &mut App, new: i64| {
+            app.channels.iter_mut().find(|x| x.id == c.id).unwrap().total_msg_count = c.total_msg_count + new;
+            app.on_members(vec![serde_json::from_value(json!({"channel_id": c.id, "msg_count": c.total_msg_count, "mention_count": new})).unwrap()]);
+        };
+        list(&mut app, 0);
+        app.on_retry(1);
+        app.on_retry(2); // still what was known at the drop
+        app.on_retry(0);
+        list(&mut app, 2);
+        answer(&mut app, Some(ops(json!({}))));
+        app.now = 110.0;
+        app.on_resync();
+        (app.threads.missed, app.notif.away_before) = (None, None);
+        list(&mut app, 2);
+        assert_eq!(app.notif.found.iter().map(|m| (m.n, m.channel.as_str())).collect::<Vec<_>>(), [(2, c.id.as_str())]);
+        // the next drop starts from what is known then, and a team opened meanwhile has no counts from before
+        app.on_retry(1);
+        app.on_resync();
+        list(&mut app, 2);
+        assert_eq!(app.notif.found.len(), 1);
+        app.on_retry(1);
+        app.select_team(1);
+        assert!(app.notif.at_drop.is_none());
+    }
+
+    /// Drops in quick succession: what was told live, or by a summary, is not told again, and hides nothing else.
+    #[test]
+    fn what_was_told_between_two_drops_hides_nothing_else() {
+        let start = || {
+            let mut app = two_teams();
+            (app.missed, app.alerts, app.now) = (None, true, 100.0);
+            app
+        };
+        let c = start().channels.iter().find(|c| c.kind == "D").unwrap().clone();
+        // the answers to a resync: `n` more messages in the direct messages, `n` more mentions in the other team's channel
+        let lists = |app: &mut App, n: i64| {
+            app.channels.iter_mut().find(|x| x.id == c.id).unwrap().total_msg_count = c.total_msg_count + n;
+            app.on_members(vec![serde_json::from_value(json!({"channel_id": c.id, "msg_count": c.total_msg_count, "mention_count": n})).unwrap()]);
+            let mut all = ops(json!({}));
+            let a = all.get_mut("ops1").unwrap();
+            (a.total, a.mentions) = (a.total + n, n);
+            answer(app, Some(all));
+        };
+        let found = |app: &App| {
+            let sum = |id: &str| app.notif.found.iter().filter(|m| m.channel == id).map(|m| m.n).sum::<i64>();
+            (sum(&c.id), sum("ops1"))
+        };
+        let resync = |app: &mut App| {
+            app.now += 10.0;
+            app.on_resync();
+            app.threads.missed = None;
+        };
+
+        for live in [false, true] {
+            let mut app = start();
+            lists(&mut app, 0);
+            app.on_retry(1);
+            app.on_retry(0);
+            app.now += 3.0;
+            if live {
+                let for_me = named(&app);
+                assert!(told(&mut app, said("ops1", "@tj", for_me)));
+                let dm = serde_json::from_value(json!({"id": "p2", "user_id": "u-ann", "channel_id": c.id, "message": "hi"})).unwrap();
+                app.events.send(Evt::PostedLive(dm, "D".into()));
+                app.drain();
+                assert!(app.last_notified.contains_key(&c.id));
+            }
+            app.on_retry(1);
+            app.on_retry(0);
+            resync(&mut app);
+            lists(&mut app, 8);
+            let n = 8 - i64::from(live);
+            assert_eq!(found(&app), (n, n), "told live: {live}");
+        }
+
+        // dropped again before the lists were here
+        let mut app = start();
+        lists(&mut app, 0);
+        app.on_retry(1);
+        resync(&mut app);
+        app.on_retry(1);
+        lists(&mut app, 2);
+        assert_eq!(found(&app), (2, 2));
+        resync(&mut app);
+        lists(&mut app, 7);
+        assert_eq!(found(&app), (7, 7), "2, then the 5 since");
+
+        // ... and those lists never came: a message told live after the first resync hides nothing at the second
+        let mut app = start();
+        lists(&mut app, 0);
+        app.on_retry(1);
+        resync(&mut app);
+        let for_me = named(&app);
+        assert!(told(&mut app, said("ops1", "@tj", for_me)));
+        app.on_retry(1);
+        resync(&mut app);
+        lists(&mut app, 4);
+        assert_eq!(found(&app), (4, 3));
     }
 
     #[test]

@@ -4,6 +4,11 @@
 //! The app's own client against a real Mattermost server on this computer (tools/testserver, docs/testing.md). Ignored by default and
 //! run only with `MATTERLESS_TEST_SERVER` set; no other host is ever contacted. Nothing here touches the keychain or the app's files.
 
+pub(crate) mod device;
+mod drafts;
+mod reading;
+mod security_window;
+
 use crate::admin::testserver::{new_user, off, password, revoke_sessions, set};
 use crate::api::{Channel, Client, THREAD_CAP, WsEvent, ws_loop};
 use crate::bookmarks::{Ans, Change, Req, perform};
@@ -558,6 +563,7 @@ fn thread_unread_counts_and_marks() {
 #[ignore = "needs the local test server"]
 fn drafts_of_a_channel_and_a_thread() {
     let Some(s) = Server::get() else { return };
+    let _one = global(); // another test switches burn-on-read off
     let (alice, bob, second) = (s.login("alice"), s.login("bob"), s.new_session("bob"));
     let (team, channel) = room(&alice, &bob);
     let root = send(&alice, &channel.id, "", "root");
@@ -728,6 +734,7 @@ fn channel_bookmarks() {
 #[ignore = "needs the local test server"]
 fn scheduled_posts_keep_priority_and_burn_on_read() {
     let Some(s) = Server::get() else { return };
+    let _one = global(); // another test switches burn-on-read off
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (team, channel) = room(&alice, &bob);
     let caps = bob.caps();
