@@ -116,7 +116,7 @@ impl App {
         if let Some(id) = fa.th_id.take() {
             if let Some(n) = fa.th_accept.take() {
                 self.comp_accept(ui.ctx(), id, n, true);
-            } else if fa.th_focus || self.comp.as_ref().is_some_and(|c| c.thread) {
+            } else if fa.th_focus || self.comp.open.as_ref().is_some_and(|c| c.thread) {
                 self.comp_refresh(ui.ctx(), fa.th_word.take(), true);
             }
         }

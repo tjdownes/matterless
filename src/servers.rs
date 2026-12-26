@@ -824,8 +824,8 @@ mod tests {
     /// The fields of a state by name, as text: what is in it, or how much. One that can only be told by its type ends in "?".
     /// Every field has to be named, or it does not compile: a new one is in the test below at once.
     macro_rules! fields {
-        ($t:ident of $from:expr => $($f:ident),* $(,)?) => {{
-            let $t { $($f),* } = $from;
+        ($($t:ident)::+ of $from:expr => $($f:ident),* $(,)?) => {{
+            let $($t)::+ { $($f),* } = $from;
             vec![$((stringify!($f), (&Show($f)).text())),*]
         }};
     }
@@ -861,32 +861,34 @@ mod tests {
     }
 
     fn app_fields(app: &App) -> Vec<(String, String)> {
-        use priority::{BurnState, SendState};
-        let mut all = fields!(App of app =>
-        tx, rx, url, user, pass, mfa, logged_in, boot, gate, ext_inbox, ext_pending, quit_hold, ext_focus, me, teams, team, channels, current, posts,
-        names, deactivated, asked, draft, status, ok_status, switcher, unread_only, unread, stay, busy, use_token, sso, pat, token_login, ctx, demo,
-        thread, more_history, loading_older, history_known, window, post_cap, thread_drafts, recall, counted_replies, alerts, settings, settings_open,
-        admin, applied_theme, lang, last_team, last_channels, recent_searches, recent_owner, restore, remember_dirty, remember_saved_at,
-        remember_warned, last_notified, window_focused, badge, badge_focused, tray, md, prepared, known, known_key, known_at, known_gen, guard,
-        link_ask, link_ok, draft_store, dsync, missed, avatars, team_icons, files, picture_retry, still_only, file_last_drawn, avatar_drawn,
-        want_files, video_len, video_ok, seen_files, preview_ok, viewer, player, video_prefs, yt, web, inline, placed, editing, confirm_post, post_dlg,
-        sched, history, unburned, burn_files, picker, search, about, logo, chans, dm, details, details_seq, chan_owed, crt_owed, server_chans,
-        converting, chan_fetched_at, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump,
-        thread_jump, last_thread, visits, focus_reply, confirm_chan, teams_dlg, confirm_team, team_dlg, team_seq, team_admin, team_unread,
-        team_unread_asked, team_unread_soon, team_unread_moved, team_muted, team_order, order_pending, open_team_after, attachments, attach_stash,
-        thread_attach, attach_tx, attach_rx, pickers, my_status_set, cstat, recent, recent_top, recent_loaded, recent_dirty, drafts_fp,
-        drafts_open, recent_saved_at, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, mass_focus, mass_counts, comp,
-        comp_dismissed, comp_remote, comp_sent, comp_due, comp_seq, comp_click, comp_rect, custom, emoji_mgr, emoji_busy, cmdst, interact, preview,
-        box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops,
-        drops_healed, frame, want_avatars, row_heights, thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at,
-        events, update, unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
-        );
-        all.retain(|f| !["send", "burn", "servers"].contains(&f.0)); // (their parts instead)
-        all.extend(fields!(SendState of &app.send => opts, kept, in_flight, echo_warn, unsent, next_id));
-        all.extend(fields!(BurnState of &app.burn => burns, opened, gone_files, burned, act_busy, members, asked, skew, secs));
-        let mut all: Vec<(String, String)> = all.into_iter().map(|(n, v)| (n.into(), v)).collect();
-        let servers = fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed);
-        all.extend(servers.into_iter().map(|(n, v)| (format!("servers.{n}"), v)));
+        // (a group's own fields come as `group.field`, below)
+        let mut all: Vec<(String, String)> = fields!(App of app =>
+        tx, rx, url, user, pass, mfa, logged_in, boot, gate, ext_inbox, ext_pending, quit_hold, ext_focus, me, teams, team, channels, current,
+        posts, names, deactivated, asked, draft, status, ok_status, switcher, unread_only, unread, stay, busy, use_token, sso, pat, token_login,
+        ctx, demo, thread, more_history, loading_older, history_known, window, post_cap, thread_drafts, recall, counted_replies, alerts, settings,
+        settings_open, admin, applied_theme, lang, last_team, last_channels, recent_searches, recent_owner, restore, remember_dirty,
+        remember_saved_at, remember_warned, last_notified, window_focused, badge, badge_focused, tray, md, prepared, known, known_key, known_at,
+        known_gen, guard, link_ask, link_ok, draft_store, dsync, missed, avatars, team_icons, files, picture_retry, still_only, file_last_drawn,
+        avatar_drawn, want_files, video_len, video_ok, seen_files, preview_ok, viewer, player, video_prefs, yt, web, inline, placed, editing,
+        confirm_post, post_dlg, sched, history, unburned, burn_files, picker, search, about, logo, chans, dm, details, details_seq, chan_owed,
+        crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl, threads, profile, security, fav, rows, sp, cats, chan_rev, row_cache,
+        notif, unread_state, jump, thread_jump, last_thread, visits, focus_reply, confirm_chan, teams_dlg, confirm_team, team_dlg, team_seq,
+        team_admin, team_unread, team_unread_asked, team_unread_soon, team_unread_moved, team_muted, team_order, order_pending, open_team_after,
+        attachments, attach_stash, thread_attach, attach_tx, attach_rx, pickers, my_status_set, cstat, recent, recent_top, recent_loaded,
+        recent_dirty, drafts_fp, drafts_open, recent_saved_at, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass,
+        mass_focus, mass_counts, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight,
+        caps, send, burn, edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops, drops_healed, frame, want_avatars, row_heights,
+        thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update,
+        unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
+        ).into_iter().map(|(n, v)| (n.into(), v)).collect();
+        let mut part = |group: &str, parts: Vec<(&str, String)>| {
+            all.retain(|f| f.0 != group);
+            all.extend(parts.into_iter().map(|(n, v)| (format!("{group}.{n}"), v)));
+        };
+        part("send", fields!(priority::SendState of &app.send => opts, kept, in_flight, echo_warn, unsent, next_id));
+        part("burn", fields!(priority::BurnState of &app.burn => burns, opened, gone_files, burned, act_busy, members, asked, skew, secs));
+        part("comp", fields!(autocomplete::State of &app.comp => open, dismissed, remote, sent, due, seq, click, rect));
+        part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }
 

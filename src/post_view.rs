@@ -1124,7 +1124,7 @@ mod tests {
         let typed = format!("ask @{} and @here", &name[..1]);
         frame(&mut app, vec![egui::Event::Text(typed.clone())]);
         frame(&mut app, vec![]);
-        assert!(app.comp.is_none(), "no list of names that could take the Enter");
+        assert!(app.comp.open.is_none(), "no list of names that could take the Enter");
         frame(&mut app, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
         assert!(app.editing.borrow().is_none());
         assert_eq!(app.posts.iter().find(|p| p.id == id).unwrap().message, typed);

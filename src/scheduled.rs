@@ -567,7 +567,7 @@ impl App {
         let opts = if root.is_empty() { self.send.opts.clone() } else { Default::default() };
         self.sched.busy = Some((channel.into(), root.into()));
         self.status = "Scheduling…".into();
-        self.comp = None; // the box is read-only now: no suggestion may be put into it
+        self.comp.open = None; // the box is read-only now: no suggestion may be put into it
         self.cmd(Cmd::Sched(Op::Create { channel: channel.into(), root: root.into(), msg, file_ids, uids, opts, at_ms, repeat }));
     }
 

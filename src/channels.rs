@@ -620,7 +620,7 @@ impl App {
             None => {
                 self.drop_editor();
                 self.close_thread();
-                (self.current, self.comp) = (None, None);
+                (self.current, self.comp.open) = (None, None);
                 (self.details, self.jump) = (None, None);
                 self.fl.close();
                 self.unread_state.reset(false);

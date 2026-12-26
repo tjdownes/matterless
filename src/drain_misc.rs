@@ -85,12 +85,12 @@ impl App {
 
     /// `found`: None for a failure, which is no answer: the same word is asked for again when it is typed again, or after a moment.
     pub(crate) fn on_completed(&mut self, seq: u64, found: Option<(CompRows, CompRows)>) {
-        if self.comp_sent.as_ref().is_some_and(|s| s.0 == seq)
-            && let Some((_, key)) = self.comp_sent.take()
+        if self.comp.sent.as_ref().is_some_and(|s| s.0 == seq)
+            && let Some((_, key)) = self.comp.sent.take()
         {
             match found {
-                Some((first, second)) => self.comp_remote = Some(Remote { key, first, second }),
-                None => self.comp_due = Some((key, self.now + COMP_AGAIN)),
+                Some((first, second)) => self.comp.remote = Some(Remote { key, first, second }),
+                None => self.comp.due = Some((key, self.now + COMP_AGAIN)),
             }
         }
     }
@@ -176,7 +176,7 @@ mod tests {
         assert_eq!(at(&mut app, 10.0, true), None, "after a pause in typing");
         let first = at(&mut app, 10.2, true).expect("asked");
         app.on_completed(first, None);
-        assert!(app.comp_remote.is_none(), "a failure is not kept as an empty answer");
+        assert!(app.comp.remote.is_none(), "a failure is not kept as an empty answer");
         assert_eq!(at(&mut app, 10.5, true), None, "not in a loop");
         // typed again: asked at once, not answered from the failure
         assert_eq!(at(&mut app, 10.6, false), None);
@@ -186,7 +186,7 @@ mod tests {
         assert_eq!(at(&mut app, 13.0, true), None);
         let third = at(&mut app, 14.0, true).expect("the word is still there: once more after a moment");
         app.on_completed(third, Some((vec![], vec![])));
-        assert!(app.comp_remote.is_some());
+        assert!(app.comp.remote.is_some());
         assert_eq!([at(&mut app, 20.0, true), at(&mut app, 21.0, true)], [None, None], "a real empty answer is one");
     }
 }

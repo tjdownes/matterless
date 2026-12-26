@@ -79,7 +79,7 @@ impl App {
             if let Some(c) = &self.current {
                 draftsync::note_ui(ui, &self.dsync, &draftsync::BoxKey::Channel(c.clone()), &mut fa.draft_note);
             }
-            let mut accept: Option<usize> = self.comp_click.take_if(|c| !c.0).map(|c| c.1);
+            let mut accept: Option<usize> = self.comp.click.take_if(|c| !c.0).map(|c| c.1);
             let composer = egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.add_enabled_ui(self.current.is_some(), |ui| {
                     let hint = format!("Message {}", fa.title.as_deref().unwrap_or(""));
@@ -89,21 +89,21 @@ impl App {
                     let focused = ui.memory(|m| m.has_focus(id));
                     fa.composer_focus = focused;
                     // While suggestions are open, the arrows, Tab and Enter belong to them and Esc closes them.
-                    if !any_modal && focused && let Some(c) = self.comp.as_mut().filter(|c| !c.thread) {
+                    if !any_modal && focused && let Some(c) = self.comp.open.as_mut().filter(|c| !c.thread) {
                         let (take, esc) = comp_keys(ui, c);
                         if take {
                             accept = Some(c.sel);
                         }
                         if esc {
-                            self.comp_dismissed = Some(c.token.clone());
-                            self.comp = None;
+                            self.comp.dismissed = Some(c.token.clone());
+                            self.comp.open = None;
                         }
                     }
                     if let Some(n) = accept.take() {
                         self.comp_accept(ui.ctx(), id, n, false);
                     }
                     // Shift+Up in an empty box opens the thread of the newest message (before the Up below: egui matches that with Shift too)
-                    if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && ui.input_mut(|i| i.modifiers.shift && !i.modifiers.alt && i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp))
+                    if !any_modal && focused && self.comp.open.is_none() && self.draft.is_empty() && self.attachments.is_empty() && ui.input_mut(|i| i.modifiers.shift && !i.modifiers.alt && i.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp))
                         && let Some(p) = channel_posts(&self.posts, None).into_iter().rev().find(|p| !p.is_system() && !priority::is_burn(p))
                     {
                         let root = if p.root_id.is_empty() { &p.id } else { &p.root_id };
@@ -115,7 +115,7 @@ impl App {
                             ui.ctx().request_repaint();
                         }
                     }
-                    if !any_modal && focused && self.comp.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+                    if !any_modal && focused && self.comp.open.is_none() && self.draft.is_empty() && self.attachments.is_empty() && self.editing.borrow().is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
                         // my newest message among the ones the list really shows (not join notices, not replies hidden under a loaded root)
                         let me = self.my_id();
                         if let Some(p) = channel_posts(&self.posts, None).into_iter().rev().find(|p| !p.is_system() && !me.is_empty() && p.user_id == me && !p.id.is_empty() && !priority::is_burn(p)) {
@@ -131,7 +131,7 @@ impl App {
                         self.recall.keys(ui, id, &typing_scope(ch, ""), &mut self.draft);
                     }
                     let enter = !any_modal && focused && ui.input_mut(|i| settings::send_pressed(i, self.settings.send_mode, &self.draft));
-                    let keep_keys = self.comp.as_ref().is_some_and(|c| !c.thread);
+                    let keep_keys = self.comp.open.as_ref().is_some_and(|c| !c.thread);
                     let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard, custom: &self.custom };
                     if let Some(ch) = &self.current {
                         self.send.switch_box(ch);
@@ -153,7 +153,7 @@ impl App {
                         let selecting = out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index);
                         let recalled = self.current.as_ref().is_some_and(|ch| self.recall.holds(&typing_scope(ch, ""), &self.draft));
                         let token = if !any_modal && !locked && !selecting && !recalled && r.has_focus() { cursor.and_then(|c| complete::token_at(&self.draft, c).map(|t| (t, c))) } else { None };
-                        if r.has_focus() || self.comp.as_ref().is_some_and(|c| !c.thread) {
+                        if r.has_focus() || self.comp.open.as_ref().is_some_and(|c| !c.thread) {
                             self.comp_refresh(ui.ctx(), token, false);
                         }
                     }
@@ -179,11 +179,11 @@ impl App {
                     }
                 });
             }).response.rect;
-            if !any_modal && let Some(c) = self.comp.as_ref().filter(|c| !c.thread) {
+            if !any_modal && let Some(c) = self.comp.open.as_ref().filter(|c| !c.thread) {
                 let (hit, rect) = comp_list(ui, c, composer);
-                self.comp_rect = Some(rect);
+                self.comp.rect = Some(rect);
                 if let Some(n) = hit {
-                    self.comp_click = Some((false, n));
+                    self.comp.click = Some((false, n));
                     ui.ctx().request_repaint();
                 }
             }

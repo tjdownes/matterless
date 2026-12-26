@@ -262,7 +262,7 @@ impl App {
 
     /// Does something else own Esc this frame? Asked before the panels draw: a menu or list that Esc closes is gone afterwards.
     pub(crate) fn esc_taken(&self, ctx: &egui::Context) -> bool {
-        self.any_modal() || self.comp.is_some() || self.editing.borrow().is_some() || egui::Popup::is_any_open(ctx) || egui::DragAndDrop::has_any_payload(ctx)
+        self.any_modal() || self.comp.open.is_some() || self.editing.borrow().is_some() || egui::Popup::is_any_open(ctx) || egui::DragAndDrop::has_any_payload(ctx)
     }
 
     /// Esc marks the open channel read, Shift+Esc everything in the team. Run after the panels, so whoever used the key has taken it.

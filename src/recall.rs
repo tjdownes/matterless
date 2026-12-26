@@ -121,14 +121,14 @@ mod tests {
             if b == 0 { app.draft = text.clone() } else { app.thread.as_mut().unwrap().draft = text.clone() }
             ctx.memory_mut(|m| m.request_focus(id));
             frame(&mut app, vec![]);
-            app.comp = None; // (setting the text by hand may have opened the list)
-            app.comp_dismissed = None;
+            app.comp.open = None; // (setting the text by hand may have opened the list)
+            app.comp.dismissed = None;
             frame(&mut app, key(egui::Key::Enter, egui::Modifiers::NONE));
             assert_eq!(draft(&mut app), "", "box {b}: sent");
             frame(&mut app, key(egui::Key::ArrowUp, egui::Modifiers::COMMAND));
             assert_eq!(draft(&mut app), text, "box {b}: back, its own list");
             frame(&mut app, vec![]);
-            assert!(app.comp.is_none(), "box {b}: no suggestions for a recalled text");
+            assert!(app.comp.open.is_none(), "box {b}: no suggestions for a recalled text");
             frame(&mut app, key(egui::Key::Enter, egui::Modifiers::NONE));
             assert_eq!(draft(&mut app), "", "box {b}: Enter sends it");
             frame(&mut app, key(egui::Key::ArrowUp, egui::Modifiers::COMMAND));

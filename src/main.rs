@@ -8,6 +8,7 @@ mod about;
 mod admin;
 mod around;
 mod attach;
+mod autocomplete;
 mod away;
 mod boot;
 mod bookmarks;
@@ -150,6 +151,7 @@ mod rowcache;
 mod youtube;
 use api::*;
 use attach::{Att, Dest};
+use autocomplete::{Remote, Word, comp_keys, comp_list};
 use channels::{ChanConfirm, ChanDlg};
 use custom_status::State as CStatState;
 use details::Details;
@@ -682,18 +684,8 @@ struct App {
     mass_focus: Option<usize>,
     /// Channel sizes lately seen (and when), so a small channel is not even asked about.
     mass_counts: HashMap<String, (i64, std::time::Instant)>,
-    /// Autocomplete in the message box: the open suggestion list, and a word the user dismissed with Esc.
-    comp: Option<Comp>,
-    comp_dismissed: Option<complete::Token>,
-    /// Server answers for the list: the last one that came, the request in flight (number, what for), and a request waiting out the pause in typing.
-    comp_remote: Option<Remote>,
-    comp_sent: Option<(u64, RemoteKey)>,
-    comp_due: Option<(RemoteKey, f64)>,
-    comp_seq: u64,
-    /// A row clicked in the floating list (thread box?, row), taken by its box on the next frame.
-    comp_click: Option<(bool, usize)>,
-    /// Where the suggestion list was drawn last (see `pointer_on_list`).
-    comp_rect: Option<egui::Rect>,
+    /// The suggestion list of the message boxes.
+    comp: autocomplete::State,
     /// The server's custom emoji and their pictures (spec 037).
     custom: custom_emoji::State,
     /// The "Custom emoji" window, while open.
@@ -772,78 +764,6 @@ struct App {
     server: String,
     /// The other servers (spec 077).
     servers: servers::State,
-}
-
-/// The open autocomplete list: the word, the cursor (characters), what to insert for each choice with its label, and the highlighted one.
-struct Comp {
-    token: complete::Token,
-    /// In the thread reply box (else the channel box).
-    thread: bool,
-    /// Built with the server's answer.
-    remote: bool,
-    cursor: usize,
-    items: Vec<(String, String)>,
-    sel: usize,
-}
-
-/// The word at the cursor and the cursor (characters).
-type Word = (complete::Token, usize);
-
-/// What a server answer is for: kind, prefix (lower case) and channel id.
-type RemoteKey = (complete::Kind, String, String);
-
-struct Remote {
-    key: RemoteKey,
-    first: Vec<(String, String)>,
-    second: Vec<(String, String)>,
-}
-
-/// Draw the rows of an open list as a floating box just above `anchor` (the text box's frame), so the layout never moves when rows come or go;
-/// returns the one clicked. Screen readers hear the count and the highlighted row.
-fn comp_list(ui: &mut egui::Ui, c: &Comp, anchor: egui::Rect) -> (Option<usize>, egui::Rect) {
-    let mut hit = None;
-    let area = egui::Area::new(ui.make_persistent_id(("comp_list", c.thread))).order(egui::Order::Foreground).fixed_pos(anchor.left_top() - vec2(0.0, 4.0)).pivot(Align2::LEFT_BOTTOM).show(ui.ctx(), |ui| {
-        egui::Frame::new().fill(pal().raised).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::same(6)).show(ui, |ui| {
-            ui.set_min_width((anchor.width() - 14.0).max(100.0));
-            ui.set_max_width((anchor.width() - 14.0).max(100.0));
-            for (n, (_, label)) in c.items.iter().enumerate() {
-                if ui.selectable_label(n == c.sel, label).clicked() {
-                    hit = Some(n);
-                }
-            }
-            a11y::announce(ui, &format!("{} suggestions, {}", c.items.len(), c.items.get(c.sel).map_or("", |i| i.1.as_str())));
-        });
-    });
-    (hit, area.response.rect)
-}
-
-/// True while the pointer is pressed on, or was just released over, the open suggestion list. Pressing a row takes the focus from the
-/// text box; that must not close the list before the click on the row is complete.
-fn pointer_on_list(ctx: &egui::Context, list: Option<egui::Rect>) -> bool {
-    list.is_some_and(|r| ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| r.contains(p)) && (i.pointer.any_down() || i.pointer.any_released())))
-}
-
-/// The keys of an open list (call before the text box sees them): arrows move, and returns (accept, close).
-fn comp_keys(ui: &mut egui::Ui, c: &mut Comp) -> (bool, bool) {
-    // Shift+Enter stays a new line; (Tab and Esc are ours while the list is open: see the event filter on the text box)
-    let (down, up, tab, esc, ent) = ui.input_mut(|i| {
-        let plain = !i.modifiers.shift && !i.modifiers.alt;
-        (
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-            plain && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-            plain && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-        )
-    });
-    let n = c.items.len().max(1);
-    if down {
-        c.sel = (c.sel + 1) % n;
-    }
-    if up {
-        c.sel = (c.sel + n - 1) % n;
-    }
-    (tab || ent, esc)
 }
 
 /// The `PostView` of the message list and of the thread panel. A macro and not a method: the thread panel holds `&mut self.thread` while
@@ -1069,14 +989,7 @@ impl App {
             mass: None,
             mass_focus: None,
             mass_counts: HashMap::new(),
-            comp: None,
-            comp_dismissed: None,
-            comp_remote: None,
-            comp_sent: None,
-            comp_due: None,
-            comp_seq: 0,
-            comp_click: None,
-            comp_rect: None,
+            comp: Default::default(),
             custom: Default::default(),
             emoji_mgr: None,
             emoji_busy: false,
@@ -1416,9 +1329,9 @@ impl App {
     fn drop_team_view(&mut self) {
         self.away_leaves();
         self.drafts_stale(); // back in this team, its list is read again and every draft looked at
-        self.comp = None;
+        self.comp.open = None;
         self.preview = [false; 2];
-        (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
+        (self.comp.remote, self.comp.sent, self.comp.due) = (None, None, None);
         if let Some(cur) = self.current.take() {
             if !self.draft.is_empty() {
                 self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));
@@ -1486,94 +1399,10 @@ impl App {
         self.thread_opened(&root);
     }
 
-    /// Put the choice `n` of the open list into the box (`thread`: the reply box) and give it the focus with the cursor after it.
-    fn comp_accept(&mut self, ctx: &egui::Context, id: egui::Id, n: usize, thread: bool) {
-        let Some(c) = self.comp.take() else { return };
-        let Some((insert, _)) = c.items.get(n) else { return };
-        let draft = if thread { self.thread.as_mut().map(|t| &mut t.draft) } else { Some(&mut self.draft) };
-        let Some(draft) = draft else { return };
-        let (text, pos) = complete::apply(draft, &c.token, c.cursor, insert);
-        *draft = text;
-        let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(pos))));
-        st.store(ctx, id);
-        ctx.memory_mut(|m| m.request_focus(id));
-        ctx.request_repaint();
-    }
-
-    /// Update the open list for the word at the cursor (None: no word). The list is rebuilt only when the word changed or the server's answer came;
-    /// people and channels are asked from the server once typing has paused.
-    fn comp_refresh(&mut self, ctx: &egui::Context, token: Option<Word>, thread: bool) {
-        let Some((t, c)) = token else {
-            if self.comp.is_some() && pointer_on_list(ctx, self.comp_rect) {
-                return; // a row is being clicked: the box lost the focus, the list stays until the click has landed
-            }
-            self.comp_dismissed = None;
-            self.comp = None;
-            self.comp_due = None;
-            return;
-        };
-        if self.comp_dismissed.as_ref() == Some(&t) {
-            self.comp = None;
-            return;
-        }
-        let channel = if thread { self.thread.as_ref().map(|t| t.channel.clone()) } else { self.current.clone() };
-        let key: RemoteKey = (t.kind, t.prefix.to_lowercase(), channel.clone().unwrap_or_default());
-        let have = self.comp_remote.as_ref().is_some_and(|r| r.key == key);
-        let team = self.team_id().map(String::from);
-        if let (true, false, Some(channel), Some(team)) = (matches!(t.kind, complete::Kind::Mention | complete::Kind::Channel) && t.prefix.chars().count() <= 32, have, channel.as_ref(), team)
-            && self.comp_sent.as_ref().map(|s| &s.1) != Some(&key)
-        {
-            match self.comp_due.take() {
-                Some((k, at)) if k == key && self.now >= at => {
-                    self.comp_seq += 1;
-                    self.comp_sent = Some((self.comp_seq, key.clone()));
-                    self.cmd(Cmd::Complete { seq: self.comp_seq, kind: t.kind, team, channel: channel.clone(), prefix: t.prefix.clone() });
-                }
-                Some((k, at)) if k == key => {
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64((at - self.now).max(0.05)));
-                    self.comp_due = Some((k, at));
-                }
-                _ => {
-                    self.comp_due = Some((key.clone(), self.now + 0.15));
-                    ctx.request_repaint_after(std::time::Duration::from_millis(160));
-                }
-            }
-        }
-        let mut keep: Option<(Vec<(String, String)>, usize)> = None;
-        if let Some(mut o) = self.comp.take()
-            && o.token == t
-            && o.thread == thread
-        {
-            if o.remote == have {
-                o.cursor = c;
-                self.comp = Some(o);
-                return;
-            }
-            keep = Some((o.items, o.sel)); // the server's answer came: same word, new rows, the highlight stays on the same row
-        }
-        let people: Vec<&str> = self.names.values().map(String::as_str).collect();
-        let specials = channel.as_deref().and_then(|id| self.channels.iter().find(|c| c.id == id)).is_some_and(|c| matches!(c.kind.as_str(), "O" | "P"));
-        let (first, second) = self.comp_remote.as_ref().filter(|r| have && r.key == key).map_or((&[][..], &[][..]), |r| (&r.first[..], &r.second[..]));
-        let max = complete::MAX_ROWS;
-        let items = match t.kind {
-            complete::Kind::Command => self.cmdst.suggest(&t.prefix),
-            complete::Kind::Channel => complete::append_new(self.channel_items(&t.prefix), first, max),
-            complete::Kind::Emoji => {
-                let std = complete::suggest(t.kind, &t.prefix, &people, specials, max);
-                let custom = self.custom.suggest(&t.prefix, max);
-                if custom.is_empty() { std } else { complete::merge_emoji(std, custom, &t.prefix, max) } // the standard ranking is kept when there is nothing to merge
-            }
-            complete::Kind::Mention => complete::mention_items(&t.prefix, specials, &people, first, second, max),
-        };
-        let sel = keep.map_or(0, |(old, sel)| complete::keep_selection(&old, sel, &items));
-        self.comp = (!items.is_empty()).then_some(Comp { sel, token: t, thread, remote: have, cursor: c, items });
-    }
-
     /// Close the thread panel, keeping any unsent reply.
     fn close_thread(&mut self) {
-        if self.comp.as_ref().is_some_and(|c| c.thread) {
-            self.comp = None;
+        if self.comp.open.as_ref().is_some_and(|c| c.thread) {
+            self.comp.open = None;
         }
         self.preview[1] = false;
         if let Some(th) = self.thread.take() {
@@ -1667,8 +1496,8 @@ impl App {
         self.fl.close();
         self.fl.note = None;
         self.counted_replies.clear();
-        self.comp = None;
-        (self.comp_remote, self.comp_sent, self.comp_due) = (None, None, None);
+        self.comp.open = None;
+        (self.comp.remote, self.comp.sent, self.comp.due) = (None, None, None);
         if let Some(cur) = self.current.take() {
             if !self.draft.is_empty() {
                 self.drafts.insert(cur.clone(), std::mem::take(&mut self.draft));

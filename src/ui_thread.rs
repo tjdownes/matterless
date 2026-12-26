@@ -30,7 +30,7 @@ impl App {
     /// The thread panel on the right (nothing when no thread is open): header, reply box at the bottom, the replies.
     pub(crate) fn thread_panel(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
         let any_modal = fa.any_modal;
-        fa.th_accept = self.comp_click.take_if(|c| c.0).map(|c| c.1);
+        fa.th_accept = self.comp.click.take_if(|c| c.0).map(|c| c.1);
         let follow_now = self.thread.as_ref().and_then(|t| self.threads.follow_label(&t.root));
         let new_replies = self.thread.as_ref().and_then(|t| self.threads.new_on_open(&t.root));
         let chan_label = self.thread.as_ref().and_then(|th| self.channels.iter().find(|c| c.id == th.channel)).map(|c| format!("# {}", self.label(c))).unwrap_or_default();
@@ -73,14 +73,14 @@ impl App {
                         if std::mem::take(&mut self.focus_reply) {
                             ui.memory_mut(|m| m.request_focus(id));
                         }
-                        if !any_modal && ui.memory(|m| m.has_focus(id)) && let Some(c) = self.comp.as_mut().filter(|c| c.thread) {
+                        if !any_modal && ui.memory(|m| m.has_focus(id)) && let Some(c) = self.comp.open.as_mut().filter(|c| c.thread) {
                             let (take, esc) = comp_keys(ui, c);
                             if take {
                                 fa.th_accept = Some(c.sel);
                             }
                             if esc {
-                                self.comp_dismissed = Some(c.token.clone());
-                                self.comp = None;
+                                self.comp.dismissed = Some(c.token.clone());
+                                self.comp.open = None;
                             }
                         }
                         fa.thread_focus = ui.memory(|m| m.has_focus(id));
@@ -89,7 +89,7 @@ impl App {
                             self.recall.keys(ui, id, &typing_scope(&th.channel, &th.root), &mut th.draft);
                         }
                         let enter = !any_modal && fa.thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
-                        let keep_keys = self.comp.as_ref().is_some_and(|c| c.thread);
+                        let keep_keys = self.comp.open.as_ref().is_some_and(|c| c.thread);
                         let env = composer::Env { known: &self.known, md: &self.md, guard: &self.guard, custom: &self.custom };
                         let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.pickers > 0, focused: fa.thread_focus, compact: true, locked, env, schedule: self.caps.scheduled, send: None };
                         let shown = composer::show(ui, &mut core);
@@ -134,11 +134,11 @@ impl App {
                             ui.memory_mut(|m| m.request_focus(id));
                         }
                     }).response.rect;
-                    if !any_modal && let Some(c) = self.comp.as_ref().filter(|c| c.thread) {
+                    if !any_modal && let Some(c) = self.comp.open.as_ref().filter(|c| c.thread) {
                         let (hit, rect) = comp_list(ui, c, boxed);
-                        self.comp_rect = Some(rect);
+                        self.comp.rect = Some(rect);
                         if let Some(n) = hit {
-                            self.comp_click = Some((true, n));
+                            self.comp.click = Some((true, n));
                             ui.ctx().request_repaint();
                         }
                     }
