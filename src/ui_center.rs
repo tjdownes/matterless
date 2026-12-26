@@ -17,7 +17,7 @@ fn channel_texts(ui: &mut egui::Ui, c: &Channel, view: &PostView) {
         if !text.trim().is_empty() {
             crate::kit::section_header(ui, name);
             // its own id scope: two Markdown texts in one place must not share widget ids
-            ui.push_id(name, |ui| markdown_body(ui, &format!("{name}:{}", c.id), capped(text.trim()), view));
+            ui.push_id(name, |ui| markdown_body(ui, &format!("{name}:{}", c.id), capped(text.trim()), &[], view));
         }
     }
 }
@@ -280,7 +280,7 @@ impl App {
             }
             // Switching channel fades the list in (opacity only: no layout moves, so the unread jump and stick-to-bottom are untouched).
             ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_chan"), motion::key(&(&self.current, !self.posts.is_empty())), motion::SWITCH));
-            let mut area = egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(true).auto_shrink(false);
+            let mut area = egui::ScrollArea::vertical().id_salt("channel_scroll").stick_to_bottom(!self.in_past()).auto_shrink(false);
             if line_at.is_none() && !shown.is_empty() {
                 self.unread_state.scroll = false; // no line to seek (it went away): the in-frame correction must not stay off
             }
@@ -407,6 +407,16 @@ impl App {
                     }
                     prev = Some(p);
                 }
+                if let Some(w) = self.window.as_ref().filter(|w| !w.seeking && self.posts.len() < HISTORY_MAX) {
+                    ui.vertical_centered(|ui| {
+                        if w.asked.is_some() {
+                            ui.label(RichText::new("Loading…").color(pal().faint));
+                        } else {
+                            fa.load_newer |= ui.button("Load newer messages").clicked();
+                        }
+                        ui.add_space(40.0); // clear of the "Jump to latest" button
+                    });
+                }
                 // after the rows, so they never enter the height cache; a failed reply shows here too while its thread is closed
                 let open = self.thread.as_ref().map(|t| t.root.as_str());
                 let here = self.send.unsent.iter().filter(|u| self.current.as_ref() == Some(&u.channel) && (u.root.is_empty() || u.error.is_some() && open != Some(u.root.as_str())));
@@ -429,7 +439,8 @@ impl App {
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("t_list"), (scroll.inner_rect, scroll.state.unclamped_offset().y, scroll.content_size.y))); // the bounce test reads it
             // with a "New messages" line, a way back down once the list is not at the bottom
             let at_bottom = scroll.state.unclamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 8.0;
-            self.list_at_bottom = at_bottom;
+            let latest = !self.in_past();
+            self.list_at_bottom = at_bottom && latest;
             if let Some((y, origin)) = line_at_y {
                 // done when the line was drawn at the top (egui leaves it 4 points below), is too near the end of the list to get there, or after
                 // 30 tries
@@ -447,12 +458,13 @@ impl App {
                 self.anchor.fix = Some((scroll.state.unclamped_offset().y + shift).max(0.0));
                 ui.ctx().request_repaint();
             }
-            if line_at.is_some() && !at_bottom {
-                let size = vec2(120.0, 28.0);
+            if line_at.is_some() && !at_bottom || !latest {
+                let label = self.latest_label();
+                let size = vec2(if label.len() > 14 { 240.0 } else { 120.0 }, 28.0);
                 let rect = egui::Rect::from_min_size(egui::pos2(scroll.inner_rect.center().x - size.x / 2.0, scroll.inner_rect.bottom() - size.y - 10.0), size);
-                let btn = egui::Button::new(RichText::new("Jump to latest").color(pal().on_accent).strong().size(12.5)).fill(pal().accent).corner_radius(14);
+                let btn = egui::Button::new(RichText::new(label).color(pal().on_accent).strong().size(12.5)).fill(pal().accent).corner_radius(14);
                 if ui.put(rect, btn).clicked() {
-                    self.unread_state.jump = true;
+                    (self.unread_state.jump, fa.to_latest) = (latest, !latest);
                     ui.ctx().request_repaint();
                 }
             }

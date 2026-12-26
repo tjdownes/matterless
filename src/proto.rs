@@ -42,7 +42,12 @@ pub(crate) enum Cmd {
     Upload { uid: u64, attempt: u32, channel: String, path: std::path::PathBuf, name: String },
     /// A thread: the root id and how many posts to keep (root included, newest replies win).
     Thread(String, usize),
+    /// One page of a thread, after the post `from` (id, time).
+    ThreadPage { root: String, from: Option<(String, i64)> },
     Older { channel: String, before: String },
+    /// The messages around `post` (it included): `around`.
+    Around { channel: String, post: String },
+    Newer { channel: String, after: String },
     Media(Key),
     /// Fetch the whole video or sound file (or take it from the cache) for the player.
     PlayVideo { id: String, size: u64, burn: bool, closed: Arc<crate::api::Cancel> },
@@ -343,6 +348,10 @@ pub(crate) enum Evt {
     /// (channel, the post id the page was requested before, posts)
     Older(String, String, Vec<Post>),
     OlderFailed(String, String, String),
+    ThreadPage { root: String, from: Option<(String, i64)>, result: Result<Vec<Post>, String> },
+    /// The posts, and whether there are older ones.
+    Around { channel: String, post: String, result: Result<(Vec<Post>, bool), String> },
+    Newer { channel: String, after: String, result: Result<Vec<Post>, String> },
     /// The WebSocket came back after a gap: refetch what may have been missed.
     Resync,
     /// Burn-on-read was switched on or off on the server: read before each draft list, whose gaps mean something else then.
@@ -454,7 +463,7 @@ pub(crate) enum Evt {
     Details { id: String, seq: u64, result: Result<Loaded, String> },
     Patched { id: String, win: u64, result: Result<Channel, String> },
     Converted { id: String, win: u64, result: Result<Channel, String> },
-    Archived { team: String, seq: u64, result: Result<Vec<Channel>, String> },
+    Archived { team: String, seq: u64, result: Result<(Vec<Channel>, Option<String>), String> },
     Restored { team: String, id: String, win: u64, result: Result<Channel, String> },
     /// The channel list is out of date; the user and team it names, if any (ignored when it names another user or team).
     ChannelsStale(Option<String>, Option<String>),

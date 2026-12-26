@@ -684,11 +684,14 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
 }
 
 /// Which commands run where. Inline on the one worker thread (so they happen in the order the user gave them, and a later page load
-/// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Deleted`, `Posts`, `Thread`, `Read`,
+/// never overtakes the read mark or the send before it): `Send`, `EditPost`, `React`, `DeletePost`, `Deleted`, `Posts`, `Thread`, `ThreadPage`, `Read`,
 /// `SetUnread` (after `Read`), `SetUnreadLast`, `ConvShow`, `Channels`, `Resolve`, `Locate`, `Dm`, `SetStatus`, `Join`, `Create`, `Leave`, `Archive`. Everything else is independent of
 /// those and goes through `bg` or `bg_rest` (one-line arms), with its own result event, so a slow server never holds up a send; `Upload` has its own
 /// thread, as does `SaveFile` (a big file would hold one of the pool's few threads; at most 3 uploads run at once, see `attach::Slot`). The
 /// sign-ins never get here: `worker` hands them to `begin`.
+///
+/// `ThreadPage` stays in order like `Thread`: what it reads replaces the replies held, so it must not overtake my own reaction or reply. It is
+/// one page per command, so a send waits for one page at most. `Older`, `Around` and `Newer` only add posts to those held.
 ///
 /// `ended`: a sign-out waits behind this command.
 fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> bool) -> Result<(), Box<dyn Error>> {
@@ -1469,6 +1472,17 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
                 Err(e) => out.send(Evt::OlderFailed(channel, before, e.to_string())),
             });
         }
+        Cmd::Around { channel, post } => {
+            bg(c, out, fail!(channel, post; |e| Evt::Around { channel, post, result: Err(e) }), move |c, out| {
+                out.send(Evt::Around { result: c.posts_around(&channel, &post).map_err(|e| e.to_string()), channel, post });
+            });
+        }
+        Cmd::Newer { channel, after } => {
+            bg(c, out, fail!(channel, after; |e| Evt::Newer { channel, after, result: Err(e) }), move |c, out| {
+                out.send(Evt::Newer { result: c.posts_after(&channel, &after).map_err(|e| e.to_string()), channel, after });
+            });
+        }
+        Cmd::ThreadPage { root, from } => out.send(Evt::ThreadPage { result: c.thread_page(&root, from.as_ref().map(|(id, at)| (id.as_str(), *at))).map_err(|e| e.to_string()), root, from }),
         Cmd::Thread(root, cap) => match c.thread(&root, cap) {
             Ok(f) => out.send(Evt::ThreadPosts(root, cap, f)),
             Err(e) => out.send(Evt::ThreadFailed(root, e.to_string())),
@@ -1674,11 +1688,11 @@ mod tests {
     }
 
     #[test]
-    fn a_hung_page_of_older_messages_names_or_scheduled_list_holds_up_no_message() {
+    fn a_hung_page_of_messages_names_or_scheduled_list_holds_up_no_message() {
         let ((go, wait), (tx, asked)) = (channel::<()>(), channel());
         let wait = Mutex::new(wait);
         let base = scripted(move |what, body| {
-            if what.contains("before=") || what.ends_with("/users/ids") || what.contains("/posts/scheduled") {
+            if what.contains("before=") || what.contains("after=") || what.ends_with("/users/ids") || what.contains("/posts/scheduled") {
                 tx.send(()).unwrap();
                 let _ = wait.lock().unwrap().recv();
             }
@@ -1686,15 +1700,17 @@ mod tests {
         });
         let (cmds, rx) = on(&base);
         cmds.send(Cmd::Older { channel: "c1".into(), before: "p1".into() }).unwrap();
+        cmds.send(Cmd::Around { channel: "c1".into(), post: "p1".into() }).unwrap();
+        cmds.send(Cmd::Newer { channel: "c1".into(), after: "p1".into() }).unwrap();
         cmds.send(Cmd::Users(vec!["u1".into()])).unwrap();
         cmds.send(Cmd::Sched(Op::List { team: "t1".into() })).unwrap();
-        (0..3).for_each(|_| asked.recv_timeout(Duration::from_secs(10)).unwrap());
+        (0..5).for_each(|_| asked.recv_timeout(Duration::from_secs(10)).unwrap());
         (1..=3).for_each(|n| cmds.send(say(n)).unwrap());
         let sent: Vec<u64> = until(&rx, "messages", |e| matches!(e, Evt::Posted(_, 3))).iter().filter_map(|e| if let Evt::Posted(_, n) = e { Some(*n) } else { None }).collect();
         assert_eq!(sent, [1, 2, 3], "and they stay in order");
         drop(go);
-        let mut left = 3;
-        until(&rx, "page, names and list", |e| { left -= usize::from(matches!(e, Evt::Sched(_) | Evt::Older(..) | Evt::OlderFailed(..) | Evt::Names(_) | Evt::NamesFailed(_))); left == 0 });
+        let mut left = 5;
+        until(&rx, "pages, names and list", |e| { left -= usize::from(matches!(e, Evt::Sched(_) | Evt::Older(..) | Evt::OlderFailed(..) | Evt::Around { .. } | Evt::Newer { .. } | Evt::Names(_) | Evt::NamesFailed(_))); left == 0 });
     }
 
     #[test]

@@ -156,7 +156,7 @@ impl App {
                             ui.vertical_centered(|ui| {
                                 if ui.button("Load earlier replies").clicked() {
                                     th.cap += THREAD_CAP;
-                                    fa.earlier_replies = Some((th.root.clone(), th.cap));
+                                    fa.earlier_replies = true;
                                 }
                             });
                         }
@@ -170,7 +170,7 @@ impl App {
                         }
                         let named = th.posts.len() < a11y::KEEP_ALL_ROWS && a11y::tree_on(ui.ctx());
                         let margin = if th_heights.begin(ui.available_width()) { rowcache::MARGIN_RESIZING } else { rowcache::MARGIN };
-                        let scroll_to = self.jump.as_ref().and_then(|j| j.scroll(self.now));
+                        let scroll_to = self.jump.as_ref().and_then(|j| j.thread_scroll(self.now));
                         let mut scrolled = false;
                         for p in visible() {
                             let row_top = ui.cursor().top();

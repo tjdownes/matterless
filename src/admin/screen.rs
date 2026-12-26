@@ -132,10 +132,11 @@ impl App {
         self.read_shown();
     }
 
-    /// The open channel and thread are on screen again: read, unless marked unread by hand.
+    /// The open channel and thread are on screen again: read, unless marked unread by hand (or the list shows the past).
     pub fn read_shown(&mut self) {
         if let Some(channel) = self.current.clone()
             && !self.unread_state.hold
+            && self.window.is_none()
         {
             // always: what arrived may have added no local count (system messages, a muted channel)
             self.unread.remove(&channel);

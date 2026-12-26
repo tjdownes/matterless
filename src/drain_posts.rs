@@ -100,9 +100,7 @@ impl App {
             if let Some(ch) = self.current.clone() {
                 self.cmd(Cmd::Posts(ch));
             }
-            if let Some(th) = &self.thread {
-                self.cmd(Cmd::Thread(th.root.clone(), th.cap));
-            }
+            self.fetch_thread();
         }
     }
 
@@ -176,6 +174,9 @@ impl App {
     }
 
     pub(crate) fn on_posts(&mut self, p: Vec<Post>) {
+        if self.in_past() {
+            return; // the latest messages do not touch the ones shown
+        }
         // shortcut: with collapsed threads a page has no replies, so one that races the fetch is counted twice until the next load
         // The server's reply_count already includes the replies it sent us; don't count them again when they echo live.
         self.counted_replies.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
@@ -256,11 +257,13 @@ impl App {
             let held = reconcile(std::mem::take(&mut th.posts), &p);
             th.posts = merge_posts(p, held, usize::MAX, self.me.as_ref().map_or("", |m| m.id.as_str()));
             self.thread_loaded(&root);
+            self.thread_arrived(&root, fetch.cut);
         }
     }
 
     pub(crate) fn on_thread_failed(&mut self, root: String, error: String) {
         if let Some(th) = self.thread.as_mut().filter(|t| t.root == root) {
+            th.filling = None;
             th.error = format!("Could not load this thread: {error}");
         }
     }
@@ -274,7 +277,7 @@ impl App {
         let held = self.unread_state.hold.then(|| self.current.clone()).flatten();
         for m in ms {
             if self.on_screen(&m.channel_id) && held.as_deref() != Some(&m.channel_id) {
-                continue; // being read (under the Admin console the open channel counts like the others)
+                continue; // being read (under the Admin console, or while the list shows the past, the open channel counts like the others)
             }
             let chan = self.channels.iter().find(|c| c.id == m.channel_id);
             let total = chan.map_or(0, |c| c.total_msg_count);
@@ -361,6 +364,27 @@ mod tests {
         app.on_deleted(3, vec![]);
         app.on_deleted(2, vec![]); // a late answer for an older drop does not reopen the gap
         assert_eq!(app.drops_healed, app.drops);
+    }
+
+    #[test]
+    fn a_reconnect_asks_what_was_deleted_in_a_channel_that_was_empty_when_opened() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.channels.extend(demo::channels());
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let ch = app.channels.iter().find(|c| Some(&c.id) != app.current.as_ref()).unwrap().id.clone();
+        app.open_channel(ch.clone());
+        app.on_posts(vec![]);
+        // it came while the app was offline, and was deleted the next time it was
+        app.on_posts(vec![serde_json::from_value(serde_json::json!({"id": "a", "user_id": "someone", "channel_id": ch, "message": "hi", "create_at": 10})).unwrap()]);
+        app.on_retry(1);
+        app.on_resync();
+        let since = sent.try_iter().find_map(|c| match c { Cmd::Deleted { since, .. } => Some(since), _ => None });
+        assert_eq!(since, Some(1));
+        app.on_posts(vec![]); // an empty page alone does not take it away
+        assert_eq!(app.posts.len(), 1);
+        app.on_deleted(1, vec![("a".into(), String::new())]);
+        assert!(app.posts.is_empty());
     }
 
     #[test]

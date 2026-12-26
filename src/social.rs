@@ -75,7 +75,8 @@ fn entities(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let found = rest.find(';').filter(|&e| e <= 10).and_then(|e| {
+        // (only so far: looking for a `;` through the whole rest at every `&` was quadratic)
+        let found = rest.bytes().take(11).position(|b| b == b';').and_then(|e| {
             let c = match &rest[1..e] {
                 "amp" => '&',
                 "lt" => '<',
@@ -195,6 +196,16 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entities_are_read_only_near_their_ampersand() {
+        assert_eq!(entities("a &amp; b &#x41;&#66; &bogus; &é; & x &amp"), "a & b AB &bogus; &é; & x &amp");
+        assert_eq!(entities("&#0000000065;"), "&#0000000065;", "too long to be one");
+        let many = "&".repeat(200_000);
+        let t = std::time::Instant::now();
+        assert_eq!(entities(&many), many);
+        assert!(t.elapsed().as_secs() < 2, "quadratic");
+    }
 
     #[test]
     fn only_posts_on_x_are_taken() {
