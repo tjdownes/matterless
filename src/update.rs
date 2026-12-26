@@ -9,6 +9,7 @@
 //! header that is ours is `User-Agent: matterless/<version>`. It does not depend on a sign-in, so it also runs on the login screen.
 
 use crate::update_install::Staged;
+use jiff::{SignedDuration, Timestamp};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -69,12 +70,12 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Whether this build has a real update key. With the placeholder every check is off (the log says so once).
+/// Whether this build has a real update key. With the placeholder every check is off (`MATTERLESS_DEBUG` says so once).
 pub fn enabled() -> bool {
     let on = !update_core::is_placeholder(crate::update_key::UPDATE_PUBLIC_KEY);
     static SAID: std::sync::Once = std::sync::Once::new();
     if !on {
-        SAID.call_once(|| eprintln!("matterless: update check is off: src/update_key.rs still holds the placeholder key"));
+        SAID.call_once(|| crate::store::debug(|| "update check is off: src/update_key.rs still holds the placeholder key".into()));
     }
     on
 }
@@ -172,8 +173,8 @@ fn fetch(url: &str, max: usize) -> Result<Vec<u8>, String> {
 }
 
 /// The latest date a manifest may carry: a day ahead of this computer's clock (its clock or the signing machine's may be off).
-fn latest(now: chrono::DateTime<chrono::Utc>) -> String {
-    (now + chrono::Duration::days(1)).format("%Y-%m-%dT%H:%M:%SZ").to_string()
+fn latest(now: Timestamp) -> String {
+    (now + SignedDuration::from_hours(24)).strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 /// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses). `Ok(None)`: up to
@@ -188,7 +189,7 @@ fn check_with(fetch: impl Fn(&str, usize) -> Result<Vec<u8>, String>, key: &str,
     let manifest = fetch(MANIFEST_URL, MANIFEST_MAX)?;
     let sig = fetch(SIG_URL, SIG_MAX)?;
     let (os, arch) = system();
-    update_core::evaluate(key, &manifest, &sig, &Client { version: env!("CARGO_PKG_VERSION"), os, arch, kind: crate::update_install::kind(), seen, latest: &latest(chrono::Utc::now()) })
+    update_core::evaluate(key, &manifest, &sig, &Client { version: env!("CARGO_PKG_VERSION"), os, arch, kind: crate::update_install::kind(), seen, latest: &latest(Timestamp::now()) })
 }
 
 /// The one line a manual check shows when it fails.
@@ -221,15 +222,15 @@ mod tests {
 
     #[test]
     fn a_manifest_may_be_a_day_ahead_of_this_clock() {
-        let now = chrono::DateTime::from_timestamp(1_798_761_599, 0).unwrap();
-        assert_eq!((now.to_rfc3339().as_str(), latest(now).as_str()), ("2026-12-31T23:59:59+00:00", "2027-01-01T23:59:59Z"));
+        let now = Timestamp::from_second(1_798_761_599).unwrap();
+        assert_eq!((now.to_string().as_str(), latest(now).as_str()), ("2026-12-31T23:59:59Z", "2027-01-01T23:59:59Z"));
     }
 
     /// The whole check with a key of its own: what the app remembers, its clock and its key all reach the rules.
     #[test]
     fn the_check_refuses_a_replayed_a_future_and_a_foreign_manifest() {
         let (private, public) = update_core::keypair([7; 32]);
-        let day = |days: i64| (chrono::Utc::now() + chrono::Duration::days(days)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let day = |days: i64| (Timestamp::now() + SignedDuration::from_hours(24 * days)).strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
         let check = |published_at: &str, key: &str, seen: &str| {
             let m = update_core::Manifest { schema: 1, version: "99.0.0".into(), published_at: published_at.into(), release_notes: String::new(), assets: vec![offer("99.0.0").asset] };
             let m = serde_json::to_vec(&m).unwrap();

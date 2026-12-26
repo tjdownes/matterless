@@ -281,7 +281,7 @@ impl<W: std::io::Write> std::io::Write for UntilStopped<'_, W> {
 }
 
 fn save(c: &Client, file: File, stopped: &dyn Fn() -> bool) -> Result<Ans, String> {
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S");
     let (path, name) = match file {
         File::Log => ("/logs/download".to_string(), format!("mattermost-logs-{stamp}.log")),
         File::SupportPacket { logs, plugins } => {
@@ -387,6 +387,7 @@ impl State {
     }
 
     /// Fixture lines for the screenshot harness.
+    #[cfg(any(test, feature = "demo"))]
     pub fn demo(&mut self) {
         self.packet = Some(true);
         for (seq, req) in [self.ask_logs(), self.extras.ask(&mut self.count, Req::Plugins)] {

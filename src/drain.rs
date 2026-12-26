@@ -32,7 +32,12 @@ impl App {
                 Evt::SendFailed { channel, root, msg, error, send_id } => self.on_send_failed(channel, root, msg, error, send_id),
                 Evt::Resync => self.on_resync(),
                 Evt::DraftsFetched { team, result } => self.on_drafts_fetched(team, result),
-                Evt::DraftSaved { key, sent, error } => self.on_draft_saved(key, sent, error),
+                Evt::DraftSaved { key, sent, result } => {
+                    if let Ok(at) = result {
+                        self.dsync.stamps.insert(key.clone(), at);
+                    }
+                    self.on_draft_saved(key, sent, result.err());
+                }
                 Evt::DraftLive(deleted, d) => self.on_draft_live(deleted, *d),
                 Evt::Retry(n) => self.on_retry(n),
                 Evt::OpenChannel { user, channel, root } => self.on_open_channel(user, channel, root),
@@ -75,6 +80,7 @@ impl App {
                     }
                     (self.burn.secs, self.caps, self.crt_owed) = (c.burn_secs, c, None);
                 }
+                Evt::BurnOffered(on, secs) => (self.caps.burn, self.caps.burn_secs, self.burn.secs) = (on, secs, secs),
                 Evt::BurnInfo { channel, members, server_now } => self.on_burn_info(channel, members, server_now),
                 Evt::BurnRead(id, who) => self.on_burn_read(&id, &who),
                 Evt::BurnAllRead(id, at) => self.on_burn_all_read(&id, at),
@@ -134,6 +140,7 @@ impl App {
                 Evt::SuggestedPeople(prefix, users) => self.on_suggested_people(prefix, users),
                 Evt::SearchResults { team, terms, all, page, result } => self.on_search_results(team, terms, all, page, result),
                 Evt::Names(ns) => self.names.extend(ns),
+                Evt::Deactivated(ids) => self.deactivated.extend(ids),
                 Evt::CustomStatuses(l) => l.into_iter().for_each(|(id, c)| self.cstat.note(&id, Some(c))),
                 Evt::Err(e) => self.on_err(e),
                 other => self.on_window_event(other),

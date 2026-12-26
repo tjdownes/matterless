@@ -367,6 +367,27 @@ mod tests {
     }
 
     #[test]
+    fn a_reconnect_asks_what_was_deleted_in_a_channel_that_was_empty_when_opened() {
+        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        app.channels.extend(demo::channels());
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let ch = app.channels.iter().find(|c| Some(&c.id) != app.current.as_ref()).unwrap().id.clone();
+        app.open_channel(ch.clone());
+        app.on_posts(vec![]);
+        // it came while the app was offline, and was deleted the next time it was
+        app.on_posts(vec![serde_json::from_value(serde_json::json!({"id": "a", "user_id": "someone", "channel_id": ch, "message": "hi", "create_at": 10})).unwrap()]);
+        app.on_retry(1);
+        app.on_resync();
+        let since = sent.try_iter().find_map(|c| match c { Cmd::Deleted { since, .. } => Some(since), _ => None });
+        assert_eq!(since, Some(1));
+        app.on_posts(vec![]); // an empty page alone does not take it away
+        assert_eq!(app.posts.len(), 1);
+        app.on_deleted(1, vec![("a".into(), String::new())]);
+        assert!(app.posts.is_empty());
+    }
+
+    #[test]
     fn a_reply_deleted_while_offline_lowers_the_count_only_when_it_was_known_here() {
         let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
         let post = |id: &str, root: &str, replies: i64| -> Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "someone", "channel_id": "c", "message": "hi", "create_at": 1, "root_id": root, "reply_count": replies})).unwrap() };

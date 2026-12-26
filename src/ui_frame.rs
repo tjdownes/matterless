@@ -9,6 +9,8 @@ use super::*;
 /// inside a panel) and applied afterwards, in the order of `main_ui`.
 #[derive(Default)]
 pub(crate) struct FrameActs {
+    /// The line about a draft changed on another device: its key, and whether to restore my text (else it was dismissed).
+    pub draft_note: Option<(String, bool)>,
     pub pick_team: Option<usize>,
     pub team_menu_act: Option<(usize, teams::MenuAct)>,
     pub ask_role: Option<usize>,

@@ -46,7 +46,9 @@ impl App {
             }
             Evt::Browse { team, term, page, seq, result } => self.on_browse(team, term, page, seq, result),
             Evt::ChanCounts { win, counts } => self.on_chan_counts(win, counts),
-            Evt::TeamUnread(m) => self.team_unread = m,
+            Evt::TeamUnread(m) => self.on_team_unread(m),
+            Evt::TeamPost(p) => self.on_team_post(p),
+            Evt::TeamMuted(team, muted) => self.on_team_muted(team, muted),
             Evt::TeamsNow(t, note) => self.on_teams_now(t, note),
             Evt::TeamsOrderRead(order) => self.team_order = order,
             Evt::TeamsOrderSaved { order, error } => self.on_team_order_saved(order, error),
@@ -58,6 +60,7 @@ impl App {
             Evt::ChanDone { team, act, id, result } => self.on_chan_done(team, act, id, result),
             Evt::Profile { id, result } => self.on_profile(id, result),
             Evt::ProfileSeen { id, at } => self.on_profile_seen(id, at),
+            Evt::MayAddTo(team, result) => self.on_may_add_to(&team, result),
             Evt::ProfileDmFailed { id, error } => self.on_profile_dm_failed(id, error),
             Evt::MyProfile(r) => self.on_my_profile(r),
             Evt::Security(seq, reply) => self.on_security(seq, reply),

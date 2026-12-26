@@ -7,8 +7,8 @@
 //! `DAYS_MAX` bars per chart.
 use crate::kit;
 use crate::settings::pal;
-use chrono::NaiveDate;
 use eframe::egui::{self, Align2, FontId, RichText, pos2, vec2};
+use jiff::civil::Date;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -25,18 +25,18 @@ const TEXT_H: f32 = 18.0;
 pub struct Chart {
     title: &'static str,
     /// Every day from the first to the last with its number; `Err`: why there is none.
-    days: Result<Vec<(NaiveDate, u64)>, String>,
+    days: Result<Vec<(Date, u64)>, String>,
     max: u64,
     /// What the bars say, in words.
     summary: String,
 }
 
 /// `last`, the day before it, and so on.
-fn back(last: NaiveDate) -> impl Iterator<Item = NaiveDate> {
-    std::iter::successors(Some(last), NaiveDate::pred_opt)
+fn back(last: Date) -> impl Iterator<Item = Date> {
+    std::iter::successors(Some(last), |d| d.yesterday().ok())
 }
 
-fn days(rows: &Value) -> Result<Vec<(NaiveDate, u64)>, String> {
+fn days(rows: &Value) -> Result<Vec<(Date, u64)>, String> {
     let rows = rows.as_array().ok_or("unexpected answer")?;
     // a server with more users than `AnalyticsSettings.MaxUsersForStatistics` answers one row without a day
     if rows.iter().any(|r| r["name"] == "" && r["value"] == -1.0) {
@@ -44,9 +44,9 @@ fn days(rows: &Value) -> Result<Vec<(NaiveDate, u64)>, String> {
     }
     let day = |r: &Value| {
         let n = r["value"].as_f64().filter(|n| *n >= 0.0)?;
-        Some((NaiveDate::parse_from_str(r["name"].as_str()?, "%Y-%m-%d").ok()?, n as u64))
+        Some((Date::strptime("%Y-%m-%d", r["name"].as_str()?).ok()?, n as u64))
     };
-    let got: BTreeMap<NaiveDate, u64> = rows.iter().take(DAYS_MAX).filter_map(day).collect();
+    let got: BTreeMap<Date, u64> = rows.iter().take(DAYS_MAX).filter_map(day).collect();
     let (Some((&first, _)), Some((&last, _))) = (got.first_key_value(), got.last_key_value()) else { return Ok(Vec::new()) };
     let mut all: Vec<_> = back(last).take(DAYS_MAX).take_while(|d| *d >= first).map(|d| (d, got.get(&d).copied().unwrap_or(0))).collect();
     all.reverse();
@@ -117,7 +117,7 @@ impl Chart {
 
 /// Demo mode's answers.
 pub fn demo() -> Vec<Chart> {
-    let last = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap_or_default();
+    let last = jiff::civil::date(2026, 12, 23);
     let rows = |scale: u64| back(last).take(30).enumerate().filter(|(i, _)| i % 7 != 4).map(|(i, d)| serde_json::json!({"name": d.to_string(), "value": (i as u64 * 37 % 23 + 9) * scale})).collect();
     KINDS.iter().zip([24, 1, 3]).map(|(k, scale)| Chart::new(k.0, Ok(rows(scale)))).collect()
 }
@@ -127,7 +127,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn day(s: &str) -> NaiveDate {
+    fn day(s: &str) -> Date {
         s.parse().unwrap()
     }
 

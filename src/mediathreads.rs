@@ -319,6 +319,14 @@ mod tests {
         assert!(!may_pass(&status(404)) && !may_pass(&status(403)) && !may_pass(&Err("not a web address".into())) && !may_pass(&Ok(vec![])));
     }
 
+    /// `catch_unwind` here and the helper programs rely on it.
+    #[test]
+    fn a_panic_unwinds_in_every_profile() {
+        let toml = include_str!("../Cargo.toml");
+        let release = toml.split("[profile.release]").nth(1).unwrap().split("\n[").next().unwrap();
+        assert!(release.contains("panic = \"unwind\"") && !toml.contains("\"abort\""));
+    }
+
     #[test]
     fn a_decoder_panic_is_a_failed_picture() {
         let r: Result<(), String> = decode_fetched(Ok(vec![1, 2]), |_| panic!("bad file"));

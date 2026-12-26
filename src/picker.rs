@@ -207,8 +207,8 @@ impl App {
                             new_tone = Some(t);
                         }
                     }
-                    if matches!(post, PickFor::Status) {
-                        return; // never a second window over the status dialog
+                    if matches!(post, PickFor::Status | PickFor::Bookmark) {
+                        return; // never a second window over the dialog that asked
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         manage = ui.add(egui::Button::new(RichText::new("Custom emoji…").size(12.0).color(pal().accent)).frame(false)).clicked();
@@ -229,6 +229,7 @@ impl App {
             Some(Pick::Name(name)) => match post {
                 PickFor::Box { thread } => self.emoji_into_box(ui.ctx(), thread, &name),
                 PickFor::Status => self.cstat_emoji_picked(name),
+                PickFor::Bookmark => self.bookmark_emoji_picked(name),
                 PickFor::Reaction(post) if valid_emoji_name(&name) => self.toggle_reaction(post, name),
                 PickFor::Reaction(_) => self.status = "That emoji cannot be used as a reaction.".into(),
             },

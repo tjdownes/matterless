@@ -6,6 +6,9 @@ description = "Windows taskbar overlay badge (ITaskbarList3), idle time and acce
 license = "GPL-3.0-or-later"
 publish = false
 
+[lints]
+workspace = true
+
 [target.'cfg(windows)'.dependencies]
 # already in the tree through wry (MIT or Apache-2.0)
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

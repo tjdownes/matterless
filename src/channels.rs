@@ -281,7 +281,6 @@ pub fn rename_body(old_display: &str, old_name: &str, display: &str, name: &str)
     Ok((!m.is_empty()).then_some(serde_json::Value::Object(m)))
 }
 
-/// shortcut: the server's first 200 archived channels only (`Client::archived_channels`); page them like the public list if a team has more.
 /// The server's archived channels as rows: public and private ones, safe ids, each once, sorted by name, at most `BROWSE_MAX`.
 fn archived_rows(list: Vec<Channel>) -> Vec<ChanRow> {
     let mut seen = HashSet::new();
@@ -381,6 +380,8 @@ pub struct ChanDlg {
     counted: HashSet<String>,
     /// Archived channels of this team (asked when the filters first want them) and the one waiting for "Restore" to be confirmed.
     arch: Option<Result<Vec<ChanRow>, String>>,
+    /// Why that list is not complete (empty: it is).
+    arch_note: String,
     arch_asked: String,
     /// Number of the archived-list request in flight (an older answer is dropped) and of this window (a restore answer for another is dropped).
     arch_seq: u64,
@@ -491,6 +492,7 @@ impl App {
     }
 
     /// Screenshot scenes: the window on its Create New Channel form (`taken`: web name refused; `cat`: with a category chosen) or listing the Archived type.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_chans(&mut self, scene: &str) {
         self.open_chans();
         if let Some(d) = self.chans.as_mut() {
@@ -598,9 +600,14 @@ impl App {
     }
 
     /// The answer to an archived-channels request (dropped unless the window is still asking for that team).
-    pub fn on_archived(&mut self, team: String, seq: u64, result: Result<Vec<Channel>, String>) {
+    pub fn on_archived(&mut self, team: String, seq: u64, result: Result<(Vec<Channel>, Option<String>), String>) {
         if let Some(d) = self.chans.as_mut().filter(|d| d.arch_asked == team && d.arch_seq == seq) {
-            let rows = result.map(archived_rows).map_err(|e| clean_to(&e, 200));
+            d.arch_note.clear();
+            let rows = result.map(|(list, note)| {
+                d.arch_note = clean_to(&note.unwrap_or_default(), 200);
+                archived_rows(list)
+            });
+            let rows = rows.map_err(|e| clean_to(&e, 200));
             let (win, ask) = (d.win, rows.as_ref().map_or_else(|_| Vec::new(), |r| d.uncounted(r)));
             d.arch = Some(rows);
             self.ask_counts(win, ask);
@@ -612,6 +619,7 @@ impl App {
         self.unread.remove(id);
         self.drafts.remove(id);
         self.dsync.base.remove(&format!("c:{id}")); // dropped, not deleted: the server hides it
+        self.forget_kept_in(id);
         self.send.kept.remove(id);
         self.attach_stash.remove(id);
         self.send.unsent.retain(|u| u.channel != id);
@@ -810,7 +818,8 @@ impl App {
                         let total = public.len();
                         let paging = pages && matches!(d.list, Some(Ok(_))) && (d.more || d.loading || !d.more_err.is_empty() || total >= BROWSE_MAX);
                         let arch_err = d.arch.as_ref().and_then(|l| l.as_ref().err()).filter(|_| d.show_archived && d.kind != TypeFilter::Archived);
-                        let after = if d.error.is_empty() { 0.0 } else { crate::kit::BANNER_H } + if paging { crate::kit::BANNER_H } else { 0.0 } + if arch_err.is_some() { crate::kit::BANNER_H } else { 0.0 };
+                        let arch_note = !d.arch_note.is_empty() && (d.show_archived || d.kind == TypeFilter::Archived);
+                        let after = if arch_note { crate::kit::BANNER_H } else { 0.0 } + if d.error.is_empty() { 0.0 } else { crate::kit::BANNER_H } + if paging { crate::kit::BANNER_H } else { 0.0 } + if arch_err.is_some() { crate::kit::BANNER_H } else { 0.0 };
                         // the list still loading (or refused) is said above; the rows already here are drawn all the same
                         match wait {
                             Some((_, None)) => drop(ui.label(crate::kit::muted("Loading…"))),
@@ -875,6 +884,9 @@ impl App {
                             } else if total >= BROWSE_MAX {
                                 ui.label(crate::kit::caption(&format!("Only the first {BROWSE_MAX} channels are listed: type more of the name to narrow them.")));
                             }
+                        }
+                        if arch_note {
+                            ui.add(egui::Label::new(crate::kit::caption(&d.arch_note)).truncate());
                         }
                         if let Some(e) = arch_err {
                             crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list archived channels: {e}"));
