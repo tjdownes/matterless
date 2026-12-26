@@ -422,9 +422,9 @@ impl App {
         self.flush_prefs(true);
         self.sync_drafts();
         self.flush_remembered(true);
-        if self.recent_dirty && self.recent_loaded {
+        if self.recent.dirty && self.recent.loaded {
             let me = self.my_id().to_string();
-            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent)));
+            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent.list)));
         }
         let mut cfg = self.config_now(Config::load);
         match act {
@@ -872,12 +872,12 @@ mod tests {
         details_seq, chan_owed, crt_owed, server_chans, converting, chan_fetched_at, pins, bm, fl, threads, profile, security, fav, rows, sp, cats,
         chan_rev, row_cache, notif, unread_state, jump, thread_jump, last_thread, visits, focus_reply, confirm_chan, teams_dlg, confirm_team,
         team_dlg, team_seq, team_admin, team_unread, team_unread_asked, team_unread_soon, team_unread_moved, team_muted, team_order, order_pending,
-        open_team_after, attachments, attach_stash, thread_attach, attach_tx, attach_rx, pickers, my_status_set, cstat, recent, recent_top,
-        recent_loaded, recent_dirty, drafts_fp, drafts_open, recent_saved_at, prefs_dirty, prefs_saved_at, presence, presence_asked, typing,
-        typing_sent, mass, mass_focus, mass_counts, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus,
-        reactions_in_flight, caps, send, burn, edit_backup, edit_stash, edit_seen, deleted, deletes_known, drops, drops_healed, frame, row_heights,
-        thread_heights, anchor, list_at_bottom, fresh, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update,
-        unknown_channels, drafts, now, lookups_blocked_until, refresh_channels, refreshed_at, pending, server, servers,
+        open_team_after, attachments, attach_stash, thread_attach, attach_tx, attach_rx, pickers, my_status_set, cstat, recent, drafts_fp,
+        drafts_open, prefs_dirty, prefs_saved_at, presence, presence_asked, typing, typing_sent, mass, mass_focus, mass_counts, comp, custom,
+        emoji_mgr, emoji_busy, cmdst, interact, preview, box_ids, last_box, refocus, reactions_in_flight, caps, send, burn, edit_backup,
+        edit_stash, edit_seen, deleted, deletes_known, drops, drops_healed, frame, row_heights, thread_heights, anchor, list_at_bottom, fresh,
+        ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, unknown_channels, drafts, now, lookups_blocked_until,
+        refresh_channels, refreshed_at, pending, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();
         let mut part = |group: &str, parts: Vec<(&str, String)>| {
             all.retain(|f| f.0 != group);
@@ -889,6 +889,7 @@ mod tests {
         part("pics", fields!(pics::Pics of &app.pics => avatars, team_icons, files, retry, still_only, files_drawn, avatars_drawn, want_avatars, want_files, seen_files, video_len, video_ok, preview_ok));
         part("login", fields!(ui_login::Form of &app.login => url, user, pass, mfa, pat, stay, use_token, busy, sso));
         part("links", fields!(linkguard::Links of &app.links => known, known_key, known_at, known_gen, guard, ask, ok));
+        part("recent", fields!(recent::State of &app.recent => list, top, loaded, dirty, saved_at));
         part("servers", fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed));
         all
     }

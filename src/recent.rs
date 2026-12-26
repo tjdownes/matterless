@@ -8,6 +8,18 @@
 
 use crate::api::valid_emoji_name;
 
+/// My recently used emoji.
+#[derive(Default)]
+pub struct State {
+    /// My recently used emoji (name, count) and the three the quick bar shows.
+    pub list: Vec<(String, u32)>,
+    pub top: Vec<String>,
+    /// The server's list has been read (only then do we write ours: never overwrite what we have not seen), and a save is waiting.
+    pub loaded: bool,
+    pub dirty: bool,
+    pub saved_at: f64,
+}
+
 /// What the quick bar offers until I have used enough emoji.
 pub const DEFAULTS: [&str; 3] = ["+1", "grinning", "white_check_mark"];
 /// At most this many are remembered.

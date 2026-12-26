@@ -157,11 +157,11 @@ impl App {
         self.sched_sync();
         self.flush_remembered(false);
         self.flush_prefs(false);
-        if self.recent_dirty && self.recent_loaded && self.now - self.recent_saved_at > 2.0 {
-            self.recent_dirty = false;
-            self.recent_saved_at = self.now;
+        if self.recent.dirty && self.recent.loaded && self.now - self.recent.saved_at > 2.0 {
+            self.recent.dirty = false;
+            self.recent.saved_at = self.now;
             let me = self.my_id().to_string();
-            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent)));
+            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent.list)));
         }
         self.flush_lookups();
     }

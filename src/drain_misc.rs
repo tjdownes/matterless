@@ -11,15 +11,15 @@ const COMP_AGAIN: f64 = 3.0;
 
 impl App {
     pub(crate) fn on_recent(&mut self, l: Vec<(String, u32)>) {
-        self.recent_loaded = true;
+        self.recent.loaded = true;
         // what I used in this session before the answer came is kept on top
         let mut merged = l;
-        for (n, _) in self.recent.iter().rev() {
+        for (n, _) in self.recent.list.iter().rev() {
             recent::bump(&mut merged, n);
         }
-        self.recent_dirty |= !self.recent.is_empty(); // what I used before the answer came is saved too
-        self.recent = merged;
-        self.recent_top = recent::top(&self.recent, 3);
+        self.recent.dirty |= !self.recent.list.is_empty(); // what I used before the answer came is saved too
+        self.recent.list = merged;
+        self.recent.top = recent::top(&self.recent.list, 3);
     }
 
     pub(crate) fn on_status_failed(&mut self, e: String) {

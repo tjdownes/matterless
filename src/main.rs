@@ -567,17 +567,12 @@ struct App {
     my_status_set: Option<std::time::Instant>,
     /// Custom status and timed Do Not Disturb (spec 051).
     cstat: CStatState,
-    /// My recently used emoji (name, count) and the three the quick bar shows.
-    recent: Vec<(String, u32)>,
-    recent_top: Vec<String>,
-    /// The server's list has been read (only then do we write ours: never overwrite what we have not seen), and a save is waiting.
-    recent_loaded: bool,
-    recent_dirty: bool,
+    /// My recently used emoji.
+    recent: recent::State,
     /// Fingerprint of the draft texts at the last `sync_drafts` (None: sync on the next call).
     drafts_fp: Option<(u64, u64)>,
     /// The sidebar's Drafts entry is unfolded (this session only).
     drafts_open: bool,
-    recent_saved_at: f64,
     /// Settings changed by a live preference event and not yet written, and when the last such write went (see `flush_prefs`).
     prefs_dirty: bool,
     prefs_saved_at: f64,
@@ -680,7 +675,7 @@ struct App {
 /// place (the main list only).
 macro_rules! post_view {
     ($app:ident, $modal_open:expr, $inline_ok:expr, $inline:expr) => {
-        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.links.known, known_gen: $app.links.known_gen, guard: &$app.links.guard, avatars: &$app.pics.avatars, want_avatars: &$app.pics.want_avatars, files: &$app.pics.files, want_files: &$app.pics.want_files, now: $app.now, video_len: &$app.pics.video_len, video_ok: $app.pics.video_ok, seen_files: &$app.pics.seen_files, previews: &$app.pics.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent_top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.thread_drafts }
+        PostView { twelve: $app.settings.is_12h(&$app.lang), always_time: $app.settings.always_timestamps, names: &$app.names, me: $app.me.as_ref().map_or("", |m| m.id.as_str()), md: &$app.md, prepared: &$app.prepared, known: &$app.links.known, known_gen: $app.links.known_gen, guard: &$app.links.guard, avatars: &$app.pics.avatars, want_avatars: &$app.pics.want_avatars, files: &$app.pics.files, want_files: &$app.pics.want_files, now: $app.now, video_len: &$app.pics.video_len, video_ok: $app.pics.video_ok, seen_files: &$app.pics.seen_files, previews: &$app.pics.preview_ok, custom: &$app.custom, status: &$app.cstat, my_status: custom_status::shown_of($app.me.as_ref()), editing: &$app.editing, flags: &$app.pins.flags, recent: &$app.recent.top, modal_open: $modal_open, rights: &$app.history.rights, permalink: permalink::parts(&$app.server, $app.teams.get($app.team)), reveal: $app.jump.as_ref().and_then(|j| j.mark($app.now)), inline_ok: $inline_ok, inline: $inline, lean: false, burn: &$app.burn, caps: &$app.caps, busy: &$app.interact.busy, channels: &$app.channels, reply_drafts: &$app.thread_drafts }
     };
 }
 pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro (the module `post_view` has the same name)
@@ -855,13 +850,9 @@ impl App {
             attach_tx,
             attach_rx,
             pickers: 0,
-            recent: Vec::new(),
-            recent_top: recent::top(&[], 3),
-            recent_loaded: false,
-            recent_dirty: false,
+            recent: recent::State { top: recent::top(&[], 3), saved_at: -100.0, ..Default::default() },
             drafts_fp: None,
             drafts_open: false,
-            recent_saved_at: -100.0,
             prefs_dirty: false,
             prefs_saved_at: -100.0,
             my_status_set: None,
@@ -1067,9 +1058,9 @@ impl App {
         let mine = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == post).is_some_and(|p| p.metadata.reactions.iter().any(|r| r.user_id == me && r.emoji_name == emoji));
         let reaction = Reaction { user_id: me.clone(), post_id: post, emoji_name: emoji };
         if !mine {
-            recent::bump(&mut self.recent, &reaction.emoji_name);
-            self.recent_top = recent::top(&self.recent, 3);
-            self.recent_dirty = true; // saved a moment later, once, if the server's list was read
+            recent::bump(&mut self.recent.list, &reaction.emoji_name);
+            self.recent.top = recent::top(&self.recent.list, 3);
+            self.recent.dirty = true; // saved a moment later, once, if the server's list was read
         }
         self.apply_reaction_everywhere(&reaction, !mine);
         self.reactions_in_flight.begin(&reaction);
@@ -2175,10 +2166,10 @@ impl eframe::App for App {
         self.give_up_pending();
         self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
-        if self.recent_dirty && self.recent_loaded {
-            self.recent_dirty = false;
+        if self.recent.dirty && self.recent.loaded {
+            self.recent.dirty = false;
             let me = self.my_id().to_string();
-            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent))); // best effort: the worker may not finish before the process ends
+            self.cmd(Cmd::SaveRecent(me, recent::to_json(&self.recent.list))); // best effort: the worker may not finish before the process ends
         }
         self.finish_servers(std::time::Duration::from_secs(10));
     }

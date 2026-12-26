@@ -43,7 +43,7 @@ impl App {
         let screen = ui.ctx().content_rect().size();
         let now = ui.input(|i| i.time);
         let custom = &self.custom;
-        let recent: Vec<&'static emoji::Emoji> = self.recent.iter().filter_map(|(n, _)| emoji::lookup(n).filter(|e| emoji::offered(e))).take(RECENT_SHOWN).collect();
+        let recent: Vec<&'static emoji::Emoji> = self.recent.list.iter().filter_map(|(n, _)| emoji::lookup(n).filter(|e| emoji::offered(e))).take(RECENT_SHOWN).collect();
         let width = COLS as f32 * CELL + 16.0;
         let title = if matches!(post, PickFor::Reaction(_)) { "Add a reaction" } else { "Choose an emoji" };
         // whole rows only: at rest no emoji is cut at the bottom
