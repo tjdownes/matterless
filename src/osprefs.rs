@@ -7,9 +7,10 @@
 //! Read at the start and each time the window gets the focus (one changes them in another window). Reduced motion: macOS, Windows, and Linux
 //! through the settings portal. Text size: Windows, and GNOME on Wayland (on X11 the window system's scale already has it).
 //! macOS has no text size for apps to read: its setting covers only the apps that take part, by name.
-//! Clock: macOS, Windows, and GNOME through the portal. Elsewhere, and until it is read, the locale's name decides (`settings::is_12h`).
-//! shortcut: KDE and other desktops have no such setting for the portal to give, only the locale's time format (`nl_langinfo`, unsafe code);
-//! put that in a crate of its own when the list of locales is wrong for someone.
+//! Clock: macOS, Windows, GNOME through the portal, and KDE's Region & Language page, which names a locale. For KDE, elsewhere, and until it is
+//! read, the locale's name decides (`settings::locale_prefers_12h`).
+//! shortcut: a short list of locales. What the system itself knows of a locale is behind `nl_langinfo` (unsafe code) or the program
+//! `locale -k t_fmt`; use one when the list is wrong for someone.
 
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
@@ -113,6 +114,11 @@ fn read_clock() -> Option<bool> {
     }
     #[cfg(target_os = "linux")]
     {
+        let env = |name: &str| std::env::var(name).ok();
+        // before the portal: GNOME's part of it can run on KDE too, and then gives GNOME's default
+        if env("XDG_CURRENT_DESKTOP").is_some_and(|d| d.split(':').any(|d| d == "KDE")) {
+            return Some(kde_is_12h(&kde_formats().unwrap_or_default(), env));
+        }
         let format = String::try_from(crate::launcher::setting("org.gnome.desktop.interface", "clock-format")?).ok()?;
         matches!(format.as_str(), "12h" | "24h").then(|| format == "12h")
     }
@@ -128,6 +134,38 @@ fn pattern_is_12h(pattern: &str) -> Option<bool> {
         'H' | 'k' => Some(false),
         _ => None,
     })
+}
+
+/// What KDE's Region & Language page saved. The session takes it over at the next login only, the app when its window gets the focus.
+#[cfg(target_os = "linux")]
+fn kde_formats() -> Option<String> {
+    use std::io::Read;
+    const MAX: u64 = 64 * 1024;
+    let path = crate::userdirs::config()?.join("plasma-localerc");
+    std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file)?; // (a pipe would wait for ever)
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(MAX + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= MAX).then_some(text)
+}
+
+/// Whether KDE's clock has 12 hours: `file` is its `plasma-localerc`, whose `[Formats]` are the variables the next session gets; `env` has
+/// those of this one.
+#[cfg(any(test, target_os = "linux"))]
+fn kde_is_12h(file: &str, env: impl Fn(&str) -> Option<String>) -> bool {
+    let mut formats = std::collections::HashMap::new();
+    let mut here = false;
+    for line in file.lines().map(str::trim) {
+        if line.starts_with('[') {
+            here = line == "[Formats]";
+        } else if here && let Some((key, value)) = line.split_once('=') {
+            let value = value.trim();
+            if (1..=64).contains(&value.len()) && value.chars().all(|c| c.is_ascii_alphanumeric() || "_-.@".contains(c)) {
+                formats.insert(key.trim(), value);
+            }
+        }
+    }
+    let locale = crate::settings::lang_from(|key| formats.get(key).map(|v| v.to_string()).or_else(|| env(key)));
+    crate::settings::locale_prefers_12h(&locale)
 }
 
 #[cfg(windows)]
@@ -180,6 +218,22 @@ mod tests {
             assert_eq!(pattern_is_12h(pattern), want, "{pattern}");
         }
         assert_eq!((read_clock(), twelve_hour()), (None, None), "a test run does not ask the system");
+    }
+
+    #[test]
+    fn kde_says_with_a_locale_which_clock_it_is() {
+        // as System Settings writes it
+        let file = "[Formats]\nLANG=en_US.UTF-8\nLC_TIME=en_GB.UTF-8\nuseDetailed=true\n\n[Translations]\nLANGUAGE=en_US\n";
+        let env = |lang: &'static str| move |key: &str| (key == "LANG").then(|| lang.to_string());
+        assert!(!kde_is_12h(file, env("en_US.UTF-8")), "the time has a locale of its own");
+        assert!(kde_is_12h("[Formats]\r\nLANG = en_US.UTF-8\r\n", env("de_DE.UTF-8")), "changed since the login");
+        assert!(kde_is_12h("[Formats]\nLC_ALL=en_US.UTF-8\nLC_TIME=de_DE.UTF-8\n", env("de_DE.UTF-8")));
+        // nothing usable: the variables of this session
+        let long = format!("[Formats]\nLC_TIME={}\n", "a".repeat(65));
+        for file in ["", "LC_TIME=en_US.UTF-8", "[Other]\nLC_TIME=en_US", "[Formats][x]\nLC_TIME=en_US", "[Formats]\nLC_TIME=\n=\nLC_TIME", "[Formats]\nLC_TIME=../en_US\n", "[Formats\n[]\n]\u{0}", &long] {
+            assert!(!kde_is_12h(file, env("de_DE.UTF-8")), "{file:?}");
+            assert!(kde_is_12h(file, env("en_US.UTF-8")), "{file:?}");
+        }
     }
 
     #[test]
