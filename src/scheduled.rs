@@ -656,11 +656,14 @@ impl App {
             return;
         }
         // Rows look alike, so one that is well out of view is a gap as high as the first. A focused row comes into view, so Tab finds the
-        // next one drawn; a screen reader needs them all.
+        // next one drawn; a screen reader needs them all. One with the focus or an open menu is always drawn, or it would lose both.
+        let held_id = egui::Id::NULL.with("sched-held");
+        let held = ui.data(|d| d.get_temp::<Option<String>>(held_id)).flatten();
+        let mut holds = None;
         let (cull, mut height) = (!a11y::tree_on(ui.ctx()), None::<f32>);
         for it in &self.sched.list {
             let top = ui.cursor().top();
-            if let Some(h) = height.filter(|h| cull && (top + h < ui.clip_rect().top() - rowcache::MARGIN_RESIZING || top > ui.clip_rect().bottom() + rowcache::MARGIN_RESIZING)) {
+            if let Some(h) = height.filter(|h| cull && held.as_ref() != Some(&it.id) && (top + h < ui.clip_rect().top() - rowcache::MARGIN_RESIZING || top > ui.clip_rect().bottom() + rowcache::MARGIN_RESIZING)) {
                 ui.allocate_space(vec2(ui.available_width(), h));
                 continue;
             }
@@ -683,8 +686,8 @@ impl App {
                         if crate::kit::menu_danger(ui, "Delete…") {
                             fa.sched = Some(Side::Delete(it.id.clone()));
                         }
-                    })
-                    .response;
+                    });
+                    let (open_menu, menu) = (menu.inner.is_some(), menu.response);
                     menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Actions for the scheduled message in {title}")));
                     into_view(&menu);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -692,6 +695,9 @@ impl App {
                         let text = format!("{title}  {}", drafts::preview(it.shown()));
                         let r = ui.add_enabled(open, egui::Button::new(RichText::new(text).size(12.0).color(color)).frame(false).truncate());
                         into_view(&r);
+                        if open_menu || menu.has_focus() || r.has_focus() {
+                            holds = Some(it.id.clone());
+                        }
                         let tip = |ui: &mut egui::Ui| {
                             let weekly = if it.weekly() { ", every week" } else { "" };
                             let failed = it.problem().map(|why| format!(". Not sent: {why}")).unwrap_or_default();
@@ -704,6 +710,9 @@ impl App {
                 });
             });
             height.get_or_insert(row.response.rect.height());
+        }
+        if holds != held {
+            ui.data_mut(|d| d.insert_temp(held_id, holds));
         }
     }
 }
@@ -901,6 +910,35 @@ pub(crate) mod tests {
         }
         assert_eq!(tabbed[0].len(), 121, "the title and two buttons in each of 60 rows");
         assert!(tabbed[1].len() >= 120, "{}", tabbed[1].len());
+    }
+
+    #[test]
+    fn a_row_with_the_focus_or_an_open_menu_stays_when_it_is_scrolled_away() {
+        let mut app = app();
+        fill(&mut app, 60, &["c-engineering".into()]);
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<egui::Event>, offset: Option<f32>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(260.0, 200.0))), events, ..Default::default() };
+            let mut area = egui::ScrollArea::vertical();
+            if let Some(y) = offset {
+                area = area.vertical_scroll_offset(y);
+            }
+            ctx.run_ui(input, |ui| { area.clone().show(ui, |ui| app.scheduled_entries(ui, &mut FrameActs::default())); }).textures_delta.clear();
+        };
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        (0..3).for_each(|_| frame(vec![], None));
+        (0..4).for_each(|_| frame(vec![key(egui::Key::Tab)], None)); // the title, the first row's two buttons, the second row's menu
+        let focus = ctx.memory(|m| m.focused());
+        assert!(focus.is_some());
+        (0..4).for_each(|_| frame(vec![], Some(900.0)));
+        assert_eq!(ctx.memory(|m| m.focused()), focus);
+        frame(vec![], Some(0.0));
+        frame(vec![key(egui::Key::Enter)], None);
+        (0..2).for_each(|_| frame(vec![], None));
+        assert!(egui::Popup::is_any_open(&ctx), "the menu is open");
+        ctx.memory_mut(|m| m.surrender_focus(focus.unwrap()));
+        (0..4).for_each(|_| frame(vec![], Some(900.0)));
+        assert!(egui::Popup::is_any_open(&ctx));
     }
 
     #[test]

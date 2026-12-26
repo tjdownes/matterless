@@ -2482,7 +2482,13 @@ impl App {
     /// the picture viewer and video player when they show one of its files.
     fn scrub_burn(&mut self, p: &Post) {
         *self.md.borrow_mut() = Default::default();
-        self.prepared.borrow_mut().remove(&p.id);
+        // an open question about a link may quote this message (which one it came from is not known); an integration's page is not a message's
+        if self.link_ask.as_ref().is_some_and(|(shown, _)| shown != linkguard::COMMAND_ASK) {
+            self.link_ask = None;
+        }
+        if matches!(self.jump, Some(permalink::Jump::Elsewhere(_))) {
+            self.jump = None;
+        }
         let mut guard = self.guard.borrow_mut();
         if !guard.is_empty() {
             // the guard does not know whose links it holds: it goes, and the prepared messages with it, so that theirs are watched again
@@ -2491,9 +2497,8 @@ impl App {
         }
         drop(guard);
         // coloured code blocks. shortcut: egui offers no way to empty its cache of laid-out text, which forgets what is not drawn in the next
-        // frame (requested here)
+        // frame (`latex::scrub` in `drop_posts` asks for one)
         self.ctx.memory_mut(|m| m.caches = Default::default());
-        self.ctx.request_repaint();
         // shortcut: emptied whole past 5,000; an old Files window could then ask for one of them again: drop the oldest first if that matters
         if self.burn.gone_files.len() > 5000 {
             self.burn.gone_files.clear();
@@ -3623,7 +3628,14 @@ mod tests {
         app.files.insert("f-1".into(), PicState::Missing);
         app.prepared.borrow_mut().insert("a".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
         let ctx = app.ctx.clone();
+        app.link_ask = Some(("secret.example".into(), "https://b.example/".into()));
         assert!(latex::scrubbed_by(&ctx, || app.drop_post("a".into(), String::new())));
+        assert!(app.link_ask.is_none(), "the question quotes the message");
+        app.link_ask = Some((linkguard::COMMAND_ASK.into(), "https://b.example/".into()));
+        app.jump = permalink::elsewhere(&[store::Profile { server: "https://b.test".into(), ..Default::default() }], "https://b.test/t/pl/abc").map(permalink::Jump::Elsewhere);
+        assert!(app.jump.is_some());
+        app.scrub_burn(&burn_post("a", "u-ann", "secret"));
+        assert!(app.link_ask.take().is_some() && app.jump.is_none());
         assert!(app.posts.is_empty() && app.viewer.is_none() && app.player.is_none());
         assert!(!app.files.contains_key("f-1") && app.prepared.borrow().is_empty());
         assert!(app.burn.burned.contains("a") && !app.burn.burns.contains_key("a"));

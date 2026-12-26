@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: a question about a link stayed open, with the link's words, after its burn-on-read message burned** (bead mtl-g0d9). It now closes with any message that burns, because the app does not know which one it came from.
+- **Fixed: a crafted progressive JPEG could get past the memory limit of thumbnails**, and a scheduled message's open menu or keyboard focus was lost when its row scrolled far out of view (bead mtl-g0d9).
 - **Links in the channel header open from the bar above the messages** (bead mtl-ohsc), with the same protections as in a message. Before, the bar showed only their text.
 - **Tables in messages follow their column alignment** (bead mtl-ffbr): `:-:` centers a column and `--:` puts it to the right, as in the web app. The Markdown viewer is now a changed copy in `vendor/egui_commonmark`.
 - **The PDF helper's 768 MB limit also counts what the system adds to each small block** (bead mtl-6s69), so a hostile PDF of millions of tiny parts cannot take more.
