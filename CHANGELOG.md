@@ -11,6 +11,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - **Fixed: a crafted progressive JPEG could get past the memory limit of thumbnails**, and a scheduled message's open menu or keyboard focus was lost when its row scrolled far out of view (bead mtl-g0d9).
 - **Links in the channel header open from the bar above the messages** (bead mtl-ohsc), with the same protections as in a message. Before, the bar showed only their text.
 - **Tables in messages follow their column alignment** (bead mtl-ffbr): `:-:` centers a column and `--:` puts it to the right, as in the web app. The Markdown viewer is now a changed copy in `vendor/egui_commonmark`.
+- **The server client is split by topic, and its requests are built in one place (developers)** (bead mtl-glhg): `src/api.rs` keeps the requests; files and pictures, the live connection and the data types are in `src/api/`. No change of behavior intended, except that setting a status, deleting a message and reacting now wait for the server's whole answer.
+- **The HTTP status of a refusal is read by one tested function (developers)** (bead mtl-1gch), `api::status`, instead of comparing the start of the error text in about 30 places. The texts are the same.
 - **The PDF helper's 768 MB limit also counts what the system adds to each small block** (bead mtl-6s69), so a hostile PDF of millions of tiny parts cannot take more.
 - **Faster first look at messages that name channels you are not in** (bead mtl-hmae): the names the app knows are shared, not copied for each such message.
 - **Searching a PDF full of text no longer makes slow frames** (bead mtl-7acs): its text is made ready on the thread that reads it.

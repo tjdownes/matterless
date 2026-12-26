@@ -182,7 +182,7 @@ impl State {
                 self.loaded = after.map(|l| *l);
             }
             Err(e) => {
-                let forbidden = e.starts_with("403");
+                let forbidden = crate::api::status(&e) == Some(403);
                 let e = friendly(&e, FORBIDDEN);
                 // after a failed save nobody knows for sure what the server holds: the edits stay, the values are read again on request
                 self.error = Some(if saved && !self.sent.0.is_empty() { format!("{e} Check with Reload before saving again.") } else { e });

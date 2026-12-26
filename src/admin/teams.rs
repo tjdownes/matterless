@@ -97,7 +97,7 @@ fn list_ans(v: &Value, page: u32, unpaged: bool) -> Ans {
 
 /// The server answers 501 to a paged search from an account that may list only public or only private teams.
 fn is_unpaged_refusal(e: &str) -> bool {
-    e.starts_with("501")
+    crate::api::status(e) == Some(501)
 }
 
 /// Runs on a worker thread.

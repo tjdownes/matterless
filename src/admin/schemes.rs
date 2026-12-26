@@ -307,7 +307,7 @@ impl State {
                 self.team = team::State::default();
             }
             let r = r.map(|_| ());
-            let refused = r.as_ref().is_err_and(|e| e.starts_with("403"));
+            let refused = r.as_ref().is_err_and(|e| crate::api::status(e) == Some(403));
             self.save.data = Some(r);
             // whatever happened, show what the server has now; the other section's ticks stay
             self.moderation = Slot::default();

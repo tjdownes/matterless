@@ -682,7 +682,7 @@ impl App {
                 if may_group && let Some(teams) = &g.teams {
                     match teams {
                         // a guest is refused (403): nothing to offer
-                        Err(e) if e.starts_with("403") => {}
+                        Err(e) if crate::api::status(e) == Some(403) => {}
                         Err(e) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not list the teams for a channel: {}", clean_to(e, 160))),
                         Ok(teams) if teams.is_empty() => drop(ui.label(crate::kit::caption("No team has everyone in this group, so it cannot become a channel."))),
                         Ok(teams) => {

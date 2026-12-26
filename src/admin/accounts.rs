@@ -96,7 +96,7 @@ impl From<Ans> for crud::Ans<Bot> {
 
 /// A failure in words, keeping the server's reason for a refusal (bot creation switched off, for example).
 pub fn refusal(e: &str) -> String {
-    if e.starts_with("403") { format!("{FORBIDDEN} ({})", cl(&json!(e), 200)) } else { friendly(e, FORBIDDEN) }
+    if crate::api::status(e) == Some(403) { format!("{FORBIDDEN} ({})", cl(&json!(e), 200)) } else { friendly(e, FORBIDDEN) }
 }
 
 fn object(values: &[(&'static str, String)]) -> Value {

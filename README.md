@@ -212,7 +212,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/outbox.rs` | Optimistic send: messages the server has not confirmed, their pending rows with Retry and Delete |
 | `src/posts.rs` | Pure helpers on post lists: merge fetched and live posts, apply live edits, deletes, reactions and replies, reaction tracking |
 | `src/proto.rs` | The messages between threads: `Cmd` (UI to worker), `Evt` (worker and WebSocket to UI), `Key` (a picture to fetch) |
-| `src/api.rs` | Mattermost REST and WebSocket client, data types |
+| `src/api.rs`, `src/api/` | Mattermost client: requests (`api.rs`), files and pictures (`media.rs`), the WebSocket (`live.rs`), data types (`types.rs`) |
 | `src/markdown.rs`, `src/highlight.rs` | Message formatting: markdown, emoji, safe links; syntax colours for more code block languages |
 | `src/channels.rs`, `src/commands.rs`, `src/complete.rs` | Browse/create/join channels and the sidebar "+" menus; slash commands and "only visible to you" messages; `@` `~` `:` `/` completion; bot cards in `src/cards.rs`, their buttons and menus and integrations' forms in `src/interact.rs` (what a form may hold: `src/forms.rs`; its drawing: `src/forms_ui.rs`) |
 | `src/bookmarks.rs` | Channel bookmarks: the bar, its dialog and requests |

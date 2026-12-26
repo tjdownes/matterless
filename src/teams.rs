@@ -199,7 +199,7 @@ pub fn member_path(team: &str, user: &str) -> Result<String, String> {
 /// What to tell the user when joining failed: a refusal means the team needs an invitation.
 pub fn join_error(e: &str) -> String {
     let l = e.to_lowercase();
-    if l.starts_with("403") || l.contains("permission") || l.contains("invite") || l.contains("invitation") {
+    if crate::api::status(e) == Some(403) || l.contains("permission") || l.contains("invite") || l.contains("invitation") {
         "This team needs an invitation. Ask a team admin to add you or to send you an invite link.".into()
     } else {
         clean_to(&format!("Could not join the team: {e}"), 240)
@@ -255,10 +255,10 @@ pub fn invite_path(c: &InviteCode) -> String {
 pub fn invite_join_error(e: &str) -> String {
     // the server answers 400 for several reasons (bad or expired link, email domain, wrong invitation, member limit): only its own words tell them apart
     let l = e.to_lowercase();
-    match e.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("") {
-        "404" => "That invite link or code is not valid. Ask for a new one.".into(),
-        "400" if l.contains("invalid") || l.contains("expired") => "That invite link or code is not valid, or it has expired. Ask for a new one.".into(),
-        "403" => "The server does not let you join this team with that link (for example the team is managed by a group, guests cannot use team links, or an access policy denies you).".into(),
+    match crate::api::status(e) {
+        Some(404) => "That invite link or code is not valid. Ask for a new one.".into(),
+        Some(400) if l.contains("invalid") || l.contains("expired") => "That invite link or code is not valid, or it has expired. Ask for a new one.".into(),
+        Some(403) => "The server does not let you join this team with that link (for example the team is managed by a group, guests cannot use team links, or an access policy denies you).".into(),
         _ => clean_to(&format!("Could not join the team: {e}"), 240),
     }
 }
