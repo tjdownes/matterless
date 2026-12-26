@@ -300,7 +300,7 @@ pub fn save_roles(c: &Client, writes: &[RoleWrite]) -> Result<(), String> {
         c.raw("PUT", &format!("/roles/{id}/patch"), Some(json!({"permissions": w.after}))).map_err(|e| {
             let e = e.to_string();
             // a refusal of the first one leaves its number in front: it means my permissions may have changed
-            if done == 0 && e.starts_with("403") { format!("{e} Nothing was saved.") } else { partial(writes, done, list::uncertain(e)) }
+            if done == 0 && crate::api::status(&e) == Some(403) { format!("{e} Nothing was saved.") } else { partial(writes, done, list::uncertain(e)) }
         })?;
     }
     Ok(())

@@ -72,7 +72,7 @@ pub fn load_rights(c: &Client, team: &str, channel: &str) -> Result<Rights, Stri
 /// Someone may look into a channel or team without being a member; any other failure must not pass for "no rights".
 fn member(answer: Result<Value, String>) -> Result<Option<Value>, String> {
     match answer {
-        Err(e) if e.starts_with("403") || e.starts_with("404") => Ok(None),
+        Err(e) if matches!(crate::api::status(&e), Some(403 | 404)) => Ok(None),
         other => other.map(Some),
     }
 }
@@ -181,7 +181,7 @@ impl App {
                 let note = |ui: &mut egui::Ui, text: &str| drop(ui.label(kit::muted(text)));
                 match &h.load {
                     None => note(ui, "Loading…"),
-                    Some(Err(e)) if !e.starts_with("404") => kit::banner(ui, kit::Tone::Error, &format!("Could not load the history: {}", clean_to(e, 200))),
+                    Some(Err(e)) if crate::api::status(e) != Some(404) => kit::banner(ui, kit::Tone::Error, &format!("Could not load the history: {}", clean_to(e, 200))),
                     Some(Ok(list)) if !list.is_empty() => {
                         egui::ScrollArea::vertical().id_salt("versions").max_height(area.y).auto_shrink([false, false]).show(ui, |ui| {
                             for (n, v) in list.iter().enumerate() {

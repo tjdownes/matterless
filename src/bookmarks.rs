@@ -261,7 +261,7 @@ impl App {
     }
 
     pub(crate) fn on_bookmarks(&mut self, channel: String, ans: Ans) {
-        let unlicensed = |e: &str| e.starts_with("501");
+        let unlicensed = |e: &str| crate::api::status(e) == Some(501);
         let current = self.current.as_deref() == Some(&channel);
         let Some(entry) = self.bm.channels.get_mut(&channel) else { return };
         match ans {

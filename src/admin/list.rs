@@ -347,14 +347,14 @@ pub(super) fn ms(v: &Value) -> i64 {
 
 /// Why a part of the detail is missing, in a few words.
 pub(super) fn reason(e: &str) -> String {
-    if e.starts_with("403") { "no permission".into() } else { cl(&json!(e), 60) }
+    if crate::api::status(e) == Some(403) { "no permission".into() } else { cl(&json!(e), 60) }
 }
 
 /// The server's refusal in words an administrator can act on (`forbidden`: what a 403 means on this page).
 pub(super) fn friendly(e: &str, forbidden: &str) -> String {
-    if e.starts_with("403") {
+    if crate::api::status(e) == Some(403) {
         forbidden.into()
-    } else if e.starts_with("401") {
+    } else if crate::api::status(e) == Some(401) {
         "Your session has ended. Sign in again.".into()
     } else {
         e.to_string()
@@ -363,7 +363,7 @@ pub(super) fn friendly(e: &str, forbidden: &str) -> String {
 
 /// The error of a write request: without a refusal (a lost connection, a 502 to 504) the server may have made the change anyway.
 pub(super) fn uncertain(e: String) -> String {
-    if crate::scheduled::refused(&e) || e.starts_with("501") { e } else { format!("The change may have been made ({e}). Check what is shown now before trying again.") }
+    if crate::scheduled::refused(&e) || crate::api::status(&e) == Some(501) { e } else { format!("The change may have been made ({e}). Check what is shown now before trying again.") }
 }
 
 /// A team's or channel's title: its display name, or the web name when it has none.

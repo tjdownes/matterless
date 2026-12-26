@@ -231,7 +231,7 @@ impl App {
         }
         self.admin.users.refreshed(&id, d, &r);
         self.admin.system_roles.list.restart_list();
-        if r.as_ref().is_err_and(|e| e.starts_with("403")) {
+        if r.as_ref().is_err_and(|e| crate::api::status(e) == Some(403)) {
             self.load_admin_access(); // my permissions may have changed
         }
         self.admin.user_actions.wrote(id, r);
@@ -254,7 +254,7 @@ impl App {
             (Space::Channel, Some(SpaceFresh::Channel(row, n))) => self.admin.channels.refreshed(&id, Some((row, n))),
             (Space::Channel, _) => self.admin.channels.refreshed(&id, None),
         }
-        if r.as_ref().is_err_and(|e| e.starts_with("403")) {
+        if r.as_ref().is_err_and(|e| crate::api::status(e) == Some(403)) {
             self.load_admin_access(); // my permissions may have changed
         }
         self.admin.spaces.wrote(id, r);

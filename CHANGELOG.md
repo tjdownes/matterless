@@ -10,6 +10,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - **The last demo code is out of the release build** (bead mtl-qalr): the PDF preview's demo file and the screenshot scene that opens the priority menu.
 - **The rules for late answers in the Admin lists are tested once**, where Users, Teams and Channels share them (bead mtl-iie6).
 - **The documents agree again** (bead mtl-9ubz): PDF pages work on Linux, which changes with several servers and channels were run against the test server, and what of a draft is synced; the numbers in the README are new.
+- **The server client is split by topic, and its requests are built in one place (developers)** (bead mtl-glhg): `src/api.rs` keeps the requests; files and pictures, the live connection and the data types are in `src/api/`. No change of behavior intended, except that setting a status, deleting a message and reacting now wait for the server's whole answer.
+- **The HTTP status of a refusal is read by one tested function (developers)** (bead mtl-1gch), `api::status`, instead of comparing the start of the error text in about 30 places. The texts are the same.
 - **The PDF helper's 768 MB limit also counts what the system adds to each small block** (bead mtl-6s69), so a hostile PDF of millions of tiny parts cannot take more.
 - **Faster first look at messages that name channels you are not in** (bead mtl-hmae): the names the app knows are shared, not copied for each such message.
 - **Searching a PDF full of text no longer makes slow frames** (bead mtl-7acs): its text is made ready on the thread that reads it.
