@@ -287,18 +287,6 @@ pub fn send_pressed(i: &mut egui::InputState, mode: SendMode, draft: &str) -> bo
 }
 
 impl Theme {
-    /// One of Mattermost's own themes by the name the web app keeps, the names of older versions included (its `themeTypeMap`).
-    pub fn preset(name: &str) -> Option<Theme> {
-        Some(match name.to_ascii_lowercase().as_str() {
-            "denim" | "mattermost" => Theme::Denim,
-            "sapphire" | "organization" => Theme::Sapphire,
-            "quartz" => Theme::Quartz,
-            "indigo" | "mattermost dark" => Theme::Indigo,
-            "onyx" | "windows dark" => Theme::Onyx,
-            _ => return None,
-        })
-    }
-
     /// What egui is told. For "follow system" egui itself watches the OS, so a change is seen while the app runs.
     pub fn preference(self) -> egui::ThemePreference {
         match self {
@@ -916,27 +904,6 @@ fn acct_bool(ui: &mut egui::Ui, a: &Account, label: &str, key: &'static str, def
     });
 }
 
-/// The time zone of my account: automatic (this computer's), or one from the list.
-fn time_zone(ui: &mut egui::Ui, a: &Account, o: &mut Outcome) {
-    use crate::{dates, forms::Source, forms_ui::Menu};
-    static ZONES: std::sync::LazyLock<Source> = std::sync::LazyLock::new(|| Source::Options(dates::names().into_iter().map(|n| (n.replace('_', " "), n)).collect()));
-    let chosen = a.me.and_then(|m| m.timezone.chosen()).and_then(dates::name);
-    let mut auto = chosen.is_none();
-    ui.add_enabled_ui(a.me.is_some() && !a.saving, |ui| {
-        if kit::switch_row(ui, "Set the time zone automatically (account)", "Uses this computer's. Off: times here, in the web app and in your server's emails follow the zone you choose.", &mut auto).changed() {
-            let system = jiff::tz::TimeZone::system();
-            o.notify = Some(("timezone", if auto { String::new() } else { dates::name(&system).unwrap_or("UTC").to_string() })); // as the web app: start from here
-        }
-        if let Some(name) = chosen {
-            let known = [(name.to_string(), name.to_string())]; // one that is not in the list, such as Etc/UTC
-            let menu = Menu { salt: egui::Id::unique("time_zone"), hint: "", chosen: &[name.to_string()], multi: false, source: &ZONES, known: &known };
-            if let Some((_, zone)) = menu.show(ui, (&Default::default(), &[])) {
-                o.notify = Some(("timezone", zone));
-            }
-        }
-    });
-}
-
 fn display_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome) {
     let c = &mut o.changed;
     let mut themes = vec![(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::System, "Follow system"), (Theme::Denim, "Denim"), (Theme::Sapphire, "Sapphire"), (Theme::Quartz, "Quartz"), (Theme::Indigo, "Indigo"), (Theme::Onyx, "Onyx")];
@@ -954,7 +921,7 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome
         s.clock_set = true;
         *c = true;
     }
-    time_zone(ui, a, o);
+    crate::serverprefs::time_zone(ui, a, o);
     let c = &mut o.changed;
     *c |= choice(ui, "Message display (account)", &mut s.density, &[(Density::Standard, "Standard"), (Density::Compact, "Compact")]);
     *c |= choice(ui, "Text size", &mut s.text_size, &[(TextSize::Small, "Small"), (TextSize::Default, "Default"), (TextSize::Large, "Large"), (TextSize::ExtraLarge, "Extra large")]);

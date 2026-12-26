@@ -79,23 +79,19 @@ struct Details {
 pub struct Zone {
     /// The automatic one (what their apps last reported), else the manual one; the other way round when they chose by hand.
     pub zone: Option<TimeZone>,
-    /// Chosen by hand.
+    /// Chosen by hand, also when it is one nobody here knows.
     pub manual: bool,
-}
-
-impl Zone {
-    /// The zone my times are shown in, when it is not simply this computer's.
-    pub fn chosen(&self) -> Option<&TimeZone> {
-        self.zone.as_ref().filter(|_| self.manual)
-    }
+    /// The one chosen by hand: my times are shown in it (None: in this computer's).
+    pub chosen: Option<TimeZone>,
 }
 
 impl From<Value> for Zone {
     fn from(v: Value) -> Zone {
         let named = |k: &str| v[k].as_str().filter(|n| n.len() <= 64).and_then(crate::dates::zone);
         let auto = v["useAutomaticTimezone"] == "true" || v["useAutomaticTimezone"] == true;
-        let manual = named("manualTimezone").filter(|_| !auto);
-        Zone { manual: manual.is_some(), zone: manual.or_else(|| named("automaticTimezone")).or_else(|| named("manualTimezone")) }
+        let manual = !auto && v["manualTimezone"].as_str().is_some_and(|n| !n.is_empty());
+        let chosen = named("manualTimezone").filter(|_| manual);
+        Zone { manual, chosen: chosen.clone(), zone: chosen.or_else(|| named("automaticTimezone")).or_else(|| named("manualTimezone")) }
     }
 }
 

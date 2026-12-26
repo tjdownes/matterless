@@ -132,7 +132,7 @@ impl App {
         let screen = if self.boot.splash() { 0 } else if !self.logged_in { 1 } else { 2 };
         ui.multiply_opacity(motion::enter(ui.ctx(), egui::Id::NULL.with("m_screen"), screen, motion::SLOW));
         settings::set_view(&self.settings);
-        dates::choose(self.me.as_ref().and_then(|m| m.timezone.chosen()));
+        dates::choose(self.me.as_ref().and_then(|m| m.timezone.chosen.as_ref()));
         latex::tick(ui.ctx(), false);
         embeds::set_direct_auto(!self.settings.ask_before_direct_pictures);
         // "ask before loading from other sites" switches the lookups off too

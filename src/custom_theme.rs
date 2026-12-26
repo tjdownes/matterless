@@ -215,15 +215,44 @@ impl Custom {
     }
 }
 
+impl Theme {
+    /// One of Mattermost's own themes by the name the web app keeps, the names of older versions included (its `themeTypeMap`).
+    pub fn preset(name: &str) -> Option<Theme> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "denim" | "mattermost" => Theme::Denim,
+            "sapphire" | "organization" => Theme::Sapphire,
+            "quartz" => Theme::Quartz,
+            "indigo" | "mattermost dark" => Theme::Indigo,
+            "onyx" | "windows dark" => Theme::Onyx,
+            _ => return None,
+        })
+    }
+}
+
 /// A `theme` preference of my account, as this app draws it: one of Mattermost's presets by its name (as the web app does, whatever colours
 /// came with it), else its colours. The server keeps only `#rgb` and `#rrggbb`, so here anything else counts as missing. None: not a theme.
+/// It comes unasked (any device, any moment) and Settings warns only about a pasted one, so its text, links and sidebar text are made readable.
 pub fn of_account(text: &str) -> Option<Look> {
-    let mut map: serde_json::Map<String, Value> = serde_json::from_str(text).ok().filter(|_| text.len() <= MAX_LEN)?;
+    if text.len() > MAX_LEN {
+        return None;
+    }
+    #[cfg(test)]
+    PARSED.set(PARSED.get() + 1);
+    let mut map: serde_json::Map<String, Value> = serde_json::from_str(text).ok()?;
     if let Some(preset) = map.get("type").and_then(Value::as_str).and_then(Theme::preset) {
         return Some((preset, None));
     }
     map.retain(|_, v| v.as_str().is_some_and(|c| c.starts_with('#')));
-    Custom::read(&Value::Object(map)).ok().map(|(c, _)| (Theme::Custom, Some(c)))
+    let (mut c, _) = Custom::read(&Value::Object(map)).ok()?;
+    let all = c.grounds();
+    (c.text, c.link, c.side_text) = (readable(c.text, &all, AA), readable(c.link, &all, AA), readable(c.side_text, &[c.side], AA));
+    Some((Theme::Custom, Some(c)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Texts `of_account` gave to the JSON parser: a refused one must not get there.
+    pub static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl TryFrom<Value> for Custom {
@@ -389,11 +418,28 @@ mod tests {
         assert_eq!(of_account(r##"{"type":"Windows Dark","linkColor":"#123456"}"##), Some((Theme::Onyx, None)), "an old name");
         let custom = |t: &str| of_account(t).and_then(|(theme, c)| c.filter(|_| theme == Theme::Custom));
         let c = custom(r##"{"type":"custom","centerChannelBg":"#000","linkColor":"rgb(1,2,3)","buttonBg":" #010203","sidebarText":"url(http://x)","sidebarBg":"#12345678","image":"http://x/y.png","codeTheme":"github"}"##).unwrap();
-        assert_eq!((c.bg, c.link, c.button, c.side_text, c.side), (Color32::BLACK, DENIM.link, DENIM.button, DENIM.side_text, DENIM.side));
+        assert_eq!((c.bg, c.link, c.button, c.side_text, c.side), (Color32::BLACK, readable(DENIM.link, &c.grounds(), AA), DENIM.button, DENIM.side_text, DENIM.side));
         let long = format!("{{\"linkColor\":\"#fff\",\"x\":\"{}\"}}", "a".repeat(MAX_LEN));
         for bad in ["", "null", "[]", "{}", r#"{"type":"custom"}"#, r#"{"type":{"a":1}}"#, r#"{"linkColor":"rgb(1,2,3)"}"#, &"[".repeat(5_000), &long] {
             assert_eq!(of_account(bad), None, "{:.40}", bad);
         }
+        let before = PARSED.get();
+        assert_eq!((of_account(&long), PARSED.get()), (None, before), "too long: not even parsed");
+    }
+
+    #[test]
+    fn a_theme_of_the_account_can_always_be_read() {
+        for bg in ["#fff", "#000", "#777", "#808080", "#f00", "#1e325c"] {
+            let t = format!(r##"{{"type":"custom","centerChannelBg":"{bg}","centerChannelColor":"{bg}","linkColor":"{bg}","sidebarBg":"{bg}","sidebarText":"{bg}"}}"##);
+            assert!(!Custom::parse(&t).unwrap().0.warnings().is_empty(), "a pasted one is drawn as it is, with a warning");
+            let c = of_account(&t).unwrap().1.unwrap();
+            let best = |on: &[Color32]| worst(Color32::WHITE, on).max(worst(Color32::BLACK, on)).min(AA); // on a middle grey nothing reaches AA on all four
+            assert!(worst(c.text, &c.grounds()) >= best(&c.grounds()) && worst(c.link, &c.grounds()) >= best(&c.grounds()) && contrast(c.side_text, c.side) >= AA, "{bg}: {c:?}");
+            assert!(best(&c.grounds()) > 3.5, "{bg}");
+            check_visible(&c);
+        }
+        let fine = of_account(&PRESETS[0].replace("Denim", "custom")).unwrap().1.unwrap();
+        assert_eq!((fine.text, fine.link, fine.side_text), (DENIM.text, DENIM.link, DENIM.side_text), "readable colours stay as they are");
     }
 
     #[test]

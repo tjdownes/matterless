@@ -1078,8 +1078,9 @@ impl Client {
         self.call("POST", "/posts/schedule", Some(body))
     }
 
-    pub fn reschedule(&self, id: &str, body: Value) -> R<()> {
-        self.call("PUT", &format!("/posts/schedule/{}", safe_id(id)?), Some(body)).map(drop)
+    /// The same.
+    pub fn reschedule(&self, id: &str, body: Value) -> R<Value> {
+        self.call("PUT", &format!("/posts/schedule/{}", safe_id(id)?), Some(body))
     }
 
     pub fn unschedule(&self, id: &str) -> R<()> {

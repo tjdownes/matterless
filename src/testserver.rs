@@ -776,7 +776,7 @@ fn scheduled_posts_keep_priority_and_burn_on_read() {
     let send_now = |item: &Item| scheduled::run(&bob, Op::SendNow { me: me.clone(), team: team.clone(), item: Box::new(item.clone()) });
     // repeated every week: an edit keeps the series
     bob.schedule(scheduled::new_body(&channel.id, "", "every week", &[], &SendOpts::default(), tomorrow, Some("Europe/Berlin"))).unwrap();
-    update(of("every week").unwrap(), "every week, edited", Some("Europe/Berlin")).unwrap();
+    update(of("every week").unwrap(), "every week, edited", None).unwrap();
     let weekly = of("every week, edited").unwrap();
     assert_eq!((&weekly.raw["repeat_type"], &weekly.raw["repeat_timezone"]), (&json!("weekly"), &json!("Europe/Berlin")));
     // a second device sends it too, right after: the server takes the second for the same message (one with a priority: see mtl-jhyo)
@@ -828,7 +828,8 @@ fn a_scheduled_message_can_start_and_stop_repeating_every_week() {
     };
     assert_eq!(create("weekly", false, Some("Europe/Paris")), None);
     assert_eq!(of("weekly").unwrap().raw["repeat_type"], "weekly");
-    assert_eq!(set("weekly", None)[0], "", "the series goes on");
+    assert_eq!(set("weekly", None)[0], "weekly", "a text edit ended the series");
+    assert_eq!(set("weekly", Some(""))[0], "", "the series goes on");
     assert_eq!(create("once", false, None), None);
     assert_eq!(set("once", Some("America/New_York")), ["weekly", "America/New_York"]);
     assert!(create("burn", true, Some("Europe/Paris")).is_some_and(|e| scheduled::refused(&e)), "burn-on-read may repeat now: offer it");

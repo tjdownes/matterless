@@ -253,7 +253,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/permalink.rs` | Message links: building, recognising links to this server and the others of the list, jumping to a message |
 | `src/around.rs` | The messages around a linked one, when it is too far back to page to |
 | `src/a11y.rs` | WCAG contrast math and its palette test, the shortcut list, screen-reader names and live regions, a test that every control in the demo scenes has a name |
-| `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings) the theme set there, and my notification settings and time zone |
+| `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, written from Settings), the theme set there, and my notification settings and time zone |
 | `src/custom_theme.rs` | Custom colours: reads a pasted Mattermost theme or the account's, derives the palettes, contrast warnings |
 | `src/settings.rs` | Preferences (theme, clock, density, notifications), the theme palettes and the fixed-size Settings window |
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |

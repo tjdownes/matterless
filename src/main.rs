@@ -4069,6 +4069,13 @@ mod tests {
         assert!(!demo_texts(&ctx, &mut app, secs, None).iter().any(|t| t.0.contains("zed left")));
         let short = app.row_heights.height("after", || (0, 0.0));
         assert!(short < tall, "the row after the notice kept its old height: {tall} then {short}");
+        // another zone: a day begins at another row, so every row is measured again
+        app.row_heights.insert("out of view", 77.0);
+        demo_texts(&ctx, &mut app, secs, None);
+        assert_eq!(app.row_heights.get("out of view"), Some(77.0));
+        app.me.as_mut().unwrap().timezone = serde_json::from_value(serde_json::json!({"useAutomaticTimezone": "false", "manualTimezone": "Pacific/Kiritimati"})).unwrap();
+        demo_texts(&ctx, &mut app, secs, None);
+        assert_eq!(app.row_heights.get("out of view"), None, "an old height was kept");
     }
 
     /// The whole window, as `MATTERLESS_DEMO` shows it, drawn headlessly: the sidebar's top row must clear the header's divider. A toy `Ui`

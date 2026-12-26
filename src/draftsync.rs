@@ -822,7 +822,7 @@ impl App {
 
     /// Once a frame: read the team's drafts when due, and send what differs. Cheap when nothing changed.
     pub(crate) fn draft_sync_tick(&mut self) {
-        if self.logged_in && !self.dsync.prefs_known && self.dsync.prefs_retry_at.is_some_and(|t| self.now >= t) {
+        if self.logged_in && self.dsync.prefs_retry_at.is_some_and(|t| self.now >= t) {
             self.dsync.prefs_retry_at = None;
             self.load_prefs();
         }

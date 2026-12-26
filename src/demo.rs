@@ -372,7 +372,7 @@ fn demo_offer() -> update_core::Offer {
 impl crate::App {
     /// The dialog scenes of the design audit: stage 0 opens the window, stage 1 answers its request with fixtures.
     fn demo_dialog(&mut self, scene: &str, answer: bool, _send: &dyn Fn(Evt)) {
-        let person = |id: &str, first: &str, last: &str| Me { id: uid(id), username: id.into(), first_name: first.into(), last_name: last.into(), nickname: "Archie".into(), position: "Staff engineer".into(), email: format!("{id}@example.com"), timezone: crate::profile::Zone { zone: crate::dates::zone("Europe/Paris"), manual: false }, admin: id == "ann", ..Default::default() };
+        let person = |id: &str, first: &str, last: &str| Me { id: uid(id), username: id.into(), first_name: first.into(), last_name: last.into(), nickname: "Archie".into(), position: "Staff engineer".into(), email: format!("{id}@example.com"), timezone: crate::profile::Zone { zone: crate::dates::zone("Europe/Paris"), ..Default::default() }, admin: id == "ann", ..Default::default() };
         let team = team_id().to_string();
         let ann = person("ann", "Ann", "Archer");
         match (scene, answer) {
