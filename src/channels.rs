@@ -148,7 +148,7 @@ pub struct ChanRow {
 
 fn chan_row(c: Channel) -> ChanRow {
     let title = clean_to(if c.display_name.trim().is_empty() { &c.name } else { &c.display_name }, 64);
-    ChanRow { key: title.to_lowercase(), title, name: clean_to(&c.name, 64), purpose: clean_to(&c.purpose.split_whitespace().collect::<Vec<_>>().join(" "), 120), private: c.kind == "P", archived: c.delete_at > 0, id: c.id }
+    ChanRow { key: title.to_lowercase(), title, name: clean_to(&c.name, 64), purpose: crate::text::one_line(&c.purpose, 120), private: c.kind == "P", archived: c.delete_at > 0, id: c.id }
 }
 
 /// The "Channel type" filter of the browser.
@@ -426,7 +426,7 @@ pub struct ChanConfirm {
 impl App {
     pub fn chan_modal(&self) -> bool {
         // (the About window and the category name dialog count too: they are modal windows and every modal guard asks this)
-        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || matches!(self.jump, Some(permalink::Jump::Confirm(_))) || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.as_ref().is_some_and(massmention::Mass::open) || self.interact.open.as_ref().is_some_and(|d| d.typing.is_none())
+        self.chans.is_some() || self.dm.is_some() || self.confirm_chan.is_some() || matches!(self.jump, Some(permalink::Jump::Confirm(_) | permalink::Jump::Elsewhere(_))) || self.about || self.details.is_some() || self.cats_modal() || self.teams_dlg.is_some() || self.confirm_team.is_some() || self.rows.confirm_read.is_some() || self.rows.confirm_all.is_some() || self.mass.as_ref().is_some_and(massmention::Mass::open) || self.interact.open.as_ref().is_some_and(|d| d.typing.is_none())
     }
 
     pub fn open_chans(&mut self) {
@@ -645,7 +645,7 @@ impl App {
                 (self.details, self.jump) = (None, None);
                 self.fl.close();
                 self.unread_state.reset(false);
-                self.posts.clear();
+                self.forget_history();
             }
         }
         had

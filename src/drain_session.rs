@@ -166,9 +166,7 @@ impl App {
         } else {
             self.drops_healed = self.drops;
         }
-        if let Some(th) = &self.thread {
-            self.cmd(Cmd::Thread(th.root.clone(), th.cap));
-        }
+        self.fetch_thread();
     }
 
     pub(crate) fn on_open_channel(&mut self, user: String, channel: String, root: String) {
@@ -192,8 +190,12 @@ impl App {
                     self.open_channel(channel.clone());
                 }
             }
-            // collapsed reply threads: the reply is only in its thread
-            if self.caps.crt && !root.is_empty() && self.on_screen(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
+            // the message is among the latest ones, which a window on the past does not show
+            if same && !self.chat_hidden() && !(self.caps.crt && !root.is_empty()) {
+                self.show_latest();
+            }
+            // collapsed reply threads: the reply is only in its thread (which shows beside such a window too: not `on_screen`)
+            if self.caps.crt && !root.is_empty() && !self.chat_hidden() && self.current.as_deref() == Some(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
                 self.open_thread(root);
                 self.thread_jump = true;
             }
@@ -255,6 +257,9 @@ impl App {
     pub(crate) fn on_err(&mut self, e: String) {
         self.busy = false;
         self.loading_older = None; // the request may have failed before reaching the server
+        if let Some(w) = &mut self.window {
+            w.asked = None;
+        }
         self.status = e; // (cleaned and cut with every other status text at the start of `logic`)
     }
 }

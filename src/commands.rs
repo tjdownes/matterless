@@ -245,7 +245,7 @@ impl State {
                             });
                         });
                         if !n.text.is_empty() {
-                            markdown_body(ui, &format!("note:{i}"), &n.text, view);
+                            markdown_body(ui, &format!("note:{i}"), &n.text, &[], view);
                         }
                         click = click.take().or(cards::draw(ui, &n.cards, view, &n.id, &n.channel));
                     });

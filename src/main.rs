@@ -6,6 +6,7 @@
 mod a11y;
 mod about;
 mod admin;
+mod around;
 mod attach;
 mod away;
 mod boot;
@@ -74,6 +75,7 @@ mod player;
 mod priority;
 mod recall;
 mod recent;
+mod search;
 mod searchq;
 mod permalink;
 mod picker;
@@ -82,6 +84,8 @@ mod preview;
 mod posts;
 mod proto;
 mod format;
+mod forms;
+mod forms_ui;
 mod icons;
 mod jumbo;
 mod kit;
@@ -149,6 +153,7 @@ use files::State as FileState;
 use notifprefs::NotifState;
 use pins::PinState;
 use proto::{Cmd, Evt, Key};
+use search::{PostSearch, SearchRow};
 use post_view::{PostAction, PostView, clean_name, clean_to, draw_notice, draw_post, row_id, skip_row};
 use posts::{ReactionTracker, apply_delete, apply_edit, apply_reaction, apply_reply, channel_posts, edit_failure_message, gap_survivors, merge_posts, oldest_id, reconcile, set_message};
 use threads::ThreadsState;
@@ -327,6 +332,8 @@ struct Thread {
     cut: bool,
     /// The fetch hit its page limit: the newest replies are not loaded.
     newest_missing: bool,
+    /// The thread from its start, while it is read page by page (`permalink::fetch_thread`).
+    filling: Option<Vec<Post>>,
 }
 
 /// Which of the decoded pictures to drop: only `Ready` ones count against `max` (a picture that is loading or failed costs nothing and
@@ -339,28 +346,6 @@ fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: O
     let mut candidates: Vec<&(String, u64)> = ready.iter().filter(|(id, last)| Some(id.as_str()) != viewing && last + 3 < frame).collect();
     candidates.sort_by_key(|(_, last)| *last);
     candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
-}
-
-/// Search result text with the matching ranges (byte ranges on character boundaries, from `searchq::highlight`) drawn highlighted.
-fn marked_text(text: &str, marks: &[std::ops::Range<usize>], width: f32) -> egui::text::LayoutJob {
-    use egui::text::TextFormat;
-    let font = egui::FontId::proportional(13.5);
-    let plain = TextFormat { font_id: font.clone(), color: pal().text, ..Default::default() };
-    let hit = TextFormat { font_id: font, color: pal().on_accent, background: pal().accent, ..Default::default() };
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = width;
-    let mut at = 0;
-    for m in marks {
-        // ranges are checked again so a bad one can never slice inside a character
-        if m.start < at || m.end > text.len() || !text.is_char_boundary(m.start) || !text.is_char_boundary(m.end) {
-            continue;
-        }
-        job.append(&text[at..m.start], 0.0, plain.clone());
-        job.append(&text[m.clone()], 0.0, hit.clone());
-        at = m.end;
-    }
-    job.append(&text[at..], 0.0, plain);
-    job
 }
 
 /// Animated pictures kept decoded at once (each can hold up to 32 MB of textures).
@@ -476,6 +461,8 @@ struct App {
     /// The `before` post id of the page being fetched (the answer is matched to it, not to whatever is oldest by then).
     loading_older: Option<String>,
     history_known: bool,
+    /// The list shows the messages around a linked one, not the latest (see `around`).
+    window: Option<around::Window>,
     /// How many posts to keep in memory for the open channel; grows when the user loads earlier messages.
     post_cap: usize,
     /// Unsent thread replies by root id, kept when the panel is closed.
@@ -850,46 +837,6 @@ fn comp_keys(ui: &mut egui::Ui, c: &mut Comp) -> (bool, bool) {
 }
 
 #[derive(Default)]
-struct PostSearch {
-    /// Started by the app (Recent mentions): not added to the recent searches.
-    quiet: bool,
-    query: String,
-    /// The team, terms and scope of the request in flight or answered: an answer for anything else is dropped.
-    asked: (String, String, bool),
-    /// The page asked last (from 0); only its answer is taken.
-    page: u32,
-    /// The last page was full, so another may exist.
-    more: bool,
-    /// Search all teams and archived channels.
-    all: bool,
-    /// A "Load more" is in flight.
-    loading_more: bool,
-    /// A failed "Load more" (the results so far stay).
-    note: Option<String>,
-    /// The highlight terms of the search that was asked.
-    marks: Vec<(String, bool)>,
-    /// What `from:`/`in:` suggestions were last asked from the server (prefix), and the people it answered.
-    people_asked: String,
-    /// A people request is in flight (at most one).
-    people_busy: bool,
-    people: Vec<Me>,
-    /// None while loading or before the first search.
-    results: Option<Result<Vec<SearchRow>, String>>,
-}
-
-/// One result, prepared once when the answer arrives (cleaned text, channel name) so drawing it is cheap.
-struct SearchRow {
-    post_id: String,
-    bot: botpost::BotProps,
-    channel: Option<String>,
-    user_id: String,
-    when: String,
-    text: String,
-    /// Byte ranges of `text` that match the search (on character boundaries).
-    marks: Vec<std::ops::Range<usize>>,
-}
-
-#[derive(Default)]
 struct Switcher {
     query: String,
     sel: usize,
@@ -1027,6 +974,7 @@ impl App {
             more_history: false,
             loading_older: None,
             history_known: false,
+            window: None,
             post_cap: MAX_POSTS,
             thread_drafts: Default::default(),
             recall: Default::default(),
@@ -1251,7 +1199,7 @@ impl App {
         self.channels.clear();
         self.server_chans.clear();
         self.current = None;
-        self.posts.clear();
+        self.forget_history();
         self.unread.clear();
         self.unread_state.reset(false);
         self.names.clear();
@@ -1404,7 +1352,7 @@ impl App {
 
     fn config(&self, server: &str) -> Config {
         let recents = searchq::persisted(self.keeps_searches(), &self.recent_searches, &self.recent_owner);
-        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings, token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
+        Config { server: server.to_string(), username: self.user.clone(), stay_signed_in: self.stay, notifications: self.alerts, settings: self.settings.clone(), token_login: self.token_login, last_team: self.last_team.clone(), last_channels: self.last_channels.clone(), drafts: if self.keeps_drafts() { self.draft_store.clone() } else if self.stay { self.draft_store.without_text() } else { store::Drafts::default() }, recent_searches: recents.0, recent_owner: recents.1, last_check: self.update.last_check, skipped_version: self.update.skipped.clone(), update_seen: self.update.seen.clone(), name: self.servers.name.clone(), others: self.others_to_save() }
     }
 
     /// The remembered searches belong to one server and user: for anyone else they are emptied (needs both to be known).
@@ -1859,7 +1807,7 @@ impl App {
         self.channels.clear();
         self.server_chans.clear();
         self.current = None;
-        self.posts.clear();
+        self.forget_history();
         self.unread_state.reset(false);
     }
 
@@ -1885,7 +1833,7 @@ impl App {
         self.preview[1] = false;
         self.forget_undo(1);
         let attachments = self.thread_attach.remove(&root).unwrap_or_default();
-        self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false });
+        self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false, filling: None });
         self.cmd(Cmd::Thread(root.clone(), THREAD_CAP));
         self.thread_opened(&root);
     }
@@ -2043,6 +1991,12 @@ impl App {
     }
 
     fn open_channel(&mut self, id: String) {
+        self.open_channel_at(id, true);
+    }
+
+    /// `latest`: its newest messages will be shown, so it is read. If not (a link to a message, see `around::Window::seeking`), it is read
+    /// when they are.
+    fn open_channel_at(&mut self, id: String, latest: bool) {
         self.reopen_conversation(&id);
         self.remember(None, Some(id.clone()));
         if let Some(t) = self.teams.get(self.team) {
@@ -2083,18 +2037,11 @@ impl App {
         self.current = Some(id.clone());
         self.load_rights_for(&id);
         self.load_bookmarks(&id);
-        self.posts.clear();
-        self.row_heights.clear();
-        self.anchor.reset();
-        self.list_at_bottom = true;
+        self.forget_history();
         self.prepared.borrow_mut().clear();
         self.guard.borrow_mut().clear();
-        self.more_history = false;
-        self.loading_older = None;
-        self.history_known = false;
-        self.post_cap = MAX_POSTS;
         // not seen behind the Admin console (a link, or the open channel was archived): read on the way out
-        let seen = !self.chat_hidden();
+        let seen = latest && !self.chat_hidden();
         if seen {
             self.unread.remove(&id);
         }
@@ -2103,199 +2050,6 @@ impl App {
             self.cmd(Cmd::Read(id.clone()));
         }
         self.cmd(Cmd::Posts(id));
-    }
-
-    /// Start (page 0) or continue (a later page) a search with the window's text and scope.
-    fn run_search(&mut self, s: &mut PostSearch, page: u32) {
-        let Some(team) = self.team_id().map(str::to_string) else { return };
-        // a later page continues the search that produced the results, not whatever is in the box now
-        let (team, terms, all) = if page > 0 {
-            s.asked.clone()
-        } else {
-            let terms = searchq::normalize(&s.query);
-            if terms.is_empty() {
-                return;
-            }
-            (team, terms, s.all)
-        };
-        s.asked = (team.clone(), terms.clone(), all);
-        s.page = page;
-        s.note = None;
-        if page == 0 {
-            s.results = None;
-            s.more = false;
-            s.loading_more = false;
-            s.marks = searchq::terms(&terms);
-            if !s.quiet && searchq::push_recent(&mut self.recent_searches, &terms) {
-                let _ = self.config(&self.server).save(); // best effort: a recent-searches list is not worth an error
-            }
-        } else {
-            s.loading_more = true;
-        }
-        self.cmd(Cmd::SearchPosts { team, terms, all, page });
-    }
-
-    /// `from:` and `in:` suggestions for the word being typed: (value to insert, label). People come from the server's answer
-    /// (asked in `search_ui`), channels from the ones I am in. Values are checked so a hostile name cannot add words to the query.
-    fn search_suggestions(&self, s: &PostSearch) -> Vec<(String, String)> {
-        let safe = |v: &str| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-        let Some((op, prefix)) = searchq::completing(&s.query) else { return Vec::new() };
-        let p = prefix.to_lowercase();
-        match op {
-            searchq::Op::From => s.people.iter().filter(|u| safe(&u.username) && u.username.to_lowercase().starts_with(&p)).take(6).map(|u| (u.username.clone(), format!("{}  @{}", clean_name(format!("{} {}", u.first_name, u.last_name).trim()), u.username))).collect(),
-            _ => self
-                .channels
-                .iter()
-                .filter(|c| matches!(c.kind.as_str(), "O" | "P") && safe(&c.name) && (c.name.to_lowercase().starts_with(&p) || c.display_name.to_lowercase().contains(&p)))
-                .take(6)
-                .map(|c| (c.name.clone(), format!("{}  ~{}", clean_name(&c.display_name), c.name)))
-                .collect(),
-        }
-    }
-
-    /// Ctrl/Cmd+Shift+F: search messages on the server (it understands `from:`, `in:`, `on:`, `before:`, `after:`, "quotes", `-word`,
-    /// `word*` and `#tag`; see `searchq` for what is read locally).
-    fn search_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(mut s) = self.search.take() else { return };
-        let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let terms = searchq::normalize(&s.query);
-        let team = self.team_id().map(str::to_string);
-        // Enter searches again unless this very search is still in flight (so an error can be retried)
-        let busy = s.results.is_none() && team.as_ref().is_some_and(|t| s.asked == (t.clone(), terms.clone(), s.all));
-        if enter && !terms.is_empty() && !busy {
-            s.quiet = false; // the user's own search now: remembered like any other
-            self.run_search(&mut s, 0);
-        }
-        // people for `from:`: ask the server once per typed prefix
-        if let Some((searchq::Op::From, prefix)) = searchq::completing(&s.query)
-            && !prefix.is_empty()
-            && prefix.len() <= 32
-            && prefix != s.people_asked
-            && !s.people_busy
-        {
-            s.people_asked = prefix.to_string();
-            s.people_busy = true;
-            self.cmd(Cmd::SuggestPeople(prefix.to_string()));
-        }
-        let sugg = self.search_suggestions(&s);
-        // what the suggestions were built for: picking one edits that text, not whatever was typed since
-        let ctx = searchq::completing(&s.query).map(|(op, _)| (op, s.query.clone()));
-        let tab = !sugg.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
-        let edit_id = ui.make_persistent_id("post-search-text");
-        let mut open: Option<String> = None;
-        let mut accept: Option<String> = tab.then(|| sugg[0].0.clone());
-        let mut rerun = false;
-        let mut chip_pick: Option<String> = None;
-        let mut clear_recent = false;
-        let mut more = false;
-        let resp = crate::dialog::Dialog::new("post-search", "Search messages").size(crate::dialog::Size::Large).show(ui, |ui, dlg| {
-            let first = dlg.first_frame;
-            dlg.body(ui, |ui, _| {
-                let r = crate::kit::search_field(ui, edit_id, &mut s.query, "Search messages", 512);
-                crate::kit::focus_open(ui, &r, first);
-                ui.label(crate::kit::caption("from:user  in:channel  on: before: after: (YYYY-MM-DD)  -exclude  \"phrase\"  word*  #tag"));
-                if let Some(p) = searchq::problem(&s.query) {
-                    crate::kit::banner(ui, crate::kit::Tone::Warn, &p);
-                }
-                if !sugg.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        for (value, label) in &sugg {
-                            if ui.small_button(label).clicked() {
-                                accept = Some(value.clone());
-                            }
-                        }
-                        ui.label(crate::kit::caption("Tab picks the first"));
-                    });
-                }
-                if crate::kit::switch_row(ui, "Include other teams and archived channels", "", &mut s.all).changed() && !s.asked.1.is_empty() {
-                    rerun = true;
-                }
-                if s.query.trim().is_empty() {
-                    if self.recent_searches.is_empty() {
-                        crate::kit::empty_state(ui, icons::Icon::Search, "Type your words and press Enter");
-                    } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(crate::kit::caption("Recent"));
-                            for q in &self.recent_searches {
-                                if ui.small_button(clean_name(&searchq::chip(q))).on_hover_text(clean_name(q)).clicked() {
-                                    chip_pick = Some(q.clone());
-                                }
-                            }
-                            if ui.small_button("Clear").clicked() {
-                                clear_recent = true;
-                            }
-                        });
-                    }
-                } else {
-                    match &s.results {
-                        None if s.asked.1.is_empty() => crate::kit::empty_state(ui, icons::Icon::Search, "Press Enter to search"),
-                        None => drop(ui.label(crate::kit::muted("Searching…"))),
-                        Some(Err(e)) => crate::kit::banner(ui, crate::kit::Tone::Error, &format!("The search failed: {e}")),
-                        Some(Ok(posts)) if posts.is_empty() => crate::kit::empty_state(ui, icons::Icon::Search, "No messages found"),
-                        Some(Ok(posts)) => {
-                            crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(ui.available_height().max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
-                                for p in posts {
-                                    let who = p.bot.name(&self.caps).map(str::to_string).unwrap_or_else(|| self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)));
-                                    let who = if p.bot.bot { format!("[BOT] {who}") } else { who };
-                                    let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or("another channel"), p.when);
-                                    let r = ui.scope(|ui| {
-                                        ui.label(RichText::new(&head).size(11.5).color(pal().faint));
-                                        ui.label(marked_text(&p.text, &p.marks, ui.available_width()));
-                                    });
-                                    let r = ui.interact(r.response.rect, ui.make_persistent_id(("search-hit", &p.post_id)), Sense::click());
-                                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {}", clean_to(&head, 120), clean_to(&p.text, 160))));
-                                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && p.channel.is_some() {
-                                        open = Some(p.post_id.clone());
-                                    }
-                                    ui.separator();
-                                }
-                                if s.loading_more {
-                                    ui.label(RichText::new("Loading…").color(pal().faint));
-                                } else if s.more && posts.len() < searchq::MAX_RESULTS {
-                                    if ui.button("Load more").clicked() {
-                                        more = true;
-                                    }
-                                } else if s.more {
-                                    ui.label(RichText::new(format!("Showing the first {} results: narrow the search to see others.", searchq::MAX_RESULTS)).size(12.0).color(pal().faint));
-                                }
-                                if let Some(n) = &s.note {
-                                    ui.label(RichText::new(format!("Could not load more: {n}")).size(12.0).color(pal().error_soft));
-                                }
-                            });
-                        }
-                    }
-                }
-            });
-        });
-        if let Some(v) = accept && let Some((op, base)) = ctx {
-            s.query = searchq::apply(&base, op, &v);
-            s.people.clear();
-            s.people_asked.clear();
-            // the cursor goes to the end of the completed text
-            let n = s.query.chars().count();
-            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
-                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(n))));
-                st.store(ui.ctx(), edit_id);
-            }
-        }
-        if let Some(q) = chip_pick {
-            s.query = q;
-            self.run_search(&mut s, 0);
-        } else if rerun {
-            self.run_search(&mut s, 0);
-        } else if more && !s.loading_more {
-            let page = s.page + 1;
-            self.run_search(&mut s, page);
-        }
-        if clear_recent {
-            self.recent_searches.clear();
-            let _ = self.config(&self.server).save();
-        }
-        match open {
-            Some(id) => self.jump_to(id), // the window is closed: it was taken out above
-            None if !resp.close => self.search = Some(s),
-            None => {}
-        }
     }
 
     /// Bring `sw.found` up to date with the text, the channels, the names and the people found.
@@ -2460,8 +2214,8 @@ impl App {
                 self.focus_for_link(ctx, now);
             }
         }
-        // while a join is being asked about, a link from outside waits: the question must not change under the pointer
-        let asking = matches!(self.jump, Some(permalink::Jump::Confirm(_)));
+        // while a join or a switch is being asked about, a link from outside waits: the question must not change under the pointer
+        let asking = self.jump.as_ref().is_some_and(permalink::Jump::asking);
         // nor under a question of the Admin console's (or another window over it), where it could only be dropped
         let held = self.chat_hidden() && self.over_admin();
         if self.ext_pending.expired(std::time::Instant::now()) {
@@ -2480,7 +2234,11 @@ impl App {
                         }
                     }
                 }
-                None => self.status = permalink::foreign_note(&self.server, &url),
+                None => match permalink::elsewhere(&self.servers.others, &url) {
+                    Some(e) if self.leave_admin(false) => self.ask_elsewhere(e),
+                    Some(_) => {} // (the console asks first)
+                    None => self.status = permalink::foreign_note(&self.server, &url),
+                },
             }
             store::debug(|| "external link handled".into());
             ctx.request_repaint();
@@ -2515,8 +2273,11 @@ impl App {
     /// Raise a desktop notification for `p` if the rules say so (see `notify::decide`), at most once per channel every 3 s.
     fn maybe_notify(&mut self, p: &Post, channel: Option<&Channel>, is_dm: bool, v: notify::Verdict) {
         // collapsed reply threads: a reply is only on screen if its thread is
-        let hidden = self.caps.crt && !p.root_id.is_empty() && self.thread.as_ref().is_none_or(|t| t.root != p.root_id);
-        let open = !hidden && self.on_screen(&p.channel_id);
+        let open = if self.caps.crt && !p.root_id.is_empty() {
+            !self.chat_hidden() && self.current.as_deref() == Some(&p.channel_id) && self.thread.as_ref().is_some_and(|t| t.root == p.root_id)
+        } else {
+            self.on_screen(&p.channel_id)
+        };
         if !notify::should_show(v, self.alerts, open, self.window_focused, self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }
@@ -2550,7 +2311,12 @@ impl App {
         }
         let locked = self.pin_busy(&p.id);
         let in_channel = apply_edit(&mut self.posts, &p, locked);
-        let in_thread = self.thread.as_mut().is_some_and(|t| apply_edit(&mut t.posts, &p, locked));
+        let in_thread = self.thread.as_mut().is_some_and(|t| {
+            if let Some(pages) = &mut t.filling {
+                apply_edit(pages, &p, locked);
+            }
+            apply_edit(&mut t.posts, &p, locked)
+        });
         if in_channel || in_thread {
             self.row_heights.remove(&p.id);
         }
@@ -2614,6 +2380,10 @@ impl App {
             self.close_thread();
         } else if let Some(t) = self.thread.as_mut() {
             apply_delete(&mut t.posts, &ids);
+            // a page asked for after a post that is gone now would not be recognised: read it from the start again
+            if t.filling.as_mut().is_some_and(|pages| apply_delete(pages, &ids)) {
+                self.fetch_thread();
+            }
         }
         for id in &ids {
             self.forget_kept(&format!("t:{id}")); // that thread cannot be opened any more
@@ -2738,7 +2508,7 @@ impl App {
             v.iter_mut().for_each(seal);
         };
         match e {
-            Evt::Posts(_, v) | Evt::Older(_, _, v) => list(v),
+            Evt::Posts(_, v) | Evt::Older(_, _, v) | Evt::Around { result: Ok((v, _)), .. } | Evt::Newer { result: Ok(v), .. } | Evt::ThreadPage { result: Ok(v), .. } => list(v),
             Evt::ThreadPosts(_, _, f) => list(&mut f.posts),
             Evt::Posted(p, _) | Evt::PostedLive(p, _) | Evt::PostEdited(p) => seal(p),
             Evt::Resolved { result: Ok(p), .. } => seal(p),
@@ -2768,7 +2538,7 @@ impl App {
 
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
-        self.delivered(&p);
+        let sent_here = self.delivered(&p) || channel_type.is_none();
         if p.user_id == self.my_id() && !p.is_system() {
             self.note_sent(&p);
         }
@@ -2805,7 +2575,7 @@ impl App {
             if !p.is_join_leave() && self.on_screen(&p.channel_id) {
                 self.read_open_channel(&p.channel_id); // the server counts these as unread (join and leave notices it does not)
             }
-            if self.current.as_deref() == Some(&p.channel_id) && !self.posts.iter().any(|x| x.id == p.id) {
+            if self.current.as_deref() == Some(&p.channel_id) && !self.in_past() && !self.posts.iter().any(|x| x.id == p.id) {
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
                 if self.posts.len() > self.post_cap {
@@ -2854,7 +2624,7 @@ impl App {
                 if self.on_screen(&p.channel_id) {
                     self.read_open_channel(&p.channel_id);
                 } else if v.unread {
-                    // the Admin console covers it: counted like any other channel, and read on return
+                    // the Admin console covers it, or the list shows the past: counted like any other channel, and read on return
                     let e = self.unread.entry(p.channel_id.clone()).or_default();
                     e.0 = e.0.saturating_add(1);
                     e.1 += i64::from(v.mention);
@@ -2867,6 +2637,14 @@ impl App {
                     self.announce_flip = !self.announce_flip;
                     // the zero-width mark makes two identical messages in a row different text, so both are read
                     self.announce = (p.channel_id.clone(), format!("{who}: {}{}", priority::alert_text(&p).map_or_else(|| clean_to(p.preview_text(), 200), String::from), if self.announce_flip { "\u{200b}" } else { "" }));
+                }
+                if let Some(w) = self.window.as_mut().filter(|w| !w.seeking) {
+                    // it belongs after messages that are not loaded; one I sent here leads back to the latest (not one from my phone)
+                    w.missed += usize::from(!mine);
+                    if mine && sent_here {
+                        self.show_latest();
+                    }
+                    return;
                 }
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
                 self.posts.insert(at, p);
@@ -2926,12 +2704,19 @@ impl App {
                 }
                 continue;
             }
+            if let Dest::Form { form, field, .. } = &d.dest {
+                if d.epoch == self.attach_gen {
+                    let room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
+                    self.interact.add_files(*form, field, &paths, room);
+                }
+                continue;
+            }
             // Where it belongs now: the composer it was started for, whichever is open at this moment. An answer of an older sign-in is dropped.
             let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
             let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
             let (list, channel) = match &d.dest {
                 _ if d.epoch != self.attach_gen => (None, String::new()),
-                Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::TeamIcon(_) | Dest::Bookmark(_) => (None, String::new()), // handled above
+                Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::TeamIcon(_) | Dest::Bookmark(_) | Dest::Form { .. } => (None, String::new()), // handled above
                 Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attachments), c.clone()),
                 Dest::Channel(c) => (Some(self.attach_stash.entry(c.clone()).or_default()), c.clone()),
                 Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
@@ -2965,11 +2750,11 @@ impl App {
 
     /// Every attached file, wherever its box is (open, or kept with another channel's or thread's draft).
     fn all_atts(&self) -> impl Iterator<Item = &Att> {
-        self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter()))
+        self.attachments.iter().chain(self.attach_stash.values().flatten()).chain(self.thread_attach.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter())).chain(self.interact.files())
     }
 
     fn all_atts_mut(&mut self) -> impl Iterator<Item = &mut Att> {
-        self.attachments.iter_mut().chain(self.attach_stash.values_mut().flatten()).chain(self.thread_attach.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut()))
+        self.attachments.iter_mut().chain(self.attach_stash.values_mut().flatten()).chain(self.thread_attach.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut())).chain(self.interact.files_mut())
     }
 
     fn find_att(&mut self, uid: u64) -> Option<&mut Att> {
@@ -3254,6 +3039,7 @@ impl eframe::App for App {
         desktop::remember_window(frame);
         self.servers_tick();
         self.server_click(ctx);
+        self.leave_for_link();
         // The one place every status text passes before it is drawn: whatever its source (a server's words included), it is a clean, short line.
         if self.status.len() > STATUS_MAX || text::dirty(&self.status) || self.status.contains(['\n', '\r', '\t']) {
             self.status = clean_to(&self.status, STATUS_MAX);
@@ -3749,6 +3535,9 @@ mod tests {
         let mut evs = vec![
             Evt::Posts("c".into(), vec![burn_post("a", "u-ann", "secret")]),
             Evt::Older("c".into(), "b".into(), vec![burn_post("a", "u-ann", "secret")]),
+            Evt::Around { channel: "c".into(), post: "a".into(), result: Ok((vec![burn_post("a", "u-ann", "secret")], false)) },
+            Evt::Newer { channel: "c".into(), after: "b".into(), result: Ok(vec![burn_post("a", "u-ann", "secret")]) },
+            Evt::ThreadPage { root: "r".into(), from: None, result: Ok(vec![burn_post("a", "u-ann", "secret")]) },
             Evt::PostedLive(burn_post("a", "u-ann", "secret"), "O".into()),
             Evt::Posted(burn_post("a", "u-ann", "secret"), 1),
             Evt::Resolved { post: "a".into(), result: Ok(burn_post("a", "u-ann", "secret")) },
@@ -3759,7 +3548,7 @@ mod tests {
             Evt::ThreadPosts("r".into(), 1, crate::api::ThreadFetch { posts: vec![burn_post("a", "u-ann", "secret")], ..Default::default() }),
         ];
         let text = |e: &Evt| match e {
-            Evt::Posts(_, v) | Evt::Older(_, _, v) => (v[0].message.clone(), v[0].metadata.files.len()),
+            Evt::Posts(_, v) | Evt::Older(_, _, v) | Evt::Around { result: Ok((v, _)), .. } | Evt::Newer { result: Ok(v), .. } | Evt::ThreadPage { result: Ok(v), .. } => (v[0].message.clone(), v[0].metadata.files.len()),
             Evt::PostedLive(p, _) | Evt::PostEdited(p) | Evt::Posted(p, _) | Evt::Resolved { result: Ok(p), .. } => (p.message.clone(), p.metadata.files.len()),
             Evt::SearchResults { result: Ok((v, _)), .. } | Evt::PinnedList { result: Ok(v), .. } | Evt::SavedList { result: Ok(v), .. } => (v[0].message.clone(), v[0].metadata.files.len()),
             Evt::ThreadPosts(_, _, f) => (f.posts[0].message.clone(), f.posts[0].metadata.files.len()),
@@ -3799,9 +3588,9 @@ mod tests {
         // the formulas also go for any other message that is deleted or changed, and with the switch
         assert!(latex::scrubbed_by(&ctx, || app.drop_post("another".into(), String::new())));
         assert!(latex::scrubbed_by(&ctx, || app.on_edited(burn_post("b", "u-ann", "x"))));
-        assert!(!latex::scrubbed_by(&ctx, || { let same = app.settings; app.latex_switched(&same) }));
+        assert!(!latex::scrubbed_by(&ctx, || { let same = app.settings.clone(); app.latex_switched(&same) }));
         app.prepared.borrow_mut().insert("c".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
-        let before = app.settings;
+        let before = app.settings.clone();
         app.settings.show_latex = !before.show_latex;
         assert!(latex::scrubbed_by(&ctx, || app.latex_switched(&before)) && app.prepared.borrow().is_empty());
         // a second drop (the live echo) announces nothing new
@@ -3827,7 +3616,7 @@ mod tests {
                     let posts = app.posts.clone();
                     let v = view_of!(app, false, true, None);
                     for p in &posts {
-                        post_view::markdown_body(ui, &p.id, &p.message, &v);
+                        post_view::markdown_body(ui, &p.id, &p.message, &[], &v);
                     }
                 });
                 out.textures_delta.clear();

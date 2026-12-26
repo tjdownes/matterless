@@ -529,7 +529,7 @@ mod tests {
     #[test]
     fn server_previews_add_cards_and_titles() {
         let card = |u: &str, title: &str| Embed::Card { site: "YouTube".into(), title: title.into(), text: String::new(), url: Some(u.into()), image: None };
-        let e = [card("https://www.youtube.com/watch?v=aaaaaaaaaaa", "A title"), card("https://evil.com/watch?v=bbbbbbbbbbb", "Fake"), Embed::Image { url: "https://youtu.be/ccccccccccc".into(), width: 1, height: 1 }];
+        let e = [card("https://www.youtube.com/watch?v=aaaaaaaaaaa", "A title"), card("https://evil.com/watch?v=bbbbbbbbbbb", "Fake"), Embed::Image { url: "https://youtu.be/ccccccccccc".into(), width: 1, height: 1, readable: true }];
         let found = find("", &e);
         assert_eq!(found, [Video { id: "aaaaaaaaaaa".into(), start: 0 }]);
         assert_eq!(card_text("aaaaaaaaaaa", &e), Some(("YouTube", "A title")));

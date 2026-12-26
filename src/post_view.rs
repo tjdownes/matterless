@@ -147,8 +147,8 @@ fn folded(ui: &mut egui::Ui, post_id: &str, text: &str, body: impl FnOnce(&mut e
 }
 
 /// A message's text as Markdown (also the channel header and purpose): hostile characters and images removed, links that show another
-/// address than they go to watched. `key` names the cached result of `markdown::prepare`.
-pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostView) {
+/// address than they go to watched. `key` names the cached result of `markdown::prepare`; `named` is `PostProps::channels` of a message.
+pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, named: &[(String, String)], v: &PostView) {
     let plain = latex::is_plain(ui.ctx(), text);
     if plain && !text::dirty(text) {
         ui.add(egui::Label::new(RichText::new(text).color(pal().body)).wrap());
@@ -164,12 +164,14 @@ pub(crate) fn markdown_body(ui: &mut egui::Ui, key: &str, text: &str, v: &PostVi
     // valid while the text and the known names are unchanged (an edit with the same length must still re-render)
     if cache.get(key).is_none_or(|p| p.text != text || p.known_gen != v.known_gen) {
         // a plain text that holds hostile characters is cleaned once here (and drawn as plain text below), not every frame
-        let (prepared, formulas) = if plain { (text::clean(text).into_owned(), Vec::new()) } else { latex::prepare(ui.ctx(), text, v.known) };
+        // shortcut: copies all known names, once per message that names a channel I am not in; share them if that shows in a profile
+        let known = named.iter().any(|(n, _)| !v.known.channels.contains(n)).then(|| markdown::Known { named: named.to_vec(), ..v.known.clone() });
+        let (prepared, formulas) = if plain { (text::clean(text).into_owned(), Vec::new()) } else { latex::prepare(ui.ctx(), text, known.as_ref().unwrap_or(v.known)) };
         guard.extend(markdown::disguised_links(&prepared));
         let mut spots = if plain { Vec::new() } else { markdown::emoji_spots(&prepared, |n| v.custom.id(n).is_some()) };
         spots.extend(formulas);
         spots.sort_by_key(|(r, _)| r.start);
-        let images = if plain { Vec::new() } else { markdown::image_urls(text) };
+        let images = if plain { Vec::new() } else { markdown::image_urls(text, &v.known.server) };
         cache.insert(key.to_string(), Prepared { text: text.to_string(), known_gen: v.known_gen, out: prepared, spots, images, videos: youtube::in_text(text) });
     }
     drop(guard);
@@ -332,13 +334,7 @@ pub(crate) fn clean_name(name: &str) -> String {
     clean_to(name, 120)
 }
 
-/// `clean_name` with a chosen length cap (message text in search results).
-pub(crate) fn clean_to(name: &str, max: usize) -> String {
-    // Hidden and reordering characters are dropped (see `text::clean`, which keeps emoji joiners), then every control character and line
-    // break, and the text is cut to `max` characters so a huge one cannot slow the layout.
-    let clean: String = text::clean_name(name).chars().filter(|c| !c.is_control()).collect();
-    if clean.chars().count() > max { format!("{}…", clean.chars().take(max).collect::<String>()) } else { clean }
-}
+pub(crate) use text::flat as clean_to;
 
 /// Attachments under a message: pictures the server made a preview for are drawn (and open larger when clicked); everything else is a
 /// plain "name (size)" line, never a link.
@@ -686,7 +682,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             {
                 jumbo::draw(ui, &pieces, v.custom, v.now);
             } else if !p.message.is_empty() || p.props.cards.is_empty() {
-                folded(ui, &p.id, &p.message, |ui| markdown_body(ui, &p.id, &p.message, v));
+                folded(ui, &p.id, &p.message, |ui| markdown_body(ui, &p.id, &p.message, &p.props.channels, v));
             }
             if p.edit_at > 0 && !editing_this {
                 // the server shows the history to the author only
@@ -718,7 +714,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             }
             draw_files(ui, p, v, &mut action);
             action.card = cards::draw_post_cards(ui, p, v);
-            embeds::draw(ui, p, v);
+            embeds::draw(ui, p, v, ask);
             draw_reactions(ui, p, v, ask, &mut action);
             draw_acks(ui, p, v, ask, &mut action);
             let chip = match reply_chip(p) {
@@ -1196,11 +1192,13 @@ mod tests {
         hover_check(true, true, true);
     }
 
-    /// The sender picks these addresses: opening a burn-on-read post must not tell them.
+    /// The sender picks these addresses: opening a burn-on-read post must not tell them, not even with their host in my list.
     #[test]
     fn a_burn_post_asks_for_no_picture_from_elsewhere() {
         let asked = |kind: &str, no_image_proxy: bool| {
-            let post: Post = serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "me", "channel_id": "c1", "message": "x", "type": kind, "create_at": 1,
+            // `w.png`, written in the text, was not clicked: its host is in the list
+            settings::set_view(&settings::Settings { picture_hosts: "evil.example".into(), ..Default::default() });
+            let post: Post = serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "me", "channel_id": "c1", "message": "![w](https://evil.example/w.png) ![n](https://other.example/n.png)", "type": kind, "create_at": 1,
                 "props": {"from_webhook": "true", "override_icon_url": "https://evil.example/i.png", "attachments": [{"text": "t", "image_url": "https://evil.example/c.png"}]},
                 "metadata": {"embeds": [{"type": "image", "url": "https://evil.example/e.png"}, {"type": "opengraph", "url": "https://evil.example/", "data": {"title": "T", "images": [{"secure_url": "https://evil.example/o.png"}]}}]}}))
             .unwrap();
@@ -1225,6 +1223,8 @@ mod tests {
             want_files.take().into_iter().map(|w| w.0).collect::<Vec<_>>()
         };
         let (plain, direct) = (asked("", false), asked("", true));
+        assert!(plain.contains(&"preview:https://evil.example/w.png".into()) && direct.contains(&"direct:https://evil.example/w.png".into()));
+        assert!(!plain.iter().chain(&direct).any(|k| k.contains("other.example")), "a host that is not listed waits for a click");
         assert!(plain.len() >= 4 && plain.iter().all(|k| embeds::direct_target(k).is_none()), "through this server's proxy: {plain:?}");
         assert!(!direct.is_empty() && direct.iter().all(|k| embeds::direct_target(k).is_some()), "this server has none: {direct:?}");
         assert!(asked("burn_on_read", false).is_empty() && asked("burn_on_read", true).is_empty());

@@ -25,7 +25,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | User group mentions `@group` | out | | | | enterprise (user groups) |
 | Confirm before @all/@channel/@here in a big channel | have | `GET /channels/{c}/stats` | member | | help.md "Before notifying a whole channel"; `mtl-8x9x` |
 | Slash commands: list, autocomplete, run, ephemeral answer | have | `GET /teams/{t}/commands`, `POST /commands/execute` | | | spec 033; `src/commands.rs` |
-| Slash commands that open a dialog (integrations) | have (no date, file, grid or dynamic fields) | `POST /actions/dialogs/submit`, `WS open_dialog` | | P3 | `mtl-511m`; `src/interact.rs` |
+| Slash commands that open a dialog (integrations) | have (every field kind but text previews) | `POST /actions/dialogs/submit`, `lookup`, `execute`, `WS open_dialog` | | P3 | `mtl-511m`, `mtl-hqwa`; `src/interact.rs`, `src/forms.rs` |
 | Scheduled posts (schedule, list, edit, delete, send now) | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
 | Drafts kept locally (channel and thread), restored after restart | have | | | | spec 049; help.md "Drafts"; `src/drafts.rs` |
 | Drafts synced with the server (other devices) | partial | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts[/{root}]`, `WS draft_*` | `AllowSyncedDrafts` | P3 | spec 074; text, priority and files (not files alone: the server keeps no draft without text), at most 4 MiB of draft text held; `src/draftsync.rs` |
@@ -134,7 +134,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Saved messages window, filters, unsave, undo | have | `GET /users/{u}/posts/flagged` | | | spec 066, 025 |
 | Pinned messages window | have | `GET /channels/{c}/pinned` | | | spec 025 |
 | Recent searches | have | | | | spec 047 |
-| Search and its operators | have | | | | `specs/047-search-parity` |
+| Search and its operators | have | | | | `specs/047-search-parity`; results of other teams and keyboard use `mtl-wdf` |
 
 ## 5. Presence and custom status
 
@@ -252,8 +252,8 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 |---|---|---|---|---|---|
 | `https://server/team/pl/{id}` and channel links open in the app | have | | | | spec 030; help.md "Links to messages" |
 | `mattermost://` links (macOS, Windows, Linux) | have | | | | spec 031, 072; `src/extlink.rs`, `src/instance.rs`; Windows and Linux written, not run |
-| `/team/messages/@user` direct-message links | missing | | | P4 | `mtl-j14` |
-| Link to another team or unjoined channel: switch or join | have | | | | `src/permalink.rs`; `~channel` chips of unjoined channels stay `mtl-bnf` |
+| `/team/messages/@user` direct-message links | have | `GET /users/username/{name}` | | | `src/permalink.rs`; no conversation yet: opens the card |
+| Link to another team or unjoined channel: switch or join | have | | | | `src/permalink.rs`; `~channel` links of unjoined public channels ask before joining |
 
 ## 14. File preview
 
@@ -296,10 +296,10 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 10. Accessibility | 8 | 2 | 0 | 0 | 10 | 90% |
 | 11. Themes | 3 | 0 | 1 | 0 | 4 | 75% |
 | 12. Teams and servers | 4 | 1 | 0 | 0 | 5 | 90% |
-| 13. Deep links | 3 | 0 | 1 | 0 | 4 | 75% |
+| 13. Deep links | 4 | 0 | 0 | 0 | 4 | 100% |
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
 | 15. Performance and offline behaviour | 6 | 1 | 0 | 0 | 7 | 93% |
 
-**Total: 163 have, 14 partial, 2 missing, 12 out. Score 95.0% of the 179 rows in scope.**
+**Total: 164 have, 14 partial, 1 missing, 12 out. Score 95.5% of the 179 rows in scope.**
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.

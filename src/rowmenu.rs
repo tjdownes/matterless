@@ -423,7 +423,7 @@ impl App {
         if me.is_empty() || safe_id(&channel).is_err() {
             return;
         }
-        let newest = (self.current.as_deref() == Some(channel.as_str())).then(|| self.posts.iter().rev().find(|p| p.channel_id == channel && !p.is_system()).map(|p| p.id.clone())).flatten();
+        let newest = (self.current.as_deref() == Some(channel.as_str()) && self.window.is_none()).then(|| self.posts.iter().rev().find(|p| p.channel_id == channel && !p.is_system()).map(|p| p.id.clone())).flatten();
         match newest {
             Some(post) => self.mark_unread(post),
             None if self.unread_state.busy.insert(format!("last:{channel}")) => self.cmd(Cmd::SetUnreadLast { me, channel }),
@@ -520,7 +520,7 @@ impl App {
                 self.save_settings();
             }
             SecAct::DmLimit(n) => {
-                let old = self.settings;
+                let old = self.settings.clone();
                 self.settings.dm_limit = n;
                 self.write_prefs(serverprefs::diff(&old, &self.settings));
                 self.save_settings();

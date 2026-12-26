@@ -137,7 +137,7 @@ pub fn diff(old: &Settings, new: &Settings) -> Vec<Item> {
         .iter()
         .filter_map(|&(cat, name)| {
             let v = render(new, name)?;
-            (render(old, name) != Some(v)).then(|| Item { cat, name, value: v.into(), prev: *old })
+            (render(old, name) != Some(v)).then(|| Item { cat, name, value: v.into(), prev: old.clone() })
         })
         .collect()
 }
@@ -180,7 +180,7 @@ pub fn inflight(sp: &PrefsState) -> HashSet<&'static str> {
 
 /// The settings with the server's values applied (for the categories in `skip`, nothing: a save of ours is still on its way).
 pub fn merged(s: &Settings, list: &[Value], skip: &HashSet<&str>) -> Settings {
-    let mut out = *s;
+    let mut out = s.clone();
     for (cat, name, v) in parse(list) {
         if !skip.contains(cat) {
             apply(&mut out, cat, name, &v);
@@ -412,10 +412,10 @@ mod tests {
     #[test]
     fn a_change_becomes_only_the_prefs_that_differ_and_system_clock_is_never_written() {
         let old = Settings::default();
-        let new = Settings { density: Density::Compact, clock: Clock::H24, ..old };
+        let new = Settings { density: Density::Compact, clock: Clock::H24, ..old.clone() };
         let d = diff(&old, &new);
         assert_eq!(d.iter().map(|i| (i.name, i.value.as_str())).collect::<Vec<_>>(), [("military_time", "true"), ("message_display", "compact")]);
-        assert!(diff(&new, &Settings { clock: Clock::System, ..new }).is_empty());
+        assert!(diff(&new, &Settings { clock: Clock::System, ..new.clone() }).is_empty());
         let mut s = new;
         for it in &d {
             restore(&mut s, &it.prev, it.name);
@@ -426,10 +426,10 @@ mod tests {
     #[test]
     fn a_failed_write_with_a_queued_one_returns_to_the_servers_value() {
         let server = Settings::default(); // Standard
-        let sent = Item { cat: "display_settings", name: "message_display", value: "compact".into(), prev: server };
-        let mid = Settings { density: Density::Compact, ..server };
+        let sent = Item { cat: "display_settings", name: "message_display", value: "compact".into(), prev: server.clone() };
+        let mid = Settings { density: Density::Compact, ..server.clone() };
         let queued = Item { cat: "display_settings", name: "message_display", value: "clean".into(), prev: mid };
-        let mut s = server; // the user went Compact, then back to Standard while the first write was out
+        let mut s = server.clone(); // the user went Compact, then back to Standard while the first write was out
         revert(&mut s, std::slice::from_ref(&queued), std::slice::from_ref(&sent));
         assert_eq!(s.density, Density::Standard);
         let mut s = Settings { density: Density::Compact, ..server };
@@ -497,7 +497,7 @@ mod tests {
         let s = merged(&Settings::default(), &[pref("emoji", "emoji_skintone", "1F3FF".into())], &HashSet::new());
         assert_eq!(s.skin_tone, 5);
         assert!(parse(&[pref("emoji", "emoji_skintone", "1F600".into())]).is_empty());
-        assert_eq!(diff(&s, &Settings { skin_tone: 0, ..s }).iter().map(|i| (i.cat, i.name, i.value.as_str())).collect::<Vec<_>>(), [("emoji", "emoji_skintone", "default")]);
+        assert_eq!(diff(&s, &Settings { skin_tone: 0, ..s.clone() }).iter().map(|i| (i.cat, i.name, i.value.as_str())).collect::<Vec<_>>(), [("emoji", "emoji_skintone", "default")]);
     }
 
     #[test]
@@ -507,7 +507,7 @@ mod tests {
         assert_eq!(s.dm_limit, 40);
         assert!(!apply(&mut s, "sidebar_settings", "limit_visible_dms_gms", "9999"));
         assert_eq!(s.dm_limit, 40);
-        let new = Settings { dm_limit: 10, ..s };
+        let new = Settings { dm_limit: 10, ..s.clone() };
         assert_eq!(diff(&s, &new).iter().map(|i| (i.name, i.value.as_str())).collect::<Vec<_>>(), [("limit_visible_dms_gms", "10")]);
     }
 }

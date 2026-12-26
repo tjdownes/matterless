@@ -99,9 +99,8 @@ pub(crate) fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password:
         })
         .inner
         .labelled_by(caption);
-    // as in `kit::Field`: egui's undo history would keep what was typed
-    if password && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
-        state.clear_undoer();
+    if password {
+        crate::kit::forget_undo(ui.ctx(), r.id);
     }
     ui.add_space(8.0);
     r

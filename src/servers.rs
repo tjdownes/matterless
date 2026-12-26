@@ -118,6 +118,11 @@ impl State {
         self.storing.iter().any(|s| s.0)
     }
 
+    /// A saved sign-in is being changed or a server removed: a switch is refused until that is done.
+    pub fn settling(&self) -> bool {
+        !self.storing.is_empty() || self.removing.is_some()
+    }
+
     /// Close what is open (sign-out).
     pub fn close(&mut self) {
         (self.dlg, self.act) = (None, None);
@@ -714,6 +719,29 @@ mod tests {
         (app.logged_in, app.stay, app.server, app.user) = (true, true, "https://a.test".into(), "ann".into());
         app.servers.others = two().others;
         app
+    }
+
+    #[test]
+    fn a_link_for_another_server_waits_for_a_keychain_change() {
+        let mut app = on_a();
+        crate::permalink::tests::agreed(&mut app, "https://b.test/t/pl/abc");
+        let (answer, rx) = mpsc::channel();
+        app.servers.storing.push_back((false, rx));
+        app.leave_for_link();
+        assert!(app.server == "https://a.test" && app.jump.is_some() && !app.chan_modal(), "the link is kept, and nothing is in the way");
+        answer.send(Ok(())).unwrap();
+        app.servers_tick();
+        app.leave_for_link();
+        assert_eq!(app.url, "https://b.test");
+        assert_eq!(app.ext_pending.take(true, std::time::Instant::now()).as_deref(), Some("mattermost://b.test/_/pl/abc"));
+
+        let mut app = on_a();
+        crate::permalink::tests::agreed(&mut app, "https://b.test/t/pl/abc");
+        let (_answer, rx) = mpsc::channel();
+        app.servers.storing.push_back((false, rx));
+        app.now += 61.0;
+        app.leave_for_link();
+        assert!(app.jump.is_none() && app.server == "https://a.test" && app.status.contains("dropped"), "not for ever");
     }
 
     #[test]
