@@ -127,6 +127,47 @@ impl DmDlg {
     }
 }
 
+/// The people picked so far, each a button that takes them out again: the place of the one clicked.
+fn chosen_chips(ui: &mut egui::Ui, chosen: &[Me]) -> Option<usize> {
+    let mut remove = None;
+    if !chosen.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for (n, u) in chosen.iter().enumerate() {
+                let b = egui::Button::new(RichText::new(format!("{}  ×", clean_name(&u.username))).size(12.5)).fill(pal().ground);
+                let cr = ui.add(b).on_hover_text("Click to remove");
+                let who = format!("Remove {}", clean_name(&u.username));
+                cr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, who.clone()));
+                if cr.clicked() {
+                    remove = Some(n);
+                }
+            }
+        });
+    }
+    remove
+}
+
+/// The line in place of the rows when there are none to show; over the recent conversations, their title is drawn.
+fn list_line(ui: &mut egui::Ui, d: &DmDlg, q: &str, fresh: bool, none: bool) -> Option<String> {
+    let mut empty_text = None;
+    if q.is_empty() {
+        if none {
+            empty_text = Some("No recent conversations. Search for someone above.".to_string());
+        } else {
+            crate::kit::section_header(ui, "Recent");
+        }
+    } else if q.chars().count() < 2 {
+        empty_text = Some("Type at least 2 characters.".into());
+    } else {
+        match d.results.as_ref().filter(|_| fresh) {
+            None => empty_text = Some("Searching…".into()),
+            Some(Err(e)) => empty_text = Some(format!("Could not search: {e}")),
+            Some(Ok(_)) if none => empty_text = Some(format!("No one found for \"{q}\".")),
+            Some(Ok(_)) => {}
+        }
+    }
+    empty_text
+}
+
 impl App {
     pub fn open_dm(&mut self) {
         self.open_dm_with(String::new());
@@ -208,6 +249,110 @@ impl App {
         }
     }
 
+    /// The rows and who has a conversation already, made again only when what they are made from changed.
+    fn dm_rows(&self, d: &mut DmDlg, q: &str, fresh: bool, me: &str) {
+        let key = (q.to_string(), if fresh { d.gen_ } else { u64::MAX }, self.chan_rev);
+        if d.key.as_ref() != Some(&key) {
+            d.has_dm = self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, me)).map(String::from).collect();
+            // the rows: recent conversations while the box is empty, the answer for the text otherwise
+            d.base = if q.is_empty() {
+                recent(&self.channels, me, &self.names, &self.deactivated, |c| self.label(c))
+            } else if fresh {
+                d.results.as_ref().and_then(|r| r.as_ref().ok()).map(|l| l.iter().cloned().map(Recent::Person).collect()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            d.key = Some(key);
+        }
+    }
+
+    /// One row (`on`: the chosen one, `moved`: with the keyboard, just now). True when it was clicked.
+    fn dm_row(&self, ui: &mut egui::Ui, row: &Recent, (on, moved): (bool, bool), has_dm: &HashSet<String>, me: &str) -> bool {
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+        let (label, sub, hint) = match row {
+            Recent::Person(u) => {
+                let hint = if u.delete_at > 0 { "Deactivated" } else if has_dm.contains(u.id.as_str()) { "Conversation open" } else { "" };
+                (format!("{}{}", title(u), if u.id == me { " (you)" } else { "" }), format!("@{}", clean_name(&u.username)), hint)
+            }
+            Recent::Group { label, .. } => (label.clone(), "Group message".to_string(), ""),
+        };
+        // (also for a row out of view: Tab and a screen reader come to it)
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("{label}, {sub}{}", if hint.is_empty() { String::new() } else { format!(", {}", hint.to_lowercase()) })));
+        if r.gained_focus() {
+            r.scroll_to_me(None);
+        }
+        if !ui.is_rect_visible(rect) {
+            return false;
+        }
+        if on || r.hovered() {
+            ui.painter().rect_filled(rect, 6.0, if on { pal().raised } else { pal().raised.gamma_multiply(0.5) });
+        }
+        let av = egui::Rect::from_min_size(rect.left_top() + vec2(6.0, 6.0), vec2(28.0, 28.0));
+        let x = av.right() + 10.0;
+        match row {
+            Recent::Person(u) => {
+                avatar_at(ui, av, &u.id, &u.username, avatar_texture(&self.pics.avatars, &u.id));
+                self.pics.avatars_drawn.borrow_mut().insert(u.id.clone(), self.frame);
+                if !self.pics.avatars.contains_key(&u.id) {
+                    self.pics.want_avatars.borrow_mut().push(u.id.clone());
+                }
+                if let Some(p) = self.who.presence.get(&u.id) {
+                    let col = match p {
+                        Presence::Online => pal().online,
+                        Presence::Away => pal().away,
+                        Presence::Dnd => pal().busy,
+                        Presence::Offline => pal().faint,
+                    };
+                    ui.painter().circle(av.right_bottom() - vec2(2.0, 2.0), 5.0, col, Stroke::new(1.5, pal().panel));
+                }
+            }
+            Recent::Group { .. } => {
+                ui.painter().circle_filled(av.center(), 14.0, pal().ground);
+                ui.painter().text(av.center(), Align2::CENTER_CENTER, "G", FontId::proportional(12.0), pal().muted);
+            }
+        }
+        let name = ui.painter().layout_no_wrap(label.clone(), FontId::proportional(14.0), pal().text);
+        let nw = name.size().x.min(rect.right() - x - 140.0);
+        ui.painter().with_clip_rect(egui::Rect::from_min_max(rect.left_top(), egui::pos2(x + nw.max(40.0), rect.bottom()))).galley(egui::pos2(x, rect.center().y - 9.0), name, pal().text);
+        ui.painter().text(egui::pos2(x + nw.max(40.0) + 8.0, rect.center().y), Align2::LEFT_CENTER, &sub, FontId::proportional(12.5), pal().faint);
+        if !hint.is_empty() {
+            ui.painter().text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, hint, FontId::proportional(11.5), pal().faint);
+        }
+        crate::kit::focus_ring(ui, &r);
+        if on && moved {
+            r.scroll_to_me(None);
+        }
+        r.clicked()
+    }
+
+    /// A row was picked: a conversation opens, or the person joins the chosen ones (or leaves them). True when the window is done.
+    fn dm_pick(&mut self, d: &mut DmDlg, row: &Recent, me: &str) -> bool {
+        match row {
+            Recent::Group { id, .. } => {
+                self.open_channel(id.clone());
+                return true;
+            }
+            Recent::Person(u) if opens_alone(u, me) => {
+                if let Some(c) = self.channels.iter().find(|c| c.kind == "D" && dm_other(&c.name, me) == Some(u.id.as_str())) {
+                    self.open_channel(c.id.clone());
+                    return true;
+                }
+                if u.id == me && !d.frozen {
+                    (d.busy, d.error) = (true, String::new());
+                    self.cmd(Cmd::DmOpen { ids: vec![me.to_string()], seq: d.win });
+                }
+            }
+            Recent::Person(u) => match toggle(&mut d.chosen, u) {
+                Ok(()) => {
+                    d.error.clear();
+                    (d.query, d.focus, d.sel) = (String::new(), true, 0);
+                }
+                Err(e) => d.error = e,
+            },
+        }
+        false
+    }
+
     pub fn dm_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut d) = self.dm.take() else { return };
         let Some(team) = self.team_id().map(str::to_string) else { return };
@@ -224,19 +369,7 @@ impl App {
             }
         }
         let fresh = d.frozen || q == d.asked; // an answer for older text is not shown
-        let key = (q.clone(), if fresh { d.gen_ } else { u64::MAX }, self.chan_rev);
-        if d.key.as_ref() != Some(&key) {
-            d.has_dm = self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me)).map(String::from).collect();
-            // the rows: recent conversations while the box is empty, the answer for the text otherwise
-            d.base = if q.is_empty() {
-                recent(&self.channels, &me, &self.names, &self.deactivated, |c| self.label(c))
-            } else if fresh {
-                d.results.as_ref().and_then(|r| r.as_ref().ok()).map(|l| l.iter().cloned().map(Recent::Person).collect()).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            d.key = Some(key);
-        }
+        self.dm_rows(&mut d, &q, fresh, &me);
         let (base, has_dm) = (std::mem::take(&mut d.base), std::mem::take(&mut d.has_dm));
         let rows: Vec<&Recent> = base.iter().filter(|r| !matches!(r, Recent::Person(u) if d.chosen.iter().any(|c| c.id == u.id) || (!d.chosen.is_empty() && opens_alone(u, &me)))).collect();
         let (down, up, enter) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)));
@@ -260,19 +393,7 @@ impl App {
         let resp = crate::dialog::Dialog::new("dm-dialog", "Direct Messages").subtitle(&sub).size(crate::dialog::Size::Medium).height(520.0).actions().show(ui, |ui, dlg| {
             let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
-                if !d.chosen.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        for (n, u) in d.chosen.iter().enumerate() {
-                            let b = egui::Button::new(RichText::new(format!("{}  ×", clean_name(&u.username))).size(12.5)).fill(pal().ground);
-                            let cr = ui.add(b).on_hover_text("Click to remove");
-                            let who = format!("Remove {}", clean_name(&u.username));
-                            cr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, who.clone()));
-                            if cr.clicked() {
-                                remove = Some(n);
-                            }
-                        }
-                    });
-                }
+                remove = chosen_chips(ui, &d.chosen);
                 let r = crate::kit::search_field(ui, ui.make_persistent_id("dm-q"), &mut d.query, "Search for people", QUERY_MAX);
                 if r.changed() {
                     d.changed_at = now;
@@ -284,23 +405,7 @@ impl App {
                 let left = PICK_MAX - d.chosen.len();
                 let hint = if left == 0 { format!("You have picked {PICK_MAX} people: that is the most a group message holds.") } else { format!("Up/Down to browse, Enter to select. You can add {left} more {}.", if left == 1 { "person" } else { "people" }) };
                 ui.label(crate::kit::caption(&hint));
-                let mut empty_text = None;
-                if q.is_empty() {
-                    if rows.is_empty() {
-                        empty_text = Some("No recent conversations. Search for someone above.".to_string());
-                    } else {
-                        crate::kit::section_header(ui, "Recent");
-                    }
-                } else if q.chars().count() < 2 {
-                    empty_text = Some("Type at least 2 characters.".into());
-                } else {
-                    match d.results.as_ref().filter(|_| fresh) {
-                        None => empty_text = Some("Searching…".into()),
-                        Some(Err(e)) => empty_text = Some(format!("Could not search: {e}")),
-                        Some(Ok(_)) if rows.is_empty() => empty_text = Some(format!("No one found for \"{q}\".")),
-                        Some(Ok(_)) => {}
-                    }
-                }
+                let empty_text = list_line(ui, &d, &q, fresh, rows.is_empty());
                 // read out by a screen reader when it changes: the count, no one found, or the error
                 let said = match (&empty_text, d.error.is_empty()) {
                     (_, false) => d.error.clone(),
@@ -314,66 +419,9 @@ impl App {
                 crate::kit::scroll_top(egui::ScrollArea::vertical().max_height(crate::kit::list_height(ui, if d.error.is_empty() { 0.0 } else { crate::kit::BANNER_H })).auto_shrink([false, true]), first).show(ui, |ui| {
                     for (n, row) in rows.iter().enumerate() {
                         let rid = match row { Recent::Person(u) => u.id.as_str(), Recent::Group { id, .. } => id.as_str() };
-                        ui.push_id(rid, |ui| {
-                        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-                        let on = n == d.sel;
-                        let (label, sub, hint) = match row {
-                            Recent::Person(u) => {
-                                let hint = if u.delete_at > 0 { "Deactivated" } else if has_dm.contains(u.id.as_str()) { "Conversation open" } else { "" };
-                                (format!("{}{}", title(u), if u.id == me { " (you)" } else { "" }), format!("@{}", clean_name(&u.username)), hint)
-                            }
-                            Recent::Group { label, .. } => (label.clone(), "Group message".to_string(), ""),
-                        };
-                        // (also for a row out of view: Tab and a screen reader come to it)
-                        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("{label}, {sub}{}", if hint.is_empty() { String::new() } else { format!(", {}", hint.to_lowercase()) })));
-                        if r.gained_focus() {
-                            r.scroll_to_me(None);
-                        }
-                        if !ui.is_rect_visible(rect) {
-                            return;
-                        }
-                        if on || r.hovered() {
-                            ui.painter().rect_filled(rect, 6.0, if on { pal().raised } else { pal().raised.gamma_multiply(0.5) });
-                        }
-                        let av = egui::Rect::from_min_size(rect.left_top() + vec2(6.0, 6.0), vec2(28.0, 28.0));
-                        let x = av.right() + 10.0;
-                        match row {
-                            Recent::Person(u) => {
-                                avatar_at(ui, av, &u.id, &u.username, avatar_texture(&self.pics.avatars, &u.id));
-                                self.pics.avatars_drawn.borrow_mut().insert(u.id.clone(), self.frame);
-                                if !self.pics.avatars.contains_key(&u.id) {
-                                    self.pics.want_avatars.borrow_mut().push(u.id.clone());
-                                }
-                                if let Some(p) = self.who.presence.get(&u.id) {
-                                    let col = match p {
-                                        Presence::Online => pal().online,
-                                        Presence::Away => pal().away,
-                                        Presence::Dnd => pal().busy,
-                                        Presence::Offline => pal().faint,
-                                    };
-                                    ui.painter().circle(av.right_bottom() - vec2(2.0, 2.0), 5.0, col, Stroke::new(1.5, pal().panel));
-                                }
-                            }
-                            Recent::Group { .. } => {
-                                ui.painter().circle_filled(av.center(), 14.0, pal().ground);
-                                ui.painter().text(av.center(), Align2::CENTER_CENTER, "G", FontId::proportional(12.0), pal().muted);
-                            }
-                        }
-                        let name = ui.painter().layout_no_wrap(label.clone(), FontId::proportional(14.0), pal().text);
-                        let nw = name.size().x.min(rect.right() - x - 140.0);
-                        ui.painter().with_clip_rect(egui::Rect::from_min_max(rect.left_top(), egui::pos2(x + nw.max(40.0), rect.bottom()))).galley(egui::pos2(x, rect.center().y - 9.0), name, pal().text);
-                        ui.painter().text(egui::pos2(x + nw.max(40.0) + 8.0, rect.center().y), Align2::LEFT_CENTER, &sub, FontId::proportional(12.5), pal().faint);
-                        if !hint.is_empty() {
-                            ui.painter().text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, hint, FontId::proportional(11.5), pal().faint);
-                        }
-                        crate::kit::focus_ring(ui, &r);
-                        if on && moved {
-                            r.scroll_to_me(None);
-                        }
-                        if r.clicked() {
+                        if ui.push_id(rid, |ui| self.dm_row(ui, row, (n == d.sel, moved), &has_dm, &me)).inner {
                             pick = Some(n);
                         }
-                        });
                     }
                 });
                 if !d.error.is_empty() {
@@ -390,31 +438,8 @@ impl App {
             d.chosen.remove(n);
             d.error.clear();
         }
-        if let Some(n) = pick.filter(|_| !d.busy) {
-            match rows.get(n) {
-                Some(Recent::Group { id, .. }) => {
-                    self.open_channel(id.clone());
-                    return;
-                }
-                Some(Recent::Person(u)) if opens_alone(u, &me) => {
-                    if let Some(c) = self.channels.iter().find(|c| c.kind == "D" && dm_other(&c.name, &me) == Some(u.id.as_str())) {
-                        self.open_channel(c.id.clone());
-                        return;
-                    }
-                    if u.id == me && !d.frozen {
-                        (d.busy, d.error) = (true, String::new());
-                        self.cmd(Cmd::DmOpen { ids: vec![me.clone()], seq: d.win });
-                    }
-                }
-                Some(Recent::Person(u)) => match toggle(&mut d.chosen, u) {
-                    Ok(()) => {
-                        d.error.clear();
-                        (d.query, d.focus, d.sel) = (String::new(), true, 0);
-                    }
-                    Err(e) => d.error = e,
-                },
-                None => {}
-            }
+        if !d.busy && pick.and_then(|n| rows.get(n)).is_some_and(|row| self.dm_pick(&mut d, row, &me)) {
+            return;
         }
         if go && !d.chosen.is_empty() && !d.busy && !d.frozen {
             (d.busy, d.error) = (true, String::new());

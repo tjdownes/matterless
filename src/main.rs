@@ -594,6 +594,7 @@ impl App {
     }
 
     /// A fresh app for the server `cfg` names: at start-up, and on every switch of server (`servers`). `live`: not in demo mode.
+    /// (Over 100 lines because it names every field of `App`, one a line.)
     fn with_config(ctx: egui::Context, ext_inbox: extlink::Inbox, cfg: Config, live: bool) -> Self {
         let (ctx_tx, rx) = std::sync::mpsc::sync_channel(worker::EVT_QUEUE);
         let (tx, cmd_rx) = channel();
@@ -1594,6 +1595,28 @@ impl App {
         }
     }
 
+    /// A reply arrived: show it in its open thread, and bump the chip on its root once.
+    fn posted_reply(&mut self, p: &Post, mine: bool, threaded: bool) {
+        if let Some(th) = self.thread.as_mut().filter(|t| t.root == p.root_id)
+            && !th.posts.iter().any(|x| x.id == p.id)
+        {
+            let at = th.posts.partition_point(|x| x.create_at <= p.create_at);
+            th.posts.insert(at, p.clone());
+            self.panel.jump |= mine; // sending jumps to the bottom, even from further up
+        }
+        if threaded && !mine && self.thread.as_ref().is_some_and(|t| t.root == p.root_id) {
+            self.thread_seen(&p.root_id);
+        }
+        apply_reply(&mut self.posts, &mut self.list.counted, p);
+        if threaded && mine {
+            // I am part of this thread now ("notify me of replies to threads I took part in")
+            self.threads.joined(&p.root_id);
+            if let Some(r) = self.posts.iter_mut().find(|r| r.id == p.root_id && !r.participants.contains(&p.user_id)) {
+                r.participants.push(p.user_id.clone());
+            }
+        }
+    }
+
     /// A new post arrived live (or as the echo of our own send). `channel_type` is only known for live posts.
     fn on_posted(&mut self, p: Post, channel_type: Option<String>) {
         let sent_here = self.delivered(&p) || channel_type.is_none();
@@ -1656,25 +1679,7 @@ impl App {
         // with collapsed reply threads a reply is no channel message: not listed there, not counted, not a reason to mark the channel read
         let threaded = self.caps.crt && !p.root_id.is_empty();
         if !p.root_id.is_empty() {
-            // A reply: show it in its open thread, and bump the chip on its root once.
-            if let Some(th) = self.thread.as_mut().filter(|t| t.root == p.root_id)
-                && !th.posts.iter().any(|x| x.id == p.id)
-            {
-                let at = th.posts.partition_point(|x| x.create_at <= p.create_at);
-                th.posts.insert(at, p.clone());
-                self.panel.jump |= mine; // sending jumps to the bottom, even from further up
-            }
-            if threaded && !mine && self.thread.as_ref().is_some_and(|t| t.root == p.root_id) {
-                self.thread_seen(&p.root_id);
-            }
-            apply_reply(&mut self.posts, &mut self.list.counted, &p);
-            if threaded && mine {
-                // I am part of this thread now ("notify me of replies to threads I took part in")
-                self.threads.joined(&p.root_id);
-                if let Some(r) = self.posts.iter_mut().find(|r| r.id == p.root_id && !r.participants.contains(&p.user_id)) {
-                    r.participants.push(p.user_id.clone());
-                }
-            }
+            self.posted_reply(&p, mine, threaded);
         }
         if self.current.as_deref() == Some(&p.channel_id) {
             if !mine && !threaded {

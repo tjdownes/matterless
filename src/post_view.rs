@@ -640,6 +640,154 @@ fn time_label(ui: &mut egui::Ui, t: Option<jiff::ZonedDateTime>, twelve: bool, s
     }
 }
 
+/// The sender's picture beside a message (a webhook's own, if it has one).
+fn sender_picture(ui: &mut egui::Ui, p: &Post, v: &PostView, account: &str) -> egui::Response {
+    let (pic, pic_click) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+    // no picture of the sender's choosing on a burn-on-read post
+    match p.props.bot.icon(v.caps).map(|u| u.filter(|_| !priority::is_burn(p))) {
+        Some(url) => {
+            if !url.is_some_and(|u| embeds::icon(ui, v, u, pic)) {
+                avatar_at(ui, pic, account, account, None);
+            }
+        }
+        None => {
+            if !v.avatars.contains_key(&p.user_id) {
+                v.want_avatars.borrow_mut().push(p.user_id.clone());
+            }
+            avatar_at(ui, pic, &p.user_id, account, avatar_texture(v.avatars, &p.user_id));
+        }
+    }
+    pic_click
+}
+
+/// The editor in place of a message's text: Enter saves, Shift+Enter is a new line, Esc cancels.
+fn edit_box(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction) {
+    let mut cell = v.editing.borrow_mut();
+    if let Some((_, text, needs_focus)) = cell.as_mut() {
+        let eid = ui.make_persistent_id(("edit-message", &p.id));
+        let focused = ui.memory(|m| m.has_focus(eid)) && !v.modal_open;
+        let enter = focused && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), text));
+        // a menu over the box (spelling suggestions) closes first
+        let esc = focused && !egui::Popup::is_any_open(ui.ctx()) && crate::ui_frame::esc_press(ui).is_some_and(|m| m.is_none());
+        // `escape`: or egui takes the focus away on Esc before `focused` is read
+        let keys = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, tab: false };
+        let out = egui::TextEdit::multiline(text).id(eid).event_filter(keys).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2).show(ui);
+        crate::spell::mark(ui, &out, text);
+        let r = out.response.response;
+        crate::a11y::name(&r, "Edit message");
+        if std::mem::take(needs_focus) {
+            r.request_focus(); // only when the editor has just opened
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() || enter {
+                action.edit_save = Some((p.id.clone(), text.clone()));
+            }
+            if ui.button("Cancel").clicked() || esc {
+                action.edit_cancel = true;
+            }
+            ui.label(RichText::new("Enter saves, Shift+Enter adds a line, Esc cancels (while the box is focused)").size(11.0).color(pal().faint));
+        });
+    }
+}
+
+/// The "N replies" chip of a message with a thread, or with a reply not sent yet. True when it was clicked.
+fn thread_chip(ui: &mut egui::Ui, p: &Post, v: &PostView) -> bool {
+    let chip = match reply_chip(p) {
+        Some(c) if v.has_reply_draft(thread_root(p)) => Some(format!("{c}  ·  Draft")),
+        None if v.has_reply_draft(&p.id) => Some("Draft reply".into()),
+        c => c,
+    };
+    let Some(chip) = chip else { return false };
+    let r = ui.add(egui::Label::new(RichText::new(&chip).size(12.0).color(pal().accent)).sense(Sense::click()));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, format!("Open the thread, {chip}")));
+    if r.hovered() {
+        // it is a link: hand cursor and an underline
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0, pal().accent));
+    }
+    r.on_hover_text("Open the thread").clicked()
+}
+
+/// A message below its name line: the text or its editor, files, cards, reactions, the thread chip. Returns the thread to open.
+fn post_body(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, (threads, editing_this): (bool, bool), action: &mut PostAction) -> Option<String> {
+    let burn = priority::burn_state(p, v.me, priority::left_ms(&v.burn.burns, &p.id));
+    // the Saved and Pinned windows never show a burn-on-read text; nor does a message I wrote once the server blanked it
+    let tomb = |ui: &mut egui::Ui, text: &str| drop(ui.label(RichText::new(text).italics().color(pal().faint)));
+    if v.lean && priority::is_burn(p) {
+        tomb(ui, "Burn-on-read message");
+        return None;
+    }
+    priority::post_labels(ui, p, &burn, v.me, v.burn);
+    match burn {
+        priority::Burn::Sealed => {
+            ui.label(RichText::new(priority::sealed_text(p.props.read_ms, v.burn.secs)).color(pal().muted));
+            if ui.add_enabled(!v.modal_open, egui::Button::new(RichText::new("Click to reveal").strong().color(pal().on_accent)).fill(pal().accent)).clicked() {
+                action.reveal = Some(p.id.clone());
+            }
+            return None;
+        }
+        priority::Burn::Gone => {
+            tomb(ui, "This message has burned.");
+            return None;
+        }
+        priority::Burn::Mine if p.message.is_empty() && p.metadata.files.is_empty() => {
+            tomb(ui, "This message has burned.");
+            return None;
+        }
+        priority::Burn::Mine if ui.add_enabled(!v.modal_open, egui::Link::new(RichText::new("Delete for everyone").size(11.5).color(pal().accent))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
+            action.delete = Some(p.id.clone());
+        }
+        priority::Burn::Open(_) if ui.add(egui::Link::new(RichText::new("Burn now").size(11.5).color(pal().accent))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
+            action.burn = Some(p.id.clone());
+        }
+        _ => {}
+    }
+    if editing_this {
+        edit_box(ui, p, v, action);
+    } else if p.metadata.files.is_empty()
+        && !p.is_system()
+        && let Some(pieces) = jumbo::is_emoji_only(&p.message, |n| v.custom.id(n).is_some())
+    {
+        jumbo::draw(ui, &pieces, v.custom, v.now);
+    } else if !p.message.is_empty() || p.props.cards.is_empty() {
+        folded(ui, &p.id, &p.message, |ui| markdown_body(ui, &p.id, &p.message, &p.props.channels, v));
+    }
+    if p.edit_at > 0 && !editing_this {
+        // the server shows the history to the author only
+        let marker = RichText::new("(edited)").size(11.0).color(pal().faint);
+        if v.lean || p.user_id != v.me || priority::is_burn(p) {
+            ui.label(marker);
+        } else {
+            let r = ui.add(egui::Label::new(marker).sense(Sense::click()));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "Edited. Show the earlier versions"));
+            if r.hovered() || r.has_focus() {
+                ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0, pal().faint));
+            }
+            if r.on_hover_text("Show the earlier versions").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !v.modal_open {
+                action.history = Some(p.id.clone());
+            }
+        }
+    }
+    if p.is_pinned || v.flags.contains(&p.id) {
+        ui.horizontal(|ui| {
+            if p.is_pinned {
+                mark(ui, Icon::Pin, pal().accent);
+                ui.label(RichText::new("Pinned").size(11.0).color(pal().accent));
+            }
+            if v.flags.contains(&p.id) {
+                mark(ui, Icon::Bookmark, pal().away);
+                ui.label(RichText::new("Saved").size(11.0).color(pal().away));
+            }
+        });
+    }
+    draw_files(ui, p, v, action);
+    action.card = cards::draw_post_cards(ui, p, v);
+    embeds::draw(ui, p, v, ask);
+    draw_reactions(ui, p, v, ask, action);
+    draw_acks(ui, p, v, ask, action);
+    (threads && thread_chip(ui, p, v)).then(|| thread_root(p).to_string())
+}
+
 /// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
 /// Ids whose names are unknown are pushed to `ask`.
 pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut Vec<String>, threads: bool) -> PostAction {
@@ -657,122 +805,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
     let editing_this = !v.lean && v.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id);
     let mut who_clicked = None;
     let row = ui.horizontal_top(|ui| {
-        let mut body = |ui: &mut egui::Ui| {
-            let burn = priority::burn_state(p, v.me, priority::left_ms(&v.burn.burns, &p.id));
-            // the Saved and Pinned windows never show a burn-on-read text; nor does a message I wrote once the server blanked it
-            let tomb = |ui: &mut egui::Ui, text: &str| drop(ui.label(RichText::new(text).italics().color(pal().faint)));
-            if v.lean && priority::is_burn(p) {
-                return tomb(ui, "Burn-on-read message");
-            }
-            priority::post_labels(ui, p, &burn, v.me, v.burn);
-            match burn {
-                priority::Burn::Sealed => {
-                    ui.label(RichText::new(priority::sealed_text(p.props.read_ms, v.burn.secs)).color(pal().muted));
-                    if ui.add_enabled(!v.modal_open, egui::Button::new(RichText::new("Click to reveal").strong().color(pal().on_accent)).fill(pal().accent)).clicked() {
-                        action.reveal = Some(p.id.clone());
-                    }
-                    return;
-                }
-                priority::Burn::Gone => return tomb(ui, "This message has burned."),
-                priority::Burn::Mine if p.message.is_empty() && p.metadata.files.is_empty() => return tomb(ui, "This message has burned."),
-                priority::Burn::Mine if ui.add_enabled(!v.modal_open, egui::Link::new(RichText::new("Delete for everyone").size(11.5).color(pal().accent))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
-                    action.delete = Some(p.id.clone());
-                }
-                priority::Burn::Open(_) if ui.add(egui::Link::new(RichText::new("Burn now").size(11.5).color(pal().accent))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
-                    action.burn = Some(p.id.clone());
-                }
-                _ => {}
-            }
-            if editing_this {
-                // The editor replaces the message text: Enter saves, Shift+Enter is a new line, Esc cancels.
-                let mut cell = v.editing.borrow_mut();
-                if let Some((_, text, needs_focus)) = cell.as_mut() {
-                    let eid = ui.make_persistent_id(("edit-message", &p.id));
-                    let focused = ui.memory(|m| m.has_focus(eid)) && !v.modal_open;
-                    let enter = focused && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), text));
-                    // a menu over the box (spelling suggestions) closes first
-                    let esc = focused && !egui::Popup::is_any_open(ui.ctx()) && crate::ui_frame::esc_press(ui).is_some_and(|m| m.is_none());
-                    // `escape`: or egui takes the focus away on Esc before `focused` is read
-                    let keys = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, tab: false };
-                    let out = egui::TextEdit::multiline(text).id(eid).event_filter(keys).desired_width((ui.available_width() - 8.0).max(80.0)).desired_rows(2).show(ui);
-                    crate::spell::mark(ui, &out, text);
-                    let r = out.response.response;
-                    crate::a11y::name(&r, "Edit message");
-                    if std::mem::take(needs_focus) {
-                        r.request_focus(); // only when the editor has just opened
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Save").clicked() || enter {
-                            action.edit_save = Some((p.id.clone(), text.clone()));
-                        }
-                        if ui.button("Cancel").clicked() || esc {
-                            action.edit_cancel = true;
-                        }
-                        ui.label(RichText::new("Enter saves, Shift+Enter adds a line, Esc cancels (while the box is focused)").size(11.0).color(pal().faint));
-                    });
-                }
-            } else if p.metadata.files.is_empty()
-                && !p.is_system()
-                && let Some(pieces) = jumbo::is_emoji_only(&p.message, |n| v.custom.id(n).is_some())
-            {
-                jumbo::draw(ui, &pieces, v.custom, v.now);
-            } else if !p.message.is_empty() || p.props.cards.is_empty() {
-                folded(ui, &p.id, &p.message, |ui| markdown_body(ui, &p.id, &p.message, &p.props.channels, v));
-            }
-            if p.edit_at > 0 && !editing_this {
-                // the server shows the history to the author only
-                let marker = RichText::new("(edited)").size(11.0).color(pal().faint);
-                if v.lean || p.user_id != v.me || priority::is_burn(p) {
-                    ui.label(marker);
-                } else {
-                    let r = ui.add(egui::Label::new(marker).sense(Sense::click()));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "Edited. Show the earlier versions"));
-                    if r.hovered() || r.has_focus() {
-                        ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0, pal().faint));
-                    }
-                    if r.on_hover_text("Show the earlier versions").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !v.modal_open {
-                        action.history = Some(p.id.clone());
-                    }
-                }
-            }
-            if p.is_pinned || v.flags.contains(&p.id) {
-                ui.horizontal(|ui| {
-                    if p.is_pinned {
-                        mark(ui, Icon::Pin, pal().accent);
-                        ui.label(RichText::new("Pinned").size(11.0).color(pal().accent));
-                    }
-                    if v.flags.contains(&p.id) {
-                        mark(ui, Icon::Bookmark, pal().away);
-                        ui.label(RichText::new("Saved").size(11.0).color(pal().away));
-                    }
-                });
-            }
-            draw_files(ui, p, v, &mut action);
-            action.card = cards::draw_post_cards(ui, p, v);
-            embeds::draw(ui, p, v, ask);
-            draw_reactions(ui, p, v, ask, &mut action);
-            draw_acks(ui, p, v, ask, &mut action);
-            let chip = match reply_chip(p) {
-                Some(c) if threads && v.has_reply_draft(thread_root(p)) => Some(format!("{c}  ·  Draft")),
-                None if threads && v.has_reply_draft(&p.id) => Some("Draft reply".into()),
-                c => c,
-            };
-            if threads
-                && let Some(chip) = chip
-                    && {
-                        let r = ui.add(egui::Label::new(RichText::new(&chip).size(12.0).color(pal().accent)).sense(Sense::click()));
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, format!("Open the thread, {chip}")));
-                        if r.hovered() {
-                            // it is a link: hand cursor and an underline
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0, pal().accent));
-                        }
-                        r.on_hover_text("Open the thread").clicked()
-                    }
-                {
-                    open = Some(thread_root(p).to_string());
-                }
-        };
+        let mut body = |ui: &mut egui::Ui| open = post_body(ui, p, v, ask, (threads, editing_this), &mut action);
         if grouped {
             if v.always_time {
                 // the time sits in the avatar gutter, which keeps its 48 points either way
@@ -783,21 +816,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
             ui.vertical(body);
         } else {
             let account = as_name.unwrap_or_else(|| v.names.get(&p.user_id).map_or("?", String::as_str));
-            let (pic, pic_click) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-            // no picture of the sender's choosing on a burn-on-read post
-            match p.props.bot.icon(v.caps).map(|u| u.filter(|_| !priority::is_burn(p))) {
-                Some(url) => {
-                    if !url.is_some_and(|u| embeds::icon(ui, v, u, pic)) {
-                        avatar_at(ui, pic, account, account, None);
-                    }
-                }
-                None => {
-                    if !v.avatars.contains_key(&p.user_id) {
-                        v.want_avatars.borrow_mut().push(p.user_id.clone());
-                    }
-                    avatar_at(ui, pic, &p.user_id, account, avatar_texture(v.avatars, &p.user_id));
-                }
-            }
+            let pic_click = sender_picture(ui, p, v, account);
             // an override name is not the profile that opens, and a screen reader hears that
             let profile_label = || match as_name {
                 Some(n) => format!("Bot message shown as {n}. Opens the profile of the account that posted it"),
