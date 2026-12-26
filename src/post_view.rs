@@ -235,7 +235,8 @@ fn draw_reactions(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<Strin
             let (fill, edge) = if mine { (pal().accent.gamma_multiply(0.22), pal().accent) } else { (pal().panel, pal().border) };
             let picture = std.is_none().then(|| v.custom.texture_at(&name, v.now, ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(40.0, 26.0))))).flatten();
             let text = if picture.is_some() { count.to_string() } else { format!("{glyph} {count}") };
-            let resp = chip(ui, &text, picture, fill, edge).on_hover_ui(|ui| {
+            let said = format!("{} {count}", if std.is_some() { &glyph } else { &name }); // (a picture says nothing)
+            let resp = chip(ui, &text, &said, mine, picture, fill, edge).on_hover_ui(|ui| {
                 let users: Vec<&str> = p.metadata.reactions.iter().filter(|r| r.emoji_name == name).map(|r| r.user_id.as_str()).collect();
                 let (text, missing) = reactors_text(&name, &users, me, v.names);
                 ask.extend(missing); // unknown names are looked up (once) when someone hovers
@@ -281,7 +282,7 @@ fn draw_acks(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, a
 
 /// A reaction chip drawn by hand at a size that depends only on what is in it, never on the pointer: egui's own buttons change their
 /// stroke and padding a little when hovered, which made the text creep by a pixel.
-fn chip(ui: &mut egui::Ui, text: &str, picture: Option<&egui::TextureHandle>, fill: Color32, edge: Color32) -> egui::Response {
+fn chip(ui: &mut egui::Ui, text: &str, name: &str, mine: bool, picture: Option<&egui::TextureHandle>, fill: Color32, edge: Color32) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(13.0), pal().text);
     let image = picture.map(|t| media::fit_size(t.resolution()[0] as i64, t.resolution()[1] as i64, 18.0, 18.0));
     let inner_w = galley.size().x + image.map_or(0.0, |(w, _)| w + 4.0);
@@ -300,7 +301,8 @@ fn chip(ui: &mut egui::Ui, text: &str, picture: Option<&egui::TextureHandle>, fi
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    crate::kit::focus_ring(ui, &r);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, mine, name));
     r
 }
 
@@ -396,6 +398,7 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                     let (w, h) = if f.width > 0 && f.height > 0 { (w, h) } else { media::fit_size(natural.x as i64, natural.y as i64, ui.available_width().clamp(48.0, 360.0), 280.0) };
                     let r = ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(vec2(w, h)).corner_radius(8).sense(Sense::click()));
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open image {name}")));
+                    crate::kit::focus_ring(ui, &r);
                     let r = r.on_hover_text(format!("{name} ({})", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.clicked() {
                         action.image = Some(f.clone());
@@ -444,6 +447,8 @@ fn draw_files(ui: &mut egui::Ui, p: &Post, v: &PostView, action: &mut PostAction
                         ui.painter().rect_filled(egui::Rect::from_min_size(pos, g.size()).expand2(vec2(4.0, 2.0)), CornerRadius::same(4), Color32::from_black_alpha(170));
                         ui.painter().galley(pos, g, Color32::WHITE);
                     }
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Play video {name}")));
+                    crate::kit::focus_ring(ui, &r);
                     let r = r.on_hover_text(format!("{name} ({}). Click to play.", media::human_size(f.size))).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.clicked() {
                         action.video = Some(f.clone());
@@ -971,6 +976,7 @@ fn quick_bar(ui: &mut egui::Ui, p: &Post, rect: egui::Rect, v: &PostView, q: Qui
             }
         };
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint.clone()));
+        crate::kit::focus_ring(ui, &r);
         focused |= r.has_focus();
         let r = r.on_hover_text(hint);
         if *tool == Tool::More {

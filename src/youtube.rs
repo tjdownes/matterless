@@ -207,6 +207,7 @@ impl Open {
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ctx, |ui| {
                 ui.set_width(width);
+                crate::a11y::window(ui, &format!("YouTube, {}", self.title));
                 // the header sits above the picture, never over it: the web view is a native layer above everything egui draws
                 ui.horizontal(|ui| {
                     // the close button first, from the right, so a long title is cut instead of pushing it out

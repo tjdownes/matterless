@@ -169,21 +169,21 @@ fn found_rows<'a>(hits: &'a [&'static emoji::Emoji], found: &[&'a custom_emoji::
     (rows, first_hit)
 }
 
-/// The lines of the whole list, and where each category starts: (icon, first row).
-fn all_rows<'a>(recent: &'a [&'static emoji::Emoji], all: &[&'a custom_emoji::Emoji], custom: &custom_emoji::State, tone: u8) -> (Vec<Row<'a>>, Vec<(&'static str, usize)>) {
+/// The lines of the whole list, and where each category starts: (icon, name, first row).
+fn all_rows<'a>(recent: &'a [&'static emoji::Emoji], all: &[&'a custom_emoji::Emoji], custom: &custom_emoji::State, tone: u8) -> (Vec<Row<'a>>, Vec<(&'static str, &'static str, usize)>) {
     let (mut rows, mut tabs) = (Vec::new(), Vec::new());
     if !recent.is_empty() {
-        tabs.push(("🕘", rows.len()));
+        tabs.push(("🕘", "Frequently used", rows.len()));
         rows.push(Row::Header("Frequently used".into()));
         rows.extend(recent.chunks(COLS).map(|c| Row::Standard(c, 0)));
     }
     for (g, (title, icon)) in emoji::GROUPS.iter().enumerate() {
-        tabs.push((icon, rows.len()));
+        tabs.push((icon, title, rows.len()));
         rows.push(Row::Header((*title).into()));
         rows.extend(emoji::in_group(g).chunks(COLS).map(|c| Row::Standard(c, tone)));
     }
     if !all.is_empty() || custom.error().is_some() || custom.loading() {
-        tabs.push(("★", rows.len()));
+        tabs.push(("★", "Custom", rows.len()));
         rows.push(Row::Header(if custom.loading() && all.is_empty() { "Custom (loading…)".into() } else { "Custom".to_string() }));
         rows.extend(all.chunks(COLS).map(|c| Row::Custom(c.to_vec())));
     }
@@ -191,12 +191,15 @@ fn all_rows<'a>(recent: &'a [&'static emoji::Emoji], all: &[&'a custom_emoji::Em
 }
 
 /// Category tabs: a click scrolls the list to that category (the row it starts at is returned).
-fn tab_bar(ui: &mut egui::Ui, tabs: &[(&str, usize)], width: f32) -> Option<usize> {
+fn tab_bar(ui: &mut egui::Ui, tabs: &[(&str, &str, usize)], width: f32) -> Option<usize> {
     let mut jump: Option<usize> = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        for (icon, at) in tabs {
-            if ui.add(egui::Button::new(RichText::new(*icon).size(17.0)).frame(false).min_size(vec2(width / tabs.len().max(1) as f32, 28.0))).clicked() {
+        for (icon, name, at) in tabs {
+            let r = ui.add(egui::Button::new(RichText::new(*icon).size(17.0)).frame(false).min_size(vec2(width / tabs.len().max(1) as f32, 28.0))).on_hover_text(*name);
+            crate::a11y::name(&r, name);
+            crate::kit::focus_ring(ui, &r);
+            if r.clicked() {
                 jump = Some(*at);
             }
         }
@@ -284,6 +287,7 @@ fn cell(ui: &mut egui::Ui, draw: impl FnOnce(&egui::Painter, egui::Pos2), tip: &
         ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::same(6), pal().raised);
     }
     draw(ui.painter(), rect.center());
+    crate::kit::focus_ring(ui, &r);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }

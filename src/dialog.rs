@@ -148,6 +148,7 @@ impl<'a> Dialog<'a> {
         let frame = egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border)).corner_radius(12).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(90) });
         let modal = crate::motion::modal(ctx, host.make_persistent_id(self.id));
         let draw = |ui: &mut egui::Ui| {
+            crate::a11y::window(ui, self.title);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0); // the chrome sits flush; the body and footer set their own gaps
             ui.set_width(size.x);
             let head_w = size.x - sp::S4 - sp::S3;

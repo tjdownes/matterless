@@ -399,7 +399,7 @@ impl App {
                         }
                     }
                     if rights & ADD != 0 {
-                        ui.menu_button("+", |ui| {
+                        let r = ui.menu_button("+", |ui| {
                             crate::kit::menu(ui);
                             for (label, file) in [("Add link bookmark…", false), ("Add file bookmark…", true)] {
                                 if ui.add_enabled(!busy && n < MAX, egui::Button::new(label)).clicked() {
@@ -409,6 +409,7 @@ impl App {
                         })
                         .response
                         .on_hover_text("Add a bookmark");
+                        crate::a11y::name(&r, "Add a bookmark");
                     }
                 });
             });

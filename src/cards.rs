@@ -204,7 +204,7 @@ fn actions(ui: &mut egui::Ui, acts: &[Act], v: &PostView, target: Option<(&str, 
                     Some((source, chosen)) => {
                         let salt = ui.make_persistent_id(("action", i));
                         let hint = if a.name.is_empty() { "Choose" } else { &a.name };
-                        Menu { salt, hint, chosen, multi: false, source, known: &[] }.show(ui, (v.names, v.channels)).map(|(_, v)| Some(v))
+                        Menu { salt, hint, chosen, multi: false, source, known: &[] }.show(ui, (v.names, v.channels), hint).map(|(_, v)| Some(v))
                     }
                     None => {
                         let mut text = RichText::new(&a.name);

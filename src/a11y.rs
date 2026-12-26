@@ -13,7 +13,17 @@ pub fn live(r: &egui::Response, ctx: &egui::Context, mode: egui::accesskit::Live
 
 /// The screen-reader name of a widget that has no visible label of its own (a text box with only a placeholder).
 pub fn name(r: &egui::Response, name: &str) {
-    r.ctx.accesskit_node_builder(r.id, |n| n.set_label(name.to_string()));
+    r.ctx.accesskit_node_builder(r.id, |n| n.set_label(crate::text::flat(name, 200)));
+}
+
+/// Names the window that `ui` is in, once for all it holds: a screen reader says it when the focus moves in.
+pub fn window(ui: &egui::Ui, title: &str) {
+    if let Some(w) = ui.stack().iter().find(|s| s.kind() == Some(egui::UiKind::Modal)) {
+        ui.ctx().accesskit_node_builder(w.unique_id, |n| {
+            n.set_label(crate::text::flat(title, 200));
+            n.set_modal();
+        });
+    }
 }
 
 /// A one-pixel invisible label that screen readers announce whenever `text` changes (a new message in the open channel).
@@ -274,30 +284,53 @@ pub mod tests {
         }
     }
 
-    /// Every control of every demo scene has a name a screen reader can say. (The admin console's scenes are left to its own work.)
+    type Nodes = Vec<(egui::accesskit::NodeId, egui::accesskit::Node)>;
+
+    /// One frame of the whole app (`demo_tick` opens the scene's window), and its tree.
+    fn step(ctx: &egui::Context, app: &mut crate::App, i: u32, events: Vec<egui::Event>) -> Nodes {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), time: Some(f64::from(i) * 0.1), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            app.main_ui(ui);
+            app.demo_tick(ui.ctx());
+        });
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.expect("accesskit is on").nodes
+    }
+
+    /// The scene set up and settled, and its tree.
+    fn scene(name: &'static str) -> (egui::Context, crate::App, Nodes) {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = crate::demo::app(&ctx, name);
+        let nodes = (0..40).map(|i| step(&ctx, &mut app, i, vec![])).last().expect("forty frames");
+        (ctx, app, nodes)
+    }
+
+    fn is_control(n: &egui::accesskit::Node) -> bool {
+        use egui::accesskit::{Action, Role};
+        (n.supports_action(Action::Click) || n.supports_action(Action::Focus)) && !matches!(n.role(), Role::Label | Role::ScrollBar)
+    }
+
+    /// Every control of every demo scene has a name a screen reader can say, and every scene shows something of its own.
     #[test]
     fn every_control_in_the_demo_scenes_has_a_name() {
-        use egui::accesskit::{Action, Role};
-        let mut bad = std::collections::BTreeSet::new();
-        for scene in crate::demo::SCENES.iter().filter(|s| !s.starts_with("admin")) {
-            let ctx = egui::Context::default();
-            ctx.enable_accesskit();
-            let mut app = crate::demo::app(&ctx, scene);
-            for i in 0..40 {
-                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), time: Some(i as f64 * 0.1), ..Default::default() };
-                let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
-                out.textures_delta.clear();
-                if i < 39 {
-                    continue;
-                }
-                for (_, n) in &out.platform_output.accesskit_update.expect("accesskit is on").nodes {
-                    let control = (n.supports_action(Action::Click) || n.supports_action(Action::Focus)) && !matches!(n.role(), Role::Label | Role::ScrollBar);
-                    if control && n.label().is_none_or(str::is_empty) && n.labelled_by().is_empty() {
-                        bad.insert(format!("{scene}: {:?} {:?}", n.role(), n.bounds()));
-                    }
-                }
+        let names = |nodes: &Nodes| nodes.iter().filter_map(|(_, n)| n.label().or(n.value()).map(str::to_string)).collect::<std::collections::BTreeSet<_>>();
+        let main = names(&scene("main").2);
+        let (mut bad, mut plain) = (std::collections::BTreeSet::new(), vec![]);
+        for s in crate::demo::SCENES {
+            let nodes = scene(s).2;
+            for (_, n) in nodes.iter().filter(|(_, n)| is_control(n) && n.label().is_none_or(|l| l.trim().is_empty()) && n.labelled_by().is_empty()) {
+                bad.insert(format!("{s}: {:?} {:?} {:?}", n.role(), n.value(), n.bounds()));
+            }
+            // (what the admin console's scenes lack is mtl-6xom)
+            if s.starts_with("admin") {
+                bad.retain(|b: &String| !b.starts_with(s));
+            }
+            if s != "main" && names(&nodes).is_subset(&main) {
+                plain.push(s);
             }
         }
-        assert!(bad.is_empty(), "controls with no name:\n{}", bad.into_iter().collect::<Vec<_>>().join("\n"));
+        assert!(plain.is_empty(), "scenes that show only the main window: {plain:?}");
+        assert!(bad.is_empty(), "{} controls with no name:\n{}", bad.len(), bad.into_iter().collect::<Vec<_>>().join("\n"));
     }
 }

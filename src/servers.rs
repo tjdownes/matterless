@@ -621,6 +621,7 @@ impl App {
         let (mut done, mut ok) = (false, false);
         let r = motion::modal(ctx, egui::Id::NULL.with("server_dlg")).show(ctx, |ui| {
             ui.set_width(340.0);
+            crate::a11y::window(ui, if matches!(dlg, Dlg::Rename(_)) { "Rename this server" } else { "Remove a server" });
             let action = match &mut dlg {
                 Dlg::Rename(name) => {
                     ui.label(RichText::new("Name of this server").strong());

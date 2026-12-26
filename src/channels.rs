@@ -1075,13 +1075,14 @@ fn create_part(ui: &mut egui::Ui, d: &mut ChanDlg, n: &NewChan, focus: bool, a: 
             let shown = n.cats.iter().find(|(id, _)| Some(*id) == pick.as_deref()).map_or("Channels", |(_, n)| *n);
             ui.add_space(crate::kit::sp::S1);
             ui.label(crate::kit::caption("Add to category"));
-            egui::ComboBox::from_id_salt("chan-cat").selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
+            let r = egui::ComboBox::from_id_salt("chan-cat").selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
                 for (id, name) in n.cats {
                     if ui.selectable_label(Some(*id) == pick.as_deref(), *name).clicked() {
                         d.cat = Some(id.to_string());
                     }
                 }
             });
+            crate::a11y::name(&r.response, "Add to category");
         }
         if (d.name.clone(), d.url.clone(), d.private) != before {
             d.error.clear(); // what was refused may be fine now

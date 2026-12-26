@@ -553,12 +553,13 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 let pick = |ui: &mut egui::Ui, name: &str, any: &str, cur: &mut String, opts: &[(String, String)]| {
                     let shown = opts.iter().find(|o| o.0 == *cur).map_or(any, |o| o.1.as_str());
-                    egui::ComboBox::from_id_salt(name).selected_text(format!("{name}: {}", clean_to(shown, 24))).show_ui(ui, |ui| {
+                    let r = egui::ComboBox::from_id_salt(name).selected_text(format!("{name}: {}", clean_to(shown, 24))).show_ui(ui, |ui| {
                         ui.selectable_value(cur, String::new(), any);
                         for (id, label) in opts {
                             ui.selectable_value(cur, id.clone(), clean_to(label, 40));
                         }
                     });
+                    crate::a11y::name(&r.response, name);
                 };
                 if d.saved {
                     pick(ui, "Channel", "Any channel", &mut d.f.channel, &cache.channels);
@@ -569,15 +570,17 @@ impl App {
                         *flag = !*flag;
                     }
                 }
-                egui::ComboBox::from_id_salt("Date").selected_text(Age::ALL.iter().find(|a| a.0 == d.f.age).map_or("", |a| a.1)).show_ui(ui, |ui| {
+                let date = egui::ComboBox::from_id_salt("Date").selected_text(Age::ALL.iter().find(|a| a.0 == d.f.age).map_or("", |a| a.1)).show_ui(ui, |ui| {
                     for (age, name) in Age::ALL {
                         ui.selectable_value(&mut d.f.age, age, name);
                     }
                 });
-                egui::ComboBox::from_id_salt("Sort").selected_text(if d.f.sort == Sort::Newest { "Newest first" } else { "Oldest first" }).show_ui(ui, |ui| {
+                crate::a11y::name(&date.response, "Date");
+                let sort = egui::ComboBox::from_id_salt("Sort").selected_text(if d.f.sort == Sort::Newest { "Newest first" } else { "Oldest first" }).show_ui(ui, |ui| {
                     ui.selectable_value(&mut d.f.sort, Sort::Newest, "Newest first");
                     ui.selectable_value(&mut d.f.sort, Sort::Oldest, "Oldest first");
                 });
+                crate::a11y::name(&sort.response, "Order");
                 if d.f.active() && ui.button("Clear filters").clicked() {
                     d.f.clear();
                 }

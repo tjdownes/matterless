@@ -92,7 +92,7 @@ pub fn in_row(ui: &mut egui::Ui, row: &str, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// A button's own stroke (none, or the border) also replaces egui's focus outline, so the focus is drawn: a ring just outside.
-fn focus_ring(ui: &egui::Ui, r: &Response) {
+pub fn focus_ring(ui: &egui::Ui, r: &Response) {
     if r.has_focus() {
         ui.painter().rect_stroke(r.rect.expand(2.0), RADIUS + 2, Stroke::new(2.0, pal().accent), egui::StrokeKind::Outside);
     }

@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **More controls have a name for screen readers** (bead mtl-c9yx): the drop-down lists of the saved and pinned messages, of a custom status and of a new channel's category, the text of a custom status, people out of view in the direct message window, the emoji categories, reactions with a picture (and whether you reacted), videos in messages, the player's volume and position, the **+** of the bookmarks bar, and the player, picture, YouTube and server windows themselves. The test for this had only ever looked at the main window; it now opens all 90 scenes of the demo.
+- **Fixed: Left and Right could not change the player's volume** with the keyboard on its slider; they always moved the position.
 - **Fixed: the details of a group message showed an error to guests** ("Could not list the teams for a channel"), where turning it into a channel is simply not offered to them (bead mtl-c2o5).
 - **The worker's 786-line list of commands is split into one function per family (developers)** (bead mtl-8uld), in `src/worker/run.rs`. Which commands run in order, and which in the background, is unchanged.
 - **Four counters that no longer counted anything are gone (developers)** (bead mtl-wged): they told answers of an earlier sign-in apart, which cannot arrive any more since a sign-out builds a fresh app with its own channels.
