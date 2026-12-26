@@ -999,16 +999,17 @@ impl Client {
 
     /// Whether collapsed reply threads are on for me, for the server's `CollapsedThreads` setting.
     fn crt_for(&self, server: &str) -> R<bool> {
-        // my own choice only matters where the server leaves it to me; unset means the server's default (it answers 400 then, not 404)
-        let mine = if server.starts_with("default_") {
-            match self.get::<Value>("/users/me/preferences/display_settings/name/collapsed_reply_threads") {
-                Err(e) if !matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(400 | 404))) => return Err(e),
-                r => r.ok(),
+        // my own choice only matters where the server leaves it to me. The whole category is read: one preference that is unset is a 400,
+        // the same as a database that fails; a category with nothing in it is a 404
+        let mine: Vec<Value> = if server.starts_with("default_") {
+            match self.get("/users/me/preferences/display_settings") {
+                Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => vec![],
+                r => r?,
             }
         } else {
-            None
+            vec![]
         };
-        Ok(crate::threads::crt_on(server, mine.as_ref().and_then(|p| p["value"].as_str())))
+        Ok(crate::threads::crt_on(server, mine.iter().find(|p| p["name"] == "collapsed_reply_threads").and_then(|p| p["value"].as_str())))
     }
 
     /// `caps().crt`, but not being able to tell is an error.
