@@ -194,7 +194,7 @@ impl App {
         let free = !other_modal && self.switcher.is_none() && self.search.is_none();
         let cmd = egui::Modifiers::COMMAND;
         let shifted = cmd | egui::Modifiers::SHIFT;
-        let in_reply = self.thread.is_some() && self.box_ids[1].is_some() && ui.memory(|m| m.focused()) == self.box_ids[1];
+        let in_reply = self.thread.is_some() && self.boxes.ids[1].is_some() && ui.memory(|m| m.focused()) == self.boxes.ids[1];
         if free {
             self.nav_keys(ui, in_reply);
         }
@@ -413,7 +413,7 @@ mod tests {
         assert!(app.settings_open.is_some());
         press(&mut app, &ctx, Key::Escape, M::NONE);
         assert!(app.settings_open.is_none());
-        assert_eq!(ctx.memory(|m| m.focused()), app.box_ids[0]);
+        assert_eq!(ctx.memory(|m| m.focused()), app.boxes.ids[0]);
     }
 
     #[test]
@@ -512,12 +512,12 @@ mod tests {
         assert!(app.unread.is_empty());
 
         // Shift+Up in the empty box opens a thread with the reply box focused; Cmd+. closes it and reopens it
-        let composer = app.box_ids[0].unwrap();
+        let composer = app.boxes.ids[0].unwrap();
         ctx.memory_mut(|m| m.request_focus(composer));
         frame(&mut app, &ctx, vec![]);
         press(&mut app, &ctx, Key::ArrowUp, M::SHIFT);
         let root = app.thread.as_ref().expect("a thread opened").root.clone();
-        assert_eq!(ctx.memory(|m| m.focused()), app.box_ids[1]);
+        assert_eq!(ctx.memory(|m| m.focused()), app.boxes.ids[1]);
         assert!(app.edit.open.borrow().is_none(), "Shift+Up is not Up");
         press(&mut app, &ctx, Key::Period, M::COMMAND);
         assert!(app.thread.is_none());

@@ -505,7 +505,7 @@ impl App {
     fn typing_in(&self, ui: &egui::Ui) -> Option<egui::Id> {
         let drafts = [Some(&self.draft), self.thread.as_ref().map(|t| &t.draft)];
         let id = ui.memory(|m| m.focused())?;
-        self.box_ids.iter().zip(drafts).any(|(b, d)| *b == Some(id) && d.is_some_and(|d| !d.trim().is_empty())).then_some(id)
+        self.boxes.ids.iter().zip(drafts).any(|(b, d)| *b == Some(id) && d.is_some_and(|d| !d.trim().is_empty())).then_some(id)
     }
 
     pub fn interact_ui(&mut self, ui: &mut egui::Ui) {
@@ -785,7 +785,7 @@ mod tests {
         for late in [false, true] {
             let (ctx, mut app) = demo_app();
             (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
-            let composer = app.box_ids[0].unwrap();
+            let composer = app.boxes.ids[0].unwrap();
             ctx.memory_mut(|m| m.request_focus(composer));
             frame(&ctx, &mut app, vec![egui::Event::Text("hel".into())]);
             app.interact.asked("t".into(), "c".into(), "team".into());
@@ -814,7 +814,7 @@ mod tests {
         for target in ["second box", "Submit"] {
             let (ctx, mut app) = demo_app();
             (0..3).for_each(|_| frame(&ctx, &mut app, vec![]));
-            ctx.memory_mut(|m| m.request_focus(app.box_ids[0].unwrap()));
+            ctx.memory_mut(|m| m.request_focus(app.boxes.ids[0].unwrap()));
             frame(&ctx, &mut app, vec![egui::Event::Text("hello".into())]);
             app.interact.asked("t".into(), "c".into(), "team".into());
             app.interact.arrived(parse_event(&two).unwrap());

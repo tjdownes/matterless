@@ -861,7 +861,7 @@ mod tests {
             frame(&mut app, vec![]);
         }
         set_enabled(true);
-        let id = app.box_ids[0].expect("the message box");
+        let id = app.boxes.ids[0].expect("the message box");
         let checkers: [(Rc<dyn Checker>, &str); 2] = [(Rc::new(Late::default()), "say wrold now"), (Rc::new(Fake(Cell::new(0))), "say world now")];
         for (checker, left) in checkers {
             STATE.with_borrow_mut(|s| *s = State { checker: Some(Some(checker)), ..Default::default() });

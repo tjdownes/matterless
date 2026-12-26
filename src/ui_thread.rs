@@ -11,8 +11,8 @@ impl App {
     pub(crate) fn paste_files(&mut self, ui: &mut egui::Ui, any_modal: bool) {
         if !any_modal && self.current.is_some() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
             let focus = ui.memory(|m| m.focused());
-            let in_thread = focus.is_some() && focus == self.box_ids[1];
-            if focus.is_none() || in_thread || focus == self.box_ids[0] {
+            let in_thread = focus.is_some() && focus == self.boxes.ids[1];
+            if focus.is_none() || in_thread || focus == self.boxes.ids[0] {
                 let files = attach::clipboard_files();
                 if !files.is_empty() {
                     ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))));
@@ -69,7 +69,7 @@ impl App {
                     let boxed = egui::Frame::new().fill(pal().ground).stroke(Stroke::new(1.0, pal().border)).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
                         let id = ui.make_persistent_id("thread_composer");
                         fa.th_id = Some(id);
-                        self.box_ids[1] = Some(id);
+                        self.boxes.ids[1] = Some(id);
                         if std::mem::take(&mut self.focus_reply) {
                             ui.memory_mut(|m| m.request_focus(id));
                         }
@@ -91,7 +91,7 @@ impl App {
                         let enter = !any_modal && fa.thread_focus && ui.input_mut(|i| settings::send_pressed(i, settings::send_mode(), &th.draft));
                         let keep_keys = self.comp.open.as_ref().is_some_and(|c| c.thread);
                         let env = composer::Env { known: &self.links.known, md: &self.md, guard: &self.links.guard, custom: &self.custom };
-                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.attach.pickers > 0, focused: fa.thread_focus, compact: true, locked, env, schedule: self.caps.scheduled, send: None };
+                        let mut core = composer::Core { id, draft: &mut th.draft, atts: &mut th.attachments, hint: "Reply…", preview: self.boxes.preview[1], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.attach.pickers > 0, focused: fa.thread_focus, compact: true, locked, env, schedule: self.caps.scheduled, send: None };
                         let shown = composer::show(ui, &mut core);
                         fa.retry.extend(shown.retry);
                         let bar = shown.bar;
@@ -107,7 +107,7 @@ impl App {
                         }
                         fa.toggle_format |= bar.toggle_format;
                         if bar.toggle_preview {
-                            self.preview[1] = !self.preview[1];
+                            self.boxes.preview[1] = !self.boxes.preview[1];
                         }
                         if bar.attach {
                             fa.thread_pick = Some((th.root.clone(), th.channel.clone()));
@@ -128,7 +128,7 @@ impl App {
                             if why.is_some() {
                                 fa.thread_note = why;
                             } else if !massmention::hold(&mut self.mass.open, mass_on && !massmention::quiet_command(&self.cmdst, &th.draft), confirmed.as_deref(), &th.channel, &th.root, &th.draft) {
-                                self.preview[1] = false;
+                                self.boxes.preview[1] = false;
                                 fa.reply = Some((th.channel.clone(), th.root.clone(), std::mem::take(&mut th.draft), std::mem::take(&mut th.attachments)));
                             }
                             ui.memory_mut(|m| m.request_focus(id));

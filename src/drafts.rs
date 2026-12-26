@@ -473,7 +473,7 @@ mod tests {
             app.caps.burn = true;
             app.send.opts.burn = true;
             app.draft = "secret".into();
-            ctx.memory_mut(|m| m.request_focus(app.box_ids[0].unwrap()));
+            ctx.memory_mut(|m| m.request_focus(app.boxes.ids[0].unwrap()));
             frame(&mut app, vec![]);
             frame(&mut app, vec![]);
             if send {
@@ -482,7 +482,7 @@ mod tests {
                 app.open_channel("c-design".into());
             }
             assert!(app.draft.is_empty(), "send {send}");
-            ctx.memory_mut(|m| m.request_focus(app.box_ids[0].unwrap()));
+            ctx.memory_mut(|m| m.request_focus(app.boxes.ids[0].unwrap()));
             frame(&mut app, vec![]);
             frame(&mut app, key(egui::Key::Z, egui::Modifiers::COMMAND));
             assert_eq!(app.draft, "", "send {send}");

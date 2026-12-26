@@ -104,7 +104,7 @@ impl App {
 
     pub(crate) fn mass_ui(&mut self, ui: &mut egui::Ui) {
         // the frame after the dialog went: its modal layer no longer takes the focus away from the box
-        if let Some(id) = self.mass.focus.take().and_then(|b| self.box_ids[b]) {
+        if let Some(id) = self.mass.focus.take().and_then(|b| self.boxes.ids[b]) {
             ui.memory_mut(|mem| mem.request_focus(id));
         }
         let Some(mut m) = self.mass.open.take() else { return };
@@ -123,7 +123,7 @@ impl App {
         if !std::mem::replace(&mut m.asked, true) {
             self.cmd(Cmd::MemberCount(m.channel.clone()));
             // or a second Enter, a moment later, still types into the box
-            let held = if forward { ui.memory(|mem| mem.focused()) } else { self.box_ids[usize::from(!m.root.is_empty())] };
+            let held = if forward { ui.memory(|mem| mem.focused()) } else { self.boxes.ids[usize::from(!m.root.is_empty())] };
             if let Some(id) = held {
                 ui.memory_mut(|mem| mem.surrender_focus(id));
             }
@@ -201,7 +201,7 @@ mod app_tests {
 
     /// Press Enter in the channel box (0) or the reply box (1).
     fn press(ctx: &egui::Context, app: &mut App, b: usize) {
-        let id = app.box_ids[b].unwrap();
+        let id = app.boxes.ids[b].unwrap();
         ctx.memory_mut(|m| m.request_focus(id));
         frame(app, vec![]);
         frame(app, enter());
@@ -273,7 +273,7 @@ mod app_tests {
             let (tx, rx) = std::sync::mpsc::channel();
             app.tx = tx;
             let sends = || rx.try_iter().filter(|c| matches!(c, Cmd::Send { .. })).count();
-            let focused = |ctx: &egui::Context, app: &App| ctx.memory(|m| m.focused()) == app.box_ids[b];
+            let focused = |ctx: &egui::Context, app: &App| ctx.memory(|m| m.focused()) == app.boxes.ids[b];
 
             // Esc, and a second Enter right after the dialog opened, send nothing
             *draft(&mut app, b) = "@all hello".into();
@@ -298,7 +298,7 @@ mod app_tests {
             for _ in 0..3 {
                 frame(&mut app, vec![]);
             }
-            let state = (app.mass.open.as_ref().map(|m| m.ok), draft(&mut app, b).clone(), ctx.memory(|m| m.focused()), app.box_ids[b]);
+            let state = (app.mass.open.as_ref().map(|m| m.ok), draft(&mut app, b).clone(), ctx.memory(|m| m.focused()), app.boxes.ids[b]);
             assert!(app.mass.open.is_none() && draft(&mut app, b).is_empty() && focused(&ctx, &app), "box {b}: sent {state:?}");
             assert_eq!(sends(), 1, "box {b}");
 

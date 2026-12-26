@@ -79,7 +79,7 @@ impl App {
         }
         // Cmd+L (the web client's Ctrl+Shift+L is Browse channels here): the cursor to the message box
         if ui.input_mut(|i| !i.modifiers.shift && !i.modifiers.alt && i.consume_key(M::COMMAND, Key::L))
-            && let Some(id) = self.box_ids[0]
+            && let Some(id) = self.boxes.ids[0]
         {
             ui.ctx().memory_mut(|m| m.request_focus(id));
         }
@@ -182,7 +182,7 @@ mod tests {
         let other = app.channels.iter().find(|c| c.id != first).unwrap().id.clone();
 
         press(&mut app, Key::L, M::COMMAND);
-        assert_eq!(ctx.memory(|m| m.focused()), app.box_ids[0]);
+        assert_eq!(ctx.memory(|m| m.focused()), app.boxes.ids[0]);
 
         // the newest message gets the picker, also when Shift turns the key into `|`
         let last = channel_posts(&app.posts, None).into_iter().rev().find(|p| !p.is_system()).expect("demo messages").id.clone();

@@ -85,7 +85,7 @@ impl App {
                     let hint = format!("Message {}", fa.title.as_deref().unwrap_or(""));
                     // Enter sends, Shift+Enter is a newline.
                     let id = ui.make_persistent_id("composer");
-                    self.box_ids[0] = Some(id);
+                    self.boxes.ids[0] = Some(id);
                     let focused = ui.memory(|m| m.has_focus(id));
                     fa.composer_focus = focused;
                     // While suggestions are open, the arrows, Tab and Enter belong to them and Esc closes them.
@@ -136,7 +136,7 @@ impl App {
                     if let Some(ch) = &self.current {
                         self.send.switch_box(ch);
                     }
-                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attach.open, hint: &hint, preview: self.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.attach.pickers > 0, focused, compact: false, locked, env, schedule: self.caps.scheduled, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
+                    let mut core = composer::Core { id, draft: &mut self.draft, atts: &mut self.attach.open, hint: &hint, preview: self.boxes.preview[0], format_on: self.settings.format_bar, keep_keys, modal: any_modal || self.attach.pickers > 0, focused, compact: false, locked, env, schedule: self.caps.scheduled, send: (self.caps.priority_or_burn() || self.send.opts.is_set()).then_some((&self.caps, &mut self.send.opts)) };
                     let shown = composer::show(ui, &mut core);
                     fa.retry.extend(shown.retry);
                     let bar = shown.bar;
@@ -159,7 +159,7 @@ impl App {
                     }
                     fa.toggle_format |= bar.toggle_format;
                     if bar.toggle_preview {
-                        self.preview[0] = !self.preview[0];
+                        self.boxes.preview[0] = !self.boxes.preview[0];
                     }
                     if bar.attach && let Some(ch) = self.current.clone() {
                         self.attach.pickers += 1;
@@ -212,7 +212,7 @@ impl App {
         }
         if fa.toggle_format {
             self.settings.format_bar = !self.settings.format_bar;
-            self.preview = [false; 2]; // the preview is part of the formatting bar
+            self.boxes.preview = [false; 2]; // the preview is part of the formatting bar
             self.save_settings();
         }
         if let Some(thread) = fa.emoji_into {
@@ -241,7 +241,7 @@ impl App {
                     return; // asked first: the text stays in the box
                 }
                 let msg = std::mem::take(&mut self.draft);
-                self.preview[0] = false;
+                self.boxes.preview[0] = false;
                 let (files, opts) = (std::mem::take(&mut self.attach.open), std::mem::take(&mut self.send.opts));
                 self.send_post(ch, String::new(), msg, files, opts);
             }

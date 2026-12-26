@@ -76,7 +76,7 @@ impl Device {
     /// Enter in the message box (`thread`: the reply box).
     pub(crate) fn enter(&mut self, thread: bool) {
         (0..3).for_each(|_| drop(self.frame(vec![])));
-        let id = self.app.box_ids[usize::from(thread)].expect("the box");
+        let id = self.app.boxes.ids[usize::from(thread)].expect("the box");
         self.app.ctx.memory_mut(|m| m.request_focus(id));
         self.frame(vec![]);
         for pressed in [true, false] {

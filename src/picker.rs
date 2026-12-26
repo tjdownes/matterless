@@ -336,7 +336,7 @@ mod tests {
         ctx.enable_accesskit();
         let mut a = App::new(ctx.clone(), Default::default(), None);
         a.me = serde_json::from_value(serde_json::json!({"id": "u1", "username": "tj"})).ok();
-        a.box_ids[0] = Some(egui::Id::NULL.with("box"));
+        a.boxes.ids[0] = Some(egui::Id::NULL.with("box"));
         a.picker = Some((PickFor::Box { thread: false }, String::new(), true));
         frame(&ctx, &mut a, vec![]);
         let tree = frame(&ctx, &mut a, vec![]).expect("accesskit is on");

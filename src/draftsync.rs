@@ -413,7 +413,7 @@ impl App {
         };
         match open {
             Some(d) => {
-                if let Some(id) = self.box_ids[n] && let Some(mut st) = egui::TextEdit::load_state(&self.ctx, id) && let Some(mut at) = st.cursor.char_range() {
+                if let Some(id) = self.boxes.ids[n] && let Some(mut st) = egui::TextEdit::load_state(&self.ctx, id) && let Some(mut at) = st.cursor.char_range() {
                     for c in [&mut at.primary, &mut at.secondary] {
                         c.index = merge3::follow(d, &text, c.index.into()).into();
                     }
@@ -1451,7 +1451,7 @@ mod tests {
     fn nothing_enters_a_box_while_someone_types_in_it() {
         let ctx = egui::Context::default();
         let (mut app, rx) = app();
-        (app.ctx, app.box_ids[0]) = (ctx.clone(), Some(egui::Id::NULL.with("box")));
+        (app.ctx, app.boxes.ids[0]) = (ctx.clone(), Some(egui::Id::NULL.with("box")));
         step(&mut app, 0.0);
         app.on_draft_live(false, at("end", 1_000));
         app.sync_drafts();
@@ -1461,12 +1461,12 @@ mod tests {
             app.on_draft_live(false, at("top\nend", 2_000));
             assert_eq!(app.draft, typed);
         }
-        composer::set_selection(&ctx, app.box_ids[0].unwrap(), (2, 2));
+        composer::set_selection(&ctx, app.boxes.ids[0].unwrap(), (2, 2));
         step(&mut app, 1.0);
         assert_eq!(app.draft, "my end", "still typing");
         step(&mut app, 1.5);
         assert_eq!(app.draft, "top\nmy end", "after the pause, without another event");
-        assert_eq!(composer::selection(&ctx, app.box_ids[0].unwrap(), &app.draft), (6, 6), "the cursor is still after my word");
+        assert_eq!(composer::selection(&ctx, app.boxes.ids[0].unwrap(), &app.draft), (6, 6), "the cursor is still after my word");
         assert!(writes(&rx).is_empty(), "nothing was written over theirs");
         step(&mut app, 3.0);
         assert_eq!(writes(&rx), [(chan(C), Some("top\nmy end".into()))]);

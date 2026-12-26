@@ -115,7 +115,7 @@ mod tests {
         app.open_thread(root);
         frame(&mut app, vec![]);
         for b in [0, 1] {
-            let id = app.box_ids[b].unwrap();
+            let id = app.boxes.ids[b].unwrap();
             let draft = |app: &mut App| if b == 0 { app.draft.clone() } else { app.thread.as_ref().unwrap().draft.clone() };
             let text = format!("box {b} @a");
             if b == 0 { app.draft = text.clone() } else { app.thread.as_mut().unwrap().draft = text.clone() }

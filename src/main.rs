@@ -537,13 +537,8 @@ struct App {
     /// Slash commands of this team and the answer of the last one (spec 033).
     cmdst: commands::State,
     interact: interact::State,
-    /// Preview instead of editor in the channel box and the thread box, and the ids of their text boxes (the emoji picker and the
-    /// formatting bar edit them from outside).
-    preview: [bool; 2],
-    box_ids: [Option<egui::Id>; 2],
-    /// The box that had the keyboard last (0 message, 1 reply), and how many frames are left to hand it back after a window: see `refocus_box`.
-    last_box: usize,
-    refocus: u8,
+    /// The two message boxes (0 the channel's, 1 the reply's) beside their text.
+    boxes: composer::Boxes,
     reactions_in_flight: ReactionTracker,
     /// What the server offers for priority and burn-on-read.
     caps: priority::Caps,
@@ -748,10 +743,7 @@ impl App {
             emoji_busy: false,
             cmdst: Default::default(),
             interact: Default::default(),
-            preview: [false; 2],
-            box_ids: [None; 2],
-            last_box: 0,
-            refocus: 0,
+            boxes: Default::default(),
             reactions_in_flight: ReactionTracker::default(),
             caps: Default::default(),
             send: Default::default(),
@@ -1019,7 +1011,7 @@ impl App {
         self.away_leaves();
         self.drafts_stale(); // back in this team, its list is read again and every draft looked at
         self.comp.open = None;
-        self.preview = [false; 2];
+        self.boxes.preview = [false; 2];
         (self.comp.remote, self.comp.sent, self.comp.due) = (None, None, None);
         if let Some(cur) = self.current.take() {
             if !self.draft.is_empty() {
@@ -1080,7 +1072,7 @@ impl App {
         self.close_thread();
         self.thread_heights.clear(); // heights of the last thread are of no use (and must not pile up)
         let draft = self.thread_drafts.remove(&root).unwrap_or_default();
-        self.preview[1] = false;
+        self.boxes.preview[1] = false;
         self.forget_undo(1);
         let attachments = self.attach.threads.remove(&root).unwrap_or_default();
         self.thread = Some(Thread { root: root.clone(), channel, posts: seed, draft, attachments, error: String::new(), cap: THREAD_CAP, cut: false, newest_missing: false, filling: None });
@@ -1093,7 +1085,7 @@ impl App {
         if self.comp.open.as_ref().is_some_and(|c| c.thread) {
             self.comp.open = None;
         }
-        self.preview[1] = false;
+        self.boxes.preview[1] = false;
         if let Some(th) = self.thread.take() {
             self.last_thread = Some((th.channel.clone(), th.root.clone()));
             motion::reset(&self.ctx, egui::Id::NULL.with("m_thread"));
@@ -1151,7 +1143,7 @@ impl App {
 
     /// A box's undo history goes with its text (`b`: 0 the channel box, 1 the reply box): Cmd+Z must not bring it into another draft.
     pub(crate) fn forget_undo(&self, b: usize) {
-        if let Some(id) = self.box_ids[b] {
+        if let Some(id) = self.boxes.ids[b] {
             self.ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));
         }
     }
@@ -1196,7 +1188,7 @@ impl App {
             }
         }
         self.attach.open = self.attach.stash.remove(&id).unwrap_or_default();
-        self.preview = [false; 2];
+        self.boxes.preview = [false; 2];
         self.draft = self.drafts.remove(&id).unwrap_or_default();
         self.forget_undo(0);
         self.send.switch_box(&id); // its priority and burn-on-read come back with the text
@@ -1895,7 +1887,7 @@ impl App {
 
     /// Put `:name:` into the channel box or the thread box, at the cursor.
     fn emoji_into_box(&mut self, ctx: &egui::Context, thread: bool, name: &str) {
-        let Some(id) = self.box_ids[usize::from(thread)] else { return };
+        let Some(id) = self.boxes.ids[usize::from(thread)] else { return };
         let piece = format!(":{name}: ");
         match (thread, self.thread.as_mut()) {
             (true, Some(th)) => composer::insert_at(ctx, id, &mut th.draft, &piece),
@@ -2124,17 +2116,17 @@ impl App {
     /// closed window's layer still counts as modal for egui on the first ones.
     fn refocus_box(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
-        let at = self.box_ids.iter().position(|b| b.is_some() && *b == focused);
+        let at = self.boxes.ids.iter().position(|b| b.is_some() && *b == focused);
         if self.media.inline.is_some() {
-            self.refocus = 0; // a video playing in place keeps the keys
+            self.boxes.refocus = 0; // a video playing in place keeps the keys
         } else if self.any_modal() || self.admin_open() {
-            self.refocus = REFOCUS_FRAMES;
+            self.boxes.refocus = REFOCUS_FRAMES;
         } else if let Some(at) = at {
-            (self.last_box, self.refocus) = (at, 0);
-        } else if self.refocus > 0 {
-            self.refocus -= 1;
-            let b = if self.thread.is_some() { self.last_box } else { 0 };
-            if let Some(id) = self.box_ids[b].filter(|_| self.edit.open.borrow().is_none()) {
+            (self.boxes.last, self.boxes.refocus) = (at, 0);
+        } else if self.boxes.refocus > 0 {
+            self.boxes.refocus -= 1;
+            let b = if self.thread.is_some() { self.boxes.last } else { 0 };
+            if let Some(id) = self.boxes.ids[b].filter(|_| self.edit.open.borrow().is_none()) {
                 ctx.memory_mut(|m| m.request_focus(id));
                 ctx.request_repaint();
             }
