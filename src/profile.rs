@@ -72,12 +72,31 @@ struct Details {
     admin: bool,
 }
 
-/// The time zone in a user's `timezone` object (automatic, else manual). The name comes from the server, so it is capped and must be one the
-/// zone database knows: anything else is no zone.
-pub fn zone_of(v: &Value) -> Option<TimeZone> {
-    let auto = matches!(v["useAutomaticTimezone"].as_str(), Some("true")) || v["useAutomaticTimezone"] == true;
-    let (first, second) = if auto { ("automaticTimezone", "manualTimezone") } else { ("manualTimezone", "automaticTimezone") };
-    [first, second].iter().filter_map(|k| v[k].as_str()).filter(|n| n.len() <= 64).find_map(crate::dates::zone)
+/// A user's time zone (their `timezone` object). The names come from the server, so they are capped and must be ones the zone database knows:
+/// anything else is no zone.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(from = "Value")]
+pub struct Zone {
+    /// The automatic one (what their apps last reported), else the manual one; the other way round when they chose by hand.
+    pub zone: Option<TimeZone>,
+    /// Chosen by hand.
+    pub manual: bool,
+}
+
+impl Zone {
+    /// The zone my times are shown in, when it is not simply this computer's.
+    pub fn chosen(&self) -> Option<&TimeZone> {
+        self.zone.as_ref().filter(|_| self.manual)
+    }
+}
+
+impl From<Value> for Zone {
+    fn from(v: Value) -> Zone {
+        let named = |k: &str| v[k].as_str().filter(|n| n.len() <= 64).and_then(crate::dates::zone);
+        let auto = v["useAutomaticTimezone"] == "true" || v["useAutomaticTimezone"] == true;
+        let manual = named("manualTimezone").filter(|_| !auto);
+        Zone { manual: manual.is_some(), zone: manual.or_else(|| named("automaticTimezone")).or_else(|| named("manualTimezone")) }
+    }
 }
 
 /// Their clock, "3:04 PM CET" or "15:04 CET".
@@ -181,7 +200,7 @@ fn details(u: &Me) -> Details {
     let full = field(&format!("{} {}", field(&u.first_name, NAME_MAX), field(&u.last_name, NAME_MAX)), 2 * NAME_MAX + 1);
     let nick = field(&u.nickname, NAME_MAX);
     let title = [full, nick.clone(), username.clone()].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
-    Details { nickname: if nick == title { String::new() } else { nick }, title, username, position: field(&u.position, POSITION_MAX), email: field(&u.email, 128), zone: u.timezone.clone(), admin: u.admin }
+    Details { nickname: if nick == title { String::new() } else { nick }, title, username, position: field(&u.position, POSITION_MAX), email: field(&u.email, 128), zone: u.timezone.zone.clone(), admin: u.admin }
 }
 
 /// A username that is safe to put after "@" in a message or on the clipboard (what the server allows: letters, digits, `.`, `-`, `_`).
@@ -614,7 +633,7 @@ mod tests {
     use crate::demo::frames;
 
     fn user(first: &str, last: &str, nick: &str, pos: &str, email: &str) -> Me {
-        Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into(), notify_props: None, custom_status: None, delete_at: 0, timezone: None, admin: false }
+        Me { id: "u".into(), username: "jdoe".into(), first_name: first.into(), last_name: last.into(), nickname: nick.into(), position: pos.into(), email: email.into(), notify_props: None, custom_status: None, delete_at: 0, timezone: Default::default(), admin: false }
     }
 
     #[test]
@@ -682,14 +701,14 @@ mod tests {
     fn the_zone_is_checked_and_automatic_wins_when_on() {
         use serde_json::json;
         let paris = crate::dates::zone("Europe/Paris");
-        assert_eq!(zone_of(&json!({"useAutomaticTimezone": "true", "automaticTimezone": "Europe/Paris", "manualTimezone": "Asia/Tokyo"})), paris);
-        assert_eq!(zone_of(&json!({"useAutomaticTimezone": "false", "automaticTimezone": "Asia/Tokyo", "manualTimezone": "Europe/Paris"})), paris);
-        assert_eq!(zone_of(&json!({"useAutomaticTimezone": "true", "automaticTimezone": "", "manualTimezone": "Europe/Paris"})), paris);
+        assert_eq!(Zone::from(json!({"useAutomaticTimezone": "true", "automaticTimezone": "Europe/Paris", "manualTimezone": "Asia/Tokyo"})).zone, paris);
+        assert_eq!(Zone::from(json!({"useAutomaticTimezone": "false", "automaticTimezone": "Asia/Tokyo", "manualTimezone": "Europe/Paris"})).zone, paris);
+        assert_eq!(Zone::from(json!({"useAutomaticTimezone": "true", "automaticTimezone": "", "manualTimezone": "Europe/Paris"})).zone, paris);
         for bad in ["Not/AZone", "../../etc/passwd", "", &"A".repeat(500)] {
-            assert_eq!(zone_of(&json!({"useAutomaticTimezone": "true", "automaticTimezone": bad, "manualTimezone": ""})), None, "{bad:?}");
+            assert_eq!(Zone::from(json!({"useAutomaticTimezone": "true", "automaticTimezone": bad, "manualTimezone": ""})).zone, None, "{bad:?}");
         }
-        assert_eq!(zone_of(&json!("x")), None);
-        assert_eq!(zone_of(&json!(null)), None);
+        assert_eq!(Zone::from(json!("x")).zone, None);
+        assert_eq!(Zone::from(json!(null)).zone, None);
     }
 
     #[test]
@@ -699,7 +718,7 @@ mod tests {
         assert_eq!(local_time(crate::dates::zone("Asia/Tokyo").unwrap(), now, true), "6:00 AM JST");
         let summer = Timestamp::from_second(1_815_000_000).unwrap(); // 2027-07-07 22:40 UTC
         for (zone, t, want) in [("Europe/Paris", now, "22:00 CET"), ("Europe/Paris", summer, "00:40 CEST"), ("America/New_York", summer, "18:40 EDT"), ("Australia/Lord_Howe", now, "08:00 +11"), ("America/Sao_Paulo", now, "18:00 -03"), ("Asia/Calcutta", now, "02:30 IST"), ("UTC", now, "21:00 UTC"), ("Etc/GMT+5", now, "16:00 -05")] {
-            assert_eq!(local_time(zone_of(&serde_json::json!({"manualTimezone": zone})).unwrap(), t, false), want, "{zone}");
+            assert_eq!(local_time(Zone::from(serde_json::json!({"manualTimezone": zone})).zone.unwrap(), t, false), want, "{zone}");
         }
     }
 

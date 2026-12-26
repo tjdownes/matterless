@@ -832,7 +832,7 @@ const TABS: [(Tab, &str); 6] = [(Tab::Display, "Display"), (Tab::Sidebar, "Sideb
 /// My account, as far as the window needs it.
 pub struct Account<'a> {
     pub me: Option<&'a crate::api::Me>,
-    /// A change to the account's notification settings is on its way to the server.
+    /// A change to the account's notification settings or time zone is on its way to the server.
     pub saving: bool,
     /// The server sends no push notifications / no email at all: the setting is shown, but cannot be changed.
     pub no_push: bool,
@@ -845,7 +845,7 @@ pub struct Outcome {
     pub close: bool,
     /// "Open security settings" was clicked.
     pub security: bool,
-    /// A change to my account's notification settings: (key, value) for `serverprefs::notify_body`.
+    /// A change to my account's notification settings or time zone: (key, value) for `serverprefs::account_body`.
     pub notify: Option<(&'static str, String)>,
     /// The size of the content, for the test that it never changes.
     pub size: egui::Vec2,
@@ -901,7 +901,28 @@ fn acct_bool(ui: &mut egui::Ui, a: &Account, label: &str, key: &'static str, def
     });
 }
 
-fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
+/// The time zone of my account: automatic (this computer's), or one from the list.
+fn time_zone(ui: &mut egui::Ui, a: &Account, o: &mut Outcome) {
+    use crate::{dates, forms::Source, forms_ui::Menu};
+    static ZONES: std::sync::LazyLock<Source> = std::sync::LazyLock::new(|| Source::Options(dates::names().into_iter().map(|n| (n.replace('_', " "), n)).collect()));
+    let chosen = a.me.and_then(|m| m.timezone.chosen()).and_then(dates::name);
+    let mut auto = chosen.is_none();
+    ui.add_enabled_ui(a.me.is_some() && !a.saving, |ui| {
+        if kit::switch_row(ui, "Set the time zone automatically (account)", "Uses this computer's. Off: times here, in the web app and in your server's emails follow the zone you choose.", &mut auto).changed() {
+            let system = jiff::tz::TimeZone::system();
+            o.notify = Some(("timezone", if auto { String::new() } else { dates::name(&system).unwrap_or("UTC").to_string() })); // as the web app: start from here
+        }
+        if let Some(name) = chosen {
+            let known = [(name.to_string(), name.to_string())]; // one that is not in the list, such as Etc/UTC
+            let menu = Menu { salt: egui::Id::unique("time_zone"), hint: "", chosen: &[name.to_string()], multi: false, source: &ZONES, known: &known };
+            if let Some((_, zone)) = menu.show(ui, (&Default::default(), &[])) {
+                o.notify = Some(("timezone", zone));
+            }
+        }
+    });
+}
+
+fn display_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome) {
     let c = &mut o.changed;
     let mut themes = vec![(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::System, "Follow system"), (Theme::Denim, "Denim"), (Theme::Sapphire, "Sapphire"), (Theme::Quartz, "Quartz"), (Theme::Indigo, "Indigo"), (Theme::Onyx, "Onyx")];
     if s.custom_theme.is_some() {
@@ -915,6 +936,8 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         s.clock_set = true;
         *c = true;
     }
+    time_zone(ui, a, o);
+    let c = &mut o.changed;
     *c |= choice(ui, "Message display (account)", &mut s.density, &[(Density::Standard, "Standard"), (Density::Compact, "Compact")]);
     *c |= choice(ui, "Text size", &mut s.text_size, &[(TextSize::Small, "Small"), (TextSize::Default, "Default"), (TextSize::Large, "Large"), (TextSize::ExtraLarge, "Extra large")]);
     if cfg!(any(test, not(target_os = "macos"))) {
@@ -932,7 +955,6 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     *c |= kit::switch_row(ui, "Show the time on every message", "", &mut s.always_timestamps).changed();
     ui.add_space(8.0);
     na(ui, "Teammate name display", "names are shown as usernames.");
-    na(ui, "Time zone", "times use this computer's time zone.");
     na(ui, "Collapsed reply threads", "replies are shown in the channel, and the Threads window lists the threads you follow.");
     na(ui, "Channel display", "the message list always uses the full width.");
     na(ui, "Language", "the app is in English only.");
@@ -1147,7 +1169,7 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) ->
             }
         });
         page_pane(ui, area, SIDEBAR_W, ("settings_page", *tab as u8), |ui| match *tab {
-            Tab::Display => display_tab(ui, s, &mut o),
+            Tab::Display => display_tab(ui, s, acct, &mut o),
             Tab::Sidebar => sidebar_tab(ui, s, &mut o),
             Tab::Notifications => notifications_tab(ui, s, acct, &mut o),
             Tab::Advanced => advanced_tab(ui, s, &mut o),
@@ -1216,7 +1238,7 @@ mod tests {
                 let mut changed: Vec<String> = new.iter().filter(|(k, v)| old[*k] != **v).map(|(k, _)| k.clone()).collect();
                 assert_eq!(o.changed, !changed.is_empty(), "{label}");
                 changed.extend(o.notify.map(|(k, v)| {
-                    assert_eq!(v, (!on).to_string(), "{label}");
+                    assert!(v == (!on).to_string() || k == "timezone" && crate::dates::zone(&v).is_some(), "{label}: {v}");
                     format!("account {k}")
                 }));
                 assert_eq!(changed.len(), 1, "{label}: {changed:?}");
@@ -1230,6 +1252,7 @@ mod tests {
             }
         }
         let want = [
+            ("Set the time zone automatically (account)", "account timezone"),
             ("Follow the system text size", "ignore_system_text"),
             ("Website link previews (account)", "hide_link_previews"),
             ("Show pictures that messages link to (account)", "hide_inline_images"),

@@ -15,6 +15,7 @@ Status: wired = already honoured, now = implemented here, grey = shown greyed wi
 |---|---|
 | Theme | wired (the app's own, Mattermost's presets, and a pasted custom theme; the account's theme is not read) |
 | Clock 12/24 (military_time) | now, account (System is local only) |
+| Time zone (`timezone` of my user, `PUT /users/me/patch`; bead mtl-vsd) | now, account: automatic, or a chosen zone that every time in the app follows |
 | Message display (message_display) | now, account, maps to density |
 | Link previews (link_previews) | now, account |
 | Linked pictures (collapse_previews) | now, account (hidden instead of collapsed) |
@@ -23,7 +24,7 @@ Status: wired = already honoured, now = implemented here, grey = shown greyed wi
 | Join and leave messages (advanced_settings/join_leave) | now, account |
 | Desktop notify level, first name, @channel, mention words, replies | now, account notify_props (read already by `notify::Prefs`) |
 | Push, email | now, account; used by other devices only, labelled |
-| Teammate name display, time zone (bead mtl-vsd), collapsed threads, channel display, language, DM limit, sync drafts, unread scroll position, unread count on tab | grey |
+| Teammate name display, collapsed threads, channel display, language, DM limit, sync drafts, unread scroll position, unread count on tab | grey |
 | Dock bounce, hardware accel (spell check is built: a switch in Advanced, mtl-3e54) | grey |
 | Change password, MFA | skipped (web only; text in Security) |
 | Automatic replies, notification sound choice | grey |

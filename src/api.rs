@@ -216,15 +216,11 @@ pub struct Me {
     #[serde(default)]
     pub delete_at: i64,
     /// Their time zone (automatic, else manual); only a name the zone database knows is kept.
-    #[serde(default, deserialize_with = "zone")]
-    pub timezone: Option<jiff::tz::TimeZone>,
+    #[serde(default)]
+    pub timezone: crate::profile::Zone,
     /// A system administrator (from `roles`).
     #[serde(default, rename = "roles", deserialize_with = "admin")]
     pub admin: bool,
-}
-
-fn zone<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<jiff::tz::TimeZone>, D::Error> {
-    Ok(crate::profile::zone_of(&Value::deserialize(d)?))
 }
 
 fn admin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
@@ -1063,13 +1059,13 @@ impl Client {
     /// One page (from 0) of posts matching `terms`, newest first, at most `PER_PAGE`, and whether the page was full. With a team: its
     /// channels I am in; with none: all my teams (and archived channels when `include_deleted`). The server understands `from:`, `in:`,
     /// `on:`, `before:`, `after:`, quotes, `-` and `*` itself.
-    pub fn search_posts(&self, team: Option<&str>, terms: &str, page: u32, include_deleted: bool) -> R<(Vec<Post>, bool)> {
+    pub fn search_posts(&self, team: Option<&str>, terms: &str, page: u32, include_deleted: bool, tz_offset: i32) -> R<(Vec<Post>, bool)> {
         // no team: the search across all my teams (newer servers); an older one answers with an error, which the window shows
         let path = match team {
             Some(t) => format!("/teams/{}/posts/search", safe_id(t)?),
             None => "/posts/search".to_string(),
         };
-        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, jiff::ZonedDateTime::now().offset().seconds()))?;
+        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, tz_offset))?;
         let full = l.order.len() >= crate::searchq::PER_PAGE as usize;
         Ok((newest_first(l), full))
     }

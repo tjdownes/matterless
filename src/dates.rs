@@ -1,19 +1,58 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! What the app needs of jiff beyond its own calls. Times are `ZonedDateTime`s in this computer's zone (`ZonedDateTime::now()`, `when`).
+//! What the app needs of jiff beyond its own calls. Times are shown and typed in `here()`: the zone chosen in my account, else this computer's.
 //! shortcut: jiff notices a change of the computer's time zone after up to 5 minutes, which is fine for showing times; what turns a wall clock time
 //! into a moment (reminders, scheduled messages, "clear after") asks `now` here instead.
 //! shortcut: on Windows jiff reads only the name of the zone, so with "Adjust for daylight saving time automatically" switched off times are an
 //! hour off in summer; read `DynamicDaylightTimeDisabled` of the system when someone needs it.
 
-use jiff::ZonedDateTime;
 use jiff::tz::{AmbiguousOffset, TimeZone, TimeZoneDatabase};
+use jiff::{Timestamp, ZonedDateTime};
+use std::cell::RefCell;
 
-/// Now, in the time zone this computer has at this moment (a laptop may just have landed).
+// The UI runs on one thread, as for `settings::pal()`; the worker is told what it needs with the request.
+thread_local! {
+    static CHOSEN: RefCell<Option<TimeZone>> = const { RefCell::new(None) };
+}
+
+/// Mirrors the zone chosen in my account for the drawing code (None: this computer's), once a frame.
+pub fn choose(zone: Option<&TimeZone>) {
+    CHOSEN.with_borrow_mut(|c| {
+        if c.as_ref() != zone {
+            *c = zone.cloned();
+        }
+    });
+}
+
+/// The zone times are shown in.
+pub fn here() -> TimeZone {
+    CHOSEN.with_borrow(Clone::clone).unwrap_or_else(TimeZone::system)
+}
+
+/// Now, in `here()`; this computer's zone is the one it has at this moment (a laptop may just have landed).
 pub fn now() -> ZonedDateTime {
     jiff::tz::reset_system_time_zone_cache();
-    ZonedDateTime::now()
+    Timestamp::now().to_zoned_datetime(here())
+}
+
+/// Whose clock a typed time is read by, for the hint beside its box.
+pub fn whose() -> String {
+    CHOSEN.with_borrow(|c| c.as_ref().map_or_else(|| "your local time".into(), |z| format!("the time in {}", name(z).unwrap_or("UTC"))))
+}
+
+/// The name of a zone as the server takes it ("Europe/Paris"); None for one without a name (a `TZ` that is a file or a rule).
+pub fn name(zone: &TimeZone) -> Option<&str> {
+    zone.iana_name().filter(|_| !zone.is_unknown())
+}
+
+/// The zones to choose from: a place, or UTC. (The database also has old short names and fixed offsets.)
+pub fn names() -> Vec<String> {
+    const AREAS: [&str; 10] = ["Africa", "America", "Antarctica", "Arctic", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"];
+    let place = |n: &str| n == "UTC" || n.split_once('/').is_some_and(|(area, _)| AREAS.contains(&area));
+    let mut names: Vec<String> = TimeZoneDatabase::bundled().available().map(|n| n.as_str().to_string()).filter(|n| place(n)).collect();
+    names.sort();
+    names
 }
 
 /// The time zone called `name`. Only the rules inside the app are searched: names come from the server, so they never lead to a file, and
@@ -113,6 +152,25 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    }
+
+    #[test]
+    fn a_chosen_zone_is_used_for_every_time_until_it_is_taken_back() {
+        let tokyo = super::zone("Asia/Tokyo").unwrap();
+        super::choose(Some(&tokyo));
+        assert_eq!((super::name(&super::here()), super::now().offset().seconds()), (Some("Asia/Tokyo"), 9 * 3600));
+        assert_eq!(super::whose(), "the time in Asia/Tokyo");
+        assert_eq!(crate::when(0).unwrap().to_string(), "1970-01-01T09:00:00+09:00[Asia/Tokyo]");
+        super::choose(None);
+        assert_eq!(super::here(), jiff::tz::TimeZone::system());
+    }
+
+    #[test]
+    fn the_zones_offered_are_places_the_app_and_the_server_know() {
+        let names = super::names();
+        assert!(names.len() > 400 && names.iter().all(|n| super::zone(n).is_some()));
+        assert!(["UTC", "Europe/Paris", "America/Argentina/Buenos_Aires"].iter().all(|n| names.iter().any(|x| x == n)));
+        assert!(!names.iter().any(|n| n.starts_with("Etc/") || n == "EST5EDT"));
     }
 
     #[test]

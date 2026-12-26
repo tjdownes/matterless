@@ -45,7 +45,7 @@ pub(crate) struct SearchRow {
     /// None: a channel that is not in my list, so one of another team or an archived one.
     pub(crate) channel: Option<String>,
     pub(crate) user_id: String,
-    pub(crate) when: String,
+    pub(crate) at: i64,
     pub(crate) text: String,
     /// Byte ranges of `text` that match the search (on character boundaries).
     pub(crate) marks: Vec<std::ops::Range<usize>>,
@@ -102,7 +102,7 @@ impl App {
         } else {
             s.loading_more = true;
         }
-        self.cmd(Cmd::SearchPosts { team, terms, all, page });
+        self.cmd(Cmd::SearchPosts { team, terms, all, page, tz_offset: dates::now().offset().seconds() });
     }
 
     /// `from:` and `in:` suggestions for the word being typed: (value to insert, label). People come from the server's answer
@@ -284,7 +284,8 @@ impl App {
     fn result_row(&self, ui: &mut egui::Ui, p: &SearchRow) -> egui::Response {
         let who = p.bot.name(&self.caps).map(str::to_string).unwrap_or_else(|| self.names.get(&p.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)));
         let who = if p.bot.bot { format!("[BOT] {who}") } else { who };
-        let head = format!("{}  ·  {who}  ·  {}", p.channel.as_deref().unwrap_or(ELSEWHERE), p.when);
+        let when = when(p.at).map(|d| settings::format_date_time(&d, self.settings.is_12h(&self.lang), true)).unwrap_or_default();
+        let head = format!("{}  ·  {who}  ·  {when}", p.channel.as_deref().unwrap_or(ELSEWHERE));
         let drawn = ui.scope(|ui| {
             ui.label(RichText::new(&head).size(11.5).color(pal().faint));
             ui.label(marked_text(&p.text, &p.marks, ui.available_width()));
@@ -407,7 +408,7 @@ mod tests {
     }
 
     fn row(id: &str, channel: Option<&str>) -> SearchRow {
-        SearchRow { post_id: id.repeat(26), bot: Default::default(), channel: channel.map(String::from), user_id: "u".into(), when: "today".into(), text: format!("text {id}"), marks: vec![] }
+        SearchRow { post_id: id.repeat(26), bot: Default::default(), channel: channel.map(String::from), user_id: "u".into(), at: 0, text: format!("text {id}"), marks: vec![] }
     }
 
     fn found(app: &mut App) {

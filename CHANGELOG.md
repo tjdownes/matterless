@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Settings: time zone** (bead mtl-vsd, under Display). Automatic (this computer's), or a zone you choose: every time in the app, the days a search means and the times you type then follow it. It is your account's setting, as in the web app, so a zone already chosen there now applies here.
 - **The PDF helper's 768 MB limit also counts what the system adds to each small block** (bead mtl-6s69), so a hostile PDF of millions of tiny parts cannot take more.
 - **Faster first look at messages that name channels you are not in** (bead mtl-hmae): the names the app knows are shared, not copied for each such message.
 - **Searching a PDF full of text no longer makes slow frames** (bead mtl-7acs): its text is made ready on the thread that reads it.

@@ -367,9 +367,9 @@ const MAX_POSTERS: usize = 64;
 /// Webhook pictures kept as textures, apart from the attached ones: decoded at 96 px (36 KB each, about 9 MB in all).
 const MAX_ICONS: usize = 256;
 
-/// A time (ms) in the time zone of this computer.
+/// A time (ms) in the time zone times are shown in.
 fn when(ms: i64) -> Option<jiff::ZonedDateTime> {
-    Some(jiff::Timestamp::from_millisecond(ms).ok()?.to_zoned_datetime(jiff::tz::TimeZone::system()))
+    Some(jiff::Timestamp::from_millisecond(ms).ok()?.to_zoned_datetime(dates::here()))
 }
 
 /// What to fetch for a file that is shown.

@@ -264,7 +264,7 @@ impl App {
             let my_name = self.me.as_ref().map_or("", |m| m.username.as_str()).to_string();
             let shown = channel_posts(&self.posts, self.settings.hide_join_leave.then_some(my_name.as_str()));
             self.row_heights.filter(self.settings.hide_join_leave);
-            let now = jiff::ZonedDateTime::now();
+            let now = jiff::Timestamp::now().to_zoned_datetime(dates::here());
             // "Today" and "Yesterday" change at midnight, also in a window nobody touches
             if !shown.is_empty() {
                 ui.ctx().request_repaint_after(settings::until_midnight(&now));

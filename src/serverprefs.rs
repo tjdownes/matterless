@@ -195,13 +195,15 @@ const LEVELS: [&str; 3] = ["all", "mention", "none"];
 const BOOLS: [&str; 2] = ["true", "false"];
 const COMMENTS: [&str; 3] = ["any", "root", "never"];
 
-/// A value for one of my notify settings in a form the server takes, or None.
+/// A value for one of my account's settings (see `account_body`) in a form the server takes, or None.
 pub fn notify_value(key: &str, value: &str) -> Option<String> {
     let one_of = |a: &[&str]| a.contains(&value).then(|| value.to_string());
     match key {
         "desktop" | "push" => one_of(&LEVELS),
         "email" | "first_name" | "channel" => one_of(&BOOLS),
         "comments" => one_of(&COMMENTS),
+        "timezone" if value.is_empty() => Some(String::new()),
+        "timezone" => crate::dates::zone(value).and_then(|z| crate::dates::name(&z).map(String::from)),
         "mention_keys" => {
             let words: Vec<String> = value.split(',').map(|w| w.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()).filter(|w| !w.is_empty()).collect();
             let joined: String = words.join(",").chars().take(KEYS_CHARS).collect();
@@ -209,6 +211,18 @@ pub fn notify_value(key: &str, value: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// The body of `PUT /users/me/patch` that changes one of my account's settings: a notify setting, or "timezone" (the name of a zone, "" for
+/// automatic, which tells the server this computer's; the server takes the whole map, with text for the switch, as the web app sends it).
+pub fn account_body(me: &crate::api::Me, key: &str, value: &str) -> Option<Value> {
+    if key != "timezone" {
+        return Some(serde_json::json!({"notify_props": notify_body(me, key, value)?}));
+    }
+    let zone = notify_value(key, value)?;
+    let system = jiff::tz::TimeZone::system();
+    let here = if zone.is_empty() { crate::dates::name(&system).unwrap_or_default() } else { "" };
+    Some(serde_json::json!({"timezone": {"useAutomaticTimezone": zone.is_empty().to_string(), "automaticTimezone": here, "manualTimezone": zone}}))
 }
 
 /// My notify settings with one changed: the whole map, because the server replaces it. Only text values are carried over.
@@ -238,7 +252,7 @@ pub fn notify_get<'a>(me: Option<&crate::api::Me>, key: &str, allowed: impl Into
 pub struct PrefsState {
     inflight: HashSet<&'static str>,
     queued: HashMap<&'static str, Vec<Item>>,
-    /// A change to my notification settings is being saved.
+    /// A change to my account's notification settings or time zone is being saved.
     pub notify_busy: bool,
     /// Counts sessions: an answer carrying an older number belongs to a sign-in that has ended.
     pub epoch: u64,
@@ -329,7 +343,7 @@ impl App {
         }
     }
 
-    /// Change one of my account's notification settings.
+    /// Change one of my account's notification settings, or its time zone (`account_body`).
     pub fn patch_notify(&mut self, key: &str, value: &str) {
         if self.sp.notify_busy {
             return;
@@ -350,7 +364,7 @@ impl App {
                 self.me = Some(m);
             }
             Ok(_) => {}
-            Err(e) => self.status = format!("Could not save the notification settings: {}", clean_to(&e, 200)),
+            Err(e) => self.status = format!("Could not save the setting on the server: {}", clean_to(&e, 200)),
         }
     }
 }
@@ -464,6 +478,37 @@ mod tests {
         assert_eq!(notify_get(Some(&m), "desktop", LEVELS, "mention"), "all");
         assert_eq!(notify_get(Some(&me(serde_json::json!({"desktop": "bogus"}))), "desktop", LEVELS, "mention"), "mention");
         assert_eq!(notify_get(None, "channel", BOOLS, "true"), "true");
+    }
+
+    #[test]
+    fn the_time_zone_is_sent_as_the_web_app_sends_it_and_read_back() {
+        let m = me(serde_json::json!({}));
+        let body = account_body(&m, "timezone", "asia/tokyo").unwrap();
+        assert_eq!(body, serde_json::json!({"timezone": {"useAutomaticTimezone": "false", "automaticTimezone": "", "manualTimezone": "Asia/Tokyo"}}));
+        let read = |v: &Value| crate::profile::Zone::from(v.clone());
+        assert_eq!(read(&body["timezone"]).chosen(), crate::dates::zone("Asia/Tokyo").as_ref());
+        let auto = account_body(&m, "timezone", "").unwrap();
+        assert_eq!((&auto["timezone"]["useAutomaticTimezone"], &auto["timezone"]["manualTimezone"]), (&Value::from("true"), &Value::from("")));
+        assert!(read(&auto["timezone"]).chosen().is_none());
+        assert!(account_body(&m, "timezone", "../etc/passwd").is_none() && account_body(&m, "timezone", "Mars/Base").is_none());
+        // a manual zone nobody knows, and one left over from before automatic was chosen
+        assert!(read(&serde_json::json!({"useAutomaticTimezone": "false", "manualTimezone": "Mars/Base"})).chosen().is_none());
+        assert!(read(&serde_json::json!({"useAutomaticTimezone": "true", "manualTimezone": "Asia/Tokyo"})).chosen().is_none());
+        assert_eq!(account_body(&me(serde_json::json!({"desktop": "all"})), "push", "none").unwrap()["notify_props"]["push"], "none");
+    }
+
+    #[test]
+    fn my_accounts_zone_moves_the_times_on_screen_and_goes_with_the_account() {
+        let mut app = demo::app(&egui::Context::default(), "main");
+        demo::frame(&mut app, vec![]);
+        let tokyo = crate::profile::Zone { zone: crate::dates::zone("Asia/Tokyo"), manual: true };
+        let mine = Me { timezone: tokyo, ..app.me.clone().unwrap() };
+        app.on_my_props(Some(Box::new(mine))); // chosen on another device
+        demo::frame(&mut app, vec![]);
+        assert_eq!(when(0).unwrap().hour(), 9);
+        app.me = None;
+        demo::frame(&mut app, vec![]);
+        assert_eq!(crate::dates::here(), jiff::tz::TimeZone::system());
     }
 
     #[test]
