@@ -124,7 +124,8 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - **Links, notification settings and what was missed** (`src/testserver/reading.rs`, the whole app): a link to a message far back in another channel loads the messages
   around it and shows it, one that arrives meanwhile is only counted, "Load newer messages" goes on to the newest without a gap, and Jump to latest goes
   straight there; a channel's notification level, mute and "Ignore @channel" from the dialog, read back from the server and seen by a second device; after a lost
-  connection one summary with the new mentions, without the muted channel, an older mention and messages that name nobody.
+  connection one summary with the new mentions, without the muted channel, an older mention and messages that name nobody. Written, not run yet: missed
+  replies in a followed thread over two outages, each told once (`replies_missed_on_a_bad_connection_are_told_once`).
 - **Security window** (`src/testserver/security_window.rs`, the whole app): a browser and this app in the list, the browser signed out from it (its session
   is refused at once), then this app itself; both apps find that out on their own, within about a minute since they ask twice, and are back
   at the sign-in with nothing of the account left. A deleted access token stops working while another goes on.

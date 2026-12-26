@@ -410,7 +410,8 @@ pub(crate) enum Evt {
     TeamAns { seq: u64, team: String, req: crate::teamdlg::TeamReq, result: Result<serde_json::Value, String> },
     TeamEvent(TeamEvent),
     Channels(String, Vec<Channel>),
-    Members(String, Vec<Member>),
+    /// My memberships in a team's channels, and when they were asked for (before the `Channels` that go with them).
+    Members(String, Vec<Member>, std::time::Instant),
     /// A channel was marked read: where my read mark stood before (None if the server did not say).
     Viewed(String, Option<i64>),
     /// My read mark of a channel moved back (live, from any device).

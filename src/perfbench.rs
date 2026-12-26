@@ -1368,7 +1368,7 @@ fn perf_reconnect() {
         let cmds = rx.try_iter().count();
         let ms: Vec<Member> = app.channels.iter().map(|c| serde_json::from_value(serde_json::json!({"channel_id": c.id, "msg_count": 0, "mention_count": 1})).unwrap()).collect();
         let t0 = Instant::now();
-        app.on_members(ms);
+        app.on_members(ms, Instant::now());
         let members = t0.elapsed().as_secs_f64() * 1e3;
         let all = list();
         let t0 = Instant::now();

@@ -111,7 +111,7 @@ impl App {
         self.missed_starts();
         self.cmd(Cmd::MyProps); // first: the summary is made by these settings
         self.ask_status();
-        self.threads_snapshot();
+        self.threads.back();
         self.threads_stale();
         self.sched.stale = true;
         self.bookmarks_resync();

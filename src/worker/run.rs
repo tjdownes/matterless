@@ -423,8 +423,9 @@ pub(super) fn channels(cmd: Cmd, c: &Session, out: &Out) -> Result<(), Box<dyn E
     match cmd {
         Cmd::SetCrt(on) => c.crt.store(on, Ordering::Relaxed), // inline: before the `Channels` sent after it
         Cmd::Channels(t) => {
+            let read = std::time::Instant::now();
             out.send(Evt::Channels(t.clone(), c.channels(&t)?));
-            out.send(Evt::Members(t.clone(), c.members(&t)?));
+            out.send(Evt::Members(t.clone(), c.members(&t)?, read));
         }
         Cmd::Dm(id) => out.send(Evt::Dm(c.direct(&id)?)),
         Cmd::DmSearch { team, term, seq } => {

@@ -344,7 +344,7 @@ mod tests {
         app.on_around(&ch, &id, Ok((posts(&ch, 40..160), true)));
         sent.try_iter().count();
         app.channels.iter_mut().find(|c| c.id == ch).unwrap().total_msg_count = 10;
-        app.on_members(vec![serde_json::from_value(serde_json::json!({"channel_id": ch, "msg_count": 7, "mention_count": 1})).unwrap()]);
+        app.on_members(vec![serde_json::from_value(serde_json::json!({"channel_id": ch, "msg_count": 7, "mention_count": 1})).unwrap()], std::time::Instant::now());
         assert_eq!(app.unread.get(&ch).map(|u| u.0), Some(3));
         app.mark_current_read(); // Esc
         assert!(app.unread.contains_key(&ch) && !sent.try_iter().any(|c| matches!(c, Cmd::Read(_))));
