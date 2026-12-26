@@ -282,7 +282,9 @@ fn foot(ui: &mut egui::Ui, tone: u8, may_manage: bool) -> (Option<u8>, bool) {
 
 /// One square cell of the grid: drawn by `draw` at its centre, highlighted under the pointer, tooltip `tip`. True when clicked.
 fn cell(ui: &mut egui::Ui, draw: impl FnOnce(&egui::Painter, egui::Pos2), tip: &str) -> bool {
-    let (rect, r) = ui.allocate_exact_size(vec2(CELL, ROW_H), Sense::click());
+    // (egui also draws the row below the view: Tab goes from the last row in view to the skin tones, not into it or through 1,900 emoji)
+    let hidden = ui.cursor().top() + 1.0 > ui.clip_rect().bottom();
+    let (rect, r) = ui.allocate_exact_size(vec2(CELL, ROW_H), if hidden { Sense::hover() } else { Sense::click() });
     if r.hovered() {
         ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::same(6), pal().raised);
     }

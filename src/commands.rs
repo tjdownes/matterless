@@ -252,6 +252,7 @@ impl State {
                         click = click.take().or(cards::draw(ui, &n.cards, view, &n.id, &n.channel));
                     });
                 }
+                crate::a11y::reveal(ui);
             });
         });
         ui.set_opacity(prev);

@@ -604,6 +604,7 @@ impl App {
                     (a.confirm_manage, a.cancel_manage) = question(ui, manage_question(m, &ch), !d.saving);
                 }
                 add_part(ui, &mut d, &v, &mut a);
+                crate::a11y::reveal(ui);
                 if !d.member_error.is_empty() {
                     crate::kit::banner(ui, crate::kit::Tone::Error, &d.member_error);
                 }
@@ -761,8 +762,9 @@ fn members_part(ui: &mut egui::Ui, d: &Details, v: &View, a: &mut Acts) {
         Some(Ok(r)) => {
             egui::ScrollArea::vertical().id_salt("details-members").max_height(220.0).auto_shrink([false, true]).show_rows(ui, 36.0, r.rows.len(), |ui, shown| {
                 for p in &r.rows[shown] {
-                    member_row(ui, d, p, v, a);
+                    ui.push_id(&p.id, |ui| member_row(ui, d, p, v, a)); // (the focus stays on it as the list moves)
                 }
+                crate::a11y::reveal(ui);
             });
             if r.hidden() > 0 {
                 ui.label(RichText::new(format!("Showing {} of {} members.", r.rows.len(), r.count)).size(12.0).color(pal().faint));

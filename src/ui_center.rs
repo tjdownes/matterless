@@ -191,6 +191,7 @@ impl App {
                         });
                         let r = r.response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Show the whole header and purpose");
                         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &purpose));
+                        kit::focus_ring(ui, &r);
                         #[cfg(test)]
                         icons::SEEN.with(|s| s.borrow_mut().push(("purpose".into(), r.rect)));
                         egui::Popup::from_toggle_button_response(&r).id(egui::Id::NULL.with(("chead_text", &c.id))).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(440.0).show(|ui| {
@@ -434,8 +435,9 @@ impl App {
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
                 // a row brought into view by the focus or a screen reader is the one to hold in place while the rows around it are measured: in
-                // this frame and the next, since egui scrolls one frame later
-                let asked = asked.or_else(|| a11y::focused_now(ui.ctx())).and_then(|node| shown.iter().find(|p| row_id(ui, p).accesskit_id() == node)).map(|p| p.id.clone());
+                // this frame and the next, since egui scrolls one frame later (for a control outside the rows: the row nearest to it)
+                let near = a11y::reveal(ui).and_then(|y| shown.get(tops.partition_point(|t| *t <= y - origin).saturating_sub(1))).map(|p| p.id.clone());
+                let asked = asked.or_else(|| a11y::focused_now(ui.ctx())).and_then(|node| shown.iter().find(|p| row_id(ui, p).accesskit_id() == node)).map(|p| p.id.clone()).or(near);
                 let hold = std::mem::replace(&mut self.anchor.hold, asked.clone());
                 let held = asked.or(hold).and_then(|id| shown.iter().position(|p| p.id == id)).map(|n| (shown[n].id.clone(), tops[n]));
                 match held.or(first_visible) {

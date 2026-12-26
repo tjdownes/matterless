@@ -504,6 +504,7 @@ fn invite_ui(ui: &egui::Ui, d: &mut Invite, team: &str, server: &str, copy: &mut
             if !d.error.is_empty() {
                 kit::banner(ui, Tone::Error, &d.error);
             }
+            crate::a11y::reveal(ui);
             });
         });
         dlg.footer(ui, |ui| {
@@ -623,6 +624,7 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, has_icon: bool, icon
             if !d.error.is_empty() {
                 kit::banner(ui, Tone::Error, &d.error);
             }
+            crate::a11y::reveal(ui);
         }); });
         dlg.footer(ui, |ui| {
             save = kit::primary(ui, "Save", ready);
@@ -701,7 +703,7 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
                         }
                         continue;
                     };
-                    kit::list_row(ui, &r.user, 44.0, false, |ui, row| {
+                    ui.push_id(&r.id, |ui| kit::list_row(ui, &r.user, 44.0, false, |ui, row| {
                         row.actions(ui, |ui| {
                             let mine = r.id == me;
                             if kit::secondary(ui, "Remove", can && !mine) {
@@ -729,8 +731,9 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
                                 }
                             });
                         });
-                    });
+                    })); // (its own id: the focus stays on it as the list moves)
                 }
+                crate::a11y::reveal(ui);
             });
             if !d.error.is_empty() {
                 kit::banner(ui, Tone::Error, &d.error);

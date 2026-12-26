@@ -402,7 +402,8 @@ pub fn draw(ui: &mut egui::Ui, post: &str, videos: &[Video], embeds: &[Embed], v
                 let c = rect.center();
                 ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, -11.0), c + vec2(-7.0, 11.0), c + vec2(11.0, 0.0)], Color32::WHITE, Stroke::NONE));
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if crate::webplayer::SUPPORTED { "Play here" } else { "Open in browser" });
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Play video"));
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Play video, {title}")));
+                crate::kit::focus_ring(ui, &resp);
                 if resp.clicked() && !v.modal_open {
                     if !crate::webplayer::SUPPORTED {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(watch_url(video)));

@@ -195,6 +195,7 @@ impl App {
                                     ui.add(egui::Label::new(egui::RichText::new(&v.text).color(settings::pal().body)).wrap());
                                 }
                             }
+                            crate::a11y::reveal(ui);
                         });
                     }
                     _ => note(ui, "No earlier versions are available."),

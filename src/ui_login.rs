@@ -83,6 +83,7 @@ impl App {
                         });
                     });
                 });
+                a11y::reveal(ui);
             });
         });
         self.about_ui(ui);

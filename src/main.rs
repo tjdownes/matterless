@@ -2550,6 +2550,7 @@ impl App {
     /// The Admin console's screen. A team picked (or another act) on the rail leaves it first; kept back while it asks about unsaved input.
     fn admin_frame(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
         fa.any_modal = self.any_modal();
+        a11y::keep_focus(ui.ctx(), ui.layer_id());
         let to = fa.pick_team.or(fa.team_menu_act.as_ref().map(|a| a.0));
         if to.is_some()
             && !self.leave_admin(fa.pick_team.is_none_or(|i| i == self.team))
@@ -2584,7 +2585,7 @@ impl App {
         let at = self.box_ids.iter().position(|b| b.is_some() && *b == focused);
         if self.inline.is_some() {
             self.refocus = 0; // a video playing in place keeps the keys
-        } else if self.any_modal() {
+        } else if self.any_modal() || self.admin_open() {
             self.refocus = REFOCUS_FRAMES;
         } else if let Some(at) = at {
             (self.last_box, self.refocus) = (at, 0);

@@ -649,7 +649,7 @@ impl App {
         crate::icons::SEEN.with(|s| s.borrow_mut().push(("team name".into(), egui::Rect::from_min_size(egui::pos2(left, area.center().y - g.size().y / 2.0), vec2(w, g.size().y)))));
         let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(area.min, egui::pos2(left + w, area.max.y)));
         if resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(area.intersect(egui::Rect::from_min_max(area.min, egui::pos2(left + w + 28.0, area.max.y))), 6, pal().strong.gamma_multiply(0.07));
+            ui.painter().rect_filled(area.intersect(egui::Rect::from_min_max(area.min, egui::pos2(left + w + 28.0, area.max.y))), 6, pal().strong.gamma_multiply(0.06));
         }
         clip.galley(egui::pos2(left, area.center().y - g.size().y / 2.0), g, pal().text);
         let c = egui::pos2(left + w + 12.0, area.center().y);

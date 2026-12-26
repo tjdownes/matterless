@@ -682,6 +682,7 @@ impl App {
                     d.sel = Some(p.id.clone());
                     d.list_focus = true;
                 }
+                crate::a11y::reveal(ui);
                 let h = ui.cursor().top() - y0;
                 match d.heights.get_mut(&p.id) {
                     Some(old) => *old = h,
@@ -713,7 +714,12 @@ impl App {
             }
             out.actions.push(a);
             ui.horizontal(|ui| {
-                let link = |ui: &mut egui::Ui, text: &str, tip: &str| ui.add(egui::Button::new(RichText::new(text).size(12.0).color(pal().accent)).frame(false)).on_hover_text(tip).clicked();
+                let link = |ui: &mut egui::Ui, text: &str, tip: &str| {
+                    let r = ui.add(egui::Button::new(RichText::new(text).size(12.0).color(pal().accent)).frame(false)).on_hover_text(tip);
+                    crate::a11y::name(&r, &format!("{text}, {chan}, {time}")); // (every row has the same words)
+                    crate::kit::focus_ring(ui, &r);
+                    r.clicked()
+                };
                 if link(ui, "Jump to message", "Show it in its channel") {
                     out.act = Some(Act::Jump(p.id.clone()));
                 }

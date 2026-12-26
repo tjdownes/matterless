@@ -246,6 +246,7 @@ impl Add {
                     toggled = Some(p.clone());
                 }
             }
+            crate::a11y::reveal(ui);
         });
         if let Some(p) = toggled {
             self.toggle(&p);

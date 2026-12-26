@@ -51,6 +51,7 @@ impl App {
                                     p.text(at, Align2::CENTER_CENTER, teams::badge_text(n), FontId::proportional(if n > 9 { 8.5 } else { 10.0 }), pal().on_badge);
                                 }
                             }
+                            kit::focus_ring(ui, &resp);
                             let label = teams::tip(&t.display_name, badge);
                             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}, drag to reorder, or use the menu")));
                             // drag to reorder: a line shows where it lands; Escape cancels (egui drops the payload)
@@ -75,7 +76,7 @@ impl App {
                                 fa.ask_role = Some(i);
                             }
                             let admin = self.team_admin.get(&t.id) == Some(&true);
-                            resp.context_menu(|ui| {
+                            let mut menu = |ui: &mut egui::Ui| {
                                 for (text, slot, on) in [("Move up", i.wrapping_sub(1), i > 0), ("Move down", i + 2, i + 1 < self.teams.len())] {
                                     if ui.add_enabled(on, egui::Button::new(text)).clicked() {
                                         fa.move_team = Some((t.id.clone(), slot));
@@ -85,12 +86,19 @@ impl App {
                                 if let Some(a) = teams::team_menu(ui, admin, false) {
                                     fa.team_menu_act = Some((i, a));
                                 }
-                            });
+                            };
+                            resp.context_menu(&mut menu);
+                            // the keyboard's copy of the same menu (a click must not open it)
+                            if rowmenu::key_opens(ui, &resp) {
+                                fa.ask_role = Some(i);
+                            }
+                            egui::Popup::menu(&resp).id(sidebar::menu_id(resp.id)).open_memory(None).show(&mut menu);
                             ui.add_space(4.0);
                         }
                         let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                         ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), StrokeKind::Inside);
                         ui.painter().text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(20.0), pal().muted);
+                        kit::focus_ring(ui, &resp);
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Create or join a team"));
                         let resp = resp.on_hover_text("Create or join a team");
                         egui::Popup::menu(&resp).id(egui::Id::NULL.with("rail_plus")).show(|ui| {
@@ -99,6 +107,7 @@ impl App {
                             }
                         });
                         self.server_button(ui);
+                        a11y::reveal(ui);
                     });
                 });
         });

@@ -188,6 +188,7 @@ impl App {
                             prev = Some(p);
                         }
                         crate::outbox::rows(ui, self.send.unsent.iter().filter(|u| u.root == th.root), &mut fa.unsent);
+                        a11y::reveal(ui);
                         if std::mem::take(&mut self.thread_jump) && !scrolled {
                             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                         }

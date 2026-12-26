@@ -575,6 +575,7 @@ impl App {
             _ => "Servers".into(),
         };
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, &tip));
+        kit::focus_ring(ui, &resp);
         let resp = resp.on_hover_text(&tip);
         egui::Popup::menu(&resp).id(egui::Id::NULL.with("rail_servers")).show(|ui| self.server_menu(ui));
         if self.servers.act.is_some() {

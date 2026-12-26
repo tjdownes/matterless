@@ -555,6 +555,7 @@ fn editor(ui: &mut egui::Ui, s: &Scheme, roles: &[Role], column: &mut usize, cha
                 if on == now { changes.remove(&(c, perm)) } else { changes.insert((c, perm), on) };
             }
         }
+        crate::a11y::reveal(ui);
     });
 }
 
@@ -618,6 +619,7 @@ fn moderation_section(ui: &mut egui::Ui, st: &mut State, can: Can, server: &str,
                     picked = Some((c.id.clone(), name));
                 }
             }
+            crate::a11y::reveal(ui);
         });
     }
     if let Some((id, name)) = picked {

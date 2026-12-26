@@ -281,6 +281,7 @@ fn teams_list(ui: &mut egui::Ui, st: &mut State, all: &[Scheme], shown: &Scheme,
                 }
             });
         }
+        crate::a11y::reveal(ui);
     });
     ui.horizontal_wrapped(|ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut st.term).hint_text("Find a team to add").char_limit(100).desired_width(220.0));
@@ -300,6 +301,7 @@ fn teams_list(ui: &mut egui::Ui, st: &mut State, all: &[Scheme], shown: &Scheme,
                     act = Some(move_question(server, all, shown, t, false));
                 }
             }
+            crate::a11y::reveal(ui);
         });
     }
     act

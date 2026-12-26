@@ -653,6 +653,7 @@ impl App {
                         if t.more && crate::kit::secondary(ui, "Load more", !t.busy) {
                             more = true;
                         }
+                        crate::a11y::reveal(ui);
                     });
                     if let Some(e) = &t.error {
                         crate::kit::banner(ui, crate::kit::Tone::Warn, &format!("Could not refresh: {e}"));

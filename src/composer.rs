@@ -51,6 +51,7 @@ pub fn cards(ui: &mut egui::Ui, list: &[Att], compact: bool) -> Option<CardAct> 
                     Up::Failed(_) => "failed, press to retry",
                 };
                 r.widget_info(|| egui::WidgetInfo::labeled(if failed { egui::Role::Button } else { egui::Role::Label }, true, format!("{}, {state}", a.name)));
+                crate::kit::focus_ring(ui, &r);
                 let p = ui.painter();
                 p.rect(rect, 8, pal().raised, Stroke::new(1.0, if failed { pal().error } else { pal().border }), StrokeKind::Inside);
                 let tr = egui::Rect::from_min_size(rect.left_top() + vec2(if compact { 5.0 } else { 8.0 }, (h - th) / 2.0), vec2(th, th));
