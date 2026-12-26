@@ -1617,6 +1617,18 @@ mod tests {
         assert!(!s.active() && !s.busy());
     }
 
+    /// The ids the server gives its built-in categories: `{type}_{user}_{team}`, the longest is 69 characters.
+    #[test]
+    fn the_built_in_categories_of_the_server_are_all_known() {
+        let (me, team) = ("u".repeat(26), "t".repeat(26));
+        let ids = ["favorites", "channels", "direct_messages"].map(|k| format!("{k}_{me}_{team}"));
+        let list: Vec<Value> = ids.iter().zip(["favorites", "channels", "direct_messages"]).map(|(id, k)| json!({"id": id, "type": k, "display_name": k, "channel_ids": []})).collect();
+        let (mut cats, order) = parse_all(&json!({"categories": list, "order": ids}));
+        assert_eq!(cats.iter().map(|c| c.kind).collect::<Vec<_>>(), [Kind::Favorites, Kind::Channels, Kind::Direct]);
+        assert!(shift_category(&mut cats, 2, -1));
+        assert_eq!(order_ids(&cats, &order), [0, 2, 1].map(|i| ids[i].clone())); // the server refuses an order that leaves one out
+    }
+
     #[test]
     fn a_failed_write_drops_what_was_queued_behind_it() {
         let mut s = CatState { list: standard().into(), ..Default::default() };

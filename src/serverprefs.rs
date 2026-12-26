@@ -34,6 +34,11 @@ const SYNCED: [(&str, &str); 10] = [
 /// The values of `emoji_skintone`; the place in the list is `Settings::skin_tone`.
 const SKIN_TONES: [&str; 6] = ["default", "1F3FB", "1F3FC", "1F3FD", "1F3FE", "1F3FF"];
 
+/// Whether this preference is one of the settings the app shares with the account.
+pub fn synced(p: &Value) -> bool {
+    SYNCED.iter().any(|(cat, name)| p["category"] == *cat && p["name"] == *name)
+}
+
 /// What one setting is now, as the server writes it; `None` when this value has no server form (the clock that follows the system).
 pub fn render(s: &Settings, name: &str) -> Option<&'static str> {
     let b = |v: bool| if v { "true" } else { "false" };

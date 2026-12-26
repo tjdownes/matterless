@@ -398,6 +398,8 @@ fn live_preference_events_keep_only_the_sidebar_ones_and_are_bounded() {
     for event in ["preferences_changed", "preferences_deleted"] {
         assert!(matches!(super::post_change_event(&ev(event, "preferences", list.into())), Some(super::WsEvent::Prefs(l, d)) if l.len() == 2 && d == (event == "preferences_deleted")));
     }
+    let shared = r#"[{"category":"display_settings","name":"military_time","value":"true"},{"category":"advanced_settings","name":"send_on_ctrl_enter","value":"true"},{"category":"advanced_settings","name":"formatting","value":"true"}]"#;
+    assert!(matches!(super::post_change_event(&ev("preferences_changed", "preferences", shared.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 2), "the settings the app shares with the account");
     let recent = r#"[{"category":"custom_status","name":"recent_custom_statuses","value":"[]"},{"category":"custom_status","name":"custom_status_modal_viewed","value":"1"}]"#;
     assert!(matches!(super::post_change_event(&ev("preferences_changed", "preferences", recent.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1 && l[0]["name"] == "recent_custom_statuses"));
     let added = |e: &str| super::post_change_event(&ev("emoji_added", "emoji", e.into()));
@@ -664,6 +666,19 @@ fn client_of(answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static) ->
         Some(what.strip_prefix("GET /api/v4").and_then(&answer).map_or_else(|| reply("404 Not Found", 0, "{}"), |b| reply("200 OK", 0, &b)))
     });
     super::Client::from_token(&base, "t").unwrap()
+}
+
+/// The server has no empty list of preferences: it answers 404.
+#[test]
+fn no_preferences_of_a_kind_are_an_empty_list_and_a_failure_is_not() {
+    let none = client_of(|_| None);
+    assert!(none.flagged_ids().unwrap().is_empty() && none.favorite_ids().unwrap().is_empty() && none.recent_emojis().unwrap().is_empty());
+    assert_eq!(none.teams_order().unwrap(), "");
+    let some = client_of(|path| Some(format!(r#"[{{"category":"x","name":"{}","value":"true"}}]"#, path.rsplit('/').next().unwrap())));
+    assert_eq!(some.favorite_ids().unwrap(), ["favorite_channel"]);
+    let base = scripted(|_, _| Some(reply("500 Internal Server Error", 0, "{}")));
+    let broken = super::Client::from_token(&base, "t").unwrap();
+    assert!(broken.flagged_ids().is_err() && broken.favorite_ids().is_err() && broken.teams_order().is_err());
 }
 
 #[test]
