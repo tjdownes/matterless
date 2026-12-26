@@ -468,6 +468,8 @@ pub fn download_as(c: &Client, s: &Saving, raw_name: &str) -> Result<(PathBuf, b
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub id: String,
+    /// The message it is attached to ("" when the server does not say): the row goes with it.
+    pub post: String,
     /// As the server wrote it (only for the saved name, which `safe_name` makes safe).
     pub raw_name: String,
     /// Cleaned and cut for display.
@@ -514,6 +516,7 @@ pub fn parse_page(v: &serde_json::Value, channel: &str) -> Page {
         let mime = i["mime_type"].as_str().unwrap_or("");
         page.rows.push(Row {
             id: id.to_string(),
+            post: i["post_id"].as_str().filter(|p| safe_id(p).is_ok()).unwrap_or("").to_string(),
             name: clean_to(&raw, NAME_CHARS),
             raw_name: raw,
             size: i["size"].as_i64().unwrap_or(0).max(0),
@@ -581,6 +584,12 @@ impl State {
         if let Some(d) = self.dlg.as_mut() {
             d.rows.retain(|r| r.id != id);
         }
+    }
+
+    /// The rows of messages that are gone leave too: (message, file) of each.
+    pub(crate) fn drop_rows_of(&mut self, posts: &HashSet<String>) -> Vec<(String, String)> {
+        let rows = self.dlg.iter_mut().flat_map(|d| d.rows.extract_if(.., |r| posts.contains(&r.post)));
+        rows.map(|r| (r.post, r.id)).collect()
     }
 
     pub fn close(&mut self) {
@@ -799,7 +808,7 @@ impl App {
             Ok(p) => {
                 d.error = None;
                 for r in p.rows {
-                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !d.rows.iter().any(|x| x.id == r.id) {
+                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.deleted.contains(&r.post) && !d.rows.iter().any(|x| x.id == r.id) {
                         d.rows.push(r);
                     }
                 }
@@ -1042,7 +1051,7 @@ mod tests {
         (app.me, *app.channels, app.teams) = (Some(demo::me()), demo::channels(), demo::teams());
         app.current = Some(app.channels[0].id.clone());
         app.open_files();
-        app.demo_files(["f-1", "f-2", "f-3"].map(|id| Row { id: id.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: false }).into());
+        app.demo_files(["f-1", "f-2", "f-3"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: false }).into());
         assert_eq!((frame(&mut app), frame(&mut app)), (0, 0));
         app.posts = vec![serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "type": "burn_on_read", "metadata": {"files": [{"id": "f-1", "name": "a.png"}]}})).unwrap()];
         assert_eq!(frame(&mut app), 1);
@@ -1062,7 +1071,7 @@ mod tests {
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
         let asked = |id: &str| sent.try_iter().filter(|c| matches!(c, Cmd::Media(Key::Picture(x)) if x == id)).count();
-        let rows = || ["f-1", "f-2"].map(|id| Row { id: id.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
+        let rows = || ["f-1", "f-2"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
         app.open_files();
         app.demo_files(rows());
         (0..3).for_each(|_| frame(&mut app));
@@ -1082,6 +1091,28 @@ mod tests {
             app.on_picture(Key::Picture("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
             assert!(!app.files.contains_key("f-1") && app.files.contains_key("f-2"));
         }
+    }
+
+    /// The message was never loaded here: only the row knows whose file it is.
+    #[test]
+    fn a_file_leaves_the_window_with_a_message_that_was_never_loaded() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        demo::frame(&mut app, vec![]);
+        let rows = || [("f-1", "gone"), ("f-2", "kept"), ("f-3", "")].map(|(id, post)| Row { id: id.into(), post: post.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
+        app.open_files();
+        app.demo_files(rows());
+        for id in ["f-1", "f-2"] {
+            app.files.insert(id.into(), PicState::Loading);
+        }
+        app.viewer = Some(FileInfo { id: "f-1".into(), ..Default::default() });
+        app.drop_post("gone".into(), String::new());
+        let listed = |app: &App| app.fl.dlg.as_ref().unwrap().rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        assert_eq!(listed(&app), ["f-2", "f-3"]);
+        assert!(app.viewer.is_none() && !app.files.contains_key("f-1") && app.files.contains_key("f-2"));
+        app.fl.dlg.as_mut().unwrap().loading = true; // a page that was on its way
+        app.demo_files(rows());
+        assert_eq!(listed(&app), ["f-2", "f-3"]);
     }
 
     #[test]
@@ -1283,7 +1314,7 @@ mod tests {
         let v = json!({
             "order": ["a", "b", "c", "bad id!", "a", "d", "zzz"],
             "file_infos": {
-                "a": {"id": "a", "name": "old.pdf", "size": 10, "user_id": "u1", "create_at": 100, "mime_type": "application/pdf", "channel_id": "ch"},
+                "a": {"id": "a", "name": "old.pdf", "size": 10, "user_id": "u1", "post_id": "p1", "create_at": 100, "mime_type": "application/pdf", "channel_id": "ch"},
                 "b": {"id": "b", "name": "\u{202E}fdp.exe", "size": -5, "user_id": "u 2", "create_at": 300, "has_preview_image": true, "mime_type": "image/png"},
                 "c": {"id": "c", "name": "../../x\n\u{0}", "create_at": 200, "channel_id": "other"},
                 "bad id!": {"name": "no"},
@@ -1296,7 +1327,7 @@ mod tests {
         assert_eq!(ids, ["b", "a", "d"]); // "c" is another channel, "bad id!" unusable, the second "a" a duplicate, "zzz" has no info
         assert_eq!((p.rows[0].size, p.rows[0].user_id.as_str(), p.rows[0].thumb, p.rows[0].name.as_str()), (0, "", true, "fdp.exe"));
         assert!(p.rows[2].name.chars().count() <= NAME_CHARS + 1 && p.rows[2].raw_name.chars().count() == 300);
-        assert_eq!(p.rows[2].size, 0);
+        assert_eq!((p.rows[2].size, p.rows[1].post.as_str(), p.rows[0].post.as_str()), (0, "p1", ""));
         // not an object, wrong types, no order (the keys are used)
         assert!(parse_page(&json!("x"), "ch").rows.is_empty());
         assert!(parse_page(&json!({"order": 5, "file_infos": []}), "ch").rows.is_empty());

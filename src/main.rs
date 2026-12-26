@@ -2355,6 +2355,7 @@ impl App {
         let mut held: HashMap<String, Post> = held.map(|p| (p.id.clone(), p.clone())).collect();
         let mut fewer: HashMap<String, i64> = HashMap::new(); // replies gone, by root
         let mut files = Vec::new();
+        let mut rows = self.fl.drop_rows_of(&ids);
         for (id, event_root) in list {
             let post = held.remove(&id);
             let known_root = post.as_ref().map_or(String::new(), |p| p.root_id.clone());
@@ -2372,6 +2373,13 @@ impl App {
                     self.announce = (p.channel_id.clone(), format!("Message burned{}", if self.announce_flip { "\u{200b}" } else { "" }));
                 }
                 gone.iter().for_each(|p| self.scrub_burn(p));
+            }
+            // listed in the Files window, of a message not held here: it may have been burn-on-read, so its files go as if it was
+            if gone.is_empty() {
+                for (_, f) in rows.extract_if(.., |(p, _)| *p == id) {
+                    self.forget_file(&f);
+                    files.push(f);
+                }
             }
             self.edit_stash.remove(&id);
             self.edit_backup.remove(&id);
@@ -2499,25 +2507,8 @@ impl App {
         // coloured code blocks. shortcut: egui offers no way to empty its cache of laid-out text, which forgets what is not drawn in the next
         // frame (`latex::scrub` in `drop_posts` asks for one)
         self.ctx.memory_mut(|m| m.caches = Default::default());
-        // shortcut: emptied whole past 5,000; an old Files window could then ask for one of them again: drop the oldest first if that matters
-        if self.burn.gone_files.len() > 5000 {
-            self.burn.gone_files.clear();
-        }
         for f in &p.metadata.files {
-            self.burn.gone_files.insert(f.id.clone());
-            self.fl.drop_row(&f.id);
-            self.files.remove(&f.id);
-            self.file_last_drawn.remove(&f.id);
-            self.video_len.remove(&f.id);
-            self.seen_files.borrow_mut().retain(|x| *x != f.id);
-            self.want_files.borrow_mut().retain(|(x, _)| *x != f.id);
-            if self.viewer.as_ref().is_some_and(|v| v.id == f.id) {
-                self.viewer = None;
-                self.close_pdf(); // not at the next frame: a hidden window may not draw one for a long time
-            }
-            if self.player.as_ref().is_some_and(|pl| pl.file_id() == f.id) {
-                self.player = None;
-            }
+            self.forget_file(&f.id);
         }
         for e in &p.metadata.embeds {
             let urls: Vec<&String> = match e {
@@ -2530,6 +2521,28 @@ impl App {
             }
         }
         self.row_heights.remove(&p.id);
+    }
+
+    /// A file of a burned message: its row, pictures and windows go, and it is not asked for again.
+    fn forget_file(&mut self, id: &str) {
+        // shortcut: emptied whole past 5,000; an old Files window could then ask for one of them again: drop the oldest first if that matters
+        if self.burn.gone_files.len() > 5000 {
+            self.burn.gone_files.clear();
+        }
+        self.burn.gone_files.insert(id.to_string());
+        self.fl.drop_row(id);
+        self.files.remove(id);
+        self.file_last_drawn.remove(id);
+        self.video_len.remove(id);
+        self.seen_files.borrow_mut().retain(|x| x != id);
+        self.want_files.borrow_mut().retain(|(x, _)| x != id);
+        if self.viewer.as_ref().is_some_and(|v| v.id == id) {
+            self.viewer = None;
+            self.close_pdf(); // not at the next frame: a hidden window may not draw one for a long time
+        }
+        if self.player.as_ref().is_some_and(|pl| pl.file_id() == id) {
+            self.player = None;
+        }
     }
 
     /// Every received post passes here once: a burn-on-read post of someone else loses its text and files unless it is open here, and

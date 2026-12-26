@@ -1302,7 +1302,7 @@ fn perf_lists() {
         let mut app = plain(posts);
         println!("Files window closed, {posts} posts: {:.3} ms/frame", steady(&ctx, &mut app, &mut t, 200));
         app.open_files();
-        app.demo_files((0..500).map(|n| files::Row { id: id("f", n), raw_name: format!("report {n}.pdf"), name: format!("report {n}.pdf"), size: 12_345, user_id: id("u", n), create_at: 1_700_000_000_000, thumb: false }).collect());
+        app.demo_files((0..500).map(|n| files::Row { id: id("f", n), post: String::new(), raw_name: format!("report {n}.pdf"), name: format!("report {n}.pdf"), size: 12_345, user_id: id("u", n), create_at: 1_700_000_000_000, thumb: false }).collect());
         println!("Files window, 500 rows, {posts} posts: {:.3} ms/frame", steady(&ctx, &mut app, &mut t, 200));
     }
     for channels in [800usize, 3500] {
