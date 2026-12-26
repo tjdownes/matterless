@@ -402,6 +402,8 @@ fn live_preference_events_keep_only_the_sidebar_ones_and_are_bounded() {
     assert!(matches!(super::post_change_event(&ev("preferences_changed", "preferences", shared.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 2), "the settings the app shares with the account");
     let recent = r#"[{"category":"custom_status","name":"recent_custom_statuses","value":"[]"},{"category":"custom_status","name":"custom_status_modal_viewed","value":"1"}]"#;
     assert!(matches!(super::post_change_event(&ev("preferences_changed", "preferences", recent.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1 && l[0]["name"] == "recent_custom_statuses"));
+    let viewed = serde_json::json!({"event": "multiple_channels_viewed", "data": {"channel_times": {"c1": 7, "../x": 8, "c2": "9"}}});
+    assert!(matches!(super::post_change_event(&viewed), Some(super::WsEvent::Viewed(l)) if l == [("c1".to_string(), 7)]));
     let added = |e: &str| super::post_change_event(&ev("emoji_added", "emoji", e.into()));
     assert!(matches!(added(r#"{"id":"e1","name":"party"}"#), Some(super::WsEvent::EmojiAdded(e)) if e.name == "party"));
     assert!(added(r#"{"id":"../x","name":"party"}"#).is_none() && added("nope").is_none());

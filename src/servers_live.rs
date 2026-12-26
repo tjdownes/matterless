@@ -222,7 +222,7 @@ impl Live {
                 self.read_status();
                 self.sum_up();
             }
-            WsEvent::Unread(..) | WsEvent::Viewed | WsEvent::Threads => self.dirty = true,
+            WsEvent::Unread(..) | WsEvent::Viewed(_) | WsEvent::Threads => self.dirty = true,
             WsEvent::Status(u, s, end) if mine(&u) => self.dnd = Some((silences(&s), dnd_end_after(&s, end))),
             WsEvent::UserProps(u, ..) if mine(&u) => (self.me_stale, self.dirty) = (true, true),
             WsEvent::MemberMuted(c, u, _) if mine(&u) => {

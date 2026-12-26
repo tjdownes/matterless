@@ -161,6 +161,20 @@ impl App {
         }
     }
 
+    /// I read these channels, maybe on another device: their badges go, unless a message came since. The echo of what I read here changes nothing.
+    pub fn on_read_there(&mut self, times: Vec<(String, i64)>) {
+        for (id, at) in times {
+            match self.channels.iter().find(|c| c.id == id) {
+                Some(c) if c.last_post_at <= at => {
+                    self.unread.remove(&id);
+                    self.unread_state.hold &= self.current.as_deref() != Some(&id);
+                }
+                Some(_) => {}
+                None => self.team_state.unread_soon = true, // in another team: its count is asked for
+            }
+        }
+    }
+
     /// Esc: the open channel is read, even one I marked unread (not while the list shows the past: what is new was not seen). Nothing is sent
     /// when there is nothing to clear.
     pub fn mark_current_read(&mut self) {
@@ -219,6 +233,20 @@ mod tests {
         assert!(app.on_screen("c") && !app.on_screen("d"));
         app.tray.hidden = true;
         assert!(!app.on_screen("c"), "`chat_hidden` (the Admin console, too: see its tests)");
+    }
+
+    #[test]
+    fn what_i_read_on_another_device_is_read_here_unless_something_came_since() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        let ids = ["c1", "c2", "c3"].map(String::from);
+        *app.channels = ids.iter().map(|id| serde_json::from_value(serde_json::json!({"id": id, "display_name": id, "name": id, "type": "O", "last_post_at": 100})).unwrap()).collect();
+        *app.unread = ids.iter().map(|id| (id.clone(), (2, 1))).collect();
+        app.current = Some(ids[0].clone());
+        app.unread_state.hold = true; // marked unread here, then read there
+        app.on_read_there(vec![(ids[0].clone(), 100), (ids[1].clone(), 99), ("elsewhere".into(), 5)]);
+        assert!(!app.unread.contains_key(&ids[0]) && !app.unread_state.hold);
+        assert!(app.unread.contains_key(&ids[1]), "a newer message is still unread");
+        assert!(app.unread.contains_key(&ids[2]) && app.team_state.unread_soon);
     }
 
     fn post(id: &str, user: &str, at: i64) -> Post {

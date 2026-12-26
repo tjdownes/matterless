@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: a channel read on another device kept its unread badge here** until the app next read the whole list. It goes at once now, unless a newer message came since.
 - **Fixed: with the server's sidebar categories, Direct Messages was not a category of its own.** The app refused the server's name for it as too long, so your conversations stood in whatever category was last, one taken out of Favorites could not go back, and moving a category ended with an error of the server.
 - **Fixed: favorites changed in the web app did not show here** until a restart, where the app's own sidebar groups are used: the server tells of them only as a change of the categories.
 - **Fixed: "Could not read your team order" appeared for everyone who had never changed the order of their teams**, and the last saved message or favorite taken away on another device could stay here: the server answers "not found" for an empty list.
