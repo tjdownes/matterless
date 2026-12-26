@@ -27,42 +27,6 @@ impl App {
         self.restore_drafts(); // before the first channel opens: it takes its draft from here
     }
 
-    pub(crate) fn on_sso_options(&mut self, r: Result<(String, Vec<sso::Provider>), String>) {
-        if !matches!(self.sso, Some(sso::Step::Asking(_))) {
-            return;
-        }
-        self.sso = None;
-        match r {
-            Ok((_, list)) if list.is_empty() => self.status = "This server offers no browser sign-in. Use a password or a personal access token.".into(),
-            Ok((server, list)) => {
-                self.status.clear();
-                self.sso = Some(sso::Step::Choose(server, list));
-            }
-            Err(e) => self.status = e,
-        }
-    }
-
-    /// A `…/login/desktop` link from outside. Only the answer to the attempt that is waiting signs in; nothing of the link is shown or logged.
-    pub(crate) fn on_sso_answer(&mut self, link: &str) {
-        let Some(sso::Step::Waiting(a)) = &self.sso else {
-            if !self.logged_in {
-                self.status = "A sign-in link arrived that no sign-in here is waiting for. Start again below.".into();
-            }
-            return;
-        };
-        let Some(code) = a.accept(link, std::time::Instant::now()) else {
-            self.status = "Ignored a sign-in link that does not belong to this attempt.".into();
-            return; // the real answer may still come
-        };
-        let url = a.server.clone();
-        self.url = url.clone();
-        self.busy = true;
-        self.status = "signing in…".into();
-        (self.use_token, self.token_login) = (false, false);
-        let attempt = self.next_gen(); // also ends this attempt: the code is used once
-        self.cmd(Cmd::LoginSso { url, code, attempt });
-    }
-
     pub(crate) fn on_stored(&mut self, r: Result<Option<(String, bool)>, String>) {
         if self.boot.phase() != boot::Phase::Restoring {
             return; // the user already chose the form
@@ -287,32 +251,5 @@ impl App {
             w.asked = None;
         }
         self.status = e; // (cleaned and cut with every other status text at the start of `logic`)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_sign_in_link_counts_only_for_the_waiting_attempt_and_once() {
-        let mut app = demo::app(&egui::Context::default(), "main");
-        app.logged_in = false;
-        let ctx = egui::Context::default();
-        extlink::offer(&app.ext_inbox, "mattermost://chat.example.com/login/desktop?x".into());
-        app.open_external_links(&ctx);
-        assert!(app.ext_focus.is_none(), "nothing is waiting: the window is not raised");
-        let link = |state: &str| format!("mattermost://chat.example.com/login/desktop?client_token={state}&server_token=abc");
-        app.on_sso_answer(&link("x"));
-        assert!(!app.busy && app.sso.is_none());
-        let a = sso::Attempt::new("https://chat.example.com", std::time::Instant::now()).unwrap();
-        let page = a.page(&sso::Provider { label: String::new(), path: "/oauth/google/login" });
-        let state = page.split_once('=').unwrap().1.to_string();
-        app.sso = Some(sso::Step::Waiting(a));
-        app.on_sso_answer(&link("x"));
-        assert!(!app.busy && app.sso.is_some(), "a stranger's link must not end the attempt");
-        app.on_sso_answer(&link(&state));
-        assert!(app.busy && app.sso.is_none());
-        assert!(!app.status.contains("abc"));
     }
 }

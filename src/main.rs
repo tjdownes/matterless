@@ -132,6 +132,7 @@ mod ui_apply;
 mod ui_center;
 mod ui_compose;
 mod ui_frame;
+mod ui_login;
 mod ui_rail;
 mod ui_sidebar;
 mod ui_thread;
@@ -1707,24 +1708,6 @@ impl App {
         }
     }
 
-    /// What our sign-in window (Linux) has to say.
-    fn poll_sso_window(&mut self, ctx: &egui::Context) {
-        let Some(sso::Step::Waiting(a)) = &mut self.sso else { return };
-        let Some(answer) = a.window.as_mut().and_then(signin_window::Window::poll) else { return };
-        match answer {
-            signin_window::Answer::Link(link) => {
-                self.focus_for_link(ctx, std::time::Instant::now());
-                self.on_sso_answer(&link);
-                if matches!(self.sso, Some(sso::Step::Waiting(_))) {
-                    self.sso = None; // the window is gone: nothing else can arrive
-                    self.status = "The sign-in answer does not belong to this server and attempt. Check that the server address is the one the server itself uses.".into();
-                }
-            }
-            signin_window::Answer::Closed => (self.sso, self.status) = (None, "The sign-in window was closed. If you had finished signing in there, check that the server address is the one the server itself uses.".into()),
-            signin_window::Answer::Failed => (self.sso, self.status) = (None, sso::UNAVAILABLE.into()),
-        }
-    }
-
     /// Links opened from outside the app: remember the latest, and open it once signed in with the channel list loaded (same path as a
     /// click on such a link in a message: only this server's links open, any other host gets a status note).
     fn open_external_links(&mut self, ctx: &egui::Context) {
@@ -2441,157 +2424,6 @@ impl App {
         }
     }
 
-    fn login_screen(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            // the form is taller than the smallest window once the sign-in services are listed
-            let height = ui.available_height();
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space((height - 540.0).max(0.0) / 2.0);
-                    ui.allocate_ui(vec2(380.0, 540.0), |ui| {
-                        ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                            ui.horizontal(|ui| {
-                                if let Some(t) = &self.logo {
-                                    ui.add(egui::Image::new((t.id(), vec2(48.0, 48.0))));
-                                }
-                                ui.label(RichText::new("matterless").size(26.0).strong());
-                            });
-                            ui.add_space(4.0);
-                            let intro = if self.use_token {
-                                "Sign in with a personal access token: create one in Mattermost under Profile > Security > Personal Access Tokens (your administrator must allow them). If your account signs in with Google, GitLab or SAML, you can also use the browser button below."
-                            } else {
-                                "Sign in to your Mattermost server. Your password is only sent to the server you enter."
-                            };
-                            ui.label(RichText::new(intro).color(pal().muted));
-                            ui.add_space(18.0);
-                            field(ui, "Server", &mut self.url, false);
-                            let enter_field = if self.use_token {
-                                field(ui, "Personal access token", &mut self.pat, true)
-                            } else {
-                                field(ui, "Username or email", &mut self.user, false);
-                                let pw = field(ui, "Password", &mut self.pass, true);
-                                let mf = field(ui, "MFA code (if enabled)", &mut self.mfa, false);
-                                if pw.lost_focus() { pw } else { mf }
-                            };
-                            match store::storage() {
-                                store::Storage::Keychain => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in on this computer"))),
-                                store::Storage::File => drop(crate::kit::outlined(ui, |ui| ui.checkbox(&mut self.stay, "Stay signed in (development mode: kept in a file)"))),
-                                store::Storage::Off => {
-                                    let mut unavailable = false; // a disabled box must not look ticked
-                                    ui.add_enabled(false, egui::Checkbox::new(&mut unavailable, "Stay signed in (unavailable: keychain off)"));
-                                }
-                            }
-                            ui.add_space(8.0);
-                            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            let btn = egui::Button::new(RichText::new(if self.busy { "Logging in…" } else { "Log in" }).color(pal().on_accent).strong()).fill(pal().accent).min_size(vec2(ui.available_width(), 44.0));
-                            let pressed_enter = enter && enter_field.lost_focus() && !self.about;
-                            let clicked = ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| ui.add(btn).clicked()).inner; // (not disabled while busy: egui would fade the label to a low contrast; clicks are ignored below) (centred: the column's left alignment put the label at the left edge)
-                            if (clicked || pressed_enter) && !self.busy {
-                                self.busy = true;
-                                self.status = "logging in…".into();
-                                self.token_login = self.use_token;
-                                if self.use_token {
-                                    let token = std::mem::take(&mut self.pat);
-                                    let attempt = self.next_gen();
-                                    self.cmd(Cmd::LoginToken { url: self.url.clone(), token, attempt });
-                                } else {
-                                    let (pass, mfa) = (std::mem::take(&mut self.pass), std::mem::take(&mut self.mfa));
-                                    let attempt = self.next_gen();
-                                    self.cmd(Cmd::Login { url: self.url.clone(), user: self.user.clone(), pass, mfa, attempt });
-                                }
-                            }
-                            ui.add_space(4.0);
-                            let switch = if self.use_token { "Use username and password instead" } else { "Use a personal access token instead" };
-                            if ui.link(switch).clicked() {
-                                self.use_token = !self.use_token;
-                                self.status.clear();
-                            }
-                            self.sso_ui(ui);
-                            ui.add_space(8.0);
-                            let col = if self.status.ends_with('…') { pal().muted } else { pal().error };
-                            ui.label(RichText::new(&self.status).color(col));
-                            ui.add_space(8.0);
-                            self.server_links(ui);
-                            if ui.link("About matterless").clicked() {
-                                self.about = true;
-                            }
-                        });
-                    });
-                });
-            });
-        });
-        self.about_ui(ui);
-    }
-}
-
-impl App {
-    /// The single sign-on part of the login form.
-    fn sso_ui(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        let (mut ask, mut chosen, mut cancel) = (false, None, false);
-        match &self.sso {
-            // a password or token sign-in is on its way: this would silently cancel it
-            None if self.busy => {}
-            None => ask = ui.link(if sso::IN_APP { "Single sign-on" } else { "Sign in with your browser (single sign-on)" }).clicked(),
-            // the address was edited after asking: what is listed belongs to the old one
-            Some(sso::Step::Asking(u) | sso::Step::Choose(u, _)) if api::normalize(&self.url).ok().as_deref() != Some(u) => cancel = true,
-            Some(sso::Step::Asking(_)) => {
-                ui.label(RichText::new("Asking the server…").color(pal().muted));
-                cancel = ui.link("Cancel").clicked();
-            }
-            Some(sso::Step::Choose(server, list)) => {
-                for p in list {
-                    if ui.button(format!("Continue with {}", p.label)).clicked() {
-                        chosen = Some((server.clone(), p.clone()));
-                    }
-                }
-                cancel = ui.link("Cancel").clicked();
-            }
-            Some(sso::Step::Waiting(_)) => {
-                let how = if sso::IN_APP { "Sign in in the window that opened." } else { "Sign in in your browser. When it asks, let it open matterless." };
-                ui.label(RichText::new(how).color(pal().muted));
-                cancel = ui.link("Cancel").clicked();
-            }
-        }
-        if cancel {
-            self.next_gen();
-        }
-        if ask && sso::IN_APP && signin_window::helper().is_none() {
-            self.status = sso::UNAVAILABLE.into();
-        } else if ask {
-            match api::normalize(&self.url) {
-                Ok(url) => {
-                    let attempt = self.next_gen();
-                    (self.busy, self.status) = (false, String::new());
-                    self.sso = Some(sso::Step::Asking(url.clone()));
-                    self.cmd(Cmd::SsoOptions { url, attempt });
-                }
-                Err(e) => self.status = e.to_string(),
-            }
-        }
-        if let Some((server, p)) = chosen {
-            match sso::Attempt::new(&server, std::time::Instant::now()) {
-                Ok(mut a) => {
-                    self.status.clear();
-                    if !sso::IN_APP {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(a.page(&p)));
-                    } else {
-                        // never the system browser instead: its answer would pass through a command line
-                        let ctx = ui.ctx().clone();
-                        let opened = signin_window::helper().and_then(|h| signin_window::open(std::process::Command::new(h), &a.page(&p), move || ctx.request_repaint()).ok());
-                        let Some(w) = opened else {
-                            self.status = sso::UNAVAILABLE.into();
-                            self.sso = None;
-                            return;
-                        };
-                        a.window = Some(w);
-                    }
-                    self.sso = Some(sso::Step::Waiting(a));
-                }
-                Err(e) => self.status = e,
-            }
-        }
-    }
 }
 
 impl eframe::App for App {
