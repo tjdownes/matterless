@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Faster after a reconnect with thousands of channels** (bead mtl-pr1r): the summary of missed messages looks each channel up instead of searching the whole list for it.
 - **Fixed: a large text box that an integration marks as a password was shown in clear** and sent before **Submit** when a field asked for the form again (bead mtl-pkrs). It is now masked and left out, as one-line password fields are.
 - **Fixed: a video stayed in memory after its message burned or was deleted** (bead mtl-vsfb), until two other videos were loaded. It is now forgotten at once; a message deleted while another channel is open is the exception.
 - **Fixed: a picture of a burn-on-read message could stay in memory after the message burned** (bead mtl-2pd6): when it was still loading, or when you had gone to another channel. It is now dropped.
