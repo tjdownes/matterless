@@ -26,7 +26,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Confirm before @all/@channel/@here in a big channel | have | `GET /channels/{c}/stats` | member | | help.md "Before notifying a whole channel"; `mtl-8x9x` |
 | Slash commands: list, autocomplete, run, ephemeral answer | have | `GET /teams/{t}/commands`, `POST /commands/execute` | | | spec 033; `src/commands.rs` |
 | Slash commands that open a dialog (integrations) | have (every field kind but text previews) | `POST /actions/dialogs/submit`, `lookup`, `execute`, `WS open_dialog` | | P3 | `mtl-511m`, `mtl-hqwa`; `src/interact.rs`, `src/forms.rs` |
-| Scheduled posts (schedule, list, edit, delete, send now) | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd` |
+| Scheduled posts (schedule, weekly repeat, list, edit, delete, send now) | have | `POST /posts/schedule`, `GET /posts/scheduled/team/{t}`, `PUT/DELETE /posts/schedule/{id}` | create_post | P2 | `mtl-9zd`, `mtl-1dl1` |
 | Drafts kept locally (channel and thread), restored after restart | have | | | | spec 049; help.md "Drafts"; `src/drafts.rs` |
 | Drafts synced with the server (other devices) | partial | `POST /drafts`, `GET /users/{u}/teams/{t}/drafts`, `DELETE /users/{u}/channels/{c}/drafts[/{root}]`, `WS draft_*` | `AllowSyncedDrafts` | P3 | spec 074; text, priority and files (not files alone: the server keeps no draft without text), at most 4 MiB of draft text held; `src/draftsync.rs` |
 | File upload: picker, drop, upload at once, progress, retry, limits | have | `POST /files` | upload_file | | spec 016, 058; help.md "Sending files" |

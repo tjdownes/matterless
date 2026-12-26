@@ -345,7 +345,7 @@ impl crate::App {
             }
             ("update", Some(0)) => (self.update.active, self.update.found) = (true, Some(demo_offer())),
             ("scheduled", Some(0)) => {
-                self.caps.scheduled = true;
+                (self.caps.scheduled, self.caps.weekly) = (true, true);
                 self.sched_side(crate::scheduled::Side::Toggle);
                 self.sched_sync();
                 self.draft = "Release notes go out tomorrow morning.".into();

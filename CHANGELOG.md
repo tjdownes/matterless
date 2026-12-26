@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Scheduled messages can repeat every week** (bead mtl-1dl1): a switch in the Schedule window and when you edit one, where the server offers it. Not for messages with files or burn-on-read, which the server refuses.
 - **Settings: Use my Mattermost theme** (bead mtl-qwzp, under Display, off by default): draws the app with the theme set in your account, per team as in the web app, and follows a change there at once. It is only read.
 - **"Follow system" for the clock asks the system** (bead mtl-7h3): the 24-hour switch on macOS, the short time format on Windows, the clock format in GNOME. Before, it was guessed from the language, which an app started from the Dock does not even know. The Windows and Linux parts are only built in CI.
 - **Settings: time zone** (bead mtl-vsd, under Display). Automatic (this computer's), or a zone you choose: every time in the app, the days a search means and the times you type then follow it. It is your account's setting, as in the web app, so a zone already chosen there now applies here.
