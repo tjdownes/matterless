@@ -887,6 +887,8 @@ pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro
 /// user ids in live events: none of these may grow without bound).
 /// Most file ids kept in `App::burn_files`.
 const BURN_FILES_MAX: usize = 5000;
+/// Most burn-on-read messages in `BurnState::opened` before no more of my own are added (500 opened ones always fit).
+const OWN_BURNS_MAX: usize = 1000;
 
 /// Longest status line kept (characters); server error text is cut shorter, at `api::ERR_MAX`.
 const STATUS_MAX: usize = 600;
@@ -2216,14 +2218,18 @@ impl App {
             return;
         }
         let ids: HashSet<String> = list.iter().map(|(id, _)| id.clone()).collect();
-        // what is known of those held here: the root, and all of a burn-on-read message
         let held = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).filter(|p| ids.contains(&p.id));
-        let mut held: HashMap<String, (String, Option<Post>)> = held.map(|p| (p.id.clone(), (p.root_id.clone(), priority::is_burn(p).then(|| p.clone())))).collect();
+        let mut held: HashMap<String, Post> = held.map(|p| (p.id.clone(), p.clone())).collect();
         let mut fewer: HashMap<String, i64> = HashMap::new(); // replies gone, by root
+        let mut files = Vec::new();
         for (id, event_root) in list {
-            let (known_root, burn) = held.remove(&id).unwrap_or_default();
-            let was_open = self.burn.burns.remove(&id).is_some();
-            if let Some(p) = burn {
+            let post = held.remove(&id);
+            let known_root = post.as_ref().map_or(String::new(), |p| p.root_id.clone());
+            let was_open = self.burn.burns.remove(&id).is_some() && post.is_some();
+            // both copies: a page read after the deadline leaves the held one without its files (`seal_if_burn`)
+            let gone: Vec<Post> = self.burn.opened.get_mut().remove(&id).into_iter().chain(post).collect();
+            files.extend(gone.iter().flat_map(|p| &p.metadata.files).map(|f| f.id.clone()));
+            if let Some(p) = gone.first().filter(|p| priority::is_burn(p)) {
                 if self.burn.burned.len() > 5000 {
                     self.burn.burned.clear();
                 }
@@ -2232,7 +2238,7 @@ impl App {
                     self.announce_flip = !self.announce_flip;
                     self.announce = (p.channel_id.clone(), format!("Message burned{}", if self.announce_flip { "\u{200b}" } else { "" }));
                 }
-                self.scrub_burn(&p);
+                gone.iter().for_each(|p| self.scrub_burn(p));
             }
             self.edit_stash.remove(&id);
             self.edit_backup.remove(&id);
@@ -2245,6 +2251,13 @@ impl App {
                 self.counted_replies.remove(&id);
                 *fewer.entry(root).or_default() += 1;
             }
+        }
+        // shortcut: the files of a plain message (not burn-on-read) deleted in a channel that is not open are not known here, so its video stays
+        // until two others were loaded; note the posts of cached videos if that matters
+        files.sort();
+        files.dedup();
+        if !files.is_empty() {
+            self.cmd(Cmd::ForgetVideos(files));
         }
         if self.deleted.len() > 5000 {
             self.deleted.clone_from(&ids); // events cover every channel; the set only needs to outlive a refetch in flight
@@ -2311,7 +2324,7 @@ impl App {
     /// Start the clock of a message I opened. False (and nothing shown) when too many are open: expired ones are cleared first.
     fn start_burn(&mut self, id: &str, left_ms: i64) -> bool {
         if self.burn.burns.len() >= 500 {
-            self.burn.burns.retain(|_, d| d.left_ms() > 0);
+            self.sweep_burns(&self.ctx.clone());
         }
         if self.burn.burns.len() >= 500 {
             self.status = "Too many burn-on-read messages are open: wait for some to burn.".into();
@@ -2348,7 +2361,13 @@ impl App {
         // frame (requested here)
         self.ctx.memory_mut(|m| m.caches = Default::default());
         self.ctx.request_repaint();
+        // shortcut: emptied whole past 5,000; an old Files window could then ask for one of them again: drop the oldest first if that matters
+        if self.burn.gone_files.len() > 5000 {
+            self.burn.gone_files.clear();
+        }
         for f in &p.metadata.files {
+            self.burn.gone_files.insert(f.id.clone());
+            self.fl.drop_row(&f.id);
             self.files.remove(&f.id);
             self.file_last_drawn.remove(&f.id);
             self.video_len.remove(&f.id);
@@ -2402,12 +2421,20 @@ impl App {
         }
     }
 
-    /// Remember the files of a burn-on-read post before they are sealed away (see `burn_files`).
+    /// Remember the files of a burn-on-read post before they are sealed away (see `burn_files`), and my own post, which I never open
+    /// (`BurnState::opened`). shortcut: at most OWN_BURNS_MAX; one past that is cleaned up only if it burns while it is loaded.
+    /// Nor is one that burns while the connection is down and its channel is not open: the reconnect asks for the deletions of the open channel only.
     fn note_burn_files(&self, p: &Post) {
         if priority::is_burn(p) {
             let mut set = self.burn_files.borrow_mut();
             let room = BURN_FILES_MAX.saturating_sub(set.len());
             set.extend(p.metadata.files.iter().map(|f| f.id.clone()).take(room));
+            let mut opened = self.burn.opened.borrow_mut();
+            // (a copy that names no files must not replace one that does)
+            let fits = if opened.contains_key(&p.id) { !p.metadata.files.is_empty() } else { opened.len() < OWN_BURNS_MAX };
+            if p.user_id == self.my_id() && fits && !self.burn.burned.contains(&p.id) {
+                opened.insert(p.id.clone(), priority::burn_note(p));
+            }
         }
     }
 
@@ -3480,6 +3507,92 @@ mod tests {
         app.announce = Default::default();
         app.drop_post("a".into(), String::new());
         assert!(app.announce.1.is_empty());
+        // a plain message that is deleted: its video goes too
+        let (tx, sent) = channel();
+        app.tx = tx;
+        app.posts = vec![Post { kind: String::new(), ..burn_post("d", "u-ann", "x") }];
+        app.drop_post("d".into(), String::new());
+        assert!(sent.try_iter().any(|c| matches!(c, Cmd::ForgetVideos(ids) if ids == ["f-1"])));
+    }
+
+    #[test]
+    fn a_picture_that_arrives_after_its_message_burned_is_dropped() {
+        let ctx = egui::Context::default();
+        // on the screen, while another channel is open, or on the screen in a page that was read after the deadline
+        for (here, reload) in [(true, false), (false, false), (true, true)] {
+            let mut app = burn_app();
+            let (tx, sent) = channel();
+            app.tx = tx;
+            app.posts = vec![burn_post("a", "u-ann", "")];
+            let p = Post { metadata: api::Metadata { files: ["still", "gif", "video"].map(|id| api::FileInfo { id: id.into(), ..Default::default() }).into(), expire_at: 5, ..Default::default() }, ..burn_post("a", "u-ann", "secret") };
+            app.caps.burn_secs = 60;
+            app.on_revealed(Box::new(p), None);
+            assert!(app.burn.burns.contains_key("a") && app.burn.opened.borrow()["a"].message.is_empty());
+            let rgba = || media::Rgba { width: 1, height: 1, data: vec![9; 4] };
+            let arrive = |app: &mut App| {
+                app.on_picture(Key::Picture("still".into()), Ok(rgba()));
+                app.on_animation("gif".into(), Ok(media::Animation { frames: vec![(rgba(), 50), (rgba(), 50)] }));
+                app.on_video_length("video".into(), 9);
+                app.on_picture(Key::Video("video".into()), Ok(rgba()));
+                ["still", "gif", "video"].iter().filter(|id| app.files.contains_key(**id)).count() + app.video_len.len()
+            };
+            let ask = |app: &mut App| ["still", "gif", "video"].iter().for_each(|id| drop(app.files.insert(id.to_string(), PicState::Loading)));
+            ask(&mut app);
+            assert_eq!(arrive(&mut app), 4);
+            assert!(matches!((&app.files["still"], &app.files["gif"]), (PicState::Ready(_), PicState::Animated(_))));
+            ask(&mut app);
+            if !here {
+                app.posts.clear();
+            }
+            app.burn.burns.insert("a".into(), priority::Deadline::after_ms(0));
+            if reload {
+                let mut e = Evt::Posts("c-engineering".into(), app.posts.clone());
+                app.seal_event(&mut e);
+                let Evt::Posts(_, page) = e else { unreachable!() };
+                assert!(page[0].metadata.files.is_empty());
+                app.posts = page;
+            }
+            app.sweep_burns(&ctx);
+            assert!(app.burn.burned.contains("a") && app.burn.opened.borrow().is_empty());
+            assert_eq!(app.announce.1.is_empty(), !here);
+            assert!(sent.try_iter().any(|c| matches!(c, Cmd::ForgetVideos(ids) if ids == ["gif", "still", "video"])), "the worker keeps no video either");
+            assert_eq!(arrive(&mut app), 0, "here: {here}, reload: {reload}");
+        }
+    }
+
+    /// I never open my own message, so nothing but its arrival tells what to forget.
+    #[test]
+    fn my_own_message_that_burns_while_another_channel_is_open_is_cleaned_up() {
+        let mut app = burn_app();
+        let (tx, sent) = channel();
+        app.tx = tx;
+        let me = app.my_id().to_string();
+        let mut post = burn_post("a", &me, "secret");
+        post.metadata.files[0].name = "secret.png".into();
+        post.metadata.embeds = vec![
+            embeds::Embed::Card { site: "secret".into(), title: "secret".into(), text: "secret".into(), url: Some("https://a.example/".into()), image: None },
+            embeds::Embed::Quote { user: "u".into(), channel: "c".into(), text: "secret".into(), bot: Default::default() },
+        ];
+        post.props.cards = serde_json::from_value::<Post>(serde_json::json!({"id": "x", "user_id": "u", "channel_id": "c", "message": "", "props": {"attachments": [{"text": "secret"}]}})).unwrap().props.cards;
+        assert!(format!("{:?}", post.props).contains("secret"));
+        let mut e = Evt::Posts("c-engineering".into(), vec![post.clone()]);
+        app.seal_event(&mut e);
+        let Evt::Posts(_, page) = e else { unreachable!() };
+        assert_eq!(page[0].message, "secret");
+        app.posts = page;
+        app.files.insert("f-1".into(), PicState::Loading);
+        app.forget_history(); // another channel is opened
+        let note = format!("{:?}", app.burn.opened.borrow()["a"]);
+        assert!(!note.contains("secret") && note.contains("f-1") && note.contains("https://a.example/"), "{note}");
+        app.drop_post("a".into(), String::new());
+        app.on_picture(Key::Picture("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
+        assert!(!app.files.contains_key("f-1") && app.burn.burned.contains("a") && app.burn.opened.borrow().is_empty());
+        assert!(sent.try_iter().any(|c| matches!(c, Cmd::ForgetVideos(ids) if ids == ["f-1"])));
+        // a late event about it notes nothing, and the notes are bounded
+        app.note_burn_files(&burn_post("a", &me, "secret"));
+        assert!(app.burn.opened.borrow().is_empty());
+        (0..OWN_BURNS_MAX + 9).for_each(|n| app.note_burn_files(&burn_post(&format!("b{n}"), &me, "")));
+        assert_eq!(app.burn.opened.borrow().len(), OWN_BURNS_MAX);
     }
 
     /// After a real frame drew it: nothing of a burned message is left in any cache, and what other messages keep stays (unless a disguised

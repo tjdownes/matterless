@@ -8,6 +8,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console window behind the app
 
 mod draw;
+mod heap;
 #[path = "../../src/helper_proto.rs"]
 mod helper_proto;
 #[cfg(unix)]

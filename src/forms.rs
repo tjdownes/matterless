@@ -225,7 +225,7 @@ fn field(e: &Value) -> Option<Field> {
         "text" | "textarea" => {
             let area = ty == "textarea";
             let text: String = crate::text::clean_name(default).chars().filter(|&c| !c.is_control() || (area && c == '\n')).take(max).collect();
-            (Kind::Text { area, number: sub == "number", password: sub == "password" && !area }, Entry::Text(text))
+            (Kind::Text { area, number: sub == "number", password: sub == "password" }, Entry::Text(text))
         }
         "bool" => (Kind::Bool, Entry::Bool(default == "true")),
         "select" => chooser(e, default),

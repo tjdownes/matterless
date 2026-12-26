@@ -576,6 +576,13 @@ pub struct State {
 }
 
 impl State {
+    /// A file that is gone leaves the Files window.
+    pub(crate) fn drop_row(&mut self, id: &str) {
+        if let Some(d) = self.dlg.as_mut() {
+            d.rows.retain(|r| r.id != id);
+        }
+    }
+
     pub fn close(&mut self) {
         self.dlg = None;
         self.seq += 1;
@@ -792,7 +799,7 @@ impl App {
             Ok(p) => {
                 d.error = None;
                 for r in p.rows {
-                    if d.rows.len() < MAX_ROWS && !d.rows.iter().any(|x| x.id == r.id) {
+                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !d.rows.iter().any(|x| x.id == r.id) {
                         d.rows.push(r);
                     }
                 }
@@ -1043,6 +1050,38 @@ mod tests {
         assert_eq!(frame(&mut app), 2);
         app.posts.clear();
         assert_eq!(frame(&mut app), 1);
+    }
+
+    /// Its row would ask for the picture again, and so let an answer from before the burn back in.
+    #[test]
+    fn a_burned_file_leaves_the_window_and_is_not_asked_for_again() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        let frame = |app: &mut App| demo::frame(app, vec![]);
+        frame(&mut app); // the demo's sign-in
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let asked = |id: &str| sent.try_iter().filter(|c| matches!(c, Cmd::Media(Key::Picture(x)) if x == id)).count();
+        let rows = || ["f-1", "f-2"].map(|id| Row { id: id.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
+        app.open_files();
+        app.demo_files(rows());
+        (0..3).for_each(|_| frame(&mut app));
+        assert_eq!(asked("f-1"), 1);
+        let post = serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "type": "burn_on_read", "metadata": {"files": [{"id": "f-1", "name": "a.png"}]}})).unwrap();
+        app.posts.push(post);
+        app.drop_post("p".into(), String::new());
+        for listed_again in [false, true] {
+            if listed_again {
+                app.fl.dlg.as_mut().unwrap().loading = true; // a page that was on its way
+                app.demo_files(rows());
+            }
+            assert_eq!(app.fl.dlg.as_ref().unwrap().rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["f-2"]);
+            app.want_files.borrow_mut().push(("f-1".into(), Want::Picture)); // whatever else may list it
+            (0..3).for_each(|_| frame(&mut app));
+            assert_eq!(asked("f-1"), 0);
+            app.on_picture(Key::Picture("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
+            assert!(!app.files.contains_key("f-1") && app.files.contains_key("f-2"));
+        }
     }
 
     #[test]

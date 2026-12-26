@@ -833,6 +833,9 @@ mod tests {
     impl<K, V> Amount for Show<'_, sidebar::Tracked<HashMap<K, V>>> {
         fn text(&self) -> String { format!("{} in it", self.0.len()) }
     }
+    impl<K, V> Amount for Show<'_, std::cell::RefCell<HashMap<K, V>>> {
+        fn text(&self) -> String { format!("{} in it", self.0.borrow().len()) }
+    }
     impl Amount for Show<'_, drafts::DraftMap> {
         fn text(&self) -> String { format!("{:?}", **self.0) }
     }
@@ -864,7 +867,7 @@ mod tests {
         );
         all.retain(|f| !["send", "burn", "servers"].contains(&f.0)); // (their parts instead)
         all.extend(fields!(SendState of &app.send => opts, kept, in_flight, echo_warn, unsent, next_id));
-        all.extend(fields!(BurnState of &app.burn => burns, burned, act_busy, members, asked, skew, secs));
+        all.extend(fields!(BurnState of &app.burn => burns, opened, gone_files, burned, act_busy, members, asked, skew, secs));
         let mut all: Vec<(String, String)> = all.into_iter().map(|(n, v)| (n.into(), v)).collect();
         let servers = fields!(State of &app.servers => name, others, unread, saved, removing, store, storing, ending, dlg, act, discard_asked, live, ended, level, told, clicked, failed);
         all.extend(servers.into_iter().map(|(n, v)| (format!("servers.{n}"), v)));
@@ -917,6 +920,8 @@ mod tests {
             app.unburned = Some((t(), t()));
             app.burn_files.borrow_mut().insert(t());
             app.burn.burned.insert(t());
+            app.burn.opened.borrow_mut().insert(t(), post.clone());
+            app.burn.gone_files.insert(t());
             app.burn.burns.insert(t(), priority::Deadline::after_ms(60_000));
             app.burn.members.insert(t(), 3);
             app.burn.asked.insert(t(), std::time::Instant::now());

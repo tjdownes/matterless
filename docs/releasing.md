@@ -20,7 +20,7 @@ Once, before the next release: Settings > Actions > General > "Require actions t
 `release.yml`, `package-windows.yml`, `package-linux.yml` and `manifest.yml` share the tag check, the first three also the upload, so a rule cannot hold in one and be missing in another:
 
 - `tools/check-tag.sh` stops a build unless the tag is `v` plus the `Cargo.toml` version and its commit is on `main`.
-- `tools/attach-release.sh` checks the files against their checksums, creates the draft release if it is missing, stops if the release is published, and uploads. Its job checks out the tag's own source for the script, without keeping the credentials.
+- `tools/attach-release.sh` checks the files against their checksums, stops if the folder holds a file that the checksum file does not list, creates the draft release if it is missing, stops if the release is published, and uploads. Its job checks out the tag's own source for the script, without keeping the credentials.
 
 `tools/test-release.sh` runs both against a scratch repository and a stand-in for `gh`, and fails when a workflow uses an action that is not pinned by its full commit SHA. `tools/check.sh` and CI run it.
 

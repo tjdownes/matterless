@@ -1429,7 +1429,7 @@ fn perf_form_menu() {
     }
 }
 
-/// The first frame of a channel whose messages all name a channel I am not in (`post_view::markdown_body` copies the known names for each).
+/// The first frame of a channel whose messages all name a channel I am not in (`post_view::markdown_body` adds the names of each to the known ones).
 #[test]
 #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
 fn perf_named_channels() {

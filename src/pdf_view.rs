@@ -192,7 +192,7 @@ impl View {
             (Ask::Draw { page, .. }, Err(e)) => self.failed = Some((page, clean_to(&e, 200))),
             (Ask::Text(from), Ok(Answer::Text { pages: texts, cut })) if !texts.is_empty() => {
                 let f = &mut self.find;
-                f.texts.extend(texts.into_iter().map(Text::new).take(self.pages - from.min(self.pages)));
+                f.texts.extend(texts.into_iter().take(self.pages - from.min(self.pages)));
                 if f.texts.len() >= self.pages {
                     f.over = Some(String::new());
                 } else if f.texts.iter().map(Text::bytes).sum::<usize>() > TEXT_BYTES {
@@ -494,7 +494,7 @@ mod tests {
     }
 
     fn read(pages: Vec<Vec<Word>>) -> Answer {
-        Answer::Text { pages, cut: None }
+        Answer::Text { pages: pages.into_iter().map(Text::new).collect(), cut: None }
     }
 
     /// What an honest helper sends for a page of `size`.
@@ -786,7 +786,7 @@ mod tests {
         serve(&ctx, &mut v, 5, A4);
         look_for(&ctx, &mut v, "words");
         let ask = v.next_job().unwrap();
-        v.on_answer(&ctx, ask, Ok(Answer::Text { pages: vec![words("some words"), vec![]], cut: Some("why".into()) }));
+        v.on_answer(&ctx, ask, Ok(Answer::Text { pages: vec![Text::new(words("some words")), Text::default()], cut: Some("why".into()) }));
         assert_eq!((v.find.status(5).as_str(), v.next_job()), ("1 of 1 (only 2 of 5 pages could be searched: why)", None));
     }
 
@@ -859,8 +859,9 @@ mod tests {
             let from = v.find.texts.len();
             v.waiting = Some(Ask::Text(from));
             let pages: Vec<Vec<Word>> = (0..210).map(|p| (0..1000).map(|i| Word { gap: Gap::Space, at: [0; 4], text: format!("word{}", p * i) }).collect()).collect(); // about RUN_BYTES
+            let answer = read(pages); // (made on the helper's thread, not counted)
             let t = std::time::Instant::now();
-            v.on_answer(&ctx, Ask::Text(from), Ok(read(pages)));
+            v.on_answer(&ctx, Ask::Text(from), Ok(answer));
             answers.push(ms(t));
         }
         let t = std::time::Instant::now();

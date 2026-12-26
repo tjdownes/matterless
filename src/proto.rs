@@ -51,6 +51,8 @@ pub(crate) enum Cmd {
     Media(Key),
     /// Fetch the whole video or sound file (or take it from the cache) for the player.
     PlayVideo { id: String, size: u64, burn: bool, closed: Arc<crate::api::Cancel> },
+    /// The messages of these files burned or were deleted: forget their videos.
+    ForgetVideos(Vec<String>),
     EditPost { id: String, message: String },
     DeletePost(String),
     /// Add or remove my reaction.

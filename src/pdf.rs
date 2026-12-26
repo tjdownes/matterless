@@ -11,6 +11,7 @@ use crate::api::{Cancel, Client};
 use crate::video::{self, Limits};
 use crate::worker::Out;
 use crate::pdf_proto::{RUN_BYTES, Word, parse};
+use crate::pdf_text::Text;
 #[cfg(any(test, feature = "demo"))]
 use crate::pdf_view::View;
 use crate::video_proto::{MAX_SIDE, MAX_TEXT, R_DONE, R_ERROR, R_FRAME, R_META, R_TEXT, read_msg, validate_reply};
@@ -65,8 +66,8 @@ pub struct Job {
 pub enum Answer {
     /// `pages`: how many the file says it has; `size`: of this one, in hundredths of a point.
     Page { pages: usize, size: (u32, u32), image: ColorImage, words: Vec<Word> },
-    /// The words of page after page; `cut`: why the helper stopped before it was done.
-    Text { pages: Vec<Vec<Word>>, cut: Option<String> },
+    /// The text of page after page, ready to be searched: making it takes too long for the UI thread; `cut`: why the helper stopped before it was done.
+    Text { pages: Vec<Text>, cut: Option<String> },
 }
 
 /// The helper for one answer, in the sandbox.
@@ -86,7 +87,7 @@ fn command(helper: &Path, ask: Ask) -> Process {
 
 const BROKE: &str = "it is damaged or takes too long to draw";
 
-/// The helper's answer, checked. If it ends too early, the picture or the pages of text that are here already count. The words of `R_TEXT` are cleaned later (`pdf_text`).
+/// The helper's answer, checked. If it ends too early, the picture or the pages of text that are here already count. The words of `R_TEXT` are cleaned when a `Text` is made of them.
 fn read_answer(r: &mut impl Read, ask: Ask) -> Result<Answer, String> {
     let drawing = matches!(ask, Ask::Draw { .. });
     let (mut meta, mut image, mut texts, mut bytes, mut cut) = (String::new(), None, vec![], 0, None);
@@ -118,7 +119,7 @@ fn read_answer(r: &mut impl Read, ask: Ask) -> Result<Answer, String> {
     }
     let number = |key| video::meta_value(&meta, key).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
     match (ask, image) {
-        (Ask::Text(_), _) => Ok(Answer::Text { pages: texts, cut }),
+        (Ask::Text(_), _) => Ok(Answer::Text { pages: texts.into_iter().map(Text::new).collect(), cut }),
         (_, Some(image)) => Ok(Answer::Page { pages: number("pages") as usize, size: (number("width"), number("height")), image, words: texts.pop().unwrap_or_default() }),
         _ => Err("the helper sent no picture".into()),
     }
@@ -471,7 +472,7 @@ mod tests {
         let Ok(Answer::Page { pages: 2, size: (59_500, 84_200), image, words }) = draw(&file, Ask::Draw { page: 0, side: 8420, at: (9999, 0) }) else { panic!("not drawn") };
         assert_eq!((image.resolution(), words[0].text.as_str(), words.len()), ([2048, 2048], "Fourth", 21));
         let Ok(Answer::Text { pages, .. }) = draw(&file, Ask::Text(0)) else { panic!("not read") };
-        assert_eq!((pages.len(), &pages[0], pages[1].len()), (2, &words, 0));
+        assert_eq!((pages.len(), pages[0].all(), pages[1].len()), (2, Text::new(words).all(), 0));
         // PDF_TEST_FILE: also time every page of a real file, whole and a part of it, and reading all its text
         if let Ok(f) = std::env::var("PDF_TEST_FILE") {
             let file = Arc::new(std::fs::read(f).unwrap());
