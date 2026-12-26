@@ -554,6 +554,56 @@ pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], 
 mod tests {
     use super::*;
 
+    impl Paged for (String, u32) {
+        fn parts(&mut self) -> (&mut String, &mut u32) {
+            (&mut self.0, &mut self.1)
+        }
+    }
+
+    impl Item for &'static str {
+        fn id(&self) -> &str {
+            self
+        }
+    }
+
+    /// The rules for a late answer that Users, Teams and Channels share.
+    #[test]
+    fn only_the_answer_to_the_last_question_counts() {
+        let mut s = Pager::<(String, u32), &str, u32>::default();
+        let (first, _) = s.ask_list();
+        let (second, _) = s.ask_list();
+        s.listed(first, vec!["old1"], true, true);
+        s.failed(first, "boom".into());
+        assert!(s.rows.is_empty() && s.loading && s.err.is_none() && !s.note);
+        s.listed(second, vec!["new1"], true, false);
+        assert_eq!((s.rows.as_slice(), s.loading, s.more), (["new1"].as_slice(), false, true));
+        // the same for the open row
+        let (d1, _) = s.ask_detail("new1");
+        let (d2, _) = s.ask_detail("new1");
+        s.found(d1, "new1", Ok(3));
+        s.failed(d1, "boom".into());
+        s.found(d2, "other", Ok(3));
+        assert!(s.detail.is_none(), "not the older answer, nor one about another row");
+        s.found(d2, "new1", Ok(3));
+        assert_eq!(s.detail, Some(Ok(3)));
+        let (d3, _) = s.ask_detail("new1");
+        s.open = None; // Back
+        s.failed(d3, "boom".into());
+        s.found(d3, "new1", Ok(3));
+        assert!(s.detail.is_none());
+        // the console closed, and opened again
+        let (old, _) = s.ask_list();
+        s.reset();
+        s.listed(old, vec!["late"], false, false);
+        assert!(s.rows.is_empty(), "nothing was asked since");
+        let (new, _) = s.ask_list();
+        assert_ne!(old, new);
+        s.listed(old, vec!["late"], false, false);
+        assert!(s.rows.is_empty() && s.loading);
+        s.listed(new, vec!["new1"], false, false);
+        assert_eq!(s.rows, ["new1"]);
+    }
+
     #[test]
     fn columns_are_left_out_by_priority_and_fill_the_width() {
         let cols = [col("a", 100.0, 1.0, 0), col("b", 100.0, 1.0, 2), col("c", 100.0, 0.0, 1)];

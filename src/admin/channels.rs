@@ -276,50 +276,6 @@ mod tests {
     }
 
     #[test]
-    fn closing_and_reopening_ignores_answers_to_the_old_page() {
-        let mut s = ChannelsState::default();
-        let (old, _) = s.ask_list();
-        s.reset();
-        let (new, _) = s.ask_list();
-        assert_ne!(old, new);
-        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: false };
-        s.apply(old, Ok(rows("old1")));
-        assert!(s.rows.is_empty() && s.loading, "the slow answer from before the close changes nothing");
-        s.apply(new, Ok(rows("new1")));
-        assert_eq!(s.rows[0].id, "new1");
-        let (late, _) = s.ask_list();
-        s.reset();
-        s.apply(late, Ok(rows("late")));
-        assert!(s.rows.is_empty());
-    }
-
-    #[test]
-    fn an_answer_to_an_old_query_is_ignored() {
-        let mut s = ChannelsState::default();
-        let (first, _) = s.ask_list();
-        let (second, _) = s.ask_list();
-        let rows = |id: &str| Ans::List { rows: vec![row(&json!({"id": id})).unwrap()], more: true };
-        s.apply(first, Ok(rows("old1")));
-        s.apply(first, Err("boom".into()));
-        assert!(s.rows.is_empty() && s.loading && s.err.is_none());
-        s.apply(second, Ok(rows("new1")));
-        assert_eq!((s.rows.len(), s.loading, s.more), (1, false, true));
-        let r = s.rows[0].clone();
-        let (d1, _) = s.ask_detail(r.clone());
-        let (d2, _) = s.ask_detail(r);
-        s.apply(d1, Ok(Ans::Members("new1".into(), Ok(3))));
-        assert!(s.detail.is_none());
-        s.apply(d2, Ok(Ans::Members("other".into(), Ok(3))));
-        assert!(s.detail.is_none(), "another channel's count is not shown");
-        s.apply(d2, Ok(Ans::Members("new1".into(), Ok(3))));
-        assert_eq!(s.detail, Some(Ok(3)));
-        let (d3, _) = s.ask_detail(row(&json!({"id": "new1"})).unwrap());
-        s.open = None; // Back to channels
-        s.apply(d3, Err("boom".into()));
-        assert!(s.detail.is_none());
-    }
-
-    #[test]
     fn the_page_draws_in_every_state() {
         let ctx = egui::Context::default();
         let mut s = ChannelsState::default();
