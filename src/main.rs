@@ -472,8 +472,6 @@ struct App {
     rows: rowmenu::RowState,
     sp: serverprefs::PrefsState,
     cats: CatState,
-    /// Bumped wherever `channels` changes (the categories compare the channel set only then).
-    chan_rev: u64,
     /// The sidebar's sorted rows (`sidebar.rs`).
     row_cache: std::cell::RefCell<sidebar::RowCache>,
     /// Notification settings: mine, per channel, and the dialog (spec 043).
@@ -676,7 +674,6 @@ impl App {
             rows: Default::default(),
             sp: Default::default(),
             cats: CatState::default(),
-            chan_rev: 0,
             row_cache: Default::default(),
             notif: NotifState::default(),
             unread_state: UnreadState::default(),

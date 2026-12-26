@@ -377,7 +377,9 @@ impl App {
                 (d.orig_display, d.orig_name) = (dn, l.channel.name.clone());
                 if let Some(c) = self.channels.iter_mut().find(|c| c.id == id) {
                     (c.header, c.purpose, c.display_name, c.name, c.kind) = (l.channel.header, l.channel.purpose, l.channel.display_name, l.channel.name, l.channel.kind);
-                    self.chan_rev = self.chan_rev.wrapping_add(1);
+                    if let Some(w) = &mut self.dm {
+                        w.stale();
+                    }
                 }
                 if let Some(teams) = l.teams {
                     // only teams I can switch to
@@ -439,7 +441,9 @@ impl App {
     fn apply_channel(&mut self, ch: &Channel) {
         if let Some(c) = self.channels.iter_mut().find(|c| c.id == ch.id) {
             (c.header, c.purpose, c.display_name, c.name, c.kind) = (ch.header.clone(), ch.purpose.clone(), ch.display_name.clone(), ch.name.clone(), ch.kind.clone());
-            self.chan_rev = self.chan_rev.wrapping_add(1);
+            if let Some(w) = &mut self.dm {
+                w.stale();
+            }
         }
     }
 
@@ -513,7 +517,6 @@ impl App {
             // it left this team: forget the row, but not the unsent text
             self.channels.retain(|c| c.id != id);
             self.unread.remove(&id);
-            self.chan_rev = self.chan_rev.wrapping_add(1);
         }
     }
 

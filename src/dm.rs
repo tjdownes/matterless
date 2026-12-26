@@ -106,16 +106,22 @@ pub struct DmDlg {
     focus: bool,
     /// Number of this window: an open/create answer for another is dropped.
     win: u64,
-    /// The rows before the chosen people are taken out, and what they were made for: (text, answers taken, channel revision).
+    /// The rows before the chosen people are taken out, and what they were made for: (text, answers taken, number of channels). Not the stamp of
+    /// `App::channels`: that moves with every new message, and the rows would change places under the pointer. `stale` is for the rest.
     base: Vec<Recent>,
     has_dm: HashSet<String>,
-    key: Option<(String, u64, u64)>,
+    key: Option<(String, u64, usize)>,
     gen_: u64,
     /// Demo scene only: the window is drawn as it is, no request is made.
     frozen: bool,
 }
 
 impl DmDlg {
+    /// A channel was renamed or changed its kind, or the server sent the list anew: the rows are made again.
+    pub fn stale(&mut self) {
+        self.key = None;
+    }
+
     /// Keep an answer only when it is the one asked for last.
     fn take_people(&mut self, seq: u64, result: Result<Vec<Me>, String>, gone: impl FnOnce(&str) -> Vec<Me>) -> bool {
         if self.asked_seq != seq || self.asked.is_empty() {
@@ -239,7 +245,6 @@ impl App {
                 self.dm = None;
                 if !self.channels.iter().any(|x| x.id == c.id) {
                     self.channels.push(c.clone());
-                    self.chan_rev = self.chan_rev.wrapping_add(1);
                 }
                 self.open_channel(c.id);
                 if let Some(t) = self.team_id().map(String::from) {
@@ -251,7 +256,7 @@ impl App {
 
     /// The rows and who has a conversation already, made again only when what they are made from changed.
     fn dm_rows(&self, d: &mut DmDlg, q: &str, fresh: bool, me: &str) {
-        let key = (q.to_string(), if fresh { d.gen_ } else { u64::MAX }, self.chan_rev);
+        let key = (q.to_string(), if fresh { d.gen_ } else { u64::MAX }, self.channels.len());
         if d.key.as_ref() != Some(&key) {
             d.has_dm = self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, me)).map(String::from).collect();
             // the rows: recent conversations while the box is empty, the answer for the text otherwise
@@ -590,5 +595,28 @@ mod tests {
     fn a_person_is_titled_by_full_name_else_username() {
         assert_eq!(title(&Me { first_name: "Ann".into(), last_name: "Lee".into(), ..user(A) }), "Ann Lee");
         assert_eq!(title(&user(A)), format!("n{A}"));
+    }
+
+    #[test]
+    fn the_rows_keep_their_places_when_a_message_comes_and_follow_the_channel_list() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        let me = app.my_id().to_string();
+        *app.channels = vec![chan("c-a", &format!("{A}__{me}"), "D", 2), chan("c-b", &format!("{B}__{me}"), "D", 1)];
+        app.names.insert(A.into(), "ann".into());
+        app.names.insert(B.into(), "bob".into());
+        let mut d = DmDlg::default();
+        let mut rows = |app: &App, stale: bool| {
+            if stale {
+                d.stale();
+            }
+            app.dm_rows(&mut d, "", true, &me);
+            d.base.iter().map(|r| match r { Recent::Person(u) => u.id.clone(), Recent::Group { id, .. } => id.clone() }).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&app, false), [A, B]);
+        app.channels[1].last_post_at = 3; // a message
+        assert_eq!(rows(&app, false), [A, B], "the rows moved under the pointer");
+        assert_eq!(rows(&app, true), [B, A], "a new list from the server");
+        app.channels.remove(1);
+        assert_eq!(rows(&app, false), [A]);
     }
 }

@@ -867,7 +867,7 @@ mod tests {
         status, ok_status, switcher, unread_only, unread, token_login, ctx, demo, thread, list, panel, recall, alerts, settings, settings_open,
         admin, applied_theme, lang, last, find, last_notified, window_focused, badge, badge_focused, tray, md, prepared, links, drafts, dsync,
         missed, pics, media, edit, post_dlg, sched, history, picker, about, logo, chan, dm, details, details_seq, crt_owed, pins, bm, fl, threads,
-        profile, security, fav, rows, sp, cats, chan_rev, row_cache, notif, unread_state, jump, visits, team_state, attach, attach_tx, attach_rx,
+        profile, security, fav, rows, sp, cats, row_cache, notif, unread_state, jump, visits, team_state, attach, attach_tx, attach_rx,
         who, cstat, recent, prefs_dirty, prefs_saved_at, mass, comp, custom, emoji_mgr, emoji_busy, cmdst, interact, boxes, reactions_in_flight,
         caps, send, burn, dels, frame, ws_fails, announce, announce_flip, last_tick, last_tick_at, events, update, now, server, servers,
         ).into_iter().map(|(n, v)| (n.into(), v)).collect();

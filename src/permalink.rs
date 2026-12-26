@@ -536,7 +536,6 @@ impl App {
             Ok(Some(c)) if c.id == id => {
                 if !self.channels.iter().any(|x| x.id == c.id) {
                     self.channels.push(c.clone());
-                    self.chan_rev = self.chan_rev.wrapping_add(1);
                 }
                 // gone elsewhere meanwhile: the channel is joined, but I am not pulled away
                 if from == self.current {

@@ -173,7 +173,9 @@ impl App {
         }
         self.dsync.left.retain(|id| !self.channels.iter().any(|c| &c.id == id));
         self.boot.channels();
-        self.chan_rev = self.chan_rev.wrapping_add(1);
+        if let Some(w) = &mut self.dm {
+            w.stale();
+        }
         self.cats_watch_channels();
         if !self.cats.active() {
             self.cats_request(); // a retry after a failed first ask (an old server answers each time; that is one cheap request per refresh)
@@ -314,7 +316,6 @@ impl App {
         self.close_card();
         if !self.channels.iter().any(|x| x.id == c.id) {
             self.channels.push(c.clone());
-            self.chan_rev = self.chan_rev.wrapping_add(1);
         }
         self.open_channel(c.id);
     }

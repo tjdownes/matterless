@@ -422,8 +422,8 @@ pub struct CatState {
     pub life: u64,
     /// Channels that left my channel list this session: never sent back.
     pub gone: HashSet<String>,
-    /// `App::chan_rev` when the channel set was last compared.
-    pub seen_rev: u64,
+    /// The stamp of `App::channels` when the channel set was last compared.
+    pub seen_at: u64,
     /// The name of a Create that is in flight (the list does not have it until the next fetch).
     creating: Option<String>,
     /// The channel ids last seen (to notice a change of the set).
@@ -679,12 +679,12 @@ impl App {
     }
 
     /// Notice a change of my channel set (join, leave, new direct message, archive): the server moved channels between categories too.
-    /// Called every frame while categories are in use; free unless `chan_rev` moved (it is bumped wherever the channel list changes).
+    /// Called every frame while categories are in use; free unless the channel list was touched.
     pub fn cats_watch_channels(&mut self) {
-        if self.cats.seen_rev == self.chan_rev {
+        if self.cats.seen_at == self.channels.stamp() {
             return;
         }
-        self.cats.seen_rev = self.chan_rev;
+        self.cats.seen_at = self.channels.stamp();
         if self.cats.note_channels(self.channels.iter().map(|c| c.id.as_str())) {
             self.cats_request();
         }

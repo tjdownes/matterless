@@ -351,7 +351,7 @@ pub struct ChanDlg {
     kind: TypeFilter,
     show_archived: bool,
     hide_joined: bool,
-    /// My private channels as rows, and the (team, `chan_rev`) they were made from.
+    /// My private channels as rows, and the (team, stamp of `App::channels`) they were made from.
     mine: Vec<ChanRow>,
     mine_of: Option<(String, u64)>,
     /// Member counts by channel id, and the ids already asked for (a failed request is not repeated while the window is open).
@@ -691,7 +691,6 @@ impl App {
                 }
                 if !self.channels.iter().any(|x| x.id == c.id) {
                     self.channels.push(c.clone());
-                    self.chan_rev = self.chan_rev.wrapping_add(1);
                 }
                 // Only a window that is still open wants the channel opened (it was closed with Esc: do not pull the user away).
                 if let Some(d) = self.chan.dlg.take() {
@@ -713,7 +712,6 @@ impl App {
                     return;
                 }
                 self.channels.retain(|c| c.id != id);
-                self.chan_rev = self.chan_rev.wrapping_add(1);
                 if self.current.as_deref() == Some(id.as_str()) {
                     self.leave_current();
                 }
@@ -792,8 +790,8 @@ impl App {
                 d.arch_seq = next_seq();
                 self.cmd(Cmd::ArchivedChannels { team: team.to_string(), seq: d.arch_seq });
             }
-            if d.mine_of.as_ref() != Some(&(team.to_string(), self.chan_rev)) {
-                d.mine_of = Some((team.to_string(), self.chan_rev));
+            if d.mine_of.as_ref() != Some(&(team.to_string(), self.channels.stamp())) {
+                d.mine_of = Some((team.to_string(), self.channels.stamp()));
                 d.mine = self.channels.iter().filter(|c| c.kind == "P" && safe_id(&c.id).is_ok()).cloned().map(chan_row).collect();
                 d.mine.sort_by(|a, b| a.key.cmp(&b.key));
                 let mine = std::mem::take(&mut d.mine);
