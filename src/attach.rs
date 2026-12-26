@@ -26,10 +26,11 @@ pub enum Up {
 pub struct State {
     /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
     pub open: Vec<Att>,
-    /// Attachments of other channels (like drafts), and how many file sends are still uploading.
+    /// Attachments of other channels (like drafts).
     pub stash: std::collections::HashMap<String, Vec<Att>>,
-    /// Attachments of thread replies that are not open now (like `thread_drafts`), by root id.
+    /// Attachments of thread replies that are not open now (like `ui_thread::Panel::drafts`), by root id.
     pub threads: std::collections::HashMap<String, Vec<Att>>,
+    /// File pickers still open (each is a modal).
     pub pickers: usize,
 }
 

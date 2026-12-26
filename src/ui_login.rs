@@ -14,7 +14,7 @@ pub struct Form {
     pub mfa: String,
     pub pat: String,
     pub stay: bool,
-    /// The login screen shows the personal-access-token form; `token_login` is how the current/last session signed in.
+    /// The page shows the personal-access-token form; `token_login` is how the current/last session signed in.
     pub use_token: bool,
     /// A login or resume is in flight; the button is disabled so it cannot be sent twice.
     pub busy: bool,

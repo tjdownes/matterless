@@ -153,7 +153,7 @@ impl App {
                 self.chan.refresh = true;
             }
         }
-        // A group message being made into a channel (`converting`: false while the request runs, true once done) may be missing from a
+        // A group message being made into a channel (`chan.converting`: false while the request runs, true once done) may be missing from a
         // list without being gone: its unsent text stays. A list that shows it as a channel ends that.
         self.chan.converting.retain(|id, _| !c.iter().any(|n| &n.id == id && n.kind == "P"));
         // Gone = in the last list the server gave, not in this one (a channel I just joined or opened is not yet in an older list).

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The team menu's windows (spec 069 rows `.10` `.11` `.12`, mtl-wbm): Create a team, Invite people, Team settings (Info and Access) and Manage
-//! members. One dialog at a time (`App::team_dlg`), one request type (`TeamReq`) and one answer event; every answer carries the dialog's number
+//! members. One dialog at a time (`teams::State::dlg`), one request type (`TeamReq`) and one answer event; every answer carries the dialog's number
 //! (`seq`) and team, so a late one for a dialog that was closed or replaced is dropped. The pure rules (slugs, addresses, request bodies,
 //! permissions) are at the top, with tests.
 

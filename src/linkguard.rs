@@ -8,7 +8,7 @@
 use super::*;
 use std::rc::Rc;
 
-/// The `shown` text of a `link_ask` that came from a slash command or a card's button (there is no link text to compare): the window words itself differently.
+/// The `shown` text of a `Links::ask` that came from a slash command or a card's button (there is no link text to compare): the window words itself differently.
 pub const COMMAND_ASK: &str = "An integration asked to open this page";
 
 /// How messages name people and channels, and the question before a link that hides where it goes.
@@ -64,7 +64,7 @@ impl App {
     }
 
     /// Once per frame, after the message list is drawn: clicks on `@name` links open the person's card, and a click on a link whose text
-    /// shows another address than its destination is held back and asked about (`link_ask`).
+    /// shows another address than its destination is held back and asked about (`Links::ask`).
     pub fn guard_links(&mut self, ctx: &egui::Context) {
         for name in markdown::take_mentions(ctx) {
             let id = self.names.iter().find(|(_, n)| n.eq_ignore_ascii_case(&name)).map(|(id, _)| id.clone());

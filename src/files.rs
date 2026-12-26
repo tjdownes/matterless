@@ -693,7 +693,7 @@ impl App {
         }
     }
 
-    /// Is this file attached to a burn-on-read post that is seen by this session (`burn_files`, which also covers the Files window, search and the lists) or on screen? Such files are view only: no Save, no
+    /// Is this file attached to a burn-on-read post that is seen by this session (`BurnState::files`, which also covers the Files window, search and the lists) or on screen? Such files are view only: no Save, no
     /// Open, so no copy of one is ever written to Downloads or to the open folder.
     pub fn is_burn_file(&self, id: &str) -> bool {
         self.burn.files.borrow().contains(id) || self.burn_files_shown().any(|f| f == id)

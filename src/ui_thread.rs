@@ -10,7 +10,7 @@ use super::*;
 pub struct Panel {
     /// Unsent thread replies by root id, kept when the panel is closed.
     pub drafts: drafts::DraftMap,
-    /// The same for the thread panel's replies.
+    /// Heights of the replies' rows, as `around::List::heights`.
     pub heights: rowcache::Heights,
     /// my own reply just landed in the open thread: scroll its list to the bottom once
     pub jump: bool,

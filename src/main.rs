@@ -485,7 +485,7 @@ struct App {
     team_state: teams::State,
     /// The files waiting to go with messages (those of the open thread are in `Thread`).
     attach: attach::State,
-    /// Answers of the file picker and of picture pastes (spec 058), and the pickers still open (each is a modal).
+    /// Answers of the file picker and of picture pastes (spec 058).
     attach_tx: std::sync::mpsc::Sender<attach::Done>,
     attach_rx: Receiver<attach::Done>,
     /// Who is there, and who is typing.
@@ -554,7 +554,7 @@ pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro
 
 /// Most ids sent in one name lookup, most waiting for the next one, and most remembered as already asked (a hostile server can invent
 /// user ids in live events: none of these may grow without bound).
-/// Most file ids kept in `App::burn_files`.
+/// Most file ids kept in `BurnState::files`.
 const BURN_FILES_MAX: usize = 5000;
 /// Most burn-on-read messages in `BurnState::opened` before no more of my own are added (500 opened ones always fit).
 const OWN_BURNS_MAX: usize = 1000;
@@ -951,14 +951,24 @@ impl App {
         }
     }
 
-    /// Drop everything that belongs to the open team (before another team opens, or when none is left). Unsent text and attachments of the
-    /// open channel are kept per channel, like on a channel switch.
-    fn drop_team_view(&mut self) {
-        self.away_leaves();
-        self.drafts_stale(); // back in this team, its list is read again and every draft looked at
+    /// The open channel is left, for another one or another team: its windows close, and its unsent text and files are kept for its return.
+    fn close_channel(&mut self) {
+        self.drop_editor();
+        self.close_thread();
+        self.edit.confirm = None;
+        self.post_dlg = None;
+        self.history.open = None;
+        self.media.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
+        self.media.player = None; // another channel: the video stops
+        self.close_youtube();
+        self.picker = None;
+        self.details = None;
+        self.pins.close_lists();
+        self.fl.close();
+        self.fl.note = None;
         self.comp.open = None;
-        self.boxes.preview = [false; 2];
         (self.comp.remote, self.comp.sent, self.comp.due) = (None, None, None);
+        self.boxes.preview = [false; 2];
         if let Some(cur) = self.current.take() {
             if !self.draft.is_empty() {
                 self.drafts.others.insert(cur.clone(), std::mem::take(&mut self.draft));
@@ -967,34 +977,28 @@ impl App {
                 self.attach.stash.insert(cur, std::mem::take(&mut self.attach.open));
             }
         }
+    }
+
+    /// Drop everything that belongs to the open team (before another team opens, or when none is left). Unsent text and attachments of the
+    /// open channel are kept per channel, like on a channel switch.
+    fn drop_team_view(&mut self) {
+        self.away_leaves();
+        self.drafts_stale(); // back in this team, its list is read again and every draft looked at
+        self.close_channel();
         self.chan.unknown.clear();
         (self.missed, self.notif.at_drop) = (None, None);
         self.close_notif_dialog_for(None); // its channel belongs to the team that is being left
         self.unread.clear(); // counted for the old team's channels; the new team's member list rebuilds it (other teams' counts are on the rail)
-        self.drop_editor();
-        self.close_thread();
-        self.edit.confirm = None;
-        self.post_dlg = None;
-        self.history.open = None;
-        self.picker = None;
         self.find.open = None;
         self.chan.dlg = None;
         self.profile.close(); // an upload on its way stays counted
-        self.details = None;
-        self.pins.close_lists();
-        self.fl.close();
-        self.fl.note = None;
         if self.jump.take().is_some() && self.status.ends_with('…') {
             self.status.clear();
         }
         self.chan.confirm = None;
-        self.media.viewer = None;
-        self.media.player = None;
-        self.close_youtube();
         self.cats.reset(); // another team has its own categories; answers for this one are dropped by team id
         self.channels.clear();
         self.chan.server.clear();
-        self.current = None;
         self.forget_history();
         self.unread_state.reset(false);
     }
@@ -1106,35 +1110,12 @@ impl App {
         if let Some(t) = self.teams.get(self.team) {
             self.visits.visit(&t.id, &id);
         }
-        self.drop_editor();
-        self.close_thread();
-        self.edit.confirm = None;
-        self.post_dlg = None;
-        self.history.open = None;
-        self.media.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
+        self.close_channel();
         self.fl.preview = None;
-        self.media.player = None; // another channel: the video stops
-        self.close_youtube();
         self.edit.backup.clear();
         self.dels.ids.clear();
-        self.picker = None;
-        self.details = None;
-        self.pins.close_lists();
-        self.fl.close();
-        self.fl.note = None;
         self.list.counted.clear();
-        self.comp.open = None;
-        (self.comp.remote, self.comp.sent, self.comp.due) = (None, None, None);
-        if let Some(cur) = self.current.take() {
-            if !self.draft.is_empty() {
-                self.drafts.others.insert(cur.clone(), std::mem::take(&mut self.draft));
-            }
-            if !self.attach.open.is_empty() {
-                self.attach.stash.insert(cur, std::mem::take(&mut self.attach.open));
-            }
-        }
         self.attach.open = self.attach.stash.remove(&id).unwrap_or_default();
-        self.boxes.preview = [false; 2];
         self.draft = self.drafts.others.remove(&id).unwrap_or_default();
         self.forget_undo(0);
         self.send.switch_box(&id); // its priority and burn-on-read come back with the text
@@ -1565,7 +1546,7 @@ impl App {
         }
     }
 
-    /// Remember the files of a burn-on-read post before they are sealed away (see `burn_files`), and my own post, which I never open
+    /// Remember the files of a burn-on-read post before they are sealed away (see `BurnState::files`), and my own post, which I never open
     /// (`BurnState::opened`). shortcut: at most OWN_BURNS_MAX; one past that is cleaned up only if it burns while it is loaded.
     /// Nor is one that burns while the connection is down and its channel is not open: the reconnect asks for the deletions of the open channel only.
     fn note_burn_files(&self, p: &Post) {

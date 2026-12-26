@@ -435,14 +435,14 @@ pub struct TeamConfirm {
 /// The windows of teams, and what is known of the teams that are not open.
 #[derive(Default)]
 pub struct State {
-    /// Teams (spec 053): the "Join a team" window, the leave confirmation, other teams' (unread, mentions), when they were asked, whether a post in
-    /// an unknown channel wants them sooner, and the team to open once the list that holds it arrives (after a join).
+    /// The "Join a team" window (spec 053), and the leave confirmation.
     pub browse: Option<TeamsDlg>,
     pub confirm: Option<TeamConfirm>,
     /// The open team window (Create, Invite, Settings, Manage members), its counter, and which teams I manage (by id).
     pub dlg: Option<teamdlg::TeamDlg>,
     pub seq: u64,
     pub admin: HashMap<String, bool>,
+    /// The other teams' (unread, mentions), and when they were asked for.
     pub unread: HashMap<String, (i64, i64)>,
     pub unread_asked: f64,
     /// Read the counts again within 5 seconds (else 60): something happened that this app cannot count itself.
@@ -454,6 +454,7 @@ pub struct State {
     /// The team order the server is known to have (None: not read, so a move must not overwrite it), and how many saves are in flight.
     pub order: Option<String>,
     pub order_pending: u32,
+    /// The team to open once the list that holds it arrives (after a join), and since when.
     pub open_after: Option<(String, f64)>,
 }
 
@@ -466,7 +467,7 @@ impl App {
         shortcut_target(n, self.teams.len(), self.team)
     }
 
-    /// A message in another team: counted here as the server does (`team_unread_soon` where that is not possible). A muted channel only counts
+    /// A message in another team: counted here as the server does (`State::unread_soon` where that is not possible). A muted channel only counts
     /// its mentions. shortcut: a message the server had already counted in an answer that arrived just before its event is counted twice until
     /// the next read (60 s at most); the answer would have to say up to which post it counts.
     pub fn on_team_post(&mut self, p: TeamPost) {

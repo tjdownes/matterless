@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The messages around a linked one (bead mtl-07j). A message far back is not reached by paging: the server is asked for the page before it
-//! and the page after it. When those do not touch what the list holds they replace it, and the list is a window on the past (`App::window`):
+//! and the page after it. When those do not touch what the list holds they replace it, and the list is a window on the past (`List::window`):
 //! messages that arrive are not added to it but counted as unread (`App::on_screen`), "Load newer messages" extends it, and it ends, and
 //! the channel is read, when nothing newer is left.
 
@@ -28,10 +28,11 @@ const AUTO_MAX: usize = 20;
 /// What the message list holds of the open channel, and how it is laid out.
 #[derive(Default)]
 pub struct List {
-    /// Earlier history may exist (the last page was full) / a page is being fetched / the first page has been seen.
+    /// Earlier history may exist (the last page was full).
     pub more: bool,
     /// The `before` post id of the page being fetched (the answer is matched to it, not to whatever is oldest by then).
     pub loading_older: Option<String>,
+    /// The first page has been seen.
     pub known: bool,
     /// The list shows the messages around a linked one, not the latest (see `around`).
     pub window: Option<around::Window>,
