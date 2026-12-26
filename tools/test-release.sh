@@ -51,7 +51,8 @@ for bad in "published v1.2.3" "draft main" "none v1.2.3;x"; do
   if attach "${bad% *}" "${bad#* }"; then fail "accepted: $bad"; fi
   did "" "$bad"
 done
-for stray in b.msi "a msi" -c; do
+for stray in b.msi "a msi" -c "a.msi
+b"; do
   echo x > "$d/files/$stray"
   if attach none v1.2.3; then fail "a file without a checksum was attached: $stray"; fi
   did "" "$stray"

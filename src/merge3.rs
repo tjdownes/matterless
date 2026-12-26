@@ -77,6 +77,8 @@ pub fn merge(base: Option<&str>, mine: &str, theirs: &str) -> Merged {
 /// How often each word or sign is in a text. Of a script without spaces also each two characters side by side: the single ones are in many
 /// texts, so they would not tell that what was typed is gone.
 fn count(s: &str) -> HashMap<&str, usize> {
+    #[cfg(test)]
+    COUNTED.set(COUNTED.get() + 1);
     let mut n = HashMap::new();
     let (mut at, mut last) = (0, None);
     for w in words(s) {
@@ -309,6 +311,9 @@ pub fn follow(old: &str, new: &str, pos: usize) -> usize {
 }
 
 #[cfg(test)]
+thread_local!(static COUNTED: Cell<usize> = const { Cell::new(0) });
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -381,9 +386,11 @@ mod tests {
     fn an_empty_side_without_a_known_start_gives_the_other_one_at_once() {
         for text in ["abc", " ", "\n", "a a\n\n b", "今天开会", "👨\u{200d}👩\u{200d}👧 \u{301}", &"some words ".repeat(3_000)] {
             assert!(complete("", "", text, text) && all_typed("", text, text), "{text:?}");
+            let before = COUNTED.get();
             for (mine, theirs) in [("", text), (text, "")] {
                 assert_eq!(super::merge(None, mine, theirs), Merged::Both(text.to_string()));
             }
+            assert_eq!(COUNTED.get(), before, "no words are counted");
         }
         assert_eq!(super::merge(None, "", ""), Merged::Mine);
     }

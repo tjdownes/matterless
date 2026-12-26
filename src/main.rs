@@ -883,6 +883,8 @@ pub(crate) use post_view as view_of; // for `pins.rs`, declared before the macro
 /// user ids in live events: none of these may grow without bound).
 /// Most file ids kept in `App::burn_files`.
 const BURN_FILES_MAX: usize = 5000;
+/// Most burn-on-read messages in `BurnState::opened` before no more of my own are added (500 opened ones always fit).
+const OWN_BURNS_MAX: usize = 1000;
 
 /// Longest status line kept (characters); server error text is cut shorter, at `api::ERR_MAX`.
 const STATUS_MAX: usize = 600;
@@ -2354,10 +2356,10 @@ impl App {
             let post = held.remove(&id);
             let known_root = post.as_ref().map_or(String::new(), |p| p.root_id.clone());
             let was_open = self.burn.burns.remove(&id).is_some() && post.is_some();
-            let opened = self.burn.opened.remove(&id); // (always: it goes with the message)
-            let gone = post.or(opened);
+            // both copies: a page read after the deadline leaves the held one without its files (`seal_if_burn`)
+            let gone: Vec<Post> = self.burn.opened.get_mut().remove(&id).into_iter().chain(post).collect();
             files.extend(gone.iter().flat_map(|p| &p.metadata.files).map(|f| f.id.clone()));
-            if let Some(p) = gone.filter(priority::is_burn) {
+            if let Some(p) = gone.first().filter(|p| priority::is_burn(p)) {
                 if self.burn.burned.len() > 5000 {
                     self.burn.burned.clear();
                 }
@@ -2366,7 +2368,7 @@ impl App {
                     self.announce_flip = !self.announce_flip;
                     self.announce = (p.channel_id.clone(), format!("Message burned{}", if self.announce_flip { "\u{200b}" } else { "" }));
                 }
-                self.scrub_burn(&p);
+                gone.iter().for_each(|p| self.scrub_burn(p));
             }
             self.edit_stash.remove(&id);
             self.edit_backup.remove(&id);
@@ -2380,7 +2382,10 @@ impl App {
                 *fewer.entry(root).or_default() += 1;
             }
         }
-        // shortcut: not for a deleted message of a channel that is not open (its files are not known here); note the posts of cached videos if that matters
+        // shortcut: the files of a plain message (not burn-on-read) deleted in a channel that is not open are not known here, so its video stays
+        // until two others were loaded; note the posts of cached videos if that matters
+        files.sort();
+        files.dedup();
         if !files.is_empty() {
             self.cmd(Cmd::ForgetVideos(files));
         }
@@ -2486,7 +2491,12 @@ impl App {
         // frame (requested here)
         self.ctx.memory_mut(|m| m.caches = Default::default());
         self.ctx.request_repaint();
+        if self.burn.gone_files.len() > 5000 {
+            self.burn.gone_files.clear();
+        }
         for f in &p.metadata.files {
+            self.burn.gone_files.insert(f.id.clone());
+            self.fl.drop_row(&f.id);
             self.files.remove(&f.id);
             self.file_last_drawn.remove(&f.id);
             self.video_len.remove(&f.id);
@@ -2540,12 +2550,19 @@ impl App {
         }
     }
 
-    /// Remember the files of a burn-on-read post before they are sealed away (see `burn_files`).
+    /// Remember the files of a burn-on-read post before they are sealed away (see `burn_files`), and my own post, which I never open
+    /// (`BurnState::opened`). shortcut: at most OWN_BURNS_MAX; one past that is cleaned up only if it burns while it is loaded.
     fn note_burn_files(&self, p: &Post) {
         if priority::is_burn(p) {
             let mut set = self.burn_files.borrow_mut();
             let room = BURN_FILES_MAX.saturating_sub(set.len());
             set.extend(p.metadata.files.iter().map(|f| f.id.clone()).take(room));
+            let mut opened = self.burn.opened.borrow_mut();
+            // (a copy that names no files must not replace one that does)
+            let fits = if opened.contains_key(&p.id) { !p.metadata.files.is_empty() } else { opened.len() < OWN_BURNS_MAX };
+            if p.user_id == self.my_id() && fits && !self.burn.burned.contains(&p.id) {
+                opened.insert(p.id.clone(), Post { message: String::new(), ..p.clone() });
+            }
         }
     }
 
@@ -3628,8 +3645,8 @@ mod tests {
     #[test]
     fn a_picture_that_arrives_after_its_message_burned_is_dropped() {
         let ctx = egui::Context::default();
-        // on the screen, or while another channel is open
-        for here in [true, false] {
+        // on the screen, while another channel is open, or on the screen in a page that was read after the deadline
+        for (here, reload) in [(true, false), (false, false), (true, true)] {
             let mut app = burn_app();
             let (tx, sent) = channel();
             app.tx = tx;
@@ -3637,7 +3654,7 @@ mod tests {
             let p = Post { metadata: api::Metadata { files: ["still", "gif", "video"].map(|id| api::FileInfo { id: id.into(), ..Default::default() }).into(), expire_at: 5, ..Default::default() }, ..burn_post("a", "u-ann", "secret") };
             app.caps.burn_secs = 60;
             app.on_revealed(Box::new(p), None);
-            assert!(app.burn.burns.contains_key("a") && app.burn.opened["a"].message.is_empty());
+            assert!(app.burn.burns.contains_key("a") && app.burn.opened.borrow()["a"].message.is_empty());
             let rgba = || media::Rgba { width: 1, height: 1, data: vec![9; 4] };
             let arrive = |app: &mut App| {
                 app.on_picture(Key::Picture("still".into()), Ok(rgba()));
@@ -3655,12 +3672,45 @@ mod tests {
                 app.posts.clear();
             }
             app.burn.burns.insert("a".into(), priority::Deadline::after_ms(0));
+            if reload {
+                let mut e = Evt::Posts("c-engineering".into(), app.posts.clone());
+                app.seal_event(&mut e);
+                let Evt::Posts(_, page) = e else { unreachable!() };
+                assert!(page[0].metadata.files.is_empty());
+                app.posts = page;
+            }
             app.sweep_burns(&ctx);
-            assert!(app.burn.burned.contains("a") && app.burn.opened.is_empty());
+            assert!(app.burn.burned.contains("a") && app.burn.opened.borrow().is_empty());
             assert_eq!(app.announce.1.is_empty(), !here);
-            assert!(sent.try_iter().any(|c| matches!(c, Cmd::ForgetVideos(ids) if ids == ["still", "gif", "video"])), "the worker keeps no video either");
-            assert_eq!(arrive(&mut app), 0, "here: {here}");
+            assert!(sent.try_iter().any(|c| matches!(c, Cmd::ForgetVideos(ids) if ids == ["gif", "still", "video"])), "the worker keeps no video either");
+            assert_eq!(arrive(&mut app), 0, "here: {here}, reload: {reload}");
         }
+    }
+
+    /// I never open my own message, so nothing but its arrival tells what to forget.
+    #[test]
+    fn my_own_message_that_burns_while_another_channel_is_open_is_cleaned_up() {
+        let mut app = burn_app();
+        let (tx, sent) = channel();
+        app.tx = tx;
+        let me = app.my_id().to_string();
+        let mut e = Evt::Posts("c-engineering".into(), vec![burn_post("a", &me, "secret")]);
+        app.seal_event(&mut e);
+        let Evt::Posts(_, page) = e else { unreachable!() };
+        assert_eq!(page[0].message, "secret");
+        app.posts = page;
+        app.files.insert("f-1".into(), PicState::Loading);
+        app.forget_history(); // another channel is opened
+        assert!(app.burn.opened.borrow()["a"].message.is_empty());
+        app.drop_post("a".into(), String::new());
+        app.on_picture(Key::Picture("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
+        assert!(!app.files.contains_key("f-1") && app.burn.burned.contains("a") && app.burn.opened.borrow().is_empty());
+        assert!(sent.try_iter().any(|c| matches!(c, Cmd::ForgetVideos(ids) if ids == ["f-1"])));
+        // a late event about it notes nothing, and the notes are bounded
+        app.note_burn_files(&burn_post("a", &me, "secret"));
+        assert!(app.burn.opened.borrow().is_empty());
+        (0..OWN_BURNS_MAX + 9).for_each(|n| app.note_burn_files(&burn_post(&format!("b{n}"), &me, "")));
+        assert_eq!(app.burn.opened.borrow().len(), OWN_BURNS_MAX);
     }
 
     /// After a real frame drew it: nothing of a burned message is left in any cache, and what other messages keep stays (unless a disguised

@@ -12,6 +12,8 @@ printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { 
 # all of the folder is uploaded: a file without a checksum in the list has no business there
 for f in "$dir"/*; do
   f=${f##*/}
+  case $f in *"
+"*) echo "a file name with a line break" >&2; exit 1 ;; esac # (grep would take each line for a name)
   [ "$f" = "$sums" ] || sed -nE 's/^[0-9a-f]{64} [ *]//p' "$dir/$sums" | grep -Fxq -e "$f" || { echo "not in $sums: $f" >&2; exit 1; }
 done
 # another release workflow may create the draft at the same moment: create, and accept that it exists

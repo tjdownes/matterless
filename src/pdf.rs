@@ -87,7 +87,7 @@ fn command(helper: &Path, ask: Ask) -> Process {
 
 const BROKE: &str = "it is damaged or takes too long to draw";
 
-/// The helper's answer, checked. If it ends too early, the picture or the pages of text that are here already count. The words of `R_TEXT` are cleaned later (`pdf_text`).
+/// The helper's answer, checked. If it ends too early, the picture or the pages of text that are here already count. The words of `R_TEXT` are cleaned when a `Text` is made of them.
 fn read_answer(r: &mut impl Read, ask: Ask) -> Result<Answer, String> {
     let drawing = matches!(ask, Ask::Draw { .. });
     let (mut meta, mut image, mut texts, mut bytes, mut cut) = (String::new(), None, vec![], 0, None);
