@@ -383,7 +383,7 @@ mod tests {
 
     fn app() -> (egui::Context, App) {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         frames(&ctx, &mut app, vec![]);
         (ctx, app)
     }

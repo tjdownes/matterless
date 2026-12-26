@@ -314,7 +314,7 @@ mod tests {
     fn closing_a_window_returns_the_keyboard_to_the_message_box() {
         use egui::{Key, Modifiers as M};
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         for _ in 0..8 {
             frame(&mut app, &ctx, vec![]);
         }
@@ -328,7 +328,7 @@ mod tests {
     #[test]
     fn a_team_move_needs_the_saved_order_and_a_failed_save_goes_back() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         for _ in 0..8 {
             frame(&mut app, &ctx, vec![]);
         }
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn a_held_esc_does_nothing_and_mark_all_is_capped() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         for _ in 0..8 {
             frame(&mut app, &ctx, vec![]);
         }
@@ -388,7 +388,7 @@ mod tests {
     fn esc_shift_up_and_cmd_period() {
         use egui::{Key, Modifiers as M};
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         for _ in 0..8 {
             frame(&mut app, &ctx, vec![]);
         }

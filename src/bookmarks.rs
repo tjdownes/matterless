@@ -639,7 +639,7 @@ mod tests {
     }
 
     fn app() -> App {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         (app.me, *app.channels) = (Some(demo::me()), demo::channels());
         app.bm = Default::default();
         app.current = Some(app.channels[0].id.clone());

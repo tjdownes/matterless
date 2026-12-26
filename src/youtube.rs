@@ -671,7 +671,7 @@ mod tests {
             }
         }
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         let mut shown = |edit: Option<(&str, Vec<Embed>)>| {
             if let Some((message, embeds)) = edit {
                 let last = app.posts.last_mut().expect("demo posts");

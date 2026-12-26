@@ -172,19 +172,15 @@ mod tests {
 #[cfg(test)]
 mod app_tests {
     use super::*;
+    use crate::demo::frame;
 
     /// A demo window with a thread open in the open channel, and a way to run frames with some input.
     fn app() -> (egui::Context, App) {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        frame(&ctx, &mut app, vec![]);
+        let mut app = demo::app(&ctx, "main");
+        frame(&mut app, vec![]);
         app.caps.confirm_mentions = true;
         (ctx, app)
-    }
-
-    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) {
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
-        ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
     }
 
     /// Pressed and let go (without the release egui takes the next press for a repeat).
@@ -196,8 +192,8 @@ mod app_tests {
     fn press(ctx: &egui::Context, app: &mut App, b: usize) {
         let id = app.box_ids[b].unwrap();
         ctx.memory_mut(|m| m.request_focus(id));
-        frame(ctx, app, vec![]);
-        frame(ctx, app, enter());
+        frame(app, vec![]);
+        frame(app, enter());
     }
 
     fn draft(app: &mut App, b: usize) -> &mut String {
@@ -212,21 +208,21 @@ mod app_tests {
             if b == 1 {
                 let root = app.posts[0].id.clone();
                 app.open_thread(root);
-                frame(&ctx, &mut app, vec![]);
+                frame(&mut app, vec![]);
             }
             *draft(&mut app, b) = "@all hello".into();
             press(&ctx, &mut app, b);
             assert!(app.mass.is_some() && app.any_modal(), "box {b}: asks");
             assert_eq!(draft(&mut app, b), "@all hello", "box {b}: the text stays");
             app.on_burn_info(ch.clone(), 6, None);
-            frame(&ctx, &mut app, vec![]);
+            frame(&mut app, vec![]);
             assert!(app.mass.as_ref().is_some_and(massmention::Mass::open), "box {b}: more than five waits for me");
             app.mass = None; // Cancel
-            frame(&ctx, &mut app, vec![]);
+            frame(&mut app, vec![]);
             assert_eq!(draft(&mut app, b), "@all hello");
             press(&ctx, &mut app, b);
             app.on_burn_info(ch.clone(), 5, None); // small: goes without a question
-            frame(&ctx, &mut app, vec![]);
+            frame(&mut app, vec![]);
             assert!(app.mass.is_none() && draft(&mut app, b).is_empty(), "box {b}: sent");
             *draft(&mut app, b) = "@all next".into();
             press(&ctx, &mut app, b);
@@ -261,7 +257,7 @@ mod app_tests {
             if b == 1 {
                 let root = app.posts[0].id.clone();
                 app.open_thread(root);
-                frame(&ctx, &mut app, vec![]);
+                frame(&mut app, vec![]);
             }
             let (tx, rx) = std::sync::mpsc::channel();
             app.tx = tx;
@@ -272,12 +268,12 @@ mod app_tests {
             *draft(&mut app, b) = "@all hello".into();
             press(&ctx, &mut app, b);
             app.on_burn_info(ch.clone(), 6, None);
-            frame(&ctx, &mut app, enter());
-            frame(&ctx, &mut app, vec![]);
+            frame(&mut app, enter());
+            frame(&mut app, vec![]);
             assert!(app.mass.as_ref().is_some_and(massmention::Mass::open), "box {b}: a double Enter must not confirm");
             let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-            frame(&ctx, &mut app, vec![esc]);
-            frame(&ctx, &mut app, vec![]);
+            frame(&mut app, vec![esc]);
+            frame(&mut app, vec![]);
             assert!(app.mass.is_none(), "box {b}: Esc");
             assert!(focused(&ctx, &app), "box {b}: Esc focus {:?}", ctx.memory(|m| m.focused()));
             assert_eq!((draft(&mut app, b).as_str(), sends()), ("@all hello", 0));
@@ -287,9 +283,9 @@ mod app_tests {
             app.on_burn_info(ch.clone(), 6, None);
             let target = send_button(&ctx, &mut app).expect("a Send button");
             let click = egui::accesskit::ActionRequest { action: egui::accesskit::Action::Click, target_tree: egui::accesskit::TreeId::ROOT, target_node: target, data: None };
-            frame(&ctx, &mut app, vec![egui::Event::AccessKitActionRequest(click)]);
+            frame(&mut app, vec![egui::Event::AccessKitActionRequest(click)]);
             for _ in 0..3 {
-                frame(&ctx, &mut app, vec![]);
+                frame(&mut app, vec![]);
             }
             let state = (app.mass.as_ref().map(|m| m.ok), draft(&mut app, b).clone(), ctx.memory(|m| m.focused()), app.box_ids[b]);
             assert!(app.mass.is_none() && draft(&mut app, b).is_empty() && focused(&ctx, &app), "box {b}: sent {state:?}");
@@ -298,10 +294,10 @@ mod app_tests {
             // five members: goes by itself, the box keeps the focus
             *draft(&mut app, b) = "@all small".into();
             press(&ctx, &mut app, b);
-            frame(&ctx, &mut app, vec![]);
+            frame(&mut app, vec![]);
             app.on_burn_info(ch.clone(), 5, None);
             for _ in 0..3 {
-                frame(&ctx, &mut app, vec![]);
+                frame(&mut app, vec![]);
             }
             assert!(focused(&ctx, &app), "box {b}: focus after an automatic send");
             assert_eq!(sends(), 1, "box {b}");
@@ -310,11 +306,11 @@ mod app_tests {
 
     #[test]
     fn a_parent_id_cannot_put_typing_under_another_channel_or_thread() {
-        let (ctx, mut app) = app();
+        let (_, mut app) = app();
         let ch = app.current.clone().unwrap();
         let root = app.posts[0].id.clone();
         app.open_thread(root.clone());
-        frame(&ctx, &mut app, vec![]);
+        frame(&mut app, vec![]);
         // sent from another channel, naming this channel, or this thread, as its parent
         for parent in [&ch, &root] {
             app.on_typing(typing_scope("elsewhere", parent), "u-bob".into(), std::time::Instant::now());
@@ -374,10 +370,10 @@ mod app_tests {
         app.draft = "@all hello".into();
         press(&ctx, &mut app, 0);
         assert!(app.mass.is_some());
-        frame(&ctx, &mut app, vec![]);
+        frame(&mut app, vec![]);
         let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-        frame(&ctx, &mut app, vec![esc]);
-        frame(&ctx, &mut app, vec![]);
+        frame(&mut app, vec![esc]);
+        frame(&mut app, vec![]);
         assert!(app.mass.is_none());
         assert_eq!((app.draft.as_str(), app.attachments.len()), ("@all hello", 1));
         assert!(app.send.opts == opts, "priority kept");
@@ -390,17 +386,17 @@ mod app_tests {
         press(&ctx, &mut app, 0);
         assert!(app.mass.is_some());
         app.current = Some("elsewhere".into());
-        frame(&ctx, &mut app, vec![]);
+        frame(&mut app, vec![]);
         assert!(app.mass.is_none() && app.draft == "@here now");
     }
 
     #[test]
     fn typing_in_a_thread_and_in_its_channel_are_kept_apart() {
-        let (ctx, mut app) = app();
+        let (_, mut app) = app();
         let ch = app.current.clone().unwrap();
         app.on_typing(ch.clone(), "u-ann".into(), std::time::Instant::now());
         app.on_typing(typing_scope(&ch, "root1"), "u-bob".into(), std::time::Instant::now());
-        frame(&ctx, &mut app, vec![]);
+        frame(&mut app, vec![]);
         assert!(app.typing_text(Some(&ch)).ends_with("is typing…") && app.typing_text(Some(&typing_scope(&ch, "root1"))).ends_with("is typing…"));
         let reply: Post = serde_json::from_value(serde_json::json!({"id": "p9", "channel_id": ch, "root_id": "root1", "user_id": "u-bob", "message": "hi", "create_at": 1})).unwrap();
         app.on_posted(reply, None);

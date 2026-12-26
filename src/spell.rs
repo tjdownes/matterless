@@ -454,7 +454,7 @@ mod hunspell {
         pub fn open() -> Option<Self> {
             let lang = language(|k| std::env::var(k).ok());
             let dirs = ["/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts"];
-            let own = dirs::config_dir().map(|d| d.join("matterless").join("dictionary.txt"));
+            let own = crate::userdirs::config().map(|d| d.join("matterless").join("dictionary.txt"));
             Self::find(&dirs.map(Path::new), &lang, own)
         }
 
@@ -566,7 +566,7 @@ mod tests {
     fn esc_closes_the_suggestions_and_leaves_the_post_editor_open() {
         STATE.with_borrow_mut(|s| *s = State { checker: Some(Some(Rc::new(Fake(Cell::new(0))))), ..Default::default() });
         let ctx = egui::Context::default();
-        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
             let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
             ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
@@ -682,7 +682,7 @@ mod tests {
         for switch in [false, true] {
             STATE.with_borrow_mut(|s| *s = State { checker: Some(Some(Rc::new(Fake(Cell::new(0))))), ..Default::default() });
             set_enabled(true);
-            let mut app = crate::App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+            let mut app = crate::demo::app(&egui::Context::default(), "main");
             app.drain();
             app.ctx.run_ui(Default::default(), |ui| {
                 let mut text = "secret wrold".to_string();
@@ -850,7 +850,7 @@ mod tests {
     #[test]
     fn a_held_enter_never_sends_after_the_menu_and_sends_once_without_it() {
         let ctx = egui::Context::default();
-        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         let frame = |app: &mut crate::App, events: Vec<egui::Event>| {
             let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
             ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();

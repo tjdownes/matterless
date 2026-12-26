@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn my_own_and_a_late_answer_are_told_apart() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         (app.me, *app.channels) = (Some(crate::demo::me()), crate::demo::channels());
         let (me, id) = (app.my_id().to_string(), app.channels[0].id.clone());
         app.load_rights_for(&id);
@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn saving_over_someone_elses_message_asks_first_and_a_delete_closes_the_windows() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         app.me = Some(crate::demo::me());
         let me = app.my_id().to_string();
         let post = |id: &str, user: &str| serde_json::from_value::<Post>(json!({"id": id, "user_id": user, "channel_id": "c", "message": "old"})).unwrap();
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn an_edit_that_waited_warns_when_the_message_is_newer() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         let post = |edit_at: i64, text: &str| serde_json::from_value::<Post>(json!({"id": "p1", "user_id": "u-ann", "channel_id": "c", "message": text, "edit_at": edit_at})).unwrap();
         for (then, warns) in [(post(0, "old"), false), (post(7, "newer"), true)] {
             app.posts = vec![post(0, "old")];
@@ -318,7 +318,7 @@ mod tests {
         for (replies, root, want) in [(0, "", ""), (1, "", "Its reply is deleted too."), (4, "", "Its 4 replies are deleted too."), (4, "p0", "")] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
-            let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+            let mut app = crate::demo::app(&ctx, "main");
             app.posts = vec![serde_json::from_value(json!({"id": "p1", "root_id": root, "user_id": "u-ann", "channel_id": "c", "message": "hi", "reply_count": replies})).unwrap()];
             app.confirm_post = Some(("p1".into(), None));
             let mut shown = String::new();

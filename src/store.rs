@@ -267,7 +267,7 @@ fn remove_stale_temp_files(dir: &Path) {
 }
 
 fn path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("matterless").join("config.json"))
+    crate::userdirs::config().map(|d| d.join("matterless").join("config.json"))
 }
 
 /// A development aid: `MATTERLESS_DEBUG=1` prints these to the terminal. No secrets, no addresses or text of messages.
@@ -385,7 +385,7 @@ fn storage_from(no_keychain: Option<&std::ffi::OsStr>, token_file: Option<&std::
 }
 
 fn session_file() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("matterless").join("session.json"))
+    crate::userdirs::config().map(|d| d.join("matterless").join("session.json"))
 }
 
 type Sessions = std::collections::BTreeMap<String, String>;
@@ -429,6 +429,7 @@ fn file_clear(p: &Path, server: &str) -> io::Result<()> {
     write_private(p, serde_json::to_string_pretty(&all)?.as_bytes(), true)
 }
 
+#[allow(clippy::disallowed_methods)] // every caller asks `storage` first
 fn entry(server: &str) -> keyring::Result<keyring::Entry> {
     keyring::Entry::new("matterless", server)
 }

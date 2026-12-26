@@ -120,7 +120,11 @@ fn listen(signals: Arc<Signals>, ctx: egui::Context) {
     });
 }
 
+#[allow(clippy::disallowed_methods)] // the one place, and a test run stops at its first line
 fn build(label: &str) -> Result<TrayIcon, String> {
+    if cfg!(test) {
+        return Err("a test run shows no icon".into());
+    }
     let menu = Menu::new();
     for (id, text) in [("open", "Open matterless"), ("quit", "Quit matterless")] {
         menu.append(&MenuItem::with_id(id, text, true, None)).map_err(|e| e.to_string())?;
@@ -242,7 +246,7 @@ mod tests {
     #[test]
     fn what_arrives_while_hidden_is_read_only_when_shown() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         for _ in 0..8 {
             ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
         }
@@ -276,7 +280,7 @@ mod tests {
     #[test]
     fn what_was_hidden_is_not_read_when_the_window_comes_up_elsewhere() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         for _ in 0..8 {
             ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).textures_delta.clear();
         }
@@ -317,7 +321,7 @@ mod tests {
     #[test]
     fn a_link_or_a_sign_out_brings_a_hidden_window_up() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let now = std::time::Instant::now();
         app.focus_for_link(&ctx, now);
         app.tray.hidden = true;

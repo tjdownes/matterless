@@ -1281,7 +1281,7 @@ mod tests {
     #[test]
     fn browse_pages_load_on_demand_and_stale_answers_are_dropped() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         run(&mut app, &ctx, 1280.0, 3);
         app.open_chans();
         let team = app.team_id().unwrap().to_string();
@@ -1329,7 +1329,7 @@ mod tests {
     #[test]
     fn a_page_that_adds_nothing_ends_the_list() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         run(&mut app, &ctx, 1280.0, 3);
         app.open_chans();
         let team = app.team_id().unwrap().to_string();
@@ -1371,7 +1371,7 @@ mod tests {
     fn the_header_plus_clears_the_team_name_and_about_even_for_a_long_team_name() {
         for name in ["Team America", "A very long team name that has to be cut off before the plus button, however long it is"] {
             let ctx = egui::Context::default();
-            let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+            let mut app = crate::demo::app(&ctx, "main");
             run(&mut app, &ctx, 1280.0, 3);
             assert!(app.logged_in);
             app.teams[app.team].display_name = name.into();
@@ -1389,7 +1389,7 @@ mod tests {
     #[test]
     fn the_create_window_keeps_its_size_whatever_it_shows() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         run(&mut app, &ctx, 1280.0, 3);
         let close = |seen: Vec<(String, egui::Rect)>| seen.iter().find(|(l, _)| l == "Close").map(|(_, r)| *r).expect("a close button");
         app.open_chans_create();
@@ -1413,7 +1413,7 @@ mod tests {
     fn enter_in_either_name_box_creates_the_channel() {
         for web_name in [false, true] {
             let ctx = egui::Context::default();
-            let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+            let mut app = crate::demo::app(&ctx, "main");
             let send = |app: &mut App, ctx: &egui::Context, events| {
                 let time = Some(ctx.input(|i| i.time)); // `run` has a real clock: egui panics if it goes back
                 let input = egui::RawInput { events, time, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
@@ -1453,7 +1453,7 @@ mod tests {
     #[test]
     fn choosing_a_plus_line_opens_its_window() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         run(&mut app, &ctx, 1280.0, 3);
         app.plus_apply(Plus::NewChannel);
         assert!(app.chans.as_ref().is_some_and(|d| d.mode == Mode::Create && d.focus));
@@ -1468,7 +1468,7 @@ mod tests {
     }
 
     fn lost_app() -> (App, Vec<Channel>) {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         let all = vec![chan("A", "alpha", "O"), chan("B", "town-square", "O")];
         app.server_chans = all.iter().map(|c| c.id.clone()).collect();
         *app.channels = all.clone();

@@ -476,16 +476,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn frames(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
-        let mut events = Some(events);
-        for _ in 0..4 {
-            icons::SEEN.with(|s| s.borrow_mut().clear());
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), events: events.take().unwrap_or_default(), ..Default::default() };
-            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
-        }
-        icons::SEEN.with(|s| s.borrow().clone())
-    }
+    use crate::demo::frames;
 
     fn press(at: egui::Pos2) -> Vec<egui::Event> {
         let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -496,14 +487,14 @@ mod tests {
     fn the_member_count_says_how_many_and_opens_the_details() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        let seen = frames(&mut app, &ctx, vec![]);
+        let mut app = demo::app(&ctx, "main");
+        let seen = frames(&mut app, vec![]);
         let at = |name: &str| seen.iter().find(|(l, _)| l == name).map(|(_, r)| *r).unwrap_or_else(|| panic!("no {name}"));
         assert!(at("title").right() < at("Members").left() && at("Members").right() < at("purpose").left(), "title, count, header text");
         let nodes = ctx.run_ui(Default::default(), |ui| app.main_ui(ui)).platform_output.accesskit_update.unwrap().nodes;
         assert!(nodes.iter().any(|(_, n)| n.role() == egui::Role::Button && n.label() == Some("4 members")));
         assert!(app.details.is_none());
-        frames(&mut app, &ctx, press(at("Members").center()));
+        frames(&mut app, press(at("Members").center()));
         assert!(app.details.is_some());
     }
 
@@ -511,8 +502,8 @@ mod tests {
     #[test]
     fn resting_on_an_icon_button_says_what_it_is() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        let seen = frames(&mut app, &ctx, vec![]);
+        let mut app = demo::app(&ctx, "main");
+        let seen = frames(&mut app, vec![]);
         let mut t = 100.0;
         for name in ["Notifications", "Mute", "Favorite", "Pinned messages", "Files", "Details", "More actions", "Members", "Settings", "Sign out", "Desktop alerts"] {
             let at = seen.iter().find(|(l, _)| l == name).unwrap_or_else(|| panic!("no {name}")).1.center();
@@ -538,13 +529,13 @@ mod tests {
     #[test]
     fn a_header_of_a_thousand_lines_leaves_the_first_message_near() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        frames(&mut app, &ctx, vec![]);
+        let mut app = demo::app(&ctx, "main");
+        frames(&mut app, vec![]);
         app.posts.truncate(1);
         let mut height = |header: String| {
             let id = app.current.clone();
             app.channels.iter_mut().find(|c| Some(&c.id) == id.as_ref()).unwrap().header = header;
-            frames(&mut app, &ctx, vec![]);
+            frames(&mut app, vec![]);
             let (_, _, h): (egui::Rect, f32, f32) = ctx.data(|d| d.get_temp(egui::Id::NULL.with("t_list"))).unwrap();
             h
         };
@@ -557,18 +548,18 @@ mod tests {
     #[test]
     fn header_popup_and_intro_render_the_server_text_safely() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        frames(&mut app, &ctx, vec![]);
+        let mut app = demo::app(&ctx, "main");
+        frames(&mut app, vec![]);
         app.demo_tick(&ctx);
         let id = app.current.clone().unwrap();
         let c = app.channels.iter_mut().find(|c| c.id == id).unwrap();
         (c.header, c.purpose) = ("![x](https://evil.example/p.png) [bank.com](https://evil.example/)".into(), "**bold**".into());
         app.more_history = true; // no intro any more
         app.prepared.borrow_mut().clear();
-        let seen = frames(&mut app, &ctx, vec![]);
+        let seen = frames(&mut app, vec![]);
         assert!(!app.prepared.borrow().contains_key(&format!("Header:{id}")), "intro shown with older messages left");
         let at = seen.iter().find(|(l, _)| l == "purpose").map(|(_, r)| r.center()).expect("the header text is drawn");
-        frames(&mut app, &ctx, press(at));
+        frames(&mut app, press(at));
         let prepared = app.prepared.borrow().get(&format!("Header:{id}")).map(|p| p.out.clone()).expect("the popup drew the header");
         assert!(!prepared.contains("!["), "{prepared}");
         assert!(app.guard.borrow().contains_key("https://evil.example/"));
@@ -577,10 +568,10 @@ mod tests {
         app.more_history = false;
         app.history_known = true;
         app.current = None; // (closes the popup's channel)
-        frames(&mut app, &ctx, vec![]);
+        frames(&mut app, vec![]);
         app.current = Some(id.clone());
         app.prepared.borrow_mut().clear();
-        frames(&mut app, &ctx, vec![]);
+        frames(&mut app, vec![]);
         assert!(app.prepared.borrow().contains_key(&format!("Header:{id}")));
     }
 }

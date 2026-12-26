@@ -254,7 +254,7 @@ fn quarantine(path: &Path) -> bool {
 
 /// Where "Save" puts files.
 pub fn downloads_dir() -> Option<PathBuf> {
-    dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+    crate::userdirs::downloads()
 }
 
 fn all_digits_dash(s: &str) -> bool {
@@ -309,15 +309,12 @@ pub(crate) const OPEN_COPY_MAX_AGE: std::time::Duration = std::time::Duration::f
 
 /// At startup: remove open folders in the temp folder that are over an hour old and half-written downloads in Downloads over a day old.
 pub fn sweep_stale() {
-    if cfg!(test) {
-        return; // a test run never cleans up the user's real temp folder or Downloads (tests call `sweep` with their own folder)
-    }
     let day = std::time::Duration::from_secs(24 * 3600);
     #[cfg(unix)]
-    let uid = dirs::home_dir().and_then(|h| std::fs::metadata(h).ok()).map(|m| std::os::unix::fs::MetadataExt::uid(&m));
+    let uid = crate::userdirs::home().and_then(|h| std::fs::metadata(h).ok()).map(|m| std::os::unix::fs::MetadataExt::uid(&m));
     #[cfg(not(unix))]
     let uid = None;
-    sweep(&std::env::temp_dir(), true, OPEN_COPY_MAX_AGE, uid);
+    sweep(&crate::userdirs::temp(), true, OPEN_COPY_MAX_AGE, uid);
     if let Some(d) = downloads_dir() {
         sweep(&d, false, day, uid);
     }
@@ -326,7 +323,7 @@ pub fn sweep_stale() {
 /// A new private (owner only) folder for files that are opened, removed at sign-out and exit.
 pub fn make_open_dir() -> io::Result<PathBuf> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("matterless-open-{}-{nanos}", std::process::id()));
+    let dir = crate::userdirs::temp().join(format!("matterless-open-{}-{nanos}", std::process::id()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -339,6 +336,9 @@ pub fn make_open_dir() -> io::Result<PathBuf> {
 }
 
 pub(crate) fn run_detached(mut cmd: std::process::Command) -> io::Result<()> {
+    if cfg!(test) {
+        return Err(io::Error::other("a test run starts no program"));
+    }
     use std::process::Stdio;
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     thread::spawn(move || {
@@ -416,6 +416,11 @@ pub struct Saving {
 }
 
 impl Saving {
+    #[cfg(test)]
+    pub fn of(id: &str) -> Self {
+        Self { id: id.into(), ..Default::default() }
+    }
+
     /// The whole file into `f`. Cut short by Cancel it can look whole, so that is asked last: `f` then never gets its real name.
     fn fill(&self, c: &Client, f: &mut std::fs::File) -> io::Result<()> {
         let done = c.until(&self.cancel).download_seen(&self.id, MAX_SAVE, f, &self.seen);
@@ -449,7 +454,11 @@ pub fn download(c: &Client, s: &Saving, raw_name: &str, dir: Option<&Path>) -> R
 
 /// "Save as…": ask where with the system's dialog (this blocks: call it on its own thread), then download there. A closed dialog is the
 /// error "" (nothing to report).
+#[allow(clippy::disallowed_methods)] // a test run opens no dialog: as if it was closed
 pub fn download_as(c: &Client, s: &Saving, raw_name: &str) -> Result<(PathBuf, bool), String> {
+    if cfg!(test) {
+        return Err(String::new());
+    }
     let d = rfd::FileDialog::new().set_title("Save as").set_file_name(safe_name(raw_name));
     let dest = downloads_dir().map_or(d.clone(), |dir| d.set_directory(dir)).save_file().ok_or_else(String::new)?;
     save_to(&dest, |f| s.fill(c, f)).map_err(|e| e.to_string())
@@ -1016,7 +1025,7 @@ mod tests {
     #[test]
     fn the_window_offers_no_save_for_a_burn_file_loaded_or_only_recorded() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let frame = |app: &mut App| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| app.files_ui(ui));
@@ -1160,7 +1169,7 @@ mod tests {
     fn a_save_has_a_line_until_its_answer_and_its_cancel_button_reaches_the_thread() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
         app.file_action("a1", "a.txt", false);
@@ -1261,7 +1270,7 @@ mod tests {
 
     #[test]
     fn a_server_that_does_not_page_is_not_asked_again_and_the_window_says_what_is_missing() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         for (sent, more, cut) in [(49, false, false), (50, true, false), (51, false, false), (100, false, true)] {
             app.fl.dlg = Some(Dlg { channel: "ch".into(), title: String::new(), rows: Vec::new(), page: 0, loading: true, more: false, cut: false, error: None });
             app.on_channel_files("ch".into(), 0, app.fl.seq, Ok(Page { rows: Vec::new(), sent }));

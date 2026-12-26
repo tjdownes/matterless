@@ -421,7 +421,7 @@ mod tests {
     #[test]
     fn the_demo_window_shows_an_ephemeral_card_and_a_bot_card() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         app.me = Some(demo::me());
         *app.channels = demo::channels();
         (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
@@ -449,7 +449,7 @@ mod tests {
     #[test]
     fn a_note_of_a_thread_shows_at_its_reply_box_while_it_is_open() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("thread")));
+        let mut app = demo::app(&ctx, "thread");
         let frame = |app: &mut App| {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), egui::vec2(1280.0, 900.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));

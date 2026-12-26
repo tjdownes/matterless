@@ -1298,7 +1298,7 @@ mod tests {
     #[test]
     fn the_direct_category_hides_closed_conversations_and_obeys_the_limit_but_a_custom_one_does_not() {
         let ctx = egui::Context::default();
-        let mut app = crate::App::new(ctx, Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         let me = crate::demo::me();
         app.me = Some(me.clone());
         let dm = |i: usize| -> crate::api::Channel { serde_json::from_value(json!({"id": format!("d{i:02}"), "display_name": "", "name": format!("{}__u{i}", me.id), "type": "D", "last_post_at": i + 1})).unwrap() };
@@ -1322,7 +1322,7 @@ mod tests {
     #[test]
     fn the_unread_filter_keeps_an_unread_channel_of_a_folded_category_and_never_changes_stepping() {
         let ctx = egui::Context::default();
-        let mut app = crate::App::new(ctx, Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         let me = crate::demo::me();
         let dm = |i: usize| -> crate::api::Channel { serde_json::from_value(json!({"id": format!("d{i}"), "display_name": "", "name": format!("{}__u{i}", me.id), "type": "D", "last_post_at": i + 1})).unwrap() };
         app.me = Some(me.clone());
@@ -1775,7 +1775,7 @@ mod tests {
 
     #[test]
     fn a_drop_saves_what_the_menu_saves_and_leaves_filtered_rows_in_place() {
-        let mut app = crate::App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         let chan = |id: &str, kind: &str| -> crate::api::Channel { serde_json::from_value(json!({"id": id, "display_name": id, "name": id, "type": kind})).unwrap() };
         *app.channels = vec![chan("c1", "O"), chan("c2", "O"), chan("c3", "O"), chan("d1", "D")];
         *app.cats.list = vec![cat("fav", Kind::Favorites, Sort::Alpha, &[]), cat("mine", Kind::Custom, Sort::Alpha, &["c1", "c2", "c3"]), cat("chs", Kind::Channels, Sort::Alpha, &[])];
@@ -1808,7 +1808,7 @@ mod tests {
     #[test]
     fn dragging_a_category_header_onto_another_reorders_and_escape_cancels() {
         let ctx = egui::Context::default();
-        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         for _ in 0..3 {
             frame(&mut app, &ctx, vec![]);
             app.demo_tick(&ctx);

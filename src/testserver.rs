@@ -597,7 +597,7 @@ fn two_devices_typing_one_draft() {
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (team, channel) = room(&alice, &bob);
     let mut devices = [s.new_session("bob"), s.new_session("bob")].map(|c| {
-        let mut app = crate::App::new(eframe::egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&eframe::egui::Context::default(), "main");
         app.me = Some(c.me().unwrap());
         (*app.channels, app.teams, app.team) = (c.channels(&team).unwrap(), c.teams().unwrap().into_iter().filter(|t| t.id == team).collect(), 0);
         (app.logged_in, app.caps.sync_drafts, app.dsync.prefs_known) = (true, true, true);

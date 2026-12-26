@@ -97,6 +97,30 @@ pub struct Run {
     asked: bool,
 }
 
+/// Tests: the app in demo mode showing `scene`, its fixtures still in the queue (the first frames apply them).
+#[cfg(test)]
+pub fn app(ctx: &egui::Context, scene: &'static str) -> crate::App {
+    crate::App::new(ctx.clone(), Default::default(), Some(Run::for_scene(scene)))
+}
+
+/// Tests: one frame of the main window at the size of the design, 1280 x 800.
+#[cfg(test)]
+pub fn frame(app: &mut crate::App, events: Vec<egui::Event>) {
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
+    app.ctx.clone().run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear(); // (egui panics if they are dropped unhandled)
+}
+
+/// Tests: four frames (`events` in the first), and the drawn icons with their places in the last.
+#[cfg(test)]
+pub fn frames(app: &mut crate::App, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+    let mut events = Some(events);
+    for _ in 0..4 {
+        crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+        frame(app, events.take().unwrap_or_default());
+    }
+    crate::icons::SEEN.with(|s| s.borrow().clone())
+}
+
 /// Frames to let the layout settle before the scene is set up (in two steps, a few frames apart), and again before the picture is taken.
 const SETTLE: u32 = 6;
 

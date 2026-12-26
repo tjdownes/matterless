@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn a_channel_wide_mention_in_a_comment_asks_first() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         (app.me, *app.channels, app.server) = (Some(crate::demo::me()), crate::demo::channels(), "https://chat.example.com".into());
         app.teams = vec![serde_json::from_value(serde_json::json!({"id": "t", "name": "team", "display_name": "T"})).unwrap()];
         app.team = 0;
@@ -334,7 +334,7 @@ mod tests {
 
     #[test]
     fn a_private_message_is_never_posted_elsewhere() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         (app.me, *app.channels, app.server) = (Some(crate::demo::me()), crate::demo::channels(), "https://chat.example.com".into());
         app.teams = vec![serde_json::from_value(serde_json::json!({"id": "t", "name": "team", "display_name": "T"})).unwrap()];
         app.team = 0;
@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn the_listed_channels_follow_the_text_and_the_channels() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         (app.me, *app.channels) = (Some(crate::demo::me()), crate::demo::channels());
         app.channels[0].kind = "O".into();
         let source = app.channels[0].id.clone();

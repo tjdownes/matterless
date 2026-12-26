@@ -58,7 +58,7 @@ pub fn start(link: Option<&str>, handler: impl Fn(Option<String>) + Send + 'stat
 }
 
 fn dir() -> Option<PathBuf> {
-    dirs::runtime_dir().or_else(dirs::data_local_dir).map(|d| d.join("matterless"))
+    crate::userdirs::runtime().map(|d| d.join("matterless"))
 }
 
 fn start_in(dir: &Path, link: Option<&str>, handler: impl Fn(Option<String>) + Send + 'static) -> io::Result<Start> {

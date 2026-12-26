@@ -621,7 +621,7 @@ fn perf_scenes_idle() {
         for focused in [true, false] {
             FOCUSED.store(focused, std::sync::atomic::Ordering::Relaxed);
             let ctx = egui::Context::default();
-            let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene(scene)));
+            let mut app = demo::app(&ctx, scene);
             let (mut t, mut first, mut open, mut steady_ms, mut delays) = (0.0f64, 0.0, 0.0f64, vec![], vec![]);
             for k in 0..180 {
                 t += 1.0 / 60.0;
@@ -1064,7 +1064,7 @@ fn perf_startup() {
         let splash: Vec<f64> = (0..20).map(|k| frame_ev(&ctx, &mut app, 0.2 + k as f64 / 60.0, 1280.0, vec![]).0).collect();
         // the demo's own signed-in session (a realistic first main frame: 12 people, 20 channels, 35 posts)
         let t1 = Instant::now();
-        let mut demo = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut demo = demo::app(&ctx, "main");
         let demo_new = t1.elapsed().as_secs_f64() * 1e3;
         let main_first = frame_ev(&ctx, &mut demo, 1.0, 1280.0, vec![]).0;
         let main_second = frame_ev(&ctx, &mut demo, 1.016, 1280.0, vec![]).0;

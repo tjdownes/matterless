@@ -666,7 +666,7 @@ mod tests {
     #[test]
     fn a_form_is_drawn_and_nothing_is_sent_by_drawing_it() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&ctx, "main");
         let dialog = json!({"title": "Open a ticket", "introduction_text": "Tell us more", "elements": [
             {"name": "s", "display_name": "Summary", "type": "text", "default": "Broken"},
             {"name": "d", "display_name": "Details", "type": "textarea", "help_text": "What happened"},
@@ -694,7 +694,7 @@ mod tests {
 
     fn demo_app() -> (egui::Context, App) {
         let ctx = egui::Context::default();
-        let app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
+        let app = demo::app(&ctx, "main");
         (ctx, app)
     }
 

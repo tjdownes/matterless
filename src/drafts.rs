@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn the_entries_delete_a_draft_everywhere_and_open_the_mentions_search() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         app.me = Some(demo::me());
         (app.logged_in, app.stay, app.server, app.user) = (true, true, "https://x.test".into(), "a@b.c".into());
         app.current = Some("c1".into());
@@ -407,7 +407,7 @@ mod tests {
 
     #[test]
     fn burn_stays_with_its_draft_across_a_switch_and_is_never_saved() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         (app.me, *app.channels) = (Some(demo::me()), demo::channels());
         (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
         app.open_channel("c-engineering".into());
@@ -434,7 +434,7 @@ mod tests {
 
     #[test]
     fn the_x_of_a_failed_message_leaves_a_hidden_burn_draft() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(demo::Run::for_scene("main")));
+        let mut app = demo::app(&egui::Context::default(), "main");
         (app.me, *app.channels) = (Some(demo::me()), demo::channels());
         (app.logged_in, app.stay, app.server) = (true, true, "https://x.test".into());
         app.open_channel("c-engineering".into());
@@ -452,11 +452,8 @@ mod tests {
     #[test]
     fn undo_never_brings_text_into_another_channel_or_back_after_a_send() {
         let ctx = egui::Context::default();
-        let mut app = App::new(ctx.clone(), Default::default(), Some(demo::Run::for_scene("main")));
-        let frame = |app: &mut App, events: Vec<egui::Event>| {
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
-            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
-        };
+        let mut app = demo::app(&ctx, "main");
+        let frame = crate::demo::frame;
         let key = |key, modifiers| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
         // type (so the box has an undo history), leave by switching or by sending, then Cmd+Z in the box
         for send in [false, true] {

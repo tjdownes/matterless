@@ -674,7 +674,7 @@ mod tests {
     fn app(show: bool) -> (egui::Context, crate::App, impl FnMut(&mut crate::App, Vec<egui::Event>) -> Option<egui::Pos2>) {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = crate::App::new(ctx.clone(), Default::default(), Some(crate::demo::Run::for_scene("latex")));
+        let mut app = crate::demo::app(&ctx, "latex");
         app.settings.show_latex = show;
         let (c, mut time) = (ctx.clone(), 0.0);
         let draw = move |app: &mut crate::App, events: Vec<egui::Event>| {

@@ -167,6 +167,9 @@ pub(crate) fn open(agent: &ureq::Agent, url: &str) -> Result<Step<ureq::Body>, S
 }
 
 fn fetch(url: &str, max: usize) -> Result<Vec<u8>, String> {
+    if cfg!(test) {
+        return Err("a test run does not ask for updates".into());
+    }
     let agent = agent(TIMEOUT);
     let mut body = follow(url, |u| open(&agent, u))?;
     body.with_config().limit(max as u64).read_to_vec().map_err(|_| "the update information is too large or was cut off".into())

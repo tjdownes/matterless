@@ -69,7 +69,7 @@ pub fn set_badge(label: &str) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
     use objc2_foundation::NSString;
-    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(mtm) = MainThreadMarker::new().filter(|_| !cfg!(test)) else { return };
     let tile = NSApplication::sharedApplication(mtm).dockTile();
     if label.is_empty() {
         tile.setBadgeLabel(None);

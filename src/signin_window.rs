@@ -29,7 +29,7 @@ pub struct Window {
 
 /// The helper installed next to the app.
 pub fn helper() -> Option<PathBuf> {
-    crate::helper::beside_app("matterless-signin")
+    crate::helper::beside_app("matterless-signin").filter(|_| !cfg!(test)) // a test run opens no window
 }
 
 /// Start `command` and give it `page`. `wake` is called (from another thread) when `poll` has something.
