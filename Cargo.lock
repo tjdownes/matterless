@@ -3202,6 +3202,8 @@ dependencies = [
  "ureq",
  "url",
  "url-handler",
+ "wayland-client",
+ "wayland-protocols",
  "wry",
  "zbus 5.19.0",
 ]

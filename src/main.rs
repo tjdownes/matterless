@@ -37,6 +37,8 @@ mod desktop;
 mod tray;
 #[cfg(target_os = "linux")]
 mod launcher;
+#[cfg(target_os = "linux")]
+mod wlidle;
 mod dm;
 mod emoji;
 mod emoji_admin;

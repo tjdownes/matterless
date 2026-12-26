@@ -148,7 +148,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Custom status in sidebar rows and message headers | have | `POST /users/ids` props, `user_updated` | | | standard emoji only; `mtl-w2e` |
 | Custom status until a date and time, recent statuses of the account | have | `PUT /users/{u}/status/custom` (`date_and_time`), preference `custom_status` | | | `src/custom_status.rs`; not run against a server |
 | Custom status with a custom emoji | partial (its name, not its picture) | | | P3 | `mtl-q084` |
-| Automatic Away after inactivity | partial (system idle on macOS, Windows, GNOME and KDE on X11; other Linux desktops see input in the app window only) | `WS user_update_active_status` | | P3 | help.md "Presence dots"; `src/away.rs`; `mtl-2ehs` |
+| Automatic Away after inactivity | partial (system idle on macOS, Windows, GNOME, KDE and Wayland desktops with ext-idle-notify; other Linux desktops see input in the app window only) | `WS user_update_active_status` | | P3 | help.md "Presence dots"; `src/away.rs`; `mtl-2ehs` |
 | Do-not-disturb schedule | out | | | | not in the web app (durations only); not tested |
 | Out of office auto-replies | out | | | | enterprise; settings part in `specs/059-settings-parity` |
 
