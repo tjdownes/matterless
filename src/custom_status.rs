@@ -74,7 +74,7 @@ impl Clear {
     /// The server's name for it.
     fn api(self) -> &'static str {
         match self {
-            Clear::Never => "dont_clear",
+            Clear::Never => "", // (any other name is refused without an end time)
             Clear::Minutes30 => "thirty_minutes",
             Clear::Hour1 => "one_hour",
             Clear::Hours4 => "four_hours",
@@ -630,7 +630,7 @@ mod tests {
     fn the_set_body_is_what_the_server_expects() {
         let now = at(2026, 12, 19, 10, 15);
         assert_eq!(set_body("calendar", "  In a meeting ", Clear::Hour1, &now).unwrap(), json!({"emoji": "calendar", "text": "In a meeting", "duration": "one_hour", "expires_at": "2026-12-19T09:15:00Z"}));
-        assert_eq!(set_body("", "Out", Clear::Never, &now).unwrap(), json!({"emoji": "speech_balloon", "text": "Out", "duration": "dont_clear"}));
+        assert_eq!(set_body("", "Out", Clear::Never, &now).unwrap(), json!({"emoji": "speech_balloon", "text": "Out", "duration": ""}));
         assert_eq!(set_body("palm_tree", "", Clear::Today, &now).unwrap()["text"], "");
         assert!(set_body("", "   ", Clear::Today, &now).is_none());
         assert!(set_body("a/b", "x", Clear::Today, &now).is_none(), "an emoji name that is not a path-safe name is refused");
@@ -786,7 +786,7 @@ mod tests {
 
     #[test]
     fn a_finished_set_or_clear_settles_what_i_have() {
-        let body = json!({"emoji": "calendar", "text": "Busy", "duration": "dont_clear"});
+        let body = json!({"emoji": "calendar", "text": "Busy", "duration": ""});
         let mut u = Me { id: "me".into(), ..Default::default() };
         u.custom_status = parse(&json!({"text": "from the server"}));
         assert_eq!(settled("me", Ok(Some(&u)), Some(&body)).unwrap().unwrap().text, "from the server");
