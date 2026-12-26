@@ -120,6 +120,9 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   (create, post through, edit, delete), outgoing webhooks (the token survives an edit, regenerate, delete), slash commands (create, run, edit, regenerate, delete);
   the program at the other end (the test) is called with the token the page shows, before and after Regenerate, by a webhook's trigger words and by a command, and its
   answer is posted; a plain member neither sees nor changes them; a channel's web name that does not exist is refused.
+- **Security window** (`src/testserver/security_window.rs`, the whole app): a browser and this app in the list, the browser signed out from it (its session
+  is refused at once), then this app itself; both apps find that out on their own, within about a minute since they ask twice, and are back
+  at the sign-in with nothing of the account left. A deleted access token stops working while another goes on.
 - **Forms from integrations** (`src/interact/testserver.rs`; the whole app, and the test is the integration, which the container calls at
   `host.docker.internal`; the server's list of allowed internal addresses is put back): a form opened by a slash command and one opened by a button of a
   webhook's message; what arrives for every kind of field (number, check box, menus of people, channels and own choices, radio, group, grid, date, a time in another
@@ -139,6 +142,7 @@ Every "old copy" case above checks that the app refuses to write over a change m
   and run permissions allow are not tested (only that both are saved).
 - "Revoke everyone" was run once by hand (2026-12-25; it would sign the other tests out): refused for a plain user, and it ends every session.
 - Not run: a successful S3 test, how formulas look beside the web app, a sign-in through a single sign-on service, and the `null` answer of `/config/environment` (this server always has settings from its environment; a unit test covers it).
+- Which entry of the sessions list is this app: the server does not say, and lists it as "Unknown/0.0" (bead mtl-w0ka).
 - Forms: the web app itself was not run beside it (its source was read), nor a form by a plugin or one that answers with a link to open.
 - Two different servers at once (above it is one server under two names), notification clicks and the keychain.
 - Delivery by the server's own schedule was checked once by hand, with priority and with burn-on-read: its job runs only every few minutes.

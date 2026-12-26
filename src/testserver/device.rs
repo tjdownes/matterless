@@ -50,14 +50,18 @@ impl Device {
         out.shapes
     }
 
-    /// Where this text stands in the window (the last one drawn: on top).
-    pub(crate) fn find(&mut self, text: &str) -> Option<egui::Pos2> {
-        self.frame(vec![]).iter().rev().find_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == text).then(|| t.visual_bounding_rect().center()) } else { None })
+    /// Where this text stands in the window, in the order drawn (the last one is on top).
+    pub(crate) fn all(&mut self, text: &str) -> Vec<egui::Pos2> {
+        self.frame(vec![]).iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == text).then(|| t.visual_bounding_rect().center()) } else { None }).collect()
     }
 
     /// A click on this text.
     pub(crate) fn click(&mut self, text: &str) {
-        let pos = self.find(text).unwrap_or_else(|| panic!("no {text:?} in the window"));
+        let pos = self.all(text).pop().unwrap_or_else(|| panic!("no {text:?} in the window"));
+        self.press(pos);
+    }
+
+    pub(crate) fn press(&mut self, pos: egui::Pos2) {
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![]] {
             self.frame(events);
@@ -83,9 +87,13 @@ impl Device {
 
 /// Runs the apps until this is so; fails after 40 s.
 pub(crate) fn until(all: &mut [Device], what: &str, is: impl Fn(&[Device]) -> bool) {
+    within(40, all, what, is);
+}
+
+pub(crate) fn within(secs: u64, all: &mut [Device], what: &str, is: impl Fn(&[Device]) -> bool) {
     let start = Instant::now();
     while !is(all) {
-        assert!(start.elapsed() < Duration::from_secs(40), "no {what}; status: {:?}", all.iter().map(|d| (&d.app.status, &d.app.draft)).collect::<Vec<_>>());
+        assert!(start.elapsed() < Duration::from_secs(secs), "no {what}; status: {:?}", all.iter().map(|d| (&d.app.status, &d.app.draft)).collect::<Vec<_>>());
         all.iter_mut().for_each(|d| drop(d.frame(vec![])));
         std::thread::sleep(Duration::from_millis(10));
     }

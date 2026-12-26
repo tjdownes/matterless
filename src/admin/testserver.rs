@@ -760,8 +760,12 @@ fn access_tokens_and_their_longest_life() {
     assert!(endless.me().is_ok());
     my(&admin, MyAct::TokenDisable(id.clone())).map(drop).unwrap();
     assert!(refused(endless.me(), "401") && listed().iter().any(|t| t.id == id && !t.active));
-    my(&admin, MyAct::TokenEnable(id)).map(drop).unwrap();
+    my(&admin, MyAct::TokenEnable(id.clone())).map(drop).unwrap();
     assert!(endless.me().is_ok());
+    let (gone, _) = create(0).unwrap();
+    let other = listed().into_iter().find(|t| t.id != id && !old.contains(&t.id)).expect("the second token").id;
+    my(&admin, MyAct::TokenRevoke(other.clone())).map(drop).unwrap();
+    assert!(refused(gone.me(), "401") && endless.me().is_ok() && listed().iter().all(|t| t.id != other), "a deleted token still works");
 
     save(&admin, "ServiceSettings.MaximumPersonalAccessTokenLifetimeDays", "2").unwrap();
     assert!(refused(create(0).map(drop), "400"), "a token that never expires was made in spite of the maximum");

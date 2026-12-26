@@ -6,6 +6,7 @@
 
 pub(crate) mod device;
 mod drafts;
+mod security_window;
 
 use crate::admin::testserver::{new_user, off, password, revoke_sessions, set};
 use crate::api::{Channel, Client, THREAD_CAP, WsEvent, ws_loop};
