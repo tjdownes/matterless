@@ -932,7 +932,7 @@ impl App {
                         more = true;
                     }
                     if dlg.cut {
-                        ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files here. Older ones are at their messages.")));
+                        ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files.")));
                     }
                     crate::a11y::reveal(ui);
                 });

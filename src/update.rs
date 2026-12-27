@@ -13,7 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-use update_core::{Client, MANIFEST_MAX, Offer, SIG_MAX, redirect_ok};
+use update_core::{Answer, Client, MANIFEST_MAX, Offer, SIG_MAX, redirect_ok};
 
 const RELEASES: &str = "https://github.com/tjdownes/matterless/releases";
 /// `releases/latest/download/<asset>` is GitHub's own address for an asset of the newest published release (it redirects to that tag).
@@ -45,7 +45,7 @@ pub struct State {
     pub last_check: i64,
     /// The version the user chose to skip. Kept in the config file.
     pub skipped: String,
-    /// `published_at` of the newest manifest that made an offer: an older one is a replay. Kept in the config file.
+    /// `published_at` of the newest manifest that was believed, also one that offered nothing: an older one is a replay. Kept in the config file.
     pub seen: String,
     /// The one line a manual check ends with (shown in About).
     pub line: String,
@@ -186,15 +186,15 @@ fn latest(now: Timestamp) -> String {
     (now + SignedDuration::from_hours(24)).strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-/// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses). `Ok(None)`: up to
-/// date. `seen` is `State::seen`.
+/// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses).
+/// `seen` is `State::seen`.
 /// shortcut: the two files are two requests, so a release published between them fails the signature check (closed: nothing is offered,
 /// the next check works).
-pub fn check(seen: &str) -> Result<Option<Offer>, String> {
+pub fn check(seen: &str) -> Result<Answer, String> {
     check_with(fetch, crate::update_key::UPDATE_PUBLIC_KEY, seen)
 }
 
-fn check_with(fetch: impl Fn(&str, usize) -> Result<Vec<u8>, String>, key: &str, seen: &str) -> Result<Option<Offer>, String> {
+fn check_with(fetch: impl Fn(&str, usize) -> Result<Vec<u8>, String>, key: &str, seen: &str) -> Result<Answer, String> {
     let manifest = fetch(MANIFEST_URL, MANIFEST_MAX)?;
     let sig = fetch(SIG_URL, SIG_MAX)?;
     let (os, arch) = system();
@@ -220,7 +220,7 @@ mod tests {
     fn offer(version: &str) -> Offer {
         let (os, arch) = system();
         let a = update_core::Asset { os: os.into(), arch: arch.into(), kind: "dmg".into(), url: format!("https://github.com/tjdownes/matterless/releases/download/v{version}/matterless-{version}-arm64.dmg"), sha256: "ab".repeat(32), size: 5 };
-        Offer { version: version.into(), published_at: String::new(), notes: "n".into(), asset: a }
+        Offer { version: version.into(), notes: "n".into(), asset: a }
     }
 
     #[test]
