@@ -260,8 +260,8 @@ pub(crate) enum Cmd {
 pub(crate) type CompRows = Vec<(String, String)>;
 
 pub(crate) enum Evt {
-    /// The update check ended (spec 072): `manual` when the user asked from About. `Ok(None)`: this version is the newest. Needs no sign-in.
-    Update { manual: bool, result: Result<Option<update_core::Offer>, String> },
+    /// The update check ended (spec 072): `manual` when the user asked from About. Needs no sign-in.
+    Update { manual: bool, result: Result<update_core::Answer, String> },
     /// The download and checks of an update ended; the flag says which request (a cancelled one's answer is dropped).
     UpdateStaged(std::sync::Arc<std::sync::atomic::AtomicBool>, Result<crate::update::Install, String>),
     Session { server: String, token: String },

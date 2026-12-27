@@ -13,7 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-use update_core::{Client, MANIFEST_MAX, Offer, SIG_MAX, redirect_ok};
+use update_core::{Answer, Client, MANIFEST_MAX, Offer, SIG_MAX, redirect_ok};
 
 const RELEASES: &str = "https://github.com/tjdownes/matterless/releases";
 /// `releases/latest/download/<asset>` is GitHub's own address for an asset of the newest published release (it redirects to that tag).
@@ -45,7 +45,7 @@ pub struct State {
     pub last_check: i64,
     /// The version the user chose to skip. Kept in the config file.
     pub skipped: String,
-    /// `published_at` of the newest manifest that made an offer: an older one is a replay. Kept in the config file.
+    /// `published_at` of the newest manifest that was believed, also one that offered nothing: an older one is a replay. Kept in the config file.
     pub seen: String,
     /// The one line a manual check ends with (shown in About).
     pub line: String,
@@ -186,27 +186,19 @@ fn latest(now: Timestamp) -> String {
     (now + SignedDuration::from_hours(24)).strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-/// What a check says of a newer release without a file for this system. `App::on_update` takes it for an answer, not for a failure.
-pub const NOT_HERE: &str = "No newer version for this system.";
-
-/// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses). `Ok(None)`: up to
-/// date; `Err(NOT_HERE)`: a newer one, but not for this system. `seen` is `State::seen`.
+/// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses).
+/// `seen` is `State::seen`.
 /// shortcut: the two files are two requests, so a release published between them fails the signature check (closed: nothing is offered,
 /// the next check works).
-pub fn check(seen: &str) -> Result<Option<Offer>, String> {
+pub fn check(seen: &str) -> Result<Answer, String> {
     check_with(fetch, crate::update_key::UPDATE_PUBLIC_KEY, seen)
 }
 
-fn check_with(fetch: impl Fn(&str, usize) -> Result<Vec<u8>, String>, key: &str, seen: &str) -> Result<Option<Offer>, String> {
+fn check_with(fetch: impl Fn(&str, usize) -> Result<Vec<u8>, String>, key: &str, seen: &str) -> Result<Answer, String> {
     let manifest = fetch(MANIFEST_URL, MANIFEST_MAX)?;
     let sig = fetch(SIG_URL, SIG_MAX)?;
     let (os, arch) = system();
-    let version = env!("CARGO_PKG_VERSION");
-    let found = update_core::evaluate(key, &manifest, &sig, &Client { version, os, arch, kind: crate::update_install::kind(), seen, latest: &latest(Timestamp::now()) })?;
-    if found.is_none() && update_core::is_newer(version, &update_core::parse_manifest(&manifest)?.version)? {
-        return Err(NOT_HERE.into());
-    }
-    Ok(found)
+    update_core::evaluate(key, &manifest, &sig, &Client { version: env!("CARGO_PKG_VERSION"), os, arch, kind: crate::update_install::kind(), seen, latest: &latest(Timestamp::now()) })
 }
 
 /// The one line a manual check shows when it fails.
@@ -228,7 +220,7 @@ mod tests {
     fn offer(version: &str) -> Offer {
         let (os, arch) = system();
         let a = update_core::Asset { os: os.into(), arch: arch.into(), kind: "dmg".into(), url: format!("https://github.com/tjdownes/matterless/releases/download/v{version}/matterless-{version}-arm64.dmg"), sha256: "ab".repeat(32), size: 5 };
-        Offer { version: version.into(), published_at: String::new(), notes: "n".into(), asset: a }
+        Offer { version: version.into(), notes: "n".into(), asset: a }
     }
 
     #[test]
@@ -266,21 +258,6 @@ mod tests {
         assert_eq!(check(&old, &public, &new).err().as_deref(), Some(update_core::OLDER));
         assert!(check(&day(3), &public, "").is_err_and(|e| e.contains("future")));
         assert!(check(&new, &update_core::keypair([8; 32]).1, "").is_err_and(|e| e.contains("signature")));
-    }
-
-    #[test]
-    fn a_newer_release_without_a_file_for_this_system_is_told_from_no_newer_one() {
-        let (private, public) = update_core::keypair([7; 32]);
-        let check = |version: &str, kind: &str| {
-            let asset = update_core::Asset { kind: kind.into(), ..offer(version).asset };
-            let m = update_core::Manifest { schema: 1, version: version.into(), published_at: "2026-12-21T10:00:00Z".into(), release_notes: String::new(), assets: vec![asset] };
-            let m = serde_json::to_vec(&m).unwrap();
-            let sig = update_core::sign(&private, &m).unwrap().into_bytes();
-            check_with(|url, _| Ok(if url == SIG_URL { sig.clone() } else { m.clone() }), &public, "")
-        };
-        assert_eq!(check("99.0.0", "store").unwrap_err(), NOT_HERE);
-        assert_eq!(check(env!("CARGO_PKG_VERSION"), "store").unwrap(), None);
-        assert_eq!(check("0.0.1", "dmg").unwrap(), None);
     }
 
     #[test]

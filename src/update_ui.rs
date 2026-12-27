@@ -7,7 +7,7 @@
 use super::*;
 use crate::update::Install;
 use std::sync::atomic::{AtomicBool, Ordering};
-use update_core::Offer;
+use update_core::{Answer, Offer};
 
 /// What the banner or About asked for.
 enum Act {
@@ -75,17 +75,21 @@ impl App {
     }
 
     /// The check ended. A failure of an automatic check is silent (it is tried again in an hour); a manual one ends in one clear line.
-    pub(crate) fn on_update(&mut self, manual: bool, result: Result<Option<Offer>, String>) {
+    pub(crate) fn on_update(&mut self, manual: bool, result: Result<Answer, String>) {
         let manual = manual || std::mem::take(&mut self.update.manual);
         let u = &mut self.update;
         u.checking = false;
         let wait = |secs: u64| Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
-        let not_here = matches!(&result, Err(e) if e == update::NOT_HERE);
-        match if not_here { Ok(None) } else { result } {
-            Ok(mut found) => {
+        match result {
+            Ok(Answer { published_at, newer, offer: mut found }) => {
+                u.seen = published_at; // also when it offers nothing: what was signed before it, a withdrawn release say, is never offered again
                 (u.last_check, u.next_at) = (update::now(), wait(update::INTERVAL));
+                u.line = match &found {
+                    Some(o) => format!("matterless {} is available.", o.version), // (also of a skipped one)
+                    None if newer => "No newer version for this system.".into(),
+                    None => "You have the newest version.".into(),
+                };
                 if let Some(o) = &found {
-                    u.seen.clone_from(&o.published_at);
                     if manual {
                         u.skipped.clear(); // asking for it by hand shows it again
                         u.dismissed = false;
@@ -93,8 +97,6 @@ impl App {
                         found = None;
                     }
                 }
-                let none = if not_here { update::NOT_HERE } else { "You have the newest version." };
-                u.line = found.as_ref().map_or(none.into(), |o| format!("matterless {} is available.", o.version));
                 u.dismissed = u.dismissed && found.as_ref().map(|o| &o.version) == u.found.as_ref().map(|o| &o.version); // a newer find shows again
                 replace_found(u, manual, found);
                 self.save_update_prefs();
@@ -257,7 +259,10 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(crate::kit::caption("Updates"));
-            let shown = if !u.active { "off in this build (no update key)".to_string() } else if self.settings.no_update_check { "off (Settings > Advanced)".to_string() } else { format!("last checked {}", update::age(u.last_check, update::now())) };
+            let shown = if !u.active { "off in this build (no update key)".to_string() } else if self.settings.no_update_check { "off (Settings > Advanced)".to_string() } else {
+                let signed = u.seen.get(..10).map(|day| format!("; update information signed {day}")).unwrap_or_default();
+                format!("last checked {}{signed}", update::age(u.last_check, update::now()))
+            };
             ui.label(RichText::new(shown).size(12.5).color(pal().body));
         });
         ui.horizontal(|ui| {
@@ -277,7 +282,15 @@ mod tests {
     fn offer(v: &str) -> Offer {
         let (os, arch) = update::system();
         let asset = update_core::Asset { os: os.into(), arch: arch.into(), kind: "dmg".into(), url: format!("https://github.com/tjdownes/matterless/releases/download/v{v}/m.dmg"), sha256: "ab".repeat(32), size: 3 };
-        Offer { version: v.into(), published_at: format!("2026-12-21T10:00:00Z {v}"), notes: "Fixes".into(), asset }
+        Offer { version: v.into(), notes: "Fixes".into(), asset }
+    }
+
+    fn found(v: &str) -> Answer {
+        Answer { published_at: format!("2026-12-21T10:00:00Z {v}"), newer: true, offer: Some(offer(v)) }
+    }
+
+    fn nothing(newer: bool) -> Answer {
+        Answer { published_at: "2026-12-22T10:00:00Z".into(), newer, offer: None }
     }
 
     fn app() -> App {
@@ -287,32 +300,33 @@ mod tests {
     #[test]
     fn a_found_version_shows_until_skipped_and_a_skip_survives_an_automatic_check() {
         let mut a = app();
-        a.on_update(false, Ok(Some(offer("0.9.0"))));
+        a.on_update(false, Ok(found("0.9.0")));
         assert_eq!(a.update.found.as_ref().map(|o| o.version.as_str()), Some("0.9.0"));
         assert!(a.update.last_check > 0 && a.update.next_at.is_some() && !a.update.checking);
         a.do_update_act(&egui::Context::default(), Act::Skip);
         assert!(a.update.found.is_none() && a.update.skipped == "0.9.0");
-        a.on_update(false, Ok(Some(offer("0.9.0")))); // the same version again: still skipped
+        a.on_update(false, Ok(found("0.9.0"))); // the same version again: still skipped
         assert!(a.update.found.is_none());
-        a.on_update(false, Ok(Some(offer("0.9.1")))); // a newer one is not
+        assert_eq!((a.config("s").update_seen, a.update.line.as_str()), (found("0.9.0").published_at, "matterless 0.9.0 is available."));
+        a.on_update(false, Ok(found("0.9.1"))); // a newer one is not
         assert!(a.update.found.is_some());
         a.update.skipped = "0.9.1".into();
-        a.on_update(true, Ok(Some(offer("0.9.1")))); // asking by hand shows it and forgets the skip
+        a.on_update(true, Ok(found("0.9.1"))); // asking by hand shows it and forgets the skip
         assert!(a.update.found.is_some() && a.update.skipped.is_empty());
-        a.on_update(false, Ok(None)); // up to date now (installed by hand)
+        a.on_update(false, Ok(nothing(false))); // up to date now (installed by hand)
         assert!(a.update.found.is_none());
-        assert_eq!(a.config("s").update_seen, offer("0.9.1").published_at, "kept, also of a skipped version, for the replay check");
+        assert_eq!(a.config("s").update_seen, nothing(false).published_at, "kept for the replay check, also when nothing was offered");
     }
 
     #[test]
     fn later_hides_until_a_newer_version_turns_up() {
         let mut a = app();
-        a.on_update(false, Ok(Some(offer("0.9.0"))));
+        a.on_update(false, Ok(found("0.9.0")));
         a.do_update_act(&egui::Context::default(), Act::Later);
         assert!(a.update.dismissed);
-        a.on_update(false, Ok(Some(offer("0.9.0"))));
+        a.on_update(false, Ok(found("0.9.0")));
         assert!(a.update.dismissed, "the same version stays dismissed");
-        a.on_update(false, Ok(Some(offer("0.9.2"))));
+        a.on_update(false, Ok(found("0.9.2")));
         assert!(!a.update.dismissed);
     }
 
@@ -329,11 +343,11 @@ mod tests {
 
     #[test]
     fn a_newer_version_that_is_not_for_this_system_is_an_answer_not_a_failure() {
-        for (result, line) in [(Ok(None), "You have the newest version."), (Err(update::NOT_HERE.to_string()), "No newer version for this system.")] {
+        for (result, line) in [(nothing(false), "You have the newest version."), (nothing(true), "No newer version for this system.")] {
             let mut a = app();
-            a.on_update(false, Ok(Some(offer("0.9.0"))));
+            a.on_update(false, Ok(found("0.9.0")));
             a.update.last_check = 0;
-            a.on_update(true, result);
+            a.on_update(true, Ok(result));
             assert_eq!(a.update.line, line);
             assert!(a.update.found.is_none() && a.update.last_check > 0, "the next check is in a day, not in an hour");
         }
@@ -343,7 +357,7 @@ mod tests {
     fn an_install_answer_counts_only_for_the_request_still_running() {
         let mut a = app();
         let ctx = egui::Context::default();
-        a.on_update(false, Ok(Some(offer("0.9.0"))));
+        a.on_update(false, Ok(found("0.9.0")));
         a.do_update_act(&ctx, Act::Install);
         assert!(matches!(a.update.install, Install::Idle), "the demo installs nothing");
         let job = Arc::new(AtomicBool::new(false));
@@ -357,34 +371,34 @@ mod tests {
         a.update.install = Install::Busy(job.clone());
         a.on_update_staged(job, Err("no".into()));
         assert!(matches!(&a.update.install, Install::Failed(why) if why == "no"));
-        a.on_update(false, Ok(Some(offer("0.9.1"))));
+        a.on_update(false, Ok(found("0.9.1")));
         assert!(matches!(a.update.install, Install::Idle));
         // a newer release stops the download of the one before; the same one does not
         let job = Arc::new(AtomicBool::new(false));
         a.update.install = Install::Busy(job.clone());
-        a.on_update(false, Ok(Some(offer("0.9.1"))));
+        a.on_update(false, Ok(found("0.9.1")));
         assert!(!job.load(Ordering::Relaxed));
-        a.on_update(false, Ok(Some(offer("0.9.2"))));
+        a.on_update(false, Ok(found("0.9.2")));
         assert!(job.load(Ordering::Relaxed) && matches!(a.update.install, Install::Idle));
         // a withdrawn release stops its download
         let job = Arc::new(AtomicBool::new(false));
         a.update.install = Install::Busy(job.clone());
-        a.on_update(false, Ok(None));
+        a.on_update(false, Ok(nothing(false)));
         assert!(job.load(Ordering::Relaxed) && matches!(a.update.install, Install::Idle));
         // a failure reported at startup outlives the first check
         a.update.install = Install::Failed(update_install::FAILED_LINE.into());
-        a.on_update(false, Ok(Some(offer("0.9.1"))));
+        a.on_update(false, Ok(found("0.9.1")));
         assert!(matches!(a.update.install, Install::Failed(_)));
-        a.on_update(false, Ok(Some(offer("0.9.1"))));
+        a.on_update(false, Ok(found("0.9.1")));
         assert!(matches!(a.update.install, Install::Failed(_)), "an automatic check keeps the line");
-        a.on_update(true, Ok(Some(offer("0.9.1"))));
+        a.on_update(true, Ok(found("0.9.1")));
         assert!(matches!(a.update.install, Install::Idle), "a check by hand allows another try");
         // the opened .deb: its line stays until a newer version, or a check by hand
         let job: Arc<AtomicBool> = Arc::default();
         for (manual, version, stays) in [(false, "0.9.1", true), (false, "0.9.2", false), (true, "0.9.2", false)] {
             a.update.install = Install::Busy(job.clone());
             a.on_update_staged(job.clone(), Ok(Install::Opened { version: a.update.found.as_ref().unwrap().version.clone(), file: "m (1).deb".into() }));
-            a.on_update(manual, Ok(Some(offer(version))));
+            a.on_update(manual, Ok(found(version)));
             assert_eq!(matches!(a.update.install, Install::Opened { .. }), stays, "{manual} {version}");
         }
     }
@@ -395,15 +409,15 @@ mod tests {
         let older = || Err(update_core::OLDER.to_string());
         for manual in [false, true] {
             let mut a = app();
-            a.on_update(false, Ok(Some(offer("0.9.0"))));
+            a.on_update(false, Ok(found("0.9.0")));
             a.update.install = Install::Ready(Box::new(update_install::Staged::for_test("0.9.0")));
             a.on_update(manual, Err("the update server answered 503".into()));
             assert!(a.update.found.is_some() && matches!(a.update.install, Install::Ready(_)), "no answer says nothing about the release");
             a.on_update(manual, older());
             assert!(a.update.found.is_none() && matches!(a.update.install, Install::Idle));
-            assert_eq!((a.update.seen.as_str(), a.update.line.contains("older")), (offer("0.9.0").published_at.as_str(), manual));
+            assert_eq!((a.update.seen.as_str(), a.update.line.contains("older")), (found("0.9.0").published_at.as_str(), manual));
             // a running download stops, and its answer is not taken
-            a.on_update(false, Ok(Some(offer("0.9.0"))));
+            a.on_update(false, Ok(found("0.9.0")));
             let job: Arc<AtomicBool> = Arc::default();
             a.update.install = Install::Busy(job.clone());
             a.on_update(manual, older());
@@ -415,7 +429,7 @@ mod tests {
     #[test]
     fn the_banner_draws_in_every_state() {
         let mut a = app();
-        a.on_update(false, Ok(Some(offer("0.9.0"))));
+        a.on_update(false, Ok(found("0.9.0")));
         let ctx = egui::Context::default();
         for install in [Install::Idle, Install::Busy(Arc::default()), Install::Opened { version: "0.9.0".into(), file: "m.deb".into() }, Install::Failed("x".repeat(160))] {
             a.update.install = install;
@@ -437,7 +451,7 @@ mod tests {
     fn the_update_events_pass_the_gate_signed_out() {
         let mut a = app();
         assert!(!a.logged_in);
-        a.events.send(Evt::Update { manual: true, result: Ok(Some(offer("0.9.0"))) });
+        a.events.send(Evt::Update { manual: true, result: Ok(found("0.9.0")) });
         a.drain();
         assert!(a.update.found.is_some());
     }

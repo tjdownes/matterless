@@ -66,10 +66,18 @@ pub struct Manifest<A = Asset> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
     pub version: String,
-    /// The manifest's: the caller keeps it as `Client::seen` for the next check.
-    pub published_at: String,
     pub notes: String,
     pub asset: Asset,
+}
+
+/// What a manifest says that is signed, valid and fresh.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer {
+    /// The manifest's, whatever it says: the caller keeps it as `Client::seen` for the next check.
+    pub published_at: String,
+    /// It names a version newer than this copy's. Without an `offer`: one that has no download for this system.
+    pub newer: bool,
+    pub offer: Option<Offer>,
 }
 
 /// Who asks.
@@ -79,7 +87,7 @@ pub struct Client<'a> {
     pub arch: &'a str,
     /// The kind of file this copy was installed from, offered before the others of its system; "" when it does not matter.
     pub kind: &'a str,
-    /// `published_at` of the newest manifest that made an offer here; anything not in that form counts as none.
+    /// `published_at` of the newest manifest that got an `Answer` here; anything not in that form counts as none.
     pub seen: &'a str,
     /// The latest `published_at` that is believed: now plus the forgiven difference between two clocks, in the same form.
     pub latest: &'a str,
@@ -178,7 +186,9 @@ fn is_time(s: &str) -> bool {
 pub const OLDER: &str = "the update information is older than what this copy has already seen";
 
 /// Not older than one already seen (an old signed manifest served again would hide a newer release or offer one with known holes), and
-/// not from the future (it would make every later manifest look old).
+/// not from the future (it would make every later manifest look old). So the date to remember is always one the signer wrote, at most a day
+/// ahead of this clock. A clock that is far ahead changes nothing by itself: only a manifest with a wrong date of its own could then be
+/// remembered, and later ones be refused until that date.
 fn check_fresh(published_at: &str, seen: &str, latest: &str) -> Result<()> {
     if published_at > latest {
         return Err("the update information is dated in the future (is this computer's clock right?)".into());
@@ -258,17 +268,15 @@ pub fn select<'a>(m: &'a Manifest, os: &str, arch: &str, prefer: &str) -> Option
     std::iter::once(&prefer).chain(kinds).find_map(|k| m.assets.iter().find(|a| a.os == os && a.arch == arch && a.kind == *k))
 }
 
-/// The whole decision: signature, parse, fresh, newer than this copy, an asset for this system. `Ok(None)`: nothing newer.
-pub fn evaluate(public_key: &str, manifest: &[u8], sig: &[u8], me: &Client) -> Result<Option<Offer>> {
+/// The whole decision: signature, parse, fresh, newer than this copy, an asset for this system.
+pub fn evaluate(public_key: &str, manifest: &[u8], sig: &[u8], me: &Client) -> Result<Answer> {
     verify(public_key, manifest, sig)?;
     let m = parse_manifest(manifest)?;
     check_fresh(&m.published_at, me.seen, me.latest)?;
-    if !is_newer(me.version, &m.version)? {
-        return Ok(None);
-    }
+    let newer = is_newer(me.version, &m.version)?;
     // a newer version with no download for this system is not offered (and is not an error: a failure would be retried every hour)
-    let Some(asset) = select(&m, me.os, me.arch, me.kind).cloned() else { return Ok(None) };
-    Ok(Some(Offer { version: m.version, published_at: m.published_at, notes: m.release_notes, asset }))
+    let asset = select(&m, me.os, me.arch, me.kind).filter(|_| newer).cloned();
+    Ok(Answer { published_at: m.published_at, newer, offer: asset.map(|asset| Offer { version: m.version, notes: m.release_notes, asset }) })
 }
 
 #[cfg(test)]
@@ -300,7 +308,7 @@ mod tests {
     const ME: Client = Client { version: "0.4.0", os: "macos", arch: "aarch64", kind: "", seen: "", latest: "2026-12-22T10:00:00Z" };
 
     fn offer(m: &[u8], sig: &str, current: &str) -> Result<Option<Offer>> {
-        evaluate(&keys().1, m, sig.as_bytes(), &Client { version: current, ..ME })
+        evaluate(&keys().1, m, sig.as_bytes(), &Client { version: current, ..ME }).map(|a| a.offer)
     }
 
     #[test]
@@ -308,8 +316,8 @@ mod tests {
         let (b, s) = signed(&manifest("0.5.0"));
         let o = offer(&b, &s, "0.4.0").unwrap().unwrap();
         assert_eq!((o.version.as_str(), o.asset.kind.as_str(), o.notes.as_str()), ("0.5.0", "dmg", "Fixes."));
-        assert_eq!(evaluate(&keys().1, &b, format!("  {s}\n").as_bytes(), &Client { os: "linux", arch: "x86_64", ..ME }).unwrap().unwrap().asset.kind, "appimage");
-        assert_eq!(evaluate(&keys().1, &b, s.as_bytes(), &Client { os: "windows", arch: "x86_64", ..ME }).unwrap(), None); // newer, but nothing for Windows
+        assert_eq!(evaluate(&keys().1, &b, format!("  {s}\n").as_bytes(), &Client { os: "linux", arch: "x86_64", ..ME }).unwrap().offer.unwrap().asset.kind, "appimage");
+        assert_eq!(evaluate(&keys().1, &b, s.as_bytes(), &Client { os: "windows", arch: "x86_64", ..ME }).unwrap(), Answer { published_at: "2026-12-21T10:00:00Z".into(), newer: true, offer: None }); // newer, but nothing for Windows
     }
 
     #[test]
@@ -323,10 +331,9 @@ mod tests {
     #[test]
     fn a_replayed_or_future_manifest_is_refused_whatever_its_version() {
         let at = |v: &str, t: &str| signed(&Manifest { published_at: t.into(), ..manifest(v) });
-        let check = |(b, s): &(Vec<u8>, String), seen: &str| evaluate(&keys().1, b, s.as_bytes(), &Client { seen, ..ME });
+        let check = |(b, s): &(Vec<u8>, String), seen: &str| evaluate(&keys().1, b, s.as_bytes(), &Client { seen, ..ME }).map(|a| a.offer);
         let (old, new) = (at("0.5.0", "2026-12-20T10:00:00Z"), at("0.6.0", "2026-12-21T10:00:00Z"));
-        let seen = check(&new, "").unwrap().unwrap().published_at;
-        assert_eq!(seen, "2026-12-21T10:00:00Z");
+        let seen = "2026-12-21T10:00:00Z".to_string(); // of `new`
         // the older one is signed and newer than the running 0.4.0, and still refused once the newer one was seen
         assert!(check(&old, "").unwrap().is_some() && check(&old, &seen).unwrap_err().contains("older"));
         assert!(check(&at("0.4.0", "2026-12-20T10:00:00Z"), &seen).is_err(), "nor does it say 'up to date'");
@@ -344,6 +351,42 @@ mod tests {
         // the date is covered by the signature
         let b = String::from_utf8(old.0.clone()).unwrap().replace("2026-12-20", "2026-12-21");
         assert!(check(&(b.into_bytes(), old.1.clone()), &seen).unwrap_err().contains("signature"));
+    }
+
+    /// Release 0.7.0 was withdrawn. What was signed after it offers nothing here, and still ends it.
+    #[test]
+    fn a_withdrawn_release_is_not_offered_again_after_any_newer_manifest() {
+        let ask = |m: &Manifest, seen: &str| {
+            let (b, s) = signed(m);
+            evaluate(&keys().1, &b, s.as_bytes(), &Client { version: "0.6.0", seen, ..ME })
+        };
+        let withdrawn = Manifest { published_at: "2026-12-20T10:00:00Z".into(), ..manifest("0.7.0") };
+        let first = ask(&withdrawn, "").unwrap();
+        assert!(first.newer && first.offer.is_some());
+        let signed_again = manifest("0.6.0");
+        let not_here = Manifest { assets: vec![asset("0.8.0", "macos", "aarch64", "pkg")], ..manifest("0.8.0") };
+        for (later, newer) in [(signed_again, false), (not_here, true)] {
+            let a = ask(&later, &first.published_at).unwrap();
+            assert_eq!(a, Answer { published_at: "2026-12-21T10:00:00Z".into(), newer, offer: None });
+            assert_eq!(ask(&withdrawn, &a.published_at).unwrap_err(), OLDER);
+        }
+    }
+
+    #[test]
+    fn a_wrong_clock_is_never_what_is_remembered() {
+        let ask = |t: &str, seen: &str, latest: &str| {
+            let (b, s) = signed(&Manifest { published_at: t.into(), ..manifest("0.7.0") });
+            evaluate(&keys().1, &b, s.as_bytes(), &Client { seen, latest, ..ME }).map(|a| a.published_at)
+        };
+        // a clock ten years ahead, then put right: the next manifest is believed
+        let seen = ask("2026-12-21T10:00:00Z", "", "2036-12-22T10:00:00Z").unwrap();
+        assert_eq!(seen, "2026-12-21T10:00:00Z");
+        assert!(ask("2026-12-22T09:00:00Z", &seen, ME.latest).is_ok());
+        // a clock ten years behind: nothing is believed until it is right, neither a new manifest nor a replayed old one
+        assert!(ask("2026-12-22T09:00:00Z", &seen, "2016-12-22T10:00:00Z").unwrap_err().contains("future"));
+        assert_eq!(ask("2016-01-01T00:00:00Z", &seen, "2016-12-22T10:00:00Z").unwrap_err(), OLDER);
+        // a manifest dated ten years ahead by its signer is not remembered with a right clock
+        assert!(ask("2036-01-01T00:00:00Z", &seen, ME.latest).unwrap_err().contains("future"));
     }
 
     #[test]

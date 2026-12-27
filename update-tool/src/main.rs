@@ -97,10 +97,11 @@ fn read_key(src: &str) -> R<String> {
 fn check(bytes: &[u8]) -> R<Manifest> {
     let m = update_core::parse_manifest(bytes)?;
     let all: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    match all["assets"].as_array().map_or(0, Vec::len) - m.assets.len() {
-        0 => Ok(m),
-        n => Err(format!("{n} download(s) have an os, arch or kind that the app does not know and would skip")),
-    }
+    // (the parser also takes a list of the values without their names)
+    let listed = all["assets"].as_array().filter(|l| l.iter().all(|e| e.is_object())).ok_or("the manifest and its downloads must be JSON objects")?;
+    let known = |e: &serde_json::Value| m.assets.iter().any(|a| e["os"] == a.os && e["arch"] == a.arch && e["kind"] == a.kind);
+    let skipped: Vec<_> = listed.iter().filter(|e| !known(e)).map(|e| format!("{} {} {}", e["os"], e["arch"], e["kind"])).collect();
+    if skipped.is_empty() { Ok(m) } else { Err(format!("the app does not know the os, arch or kind of these and would skip them: {}", skipped.join(", "))) }
 }
 
 fn sign(manifest: &str, key: &str) -> R<()> {
@@ -121,7 +122,7 @@ fn verify(manifest: &str, public: &str, sig: &str) -> R<()> {
     Ok(())
 }
 
-/// `matterless-<version>-[windows-]<arch>.<ext>` (the .deb uses `_`: `matterless_<version>_amd64.deb`) -> (os, arch, kind); None for a file that is not a download (checksums, source archives).
+/// `matterless-<version>-[windows-]<arch>.<ext>` (the .deb uses `_`: `matterless_<version>_amd64.deb`) -> (os, arch, kind); None for a file that is not a download (checksums, source archives, the portable zip). A name with a CPU and any other ending is an error: it looks like a misnamed download.
 fn classify(file: &str, version: &str) -> R<Option<(&'static str, &'static str, &'static str)>> {
     let file = file.replacen(&format!("matterless_{version}_"), &format!("matterless-{version}-"), 1);
     let Some(rest) = file.strip_prefix(&format!("matterless-{version}-")) else { return Ok(None) };
@@ -132,6 +133,8 @@ fn classify(file: &str, version: &str) -> R<Option<(&'static str, &'static str, 
         "msi" => ("windows", "msi"),
         "AppImage" => ("linux", "appimage"),
         "deb" => ("linux", "deb"),
+        "zip" => return Ok(None),
+        _ if matches!(arch, "arm64" | "aarch64" | "x86_64" | "x64" | "amd64") => return Err(format!("{file}: not a kind of download (.dmg, .msi, .AppImage, .deb, spelled so)")),
         _ => return Ok(None),
     };
     let arch = match arch {
@@ -180,6 +183,10 @@ mod tests {
         assert_eq!(classify("matterless-0.5.0-third-party-sources.tar", "0.5.0").unwrap(), None);
         assert_eq!(classify("matterless-0.4.0-arm64.dmg", "0.5.0").unwrap(), None);
         assert!(classify("matterless-0.5.0-sparc.dmg", "0.5.0").is_err());
+        assert_eq!(classify("matterless-0.5.0-windows-x86_64.zip", "0.5.0").unwrap(), None);
+        for misnamed in ["matterless-0.5.0-arm64.DMG", "matterless-0.5.0-windows-x86_64.MSI", "matterless-0.5.0-x86_64.appimage", "matterless_0.5.0_amd64.rpm"] {
+            assert!(classify(misnamed, "0.5.0").unwrap_err().contains("not a kind"), "{misnamed}");
+        }
     }
 
     /// The whole chain in a scratch folder: files -> manifest -> sign -> verify, and a changed byte breaks it.
@@ -210,12 +217,28 @@ mod tests {
         assert_eq!((m.assets.len(), m.assets[0].size, m.assets[0].sha256.len()), (1, 9, 64));
         let json = fs::read_to_string(d.join("latest.json")).unwrap();
         // a download the app would skip: neither signed nor, signed some other way, found good
-        let odd = json.replace("\"dmg\"", "\"DMG\"");
-        fs::write(d.join("odd.json"), &odd).unwrap();
-        assert!(run(&a(&["sign", &s("odd.json"), "--key", &s("keys/update-signing.key")])).unwrap_err().contains("would skip"));
         let private = fs::read_to_string(d.join("keys").join(KEY_FILE)).unwrap();
-        fs::write(d.join("odd.json.sig"), update_core::sign(&private, odd.as_bytes()).unwrap()).unwrap();
-        assert!(run(&a(&["verify", &s("odd.json"), "--pub", public.trim()])).unwrap_err().contains("would skip"));
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let entry = v["assets"][0].clone();
+        let mut odd = entry.clone();
+        odd["kind"] = "DMG".into();
+        // the values alone, which the app's parser takes too
+        let bare = |assets: serde_json::Value| serde_json::json!([v["schema"], v["version"], v["published_at"], v["release_notes"], assets]).to_string();
+        let row = serde_json::json!(["macos", "aarch64", "DMG", entry["url"], entry["sha256"], entry["size"]]);
+        let rows = |r| serde_json::json!({"schema": 1, "version": "0.5.0", "published_at": v["published_at"], "release_notes": "", "assets": [r]}).to_string();
+        for (odd, why) in [
+            (json.replace("\"dmg\"", "\"DMG\""), "\"macos\" \"aarch64\" \"DMG\""),
+            (bare(serde_json::json!([odd])), "JSON objects"),
+            (bare(serde_json::json!([entry, odd])), "JSON objects"),
+            (bare(serde_json::json!([entry])), "JSON objects"),
+            (rows(row), "JSON objects"),
+        ] {
+            assert!(update_core::parse_manifest(odd.as_bytes()).is_ok(), "the app takes it: {odd}");
+            fs::write(d.join("odd.json"), &odd).unwrap();
+            assert!(run(&a(&["sign", &s("odd.json"), "--key", &s("keys/update-signing.key")])).unwrap_err().contains(why), "{odd}");
+            fs::write(d.join("odd.json.sig"), update_core::sign(&private, odd.as_bytes()).unwrap()).unwrap();
+            assert!(run(&a(&["verify", &s("odd.json"), "--pub", public.trim()])).unwrap_err().contains(why), "{odd}");
+        }
         fs::write(d.join("latest.json"), json.replace("things", "thing5")).unwrap();
         assert!(run(&a(&["verify", &s("latest.json"), "--pub", public.trim()])).is_err());
         let _ = fs::remove_dir_all(&d);

@@ -243,7 +243,7 @@ pub(crate) fn check_for_updates(out: &Out, manual: bool, seen: String) {
     let o = out.clone();
     let run = once(&UPDATE_CHECK, Box::new(move || {
         let result = crate::update::check(&seen);
-        if matches!(result, Ok(Some(_))) {
+        if result.as_ref().is_ok_and(|a| a.offer.is_some()) {
             crate::update_install::probe(); // the banner asks whether this copy can install it
         }
         o.send(Evt::Update { manual, result })

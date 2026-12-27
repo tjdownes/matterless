@@ -2204,7 +2204,7 @@ mod tests {
         // the marker must be let through while signed out, or no sign-in can complete (review 2)
         assert_eq!(ev_kind(&Evt::Attempt(4)), boot::Ev::Attempt(4));
         assert_eq!(ev_kind(&Evt::Stored(Ok(None))), boot::Ev::Stored);
-        assert_eq!(ev_kind(&Evt::Update { manual: false, result: Ok(None) }), boot::Ev::Always);
+        assert_eq!(ev_kind(&Evt::Update { manual: false, result: Err(String::new()) }), boot::Ev::Always);
         assert_eq!(ev_kind(&Evt::Err(String::new())), boot::Ev::Attempted);
         assert_eq!(ev_kind(&Evt::ResumeFailed { url: String::new(), error: String::new(), expired: false, pat: false, unreachable: false }), boot::Ev::Attempted);
         assert_eq!(ev_kind(&Evt::DialogAnswer(1, Err(String::new()))), boot::Ev::Other);
