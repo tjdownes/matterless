@@ -93,7 +93,8 @@ fn without_a_connection_a_channel_shows_its_copy_until_it_can_be_loaded() {
 
 /// The app started again behind `relay`, with the settings `cfg` and this sign-in saved.
 fn restarted(relay: &Relay, c: &Client, cfg: Config) -> Device {
-    let mut d = Device::unsigned(cfg);
+    let mut d = Device::start(cfg);
+    d.app.login.stay = true;
     d.app.login.url = relay.url.clone();
     d.app.boot = crate::boot::Boot::new(true);
     d.app.on_stored(Ok(Some((c.token().into(), false))));

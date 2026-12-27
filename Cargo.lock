@@ -3029,7 +3029,7 @@ dependencies = [
 
 [[package]]
 name = "latex-helper"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "landlock",
  "libc",
@@ -3157,7 +3157,7 @@ dependencies = [
 
 [[package]]
 name = "matterless"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "arboard",
  "aws-lc-rs",
@@ -3202,6 +3202,8 @@ dependencies = [
  "ureq",
  "url",
  "url-handler",
+ "wayland-client",
+ "wayland-protocols",
  "wry",
  "zbus 5.19.0",
 ]
@@ -3396,7 +3398,7 @@ dependencies = [
  "mac-notification-sys",
  "serde",
  "tauri-winrt-notification",
- "zbus 6.7.0",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -4062,7 +4064,7 @@ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pdf-helper"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "hayro",
  "landlock",
@@ -5066,7 +5068,7 @@ checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 
 [[package]]
 name = "signin-helper"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "gtk",
  "url",
@@ -5251,7 +5253,7 @@ dependencies = [
 
 [[package]]
 name = "spell-win"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "windows",
 ]
@@ -5419,7 +5421,7 @@ dependencies = [
 
 [[package]]
 name = "taskbar-badge"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "windows",
 ]
@@ -5825,7 +5827,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "update-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -5837,7 +5839,7 @@ dependencies = [
 
 [[package]]
 name = "update-tool"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "getrandom 0.4.4",
  "serde_json",
@@ -5891,7 +5893,7 @@ dependencies = [
 
 [[package]]
 name = "url-handler"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -5982,7 +5984,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "video-helper"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ffmpeg-next",
  "libc",
@@ -7097,9 +7099,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "6.7.0"
+version = "6.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a8c461d636f331358562cc0c05910b6d63ab7303b60924a0700519c8897b12e"
+checksum = "e4adc72f1c326825fe21d3f56b348c70f0c300910f33154204b9b661f0803142"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -7112,9 +7114,9 @@ dependencies = [
  "serde_repr",
  "uds_windows",
  "uuid",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "winnow",
- "zbus_macros 6.7.0",
+ "zbus_macros 6.9.0",
  "zbus_utils",
  "zcheapstr",
  "zocket",
@@ -7173,9 +7175,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "6.7.0"
+version = "6.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6bc57be3bd8340a795ebb65f39c3ba2af7d154fdebb1956b3f45df9343f1810"
+checksum = "20a1d9475002d1c9c4384c132dc115c530a26780472885d271202e1c7366e375"
 dependencies = [
  "proc-macro2",
  "quote",

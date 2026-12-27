@@ -123,9 +123,10 @@ pub struct Settings {
     pub notify: NotifyMode,
     #[serde(deserialize_with = "lenient")]
     pub sound: bool,
-    /// Experimental, off by default: use the server's sidebar categories (reads them and writes changes back to the server).
+    /// Use the server's sidebar categories (reads them and writes changes back to the server), as chosen here; `None`: never saved, so on
+    /// (`categories_on`). Files written before that was the default all say `false`, chosen or not: they keep it.
     #[serde(deserialize_with = "lenient")]
-    pub server_categories: bool,
+    pub server_categories: Option<bool>,
     /// Do not keep unsent drafts on the disk (off by default: drafts are kept between runs, see `store::Drafts`).
     #[serde(deserialize_with = "lenient")]
     pub forget_drafts: bool,
@@ -157,7 +158,7 @@ pub struct Settings {
     pub no_social_previews: bool,
     #[serde(deserialize_with = "lenient")]
     pub play_limit: PlayLimit,
-    /// Off by default: show the Admin console entry in the account menu (its pages are placeholders).
+    /// Off by default: show the Admin console entry in the account menu.
     #[serde(deserialize_with = "lenient")]
     pub show_admin_preview: bool,
     /// Account preferences kept on the server (see `serverprefs`), here as the app uses them. Inverted, so that the default is "on".
@@ -229,6 +230,10 @@ pub struct Settings {
 pub const DM_LIMITS: [u8; 4] = [10, 15, 20, 40];
 
 impl Settings {
+    pub fn categories_on(&self) -> bool {
+        self.server_categories != Some(false)
+    }
+
     /// The direct messages shown: the saved limit when it is one of the offered numbers, else 20 (what the web app does).
     pub fn dm_shown(&self) -> usize {
         if DM_LIMITS.contains(&self.dm_limit) { self.dm_limit as usize } else { 20 }
@@ -360,8 +365,9 @@ impl Settings {
     }
 }
 
-/// For a system that does not say which clock it uses. shortcut: a short list of locales with a 12-hour clock, see `osprefs`.
-/// An unknown or empty locale (a GUI app often has none) gives 12 hours, which is what the app showed before this setting existed.
+/// For a system that does not say which clock it uses, and for KDE, which names a locale. An unknown or empty locale (a GUI app often has
+/// none) gives 12 hours, which is what the app showed before this setting existed.
+/// shortcut: a short list of locales with a 12-hour clock, see `osprefs`. Each was compared with the short time of CLDR 48 (ICU 78).
 pub fn locale_prefers_12h(lang: &str) -> bool {
     let l = lang.split(['.', '@']).next().unwrap_or("").replace('-', "_");
     let (language, region) = match l.split_once('_') {
@@ -370,8 +376,8 @@ pub fn locale_prefers_12h(lang: &str) -> bool {
     };
     matches!(
         (language, region),
-        ("" | "C" | "POSIX", None) | ("en", None | Some("US" | "CA" | "AU" | "NZ" | "IN" | "PH")) | ("es", Some("MX" | "US")) | ("ar" | "hi" | "ko", _)
-    )
+        ("" | "C" | "POSIX", None) | ("en", None | Some("US" | "CA" | "AU" | "NZ" | "IN" | "PH" | "SG" | "HK" | "PK")) | ("es", Some("MX" | "US" | "CO")) | ("hi" | "ko" | "el" | "bn" | "ur", _)
+    ) || (language == "ar" && !matches!(region, Some("MA" | "IL" | "KM"))) || (language == "ta" && region != Some("LK"))
 }
 
 /// The locale as the standard variables give it: `LC_ALL`, then `LC_TIME`, then `LANG`, the first one that is set and not empty.
@@ -963,30 +969,31 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome
     *c |= kit::switch_row(ui, "Show the time on every message", "", &mut s.always_timestamps).changed();
     ui.add_space(8.0);
     na(ui, "Teammate name display", "names are shown as usernames.");
-    na(ui, "Collapsed reply threads", "replies are shown in the channel, and the Threads window lists the threads you follow.");
+    na(ui, "Collapsed reply threads", "this app follows your account's setting; change it in the web app.");
     na(ui, "Channel display", "the message list always uses the full width.");
     na(ui, "Language", "the app is in English only.");
 }
 
 fn sidebar_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
-    let own = !s.server_categories;
-    let desc = if own { "Off: an unread channel stays in its own section." } else { "Not used while your server's sidebar categories are on: they have their own folding and order." };
-    ui.add_enabled_ui(own, |ui| o.changed |= switch_not(ui, "Group unread channels separately (account)", desc, &mut s.ungroup_unreads));
+    o.changed |= switch_not(ui, "Group unread channels separately (account)", "Off: an unread channel stays in its own section. Not used while your server's sidebar categories are shown: they have their own order.", &mut s.ungroup_unreads);
     ui.add_space(8.0);
     o.changed |= switch_not(ui, "Show profile pictures and icons in the sidebar", "Off: the plain list with a dot or ring in front of each name.", &mut s.plain_sidebar);
     ui.add_space(8.0);
-    o.changed |= kit::switch_row(ui, "Show text labels on the top buttons", "Off: icons only (Jump to, Threads, Browse channels, Saved messages); hover one for its name.", &mut s.top_labels).changed();
+    o.changed |= kit::switch_row(ui, "Show text labels on the top buttons", "Off: icons only (Filter by unread, Jump to, Threads, Browse channels, Saved messages); hover one for its name.", &mut s.top_labels).changed();
     ui.add_space(8.0);
-    o.changed |= kit::switch_row(ui, "Use my server's sidebar categories (experimental)", "Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Not yet tested against every server. Off: the app's own grouping, and nothing is read or written.", &mut s.server_categories).changed();
+    let mut on = s.categories_on();
+    if kit::switch_row(ui, "Use my server's sidebar categories", "Shows the categories you set in Mattermost, and writes changes you make here (fold, sort, move, create, rename, delete, order) back to your account on the server. Off: the app's own grouping, and nothing is read or written.", &mut on).changed() {
+        (s.server_categories, o.changed) = (Some(on), true);
+    }
     ui.add_space(8.0);
-    na(ui, "Number of direct messages to show", "every direct message conversation is listed.");
+    na(ui, "Number of direct messages to show", "choose it in the sidebar: the … menu of the Direct messages title, under Show….");
 }
 
 fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome) {
     heading(ui, "In this app");
     o.changed |= choice(ui, "Desktop notifications for", &mut s.notify, &[(NotifyMode::All, "All messages"), (NotifyMode::Mentions, "As my account is set"), (NotifyMode::Nothing, "Nothing")]);
     o.changed |= kit::switch_row(ui, "Play a sound", "", &mut s.sound).changed();
-    note(ui, "\"All\" never overrides a muted channel or a channel's own level; \"Nothing\" overrides everything. The Alerts switch in the sidebar is a master switch on top.");
+    note(ui, "\"All\" never overrides a muted channel or a channel's own level; \"Nothing\" overrides everything. The Desktop alerts switch in the sidebar is a master switch on top.");
     ui.add_space(8.0);
     heading(ui, "My account (saved on the server)");
     if a.me.is_none() {
@@ -1026,7 +1033,7 @@ fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut O
     off(ui, a.no_email, "email notifications");
     ui.add_space(8.0);
     na(ui, "Notification sound and duration", "the sound is the Play a sound switch above.");
-    na(ui, "Automatic replies", "an enterprise feature of the server.");
+    na(ui, "Automatic replies", "set them in the web app, where your server allows them.");
 }
 
 /// The hosts whose pictures load without a click. Saved with a button: a half-typed name is another site.
@@ -1057,10 +1064,10 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     o.changed |= choice(ui, "Send messages on (account)", &mut s.send_mode, &[(SendMode::Enter, "Enter"), (SendMode::CtrlEnter, "Ctrl+Enter (Cmd+Enter on a Mac)"), (SendMode::CtrlEnterInCode, "Enter, but Ctrl+Enter inside a code block")]);
     note(ui, "Shift+Enter is always a new line.");
     ui.add_space(8.0);
-    o.changed |= switch_not(ui, "Load link pictures straight from their sites when my server has no image proxy", "Like the official web app. Those sites see your address. Off: each picture waits for a click. With an image proxy your server always fetches them, after a click.", &mut s.ask_before_direct_pictures);
+    o.changed |= switch_not(ui, "Load link pictures straight from their sites when my server has no image proxy", "Like the official web app. Those sites see your address. Off: each picture waits for a click, except from the hosts below. With an image proxy your server fetches them after a click (without one for the hosts below); if it cannot, you can load one directly.", &mut s.ask_before_direct_pictures);
     picture_hosts_box(ui, s, o);
     o.changed |= switch_not(ui, "Ask X for previews of its links", "X gives your server nothing to preview, so this computer asks X. X sees your address. Off, or with the setting above off: the link stays plain.", &mut s.no_social_previews);
-    o.changed |= kit::switch_row(ui, "Show the admin console preview", "Adds Admin console… to your account menu if your server account may use it. It can change users, teams, channels and server settings. A few pages are still placeholders.", &mut s.show_admin_preview).changed();
+    o.changed |= kit::switch_row(ui, "Show the admin console preview", "Adds Admin console… to your account menu if your server account may use it. It can change users, teams, channels and server settings.", &mut s.show_admin_preview).changed();
     o.changed |= switch_not(ui, "Keep drafts between runs", "Unsent text is saved in your settings file, as plain text that only your user account can read. Off: it is never written, and what was saved is deleted. It is also not kept when \"Stay signed in\" is off.", &mut s.forget_drafts);
     let keep = !s.forget_drafts;
     let mut searches = !s.forget_searches && keep;
@@ -1077,8 +1084,8 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         note(ui, "A file above 16 MB is downloaded to a temporary file while the player is open. Pictures of videos in messages are only made up to 16 MB, whatever is chosen here.");
         ui.add_space(8.0);
     }
-    na(ui, "Scroll position when viewing an unread channel", "a channel opens at its newest message.");
-    na(ui, "Unread count on the tab", "the window title and the Dock show the unread count already.");
+    na(ui, "Scroll position when viewing an unread channel", "a channel opens at its first unread message, else at the newest.");
+    na(ui, "Unread count on the tab", "the window title and the app icon show the number of your mentions, or a dot for other unread messages.");
     heading(ui, "This app");
     o.changed |= switch_not(ui, "Check for updates", "About once a day, asks github.com for a small signed file that names the newest version. It sends no server address, name or token, and installs nothing. You can also check from About.", &mut s.no_update_check);
     let icon = if cfg!(target_os = "macos") { "Show an icon in the menu bar" } else { "Show an icon in the tray" };
@@ -1111,7 +1118,7 @@ fn security_tab(ui: &mut egui::Ui) -> bool {
     ui.add_space(8.0);
     let open = kit::primary(ui, "Open security settings…", true);
     ui.add_space(8.0);
-    note(ui, "Passwords and new tokens are never saved by this app. Your session key is kept in the system keychain, and the Sign out button removes it.");
+    note(ui, "Passwords and new tokens are never saved by this app. With Stay signed in, your session key is kept in the system keychain, and the Sign out button removes it.");
     open
 }
 
@@ -1224,7 +1231,7 @@ mod tests {
     fn each_settings_switch_changes_its_own_field_only() {
         use egui::accesskit::{Action, ActionRequest, NodeId, Role, Toggled, TreeId};
         let me: crate::api::Me = serde_json::from_value(serde_json::json!({"id": "u", "username": "me"})).unwrap();
-        let start = Settings { tray: true, ..Default::default() }; // (the row under it is greyed out without)
+        let start = Settings { tray: true, server_categories: Some(true), ..Default::default() }; // (the row under the tray's is greyed out without; a choice never made is not "on")
         let frame = |ctx: &egui::Context, s: &mut Settings, tab: Tab, press: Option<NodeId>| {
             ctx.enable_accesskit();
             let events = press.map(|target_node| egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None })).into_iter().collect();
@@ -1275,7 +1282,7 @@ mod tests {
             ("Group unread channels separately (account)", "ungroup_unreads"),
             ("Show profile pictures and icons in the sidebar", "plain_sidebar"),
             ("Show text labels on the top buttons", "top_labels"),
-            ("Use my server's sidebar categories (experimental)", "server_categories"),
+            ("Use my server's sidebar categories", "server_categories"),
             ("Play a sound", "sound"),
             ("My first name triggers a mention", "account first_name"),
             ("@channel, @all and @here trigger a mention", "account channel"),
@@ -1425,6 +1432,12 @@ mod tests {
         assert!(locale_prefers_12h("")); // unknown: the old behavior
         assert!(locale_prefers_12h("en_US@posix") && locale_prefers_12h("es_MX.UTF-8") && locale_prefers_12h("ko_KR") && locale_prefers_12h("C"));
         assert!(!locale_prefers_12h("arn_CL") && !locale_prefers_12h("hil_PH") && !locale_prefers_12h("kok_IN") && !locale_prefers_12h("es_ES") && !locale_prefers_12h("enm_GB"));
+        for twelve in ["en_SG", "en_HK", "en_PK", "es_CO", "el_GR", "bn_BD", "bn_IN", "ta_IN", "ur_PK", "ar_EG", "ar_SA", "ar_DZ", "ar_TN", "ar"] {
+            assert!(locale_prefers_12h(twelve), "{twelve}");
+        }
+        for not in ["en_IE", "en_ZA", "ta_LK", "ar_MA.UTF-8", "ar_IL", "ar_KM"] {
+            assert!(!locale_prefers_12h(not), "{not}");
+        }
         assert!(!locale_prefers_12h("de_DE.UTF-8"));
         assert!(!locale_prefers_12h("en_GB.UTF-8"));
         let s = |clock| Settings { clock, ..Default::default() };
@@ -1487,6 +1500,12 @@ mod tests {
         assert_eq!(s, Settings::default());
         let s: Settings = serde_json::from_str(r#"{"theme":"Light","sound":true}"#).unwrap();
         assert!(s.theme == Theme::Light && s.sound && s.notify == NotifyMode::Mentions);
+        // the server's sidebar categories: on, unless the file says otherwise
+        for (file, on) in [("{}", true), (r#"{"server_categories":null}"#, true), (r#"{"server_categories":false}"#, false), (r#"{"server_categories":true}"#, true)] {
+            let s: Settings = serde_json::from_str(file).unwrap();
+            let again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert!(s.categories_on() == on && again == s, "{file}");
+        }
     }
 
     #[test]

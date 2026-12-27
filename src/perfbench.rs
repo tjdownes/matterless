@@ -7,7 +7,7 @@
 
 use super::*;
 use std::time::Instant;
-fn id(prefix: &str, n: usize) -> String {
+pub(crate) fn id(prefix: &str, n: usize) -> String {
     format!("{prefix}{n:0>25}")[..26].to_string()
 }
 
@@ -50,7 +50,7 @@ fn texture(ctx: &egui::Context, name: &str, px: usize) -> egui::TextureHandle {
 }
 
 /// 300 channels + 500 DMs, 800 names, presence for the DMs, 300 avatar textures.
-fn app_with(ctx: &egui::Context, posts: usize) -> App {
+pub(crate) fn app_with(ctx: &egui::Context, posts: usize) -> App {
     let mut app = App::new(ctx.clone(), Default::default(), None);
     let me = id("m", 0);
     app.logged_in = true;
@@ -110,13 +110,13 @@ fn thread_panel(app: &mut App, replies: usize) {
 }
 
 
-fn median(mut v: Vec<f64>) -> f64 {
+pub(crate) fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     v[v.len() / 2]
 }
 
 /// Frames at a steady 1280 px width, after warm-up.
-fn steady(ctx: &egui::Context, app: &mut App, t: &mut f64, n: usize) -> f64 {
+pub(crate) fn steady(ctx: &egui::Context, app: &mut App, t: &mut f64, n: usize) -> f64 {
     for _ in 0..6 {
         *t += 0.016;
         frame(ctx, app, *t, 1280.0);
@@ -602,7 +602,7 @@ fn rss_mb() -> f64 {
     String::from_utf8_lossy(&out.stdout).trim().parse::<f64>().unwrap_or(0.0) / 1024.0
 }
 
-fn many_channels(app: &mut App, from: usize, to: usize) {
+pub(crate) fn many_channels(app: &mut App, from: usize, to: usize) {
     for n in from..to {
         app.channels.push(serde_json::from_value(serde_json::json!({"id": id("x", n), "display_name": format!("Extra {n}"), "name": format!("ex{n}"), "type": "O"})).unwrap());
     }
@@ -693,6 +693,7 @@ fn perf_dialogs() {
     dialog(
         "admin console",
         |a| {
+            a.settings.show_admin_preview = true;
             a.on_admin_access(Ok(admin::Access::from_roles(&["system_admin".to_string()], &serde_json::json!([]))));
             a.open_admin();
         },
@@ -1368,7 +1369,7 @@ fn perf_reconnect() {
         let cmds = rx.try_iter().count();
         let ms: Vec<Member> = app.channels.iter().map(|c| serde_json::from_value(serde_json::json!({"channel_id": c.id, "msg_count": 0, "mention_count": 1})).unwrap()).collect();
         let t0 = Instant::now();
-        app.on_members(ms);
+        app.on_members(ms, Instant::now());
         let members = t0.elapsed().as_secs_f64() * 1e3;
         let all = list();
         let t0 = Instant::now();
@@ -1453,4 +1454,163 @@ fn perf_named_channels() {
         t += 0.016;
         println!("500 messages that name a channel, of mine: {}: first frame {cold:.1} ms, steady {calm:.2}, after a new name {:.1} ms, prepared {}", !named, frame(&ctx, &mut app, t, 1280.0), app.prepared.borrow().len());
     }
+}
+
+// Tenth audit (2026-12-26): what came with the features since the ninth.
+
+/// Many tables with centred and right-aligned columns in view (`AlignedCells` in vendor/egui_commonmark), some with cells that wrap: the
+/// first frame, scrolling, steady frames, and how often egui drew each frame (2 = drawn twice).
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_aligned_tables() {
+    let table = |cols: usize, rows: usize, sep: &str, cell: &dyn Fn(usize, usize) -> String| {
+        let line = |r: usize| format!("|{}\n", (0..cols).map(|c| format!(" {} |", cell(r, c))).collect::<String>());
+        format!("{}|{}\n{}", line(0), format!("{sep}|").repeat(cols), (1..rows).map(line).collect::<String>())
+    };
+    let short = |r: usize, c: usize| format!("{}", (r * 7919 + c * 104_729) % 100_003);
+    let long = |r: usize, c: usize| if (r + c).is_multiple_of(2) { LONG.to_string() } else { "7".into() };
+    for (what, cols, rows, cell) in [("4 x 6", 4usize, 6usize, &short as &dyn Fn(usize, usize) -> String), ("20 x 15", 20, 15, &short), ("3 x 6, cells that wrap", 3, 6, &long)] {
+        for sep in ["---", ":-:", "--:"] {
+            let ctx = egui::Context::default();
+            let mut app = app_with(&ctx, 0);
+            app.posts = (0..500).map(|i| {
+                let mut v = post_json(0, &id("c", 1), 50, "", false);
+                (v["id"], v["message"]) = (id("p", i).into(), format!("table {i}\n\n{}", table(cols, rows, sep, cell)).into());
+                serde_json::from_value(v).unwrap()
+            }).collect();
+            let mut t = 1.0;
+            let cold = frame(&ctx, &mut app, t, 1280.0);
+            let calm = steady(&ctx, &mut app, &mut t, 30);
+            let passes = ctx.cumulative_pass_nr();
+            let still: Vec<_> = (0..20).map(|_| { t += 0.016; frame_ev(&ctx, &mut app, t, 1280.0, vec![]).1 }).collect();
+            let still_passes = ctx.cumulative_pass_nr() - passes;
+            let (entries, passes) = (ctx.data(|d| d.len()), ctx.cumulative_pass_nr());
+            let scroll: Vec<f64> = (0..60).map(|_| {
+                t += 0.016;
+                frame_ev(&ctx, &mut app, t, 1280.0, vec![egui::Event::PointerMoved(egui::pos2(700.0, 400.0)), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 300.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]).0
+            }).collect();
+            println!("tables {what}, {sep}: first frame {cold:.1} ms; steady {calm:.2}, passes in 20 still frames {still_passes}, shortest repaint {:?}; scrolling {}, passes in 60 frames {}; egui entries {entries} -> {}", still.iter().min().unwrap(), stats(&scroll), ctx.cumulative_pass_nr() - passes, ctx.data(|d| d.len()));
+        }
+    }
+}
+
+/// 500 direct messages, each with another custom emoji as its status: frame cost, pictures asked for, with and without a screen reader.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_status_emoji() {
+    for (status, reader) in [(false, false), (true, false), (false, true), (true, true)] {
+        let ctx = egui::Context::default();
+        if reader {
+            ctx.enable_accesskit();
+        }
+        let mut app = app_with(&ctx, 0);
+        app.current = None;
+        app.channels.retain(|c| c.kind == "D");
+        if status {
+            app.custom.set_list(Ok((0..500).map(|n| custom_emoji::Emoji { id: id("e", n), name: format!("dog{n}"), creator_id: String::new() }).collect()));
+            for n in 0..500 {
+                app.on_user_props(id("u", n), custom_status::parse(&serde_json::json!({"emoji": format!("dog{n}"), "text": "away"})));
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let mut t = 1.0;
+        let first = frame(&ctx, &mut app, t, 1280.0);
+        steady(&ctx, &mut app, &mut t, 10);
+        let asked = rx.try_iter().count();
+        let wanted: Vec<String> = (0..500).map(|n| id("e", n)).collect();
+        wanted.iter().for_each(|e| app.custom.on_picture(e.clone(), Some(texture(&ctx, e, 32)))); // (only for those asked for)
+        let calm = steady(&ctx, &mut app, &mut t, 60);
+        let delay = (0..5).map(|_| { t += 0.016; frame_ev(&ctx, &mut app, t, 1280.0, vec![]).1 }).min().unwrap();
+        println!("500 DMs, status emoji {status}, screen reader {reader}: first frame {first:.1} ms, steady {calm:.3} ms, commands {asked}, then {} in 71 frames, shortest repaint {delay:?}", rx.try_iter().count());
+    }
+}
+
+/// The channel list and my preferences read again with nothing changed (after every reconnect, and at channel events).
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_reread() {
+    for n in [800usize, 3500, 5000, 10_000] {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, 10);
+        many_channels(&mut app, 800, n);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let list = app.channels.to_vec();
+        app.on_channels(list.clone());
+        let ms: Vec<f64> = (0..15).map(|_| { let c = list.clone(); let t0 = Instant::now(); app.on_channels(c); t0.elapsed().as_secs_f64() * 1e3 }).collect();
+        let t0 = Instant::now();
+        app.note_drop();
+        println!("channel list read again, {n} channels: {}; the counts kept at a drop {:.2} ms", stats(&ms), t0.elapsed().as_secs_f64() * 1e3);
+    }
+    for n in [500usize, 5000, 50_000] {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, 10);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let kinds = [("direct_channel_show", "true"), ("channel_open_time", "1"), ("flagged_post", "true"), ("theme", r#"{"type":"Onyx"}"#)];
+        let list: Vec<serde_json::Value> = (0..n).map(|k| serde_json::json!({"user_id": id("m", 0), "category": kinds[k % 4].0, "name": id("u", k), "value": kinds[k % 4].1})).collect();
+        app.on_prefs(Ok(list.clone()));
+        let ms: Vec<f64> = (0..15).map(|_| { let l = list.clone(); let t0 = Instant::now(); app.on_prefs(Ok(l)); t0.elapsed().as_secs_f64() * 1e3 }).collect();
+        println!("preferences read again, {n}: {}", stats(&ms));
+    }
+}
+
+/// A screen reader on in a large state; the longest channel header; 3,500 channels that the server's categories list by id.
+#[test]
+#[ignore = "measurement, run by hand (see docs/audits/README.md)"]
+fn perf_large_reader() {
+    for (reader, focus) in [(false, false), (true, false), (true, true)] {
+        let ctx = egui::Context::default();
+        if reader {
+            ctx.enable_accesskit();
+        }
+        let mut app = app_with(&ctx, 10_000);
+        let mut t = 1.0;
+        let first = frame(&ctx, &mut app, t, 1280.0);
+        if focus {
+            // Tab through the window: every step brings the focused widget into view
+            let key = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let ms: Vec<f64> = (0..200).map(|_| { t += 0.016; frame_ev(&ctx, &mut app, t, 1280.0, vec![key.clone()]).0 }).collect();
+            println!("10,000 posts, screen reader, 200 x Tab: {}", stats(&ms));
+        } else {
+            println!("10,000 posts, screen reader {reader}: first frame {first:.1} ms, steady {:.2} ms", steady(&ctx, &mut app, &mut t, 60));
+        }
+    }
+    for reader in [false, true] {
+        let ctx = egui::Context::default();
+        if reader {
+            ctx.enable_accesskit();
+        }
+        let mut app = app_with(&ctx, 500);
+        app.settings.show_admin_preview = true;
+        app.on_admin_access(Ok(admin::Access::from_roles(&["system_admin".to_string()], &serde_json::json!([]))));
+        app.bench_users(50);
+        let mut t = 1.0;
+        let calm = steady(&ctx, &mut app, &mut t, 60);
+        frame_ev(&ctx, &mut app, t + 0.016, 1280.0, vec![]);
+        println!("admin console, 50 users, screen reader {reader}: steady {calm:.2} ms, shapes {}", SHAPES.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    for long in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = app_with(&ctx, 10);
+        if long {
+            let header = "**b** [l](https://example.com/a) :tada: `c` ~town-square ".repeat(20);
+            app.channels.iter_mut().find(|c| c.id == id("c", 1)).unwrap().header = header[..1020].into();
+        }
+        let mut t = 1.0;
+        println!("channel header of 1,020 characters {long}: steady {:.3} ms", steady(&ctx, &mut app, &mut t, 100));
+    }
+    let ctx = egui::Context::default();
+    let mut app = app_with(&ctx, 0);
+    app.current = None;
+    many_channels(&mut app, 300, 3000);
+    let of = |k: usize| app.channels.iter().skip(k).step_by(20).map(|c| c.id.clone()).collect::<Vec<_>>();
+    let cats: Vec<_> = (0..20).map(|k| serde_json::json!({"id": format!("cat{k}"), "type": if k == 0 { "favorites" } else { "custom" }, "display_name": format!("Cat {k}"), "sorting": "alpha", "channel_ids": of(k)})).collect();
+    *app.cats.list = categories::parse(&cats.into());
+    let mut t = 1.0;
+    let first = frame(&ctx, &mut app, t, 1280.0);
+    let calm = steady(&ctx, &mut app, &mut t, 60);
+    let unread: Vec<f64> = (0..30).map(|k| { app.unread.insert(id("c", k), (1, 0)); app.channels_changed(); t += 0.016; frame(&ctx, &mut app, t, 1280.0) }).collect();
+    println!("sidebar, 3500 channels listed in 20 categories: first {first:.1} ms, steady {calm:.2} ms, frame after a change {}", stats(&unread));
 }

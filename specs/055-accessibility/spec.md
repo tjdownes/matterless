@@ -17,4 +17,4 @@
 - **FR-005**: With a screen reader connected, every message of a channel or thread of up to 2,000 is in the tree by name; only those near the view are laid out. A message out of view scrolls into view when the reader or the focus moves to it, and stays the same node (tested headless; mtl-uzss).
 
 ## Out of scope / known gaps
-Shift+Tab order follows drawing order, so it visits a message's own buttons before the message stop (known limit). Focus order is drawing order. No high-contrast theme. The native video helper window is not accessible.
+Focus order is drawing order; a message is registered before what is in it, so Tab visits the message, its own links and buttons, then its bar. Shift+Tab goes back the same way but skips the bar, which is drawn only while the keyboard is on the message (known limit). No high-contrast theme. The native video helper window is not accessible.

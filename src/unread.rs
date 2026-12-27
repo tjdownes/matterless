@@ -161,6 +161,26 @@ impl App {
         }
     }
 
+    /// I read these channels, maybe on another device: their badges go, unless a message came since. The echo of what I read here changes nothing.
+    pub fn on_read_there(&mut self, user: &str, times: Vec<(String, i64)>) {
+        if !user.is_empty() && user != self.my_id() {
+            return;
+        }
+        for (id, at) in times {
+            if self.team_state.read_there.len() < FLAGS_MAX {
+                self.team_state.read_there.insert(id.clone(), (std::time::Instant::now(), at));
+            }
+            match self.channels.iter().find(|c| c.id == id) {
+                Some(c) if c.last_post_at <= at => {
+                    self.unread.remove(&id);
+                    self.unread_state.hold &= self.current.as_deref() != Some(&id);
+                }
+                Some(_) => {}
+                None => self.team_state.unread_soon = true, // in another team: its count is asked for
+            }
+        }
+    }
+
     /// Esc: the open channel is read, even one I marked unread (not while the list shows the past: what is new was not seen). Nothing is sent
     /// when there is nothing to clear.
     pub fn mark_current_read(&mut self) {
@@ -219,6 +239,41 @@ mod tests {
         assert!(app.on_screen("c") && !app.on_screen("d"));
         app.tray.hidden = true;
         assert!(!app.on_screen("c"), "`chat_hidden` (the Admin console, too: see its tests)");
+    }
+
+    #[test]
+    fn what_i_read_on_another_device_is_read_here_unless_something_came_since() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        crate::demo::frame(&mut app, vec![]);
+        let ids = ["c1", "c2", "c3"].map(String::from);
+        *app.channels = ids.iter().map(|id| serde_json::from_value(serde_json::json!({"id": id, "display_name": id, "name": id, "type": "O", "last_post_at": 100})).unwrap()).collect();
+        *app.unread = ids.iter().map(|id| (id.clone(), (2, 1))).collect();
+        app.current = Some(ids[0].clone());
+        app.unread_state.hold = true; // marked unread here, then read there
+        let me = app.my_id().to_string();
+        assert!(!me.is_empty());
+        app.on_read_there("someone-else", vec![(ids[0].clone(), 100)]);
+        assert!(app.unread.contains_key(&ids[0]) && app.unread_state.hold, "not what I read");
+        let asked = std::time::Instant::now().checked_sub(std::time::Duration::from_millis(1)).unwrap(); // (a coarse clock)
+        app.on_read_there(&me, vec![(ids[0].clone(), 100), (ids[1].clone(), 99), ("elsewhere".into(), 5)]);
+        assert!(!app.unread.contains_key(&ids[0]) && !app.unread_state.hold);
+        assert!(app.unread.contains_key(&ids[1]), "a newer message is still unread");
+        assert!(app.unread.contains_key(&ids[2]) && app.team_state.unread_soon);
+
+        // a member list that was asked for before I read there says the old counts
+        app.current = None;
+        app.channels.iter_mut().for_each(|c| c.total_msg_count = 5);
+        let list = || ids.iter().map(|id| serde_json::from_value(serde_json::json!({"channel_id": id, "msg_count": 1, "mention_count": 1})).unwrap()).collect::<Vec<_>>();
+        app.on_members(list(), asked);
+        assert!(!app.unread.contains_key(&ids[0]), "the badge came back");
+        assert_eq!((app.unread.get(&ids[1]), app.unread.get(&ids[2])), (Some(&(4, 1)), Some(&(4, 1))));
+        // a message since then is counted, and stays counted
+        app.unread.insert(ids[0].clone(), (1, 0));
+        app.on_members(list(), asked);
+        assert_eq!(app.unread.get(&ids[0]), Some(&(1, 0)));
+        // and a list asked for after it is believed again
+        app.on_members(list(), std::time::Instant::now());
+        assert!(app.unread.get(&ids[0]) == Some(&(4, 1)) && app.team_state.read_there.is_empty());
     }
 
     fn post(id: &str, user: &str, at: i64) -> Post {

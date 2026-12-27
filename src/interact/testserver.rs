@@ -270,3 +270,69 @@ fn a_form_that_talks_to_the_integration_before_it_is_sent() {
     assert_eq!((&body["cancelled"], &body["callback_id"], &body["submission"]), (&json!(true), &json!("trip"), &json!({})));
     assert!(d.app.interact.open.is_none() && !body.to_string().contains("hunter2"));
 }
+
+/// Slash commands and webhooks as people in the channel see them.
+#[test]
+#[ignore = "needs the local test server"]
+fn commands_and_webhooks_show_in_the_channel() {
+    let Some(s) = Server::get() else { return };
+    let _one = global();
+    let (admin, alice, bob, me) = (s.login("admin"), s.login("alice"), s.login("bob"), person(&s));
+    let _undo = set(&admin, "ServiceSettings.AllowedUntrustedInternalConnections", MAIL_HOST);
+    let _names = set(&admin, "ServiceSettings.EnablePostUsernameOverride", "true");
+    let (team, channel) = room(&alice, &bob);
+    me.c.join_channel(&channel.id).unwrap();
+    let reply = |path: &str, body: &Value| match path {
+        "/said" => json!({"text": format!("heard {}", body["text"].as_str().unwrap_or(""))}),
+        _ if body["text"] == "loud" => json!({"response_type": "in_channel", "text": "for everyone"}),
+        _ => json!({"response_type": "ephemeral", "text": "just for you"}),
+    };
+    let (url, calls) = integration(&s, |_| [json!({}), json!({})], reply);
+    let word = unique();
+    let made = admin.raw("POST", "/commands", Some(json!({"team_id": team, "trigger": word, "method": "P", "url": format!("{url}/run"), "auto_complete": true, "auto_complete_hint": "[how]", "auto_complete_desc": "Says it"}))).unwrap();
+    let _gone = Undo("a slash command", || admin.raw("DELETE", &format!("/commands/{}", made["id"].as_str().unwrap()), None).map(drop).map_err(|e| e.to_string()));
+
+    let mut d = [Device::new(&s.url, &me.c), Device::new(&s.url, &bob)];
+    d.iter_mut().for_each(|d| d.open(&channel.id));
+    let run = |d: &mut [Device; 2], text: &str| {
+        d[0].app.draft = text.into();
+        d[0].enter(false);
+    };
+    let has = |d: &Device, text: &str| d.app.posts.iter().any(|p| p.message == text);
+    // offered while it is typed, with its hint and what it does
+    until(&mut d, "the command in the list", |d| !d[0].app.cmdst.suggest(&word).is_empty());
+    let offered = format!("{:?}", d[0].app.cmdst.suggest(&word));
+    assert!(offered.contains("[how]") && offered.contains("Says it"), "{offered}");
+
+    run(&mut d, &format!("/{word} softly"));
+    let body = asked(&mut d[0], &calls, "/run");
+    assert_eq!((&body["text"], &body["channel_id"], &body["user_name"], &body["command"]), (&json!("softly"), &json!(channel.id), &json!(me.name), &json!(format!("/{word}"))));
+    crate::testserver::device::shown(&mut d, 0, "just for you");
+    assert_eq!((d[0].app.cmdst.notes.len(), d[0].app.draft.as_str()), (1, ""));
+    run(&mut d, &format!("/{word} loud"));
+    until(&mut d, "the answer for all", |d| d.iter().all(|d| has(d, "for everyone")));
+    assert!(d[1].app.cmdst.notes.is_empty() && !has(&d[1], "just for you"), "a private answer reached another person");
+
+    // the server's own commands, and one that does not exist: the text comes back
+    run(&mut d, "/me waves");
+    until(&mut d, "the /me message", |d| d.iter().all(|d| d.app.posts.iter().any(|p| p.kind == "me" && p.message.contains("waves"))));
+    run(&mut d, "/shrug so");
+    until(&mut d, "the shrug", |d| d[1].app.posts.iter().any(|p| p.message.starts_with("so ") && p.message.contains("ツ")));
+    let none = format!("/{word}x hello");
+    run(&mut d, &none);
+    until(&mut d, "the text back", |d| d[0].app.draft == none);
+    assert!(!has(&d[0], &none) && !has(&d[1], &none));
+    d[0].app.draft.clear();
+
+    // a webhook in, under its own name; and one out, whose answer is posted
+    let hook = admin.raw("POST", "/hooks/incoming", Some(json!({"channel_id": channel.id}))).unwrap();
+    let hook = hook["id"].as_str().unwrap();
+    let _gone_in = Undo("a webhook", || admin.raw("DELETE", &format!("/hooks/incoming/{hook}"), None).map(drop).map_err(|e| e.to_string()));
+    assert_eq!(outsider(&format!("{}/hooks/{hook}", s.url), Some(json!({"text": "the build is **green**", "username": "Builder"}))), 200);
+    until(&mut d, "the webhook's message", |d| d.iter().all(|d| has(d, "the build is **green**")));
+    crate::testserver::device::shown(&mut d, 1, "Builder");
+    let out = admin.raw("POST", "/hooks/outgoing", Some(json!({"team_id": team, "channel_id": channel.id, "display_name": "test", "trigger_words": [word], "callback_urls": [format!("{url}/said")], "content_type": "application/json"}))).unwrap();
+    let _gone_out = Undo("a webhook", || admin.raw("DELETE", &format!("/hooks/outgoing/{}", out["id"].as_str().unwrap()), None).map(drop).map_err(|e| e.to_string()));
+    run(&mut d, &format!("{word} hello out there"));
+    until(&mut d, "the outgoing webhook's answer", |d| d.iter().all(|d| has(d, &format!("heard {word} hello out there"))));
+}

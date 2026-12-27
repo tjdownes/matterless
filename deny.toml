@@ -3,12 +3,14 @@
 all-features = false
 
 [advisories]
-# The 4 known advisories are all "unmaintained" notices with no fix; see docs/audits/2026-12-21-security-audit-2.md. A new advisory fails the check.
+# 4 of these are "unmaintained" notices with no fix, the last is a real flaw accepted for now (its line says why); see docs/audits/2026-12-21-security-audit-2.md. A new advisory fails the check.
 ignore = [
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; pulled in by egui's text stack, fonts are the bundled ones." },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained; Linux D-Bus (keyring, notifications) only, not in the macOS binary." },
     { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained; Linux D-Bus only, not in the macOS binary." },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained; Linux D-Bus only, not in the macOS binary." },
+    # Remove when Cargo.lock has no zbus below 6.9 (mtl-2n2h); [bans] below keeps the 6.x copy patched meanwhile.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19 has no patched 5.x; the app, the tray (ksni), saved sign-ins (secret-service) and the screen-reader bridge (accesskit_unix) need 5. Linux only: a program of the same user can cut their session-bus connections until restart; nothing is exposed (docs/decisions.md)." },
 ]
 
 [licenses]
@@ -26,6 +28,14 @@ exceptions = [{ crate = "epaint_default_fonts", allow = ["Ubuntu-font-1.0"] }]
 # 40 or so crates exist in two versions (windows-*, objc2*, bitflags...): not ours to fix.
 multiple-versions = "allow"
 wildcards = "allow" # the path dependencies (url-handler, taskbar-badge, spell-win) have no version
+# RUSTSEC-2026-0724 is ignored above for the 5.x copy only: a 6.x copy below the patch must still fail.
+deny = [{ crate = "zbus:>=6.0.0, <6.9.0", reason = "RUSTSEC-2026-0724 is patched in 6.9.0" }]
+
+# With either, serde_json reads an object with a certain first key in a way of its own, so one post could fail its whole page or pass off
+# text as real props (test: a_key_that_serde_json_uses_itself_is_plain_data_in_a_post). Features count for the whole app.
+[[bans.features]]
+crate = "serde_json"
+deny = ["raw_value", "arbitrary_precision"]
 
 [sources]
 unknown-registry = "deny"

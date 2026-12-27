@@ -19,9 +19,10 @@ pub use types::*;
 
 pub(crate) type R<T> = Result<T, Box<dyn Error>>;
 
-/// Ids from the server are 26 letters/digits; refuse anything else before putting it in a URL path or query.
+/// Ids from the server are 26 letters/digits (a built-in sidebar category: `direct_messages_<user>_<team>`, 69); refuse anything else before
+/// putting it in a URL path or query.
 pub fn safe_id(id: &str) -> R<&str> {
-    if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         Ok(id)
     } else {
         Err(format!("unexpected id {id:?} from the server").into())
@@ -180,9 +181,13 @@ fn agent(base: &str, refused: Arc<AtomicBool>, connect: Option<Duration>) -> ure
     ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(USUAL)).timeout_connect(connect).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).middleware(note).build())
 }
 
-/// A 401 from Mattermost, not from a gateway in front of it: it puts its version on every answer, also on a refusal (seen on 12.2.1).
+/// An answer from Mattermost, not from a gateway in front of it: it puts its version on every one, also on a refusal (seen on 12.2.1).
+fn own(r: &ureq::http::Response<ureq::Body>) -> bool {
+    r.headers().contains_key("x-version-id")
+}
+
 fn own_401(r: &ureq::http::Response<ureq::Body>) -> bool {
-    r.status() == 401 && r.headers().contains_key("x-version-id")
+    r.status() == 401 && own(r)
 }
 
 /// No proxy for plain http (localhost only, see `normalize`): ureq would hand it the password and token unencrypted.
@@ -298,11 +303,13 @@ fn retry_after(h: &ureq::http::HeaderMap) -> Duration {
     Duration::from_secs(secs.unwrap_or(5).clamp(1, RETRY_AFTER_MAX))
 }
 
-/// For requests made with `http_status_as_error(false)`: 429 becomes `RateLimited`, any other non-2xx the usual `ureq` status error.
+/// For requests made with `http_status_as_error(false)`: 429 becomes `RateLimited`, any other non-2xx the usual `ureq` status error. A 404 often
+/// means "there is none", so one that is not Mattermost's own is another error: what is there would be taken for nothing and written over.
 fn checked(r: ureq::http::Response<ureq::Body>) -> R<ureq::http::Response<ureq::Body>> {
     match r.status() {
         s if s.is_success() => Ok(r),
         s if s.as_u16() == 429 => Err(RateLimited(retry_after(r.headers())).into()),
+        s if s.as_u16() == 404 && !own(&r) => Err(ureq::Error::Other("a 404 that is not from Mattermost, perhaps from a proxy in front of it".into()).into()),
         s => Err(ureq::Error::StatusCode(s.as_u16()).into()),
     }
 }
@@ -618,13 +625,21 @@ impl Client {
 
     /// The ids of the posts I have saved (flagged), from my preferences; unusable ids are dropped and the list is capped at `FLAGS_MAX`.
     pub fn flagged_ids(&self) -> R<Vec<String>> {
-        let prefs: Vec<Value> = self.get("/users/me/preferences/flagged_post")?;
+        let prefs = self.preferences_of("flagged_post")?;
         Ok(prefs.iter().filter(|p| p["value"] == "true").filter_map(|p| p["name"].as_str()).filter(|n| safe_id(n).is_ok()).take(FLAGS_MAX).map(String::from).collect())
+    }
+
+    /// My preferences of one category; the server answers 404 when there are none.
+    fn preferences_of(&self, category: &str) -> R<Vec<Value>> {
+        match self.get(&format!("/users/me/preferences/{category}")) {
+            Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => Ok(vec![]),
+            r => r,
+        }
     }
 
     /// The ids of my favorite channels (`favorite_channel` preferences); unusable ids are dropped, capped at `FLAGS_MAX`.
     pub fn favorite_ids(&self) -> R<Vec<String>> {
-        let prefs: Vec<Value> = self.get("/users/me/preferences/favorite_channel")?;
+        let prefs = self.preferences_of("favorite_channel")?;
         Ok(prefs.iter().filter(|p| p["value"] == "true").filter_map(|p| p["name"].as_str()).filter(|n| safe_id(n).is_ok()).take(FLAGS_MAX).map(String::from).collect())
     }
 
@@ -660,7 +675,7 @@ impl Client {
 
     /// My recently used emoji (most used first is decided by the caller): the `recent_emojis` preference, see `recent.rs`.
     pub fn recent_emojis(&self) -> R<Vec<(String, u32)>> {
-        let prefs: Vec<Value> = self.get("/users/me/preferences/recent_emojis")?;
+        let prefs = self.preferences_of("recent_emojis")?;
         Ok(prefs.iter().filter_map(|p| p["value"].as_str()).map(crate::recent::from_json).find(|l| !l.is_empty()).unwrap_or_default())
     }
 
@@ -785,7 +800,7 @@ impl Client {
 
     /// My `teams_order` preference (comma-separated ids; "" when unset). Read only.
     pub fn teams_order(&self) -> R<String> {
-        Ok(crate::teams::order_value(&self.call("GET", "/users/me/preferences/teams_order", None)?))
+        Ok(crate::teams::order_value(&Value::Array(self.preferences_of("teams_order")?)))
     }
 
     /// Unread and mention counts of every team I am in (the server's raw list, read by `teams.rs`).

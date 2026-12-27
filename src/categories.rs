@@ -643,8 +643,8 @@ impl App {
 
     /// Ask for the categories of the current team (once at a time).
     pub fn cats_request(&mut self) {
-        if !self.settings.server_categories {
-            return; // the experimental option is off: no category request of any kind
+        if !self.settings.categories_on() || self.demo.is_some() {
+            return; // the option is off: no category request of any kind (and demo mode sends nothing, so none would be answered)
         }
         let (Some(team), me) = (self.team_id().map(String::from), self.my_id().to_string()) else { return };
         if !me.is_empty() && self.cats.request() {
@@ -653,7 +653,7 @@ impl App {
     }
 
     pub fn on_cats(&mut self, team: String, life: u64, result: Result<Fetched, String>) {
-        if self.team_id() != Some(team.as_str()) || life != self.cats.life || !self.settings.server_categories {
+        if self.team_id() != Some(team.as_str()) || life != self.cats.life || !self.settings.categories_on() {
             return; // another team's, an earlier life's, or the option was turned off meanwhile
         }
         if self.cats.on_fetched(result) {
@@ -1036,6 +1036,9 @@ impl App {
                         ui.close();
                     }
                 }
+                if cat.kind == Kind::Direct {
+                    self.limit_menu(ui, acts);
+                }
                 crate::kit::menu_separator(ui);
                 if ui.add_enabled(i > 0, egui::Button::new("Move category up")).clicked() {
                     acts.cat = Some(CatAct::MoveCat(cat.id.clone(), -1));
@@ -1242,11 +1245,13 @@ impl App {
         });
         let blocked = self.menus_blocked();
         let status = dm_other(&c.name, self.my_id()).filter(|_| c.kind == "D").and_then(|u| if u == self.my_id() { self.my_custom() } else { self.custom_of(u) });
-        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && (self.drafts.others.get(&c.id).is_some_and(|d| !d.trim().is_empty()) || self.has_failed(&c.id)), art, more: !blocked, drag: cat.is_some() && !blocked, status: status.map_or("", |s| crate::custom_status::glyph(&s.emoji)) });
+        let status_pic = status.and_then(|s| crate::custom_status::picture(ui, &s.emoji, 15.0, &self.custom));
+        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && (self.drafts.others.get(&c.id).is_some_and(|d| !d.trim().is_empty()) || self.has_failed(&c.id)), art, more: !blocked, drag: cat.is_some() && !blocked, status: match status {
+            Some(s) if status_pic.is_some() => &s.emoji,
+            s => s.map_or("", |s| crate::custom_status::glyph(&s.emoji)),
+        }, status_pic });
         let r = match status {
-            Some(s) => r.on_hover_ui(|ui| {
-                ui.label(crate::custom_status::line(s));
-            }),
+            Some(s) => r.on_hover_ui(|ui| crate::custom_status::show_line(ui, &s.emoji, &s.text, 14.0, &self.custom)),
             None => r,
         };
         if let Some(u) = person
@@ -1617,6 +1622,18 @@ mod tests {
         assert!(!s.active() && !s.busy());
     }
 
+    /// The ids the server gives its built-in categories: `{type}_{user}_{team}`, the longest is 69 characters.
+    #[test]
+    fn the_built_in_categories_of_the_server_are_all_known() {
+        let (me, team) = ("u".repeat(26), "t".repeat(26));
+        let ids = ["favorites", "channels", "direct_messages"].map(|k| format!("{k}_{me}_{team}"));
+        let list: Vec<Value> = ids.iter().zip(["favorites", "channels", "direct_messages"]).map(|(id, k)| json!({"id": id, "type": k, "display_name": k, "channel_ids": []})).collect();
+        let (mut cats, order) = parse_all(&json!({"categories": list, "order": ids}));
+        assert_eq!(cats.iter().map(|c| c.kind).collect::<Vec<_>>(), [Kind::Favorites, Kind::Channels, Kind::Direct]);
+        assert!(shift_category(&mut cats, 2, -1));
+        assert_eq!(order_ids(&cats, &order), [0, 2, 1].map(|i| ids[i].clone())); // the server refuses an order that leaves one out
+    }
+
     #[test]
     fn a_failed_write_drops_what_was_queued_behind_it() {
         let mut s = CatState { list: standard().into(), ..Default::default() };
@@ -1813,6 +1830,39 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_of_direct_messages_sets_how_many_are_listed() {
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "main");
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+            app.demo_tick(&ctx);
+        }
+        *app.cats.list = vec![cat("dms", Kind::Direct, Sort::Alpha, &[]), cat("chs", Kind::Channels, Sort::Alpha, &[])];
+        let title = |seen: Vec<(String, egui::Rect)>, n: &str| seen.iter().find(|(l, _)| l == n).unwrap_or_else(|| panic!("{n} not drawn")).1.center();
+        let seen = frame(&mut app, &ctx, vec![]);
+        let (dms, chs) = (title(seen.clone(), "header dms"), title(seen, "header chs"));
+        // where this text stands after these events, a few frames later (menus fade in)
+        let find = |app: &mut App, events: Vec<egui::Event>, text: &str| {
+            let mut events = Some(events);
+            (0..8).fold(None, |_, _| {
+                let input = egui::RawInput { events: events.take().unwrap_or_default(), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+                out.textures_delta.clear();
+                out.shapes.iter().find_map(|s| if let egui::Shape::Text(t) = &s.shape { t.galley.text().starts_with(text).then(|| t.visual_bounding_rect().center()) } else { None })
+            })
+        };
+        let press = |pos, button| [true, false].map(|pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+        let click = |pos, button| std::iter::once(egui::Event::PointerMoved(pos)).chain(press(pos, button)).collect::<Vec<_>>();
+        let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
+        assert!(find(&mut app, click(chs, right), "Move category up").is_some() && find(&mut app, vec![], "Show…").is_none(), "not in the others");
+        find(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], "");
+        let show = find(&mut app, click(dms, right), "Show…").expect("Show…");
+        let forty = find(&mut app, click(show, left), "40 conversations").expect("the numbers");
+        find(&mut app, click(forty, left), "");
+        assert_eq!(app.settings.dm_limit, 40);
+    }
+
+    #[test]
     fn dragging_a_category_header_onto_another_reorders_and_escape_cancels() {
         let ctx = egui::Context::default();
         let mut app = crate::demo::app(&ctx, "main");
@@ -1820,7 +1870,6 @@ mod tests {
             frame(&mut app, &ctx, vec![]);
             app.demo_tick(&ctx);
         }
-        app.settings.server_categories = true;
         *app.cats.list = vec![cat("fav", Kind::Favorites, Sort::Alpha, &[]), cat("mine", Kind::Custom, Sort::Alpha, &[]), cat("chs", Kind::Channels, Sort::Alpha, &[])]; // (Channels, long with the demo's channels, goes last: off screen)
         let seen = frame(&mut app, &ctx, vec![]);
         let rect = |seen: &[(String, egui::Rect)], n: &str| seen.iter().find(|(l, _)| l == n).map(|(_, r)| *r).unwrap_or_else(|| panic!("{n} not drawn"));

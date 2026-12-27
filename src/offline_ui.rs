@@ -812,7 +812,7 @@ mod tests {
 
     #[test]
     fn a_channel_of_a_team_that_is_not_open_loses_its_copy_too() {
-        for how in ["event", "event naming me", "list", "somebody else", "one team"] {
+        for how in ["event", "event naming me", "list", "somebody else", "only changed", "one team"] {
             let (mut app, root, _rx) = app("other-team");
             let team = app.team_id().unwrap().to_string();
             app.channels.iter_mut().filter(|c| c.kind == "O").for_each(|c| c.team_id = team.clone());
@@ -832,13 +832,14 @@ mod tests {
                 app.select_team(i);
                 let me = app.my_id().to_string();
                 hear(&mut app, vec![match how {
-                    "event" => Evt::ChannelsStale(None, None, Some(one.clone())),
-                    "event naming me" => Evt::ChannelsStale(Some(me), None, Some(one.clone())),
+                    "event" => Evt::ChannelsStale(None, None, Some(one.clone()), true),
+                    "event naming me" => Evt::ChannelsStale(Some(me), None, Some(one.clone()), true),
+                    "only changed" => Evt::ChannelsStale(None, None, Some(one.clone()), false),
                     "list" => Evt::Away(u64::MAX, Some(known)),
-                    _ => Evt::ChannelsStale(Some("somebody".into()), None, Some(one.clone())),
+                    _ => Evt::ChannelsStale(Some("somebody".into()), None, Some(one.clone()), true),
                 }]);
             }
-            assert_eq!((on_disk(&root).contains(&format!("c-{one}")), on_disk(&root).contains(&format!("c-{two}"))), (how == "somebody else", true), "{how}");
+            assert_eq!((on_disk(&root).contains(&format!("c-{one}")), on_disk(&root).contains(&format!("c-{two}"))), (matches!(how, "somebody else" | "only changed"), true), "{how}");
         }
     }
 
@@ -854,7 +855,7 @@ mod tests {
         assert!(app.offline.dirty && there());
         app.offline.saved_at = None;
         let me = app.my_id().to_string();
-        hear(&mut app, vec![Evt::ChannelsStale(Some(me), None, Some(c.clone()))]);
+        hear(&mut app, vec![Evt::ChannelsStale(Some(me), None, Some(c.clone()), true)]);
         assert!(!there() && app.channels.iter().any(|x| x.id == c), "still in the list, no longer on the disk");
         hear(&mut app, vec![live("late2")]);
         app.on_retry(1);

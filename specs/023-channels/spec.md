@@ -1,7 +1,7 @@
 # Feature Specification: Channels and group messages
 
 **Feature Branch**: `feat/channels` (bead `mtl-3pp`)
-**Status**: Implemented, not yet run against a real server (the GUI and the API calls are unchecked end to end).
+**Status**: Implemented. Channel management, group messages and the live events run against the test server (docs/testing.md).
 
 ## User Scenarios & Testing
 

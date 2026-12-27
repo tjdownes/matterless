@@ -37,6 +37,8 @@ mod desktop;
 mod tray;
 #[cfg(target_os = "linux")]
 mod launcher;
+#[cfg(target_os = "linux")]
+mod wlidle;
 mod dm;
 mod emoji;
 mod emoji_admin;
@@ -1256,7 +1258,6 @@ impl App {
             return;
         }
         self.last_notified.insert(p.channel_id.clone(), self.now);
-        self.threads_told(&p.root_id, v.mention);
         if self.notif.status_known {
             self.show_post(p, kind);
         } else {
@@ -1675,6 +1676,9 @@ impl App {
         self.counted_live(&p.channel_id, total, i64::from(v.mention));
         // with collapsed reply threads a reply is no channel message: not listed there, not counted, not a reason to mark the channel read
         let threaded = self.caps.crt && !p.root_id.is_empty();
+        if threaded && !mine && channel_type.is_some() && (self.chat_hidden() || self.thread.as_ref().is_none_or(|t| t.root != p.root_id)) {
+            self.threads.counted_live(&p.root_id, v.mention); // (one in the open thread is read)
+        }
         if !p.root_id.is_empty() {
             self.posted_reply(&p, mine, threaded);
         }
@@ -2220,7 +2224,7 @@ mod tests {
         // the marker must be let through while signed out, or no sign-in can complete (review 2)
         assert_eq!(ev_kind(&Evt::Attempt(4)), boot::Ev::Attempt(4));
         assert_eq!(ev_kind(&Evt::Stored(Ok(None))), boot::Ev::Stored);
-        assert_eq!(ev_kind(&Evt::Update { manual: false, result: Ok(None) }), boot::Ev::Always);
+        assert_eq!(ev_kind(&Evt::Update { manual: false, result: Err(String::new()) }), boot::Ev::Always);
         assert_eq!(ev_kind(&Evt::Err(String::new())), boot::Ev::Attempted);
         assert_eq!(ev_kind(&Evt::ResumeFailed { url: String::new(), error: String::new(), expired: false, pat: false, unreachable: false }), boot::Ev::Attempted);
         assert_eq!(ev_kind(&Evt::DialogAnswer(1, Err(String::new()))), boot::Ev::Other);
@@ -3027,7 +3031,6 @@ mod tests {
     /// The real window at several widths: the header's icon buttons are 28 pt squares, never overlap each other or the title, stay inside
     /// the column, and what does not fit moves into "More actions"; the footer's three buttons sit under the account row inside the sidebar.
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "on Linux CI the footer buttons sit 34 px higher than expected (mtl-ff4v); investigate")]
     fn the_real_header_and_footer_buttons_never_overlap_or_leave_their_bars() {
         for (scene, widths) in [("main", [1280.0, 900.0, 640.0, 520.0, 500.0]), ("thread", [1280.0, 1100.0, 1000.0, 940.0, 900.0])] {
             for width in widths {

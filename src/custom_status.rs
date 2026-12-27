@@ -74,7 +74,7 @@ impl Clear {
     /// The server's name for it.
     fn api(self) -> &'static str {
         match self {
-            Clear::Never => "dont_clear",
+            Clear::Never => "", // (any other name is refused without an end time)
             Clear::Minutes30 => "thirty_minutes",
             Clear::Hour1 => "one_hour",
             Clear::Hours4 => "four_hours",
@@ -308,18 +308,50 @@ impl State {
     }
 }
 
-/// The emoji as a character, or nothing when the name is not a standard emoji (a custom one has no picture here).
+/// The emoji as a character, or nothing when the name is not a standard emoji (a custom one is a `picture`).
 pub fn glyph(name: &str) -> &'static str {
     base_emoji(name).and_then(emoji::lookup).map_or("", |e| e.glyph.as_str())
 }
 
-/// "😀 In a meeting" (the emoji only when it is a standard one).
-pub fn line(c: &CustomStatus) -> String {
-    let e = match glyph(&c.emoji) {
-        "" if !c.emoji.is_empty() => format!(":{}:", c.emoji), // a custom emoji has no picture here
+/// The server's picture for an emoji that is no standard one, at most `size` points high, once it is loaded (it is asked for the first time).
+pub fn picture(ui: &egui::Ui, name: &str, size: f32, custom: &custom_emoji::State) -> Option<egui::load::SizedTexture> {
+    let name = base_emoji(name).filter(|n| emoji::lookup(n).is_none())?;
+    let t = custom.texture_at(name, ui.input(|i| i.time), ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(size, size))))?;
+    let [w, h] = t.resolution();
+    let (w, h) = crate::media::fit_size(w as i64, h as i64, size * 1.5, size);
+    Some(egui::load::SizedTexture::new(t.id(), vec2(w, h)))
+}
+
+/// The emoji as text: a character, or the name of a custom one.
+fn emoji_text(name: &str) -> String {
+    match glyph(name) {
+        "" if !name.is_empty() => format!(":{name}:"),
         g => g.to_string(),
-    };
-    [e.as_str(), c.text.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// "😀 In a meeting", or ":party_parrot: In a meeting" for a custom emoji: where only text fits (menus, names for screen readers).
+pub fn line(c: &CustomStatus) -> String {
+    in_words(&c.emoji, &c.text)
+}
+
+fn in_words(emoji: &str, text: &str) -> String {
+    [emoji_text(emoji).as_str(), text].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ")
+}
+
+/// A status in a row: the picture of a custom emoji once it is there, and the text; everything else as `line`.
+pub fn show_line(ui: &mut egui::Ui, emoji: &str, text: &str, font: f32, custom: &custom_emoji::State) {
+    let label = |ui: &mut egui::Ui, t: &str| drop(ui.add(egui::Label::new(RichText::new(t).size(font).color(pal().body)).truncate()));
+    match picture(ui, emoji, font * 1.3, custom) {
+        Some(t) => drop(ui.horizontal(|ui| {
+            ui.add(egui::Image::new(t).alt_text(emoji));
+            label(ui, text);
+        })),
+        None => label(ui, &in_words(emoji, text)),
+    }
+    if custom.has_wants() {
+        ui.ctx().request_repaint(); // the picture is fetched at the start of a frame
+    }
 }
 
 pub fn now_unix() -> i64 {
@@ -424,7 +456,7 @@ impl App {
         }
     }
 
-    /// A live `user_updated`: my own status replaces mine, another person's is remembered. Only a user object that carries `props` counts.
+    /// A live `user_updated`: my own status replaces mine, another person's is remembered. A trimmed user object without `props` does not get here.
     pub fn on_user_props(&mut self, id: String, c: Option<CustomStatus>) {
         if id == self.my_id() {
             if let Some(m) = self.me.as_mut() {
@@ -446,9 +478,11 @@ impl App {
             dlg.body(ui, |ui, _| {
                 ui.label(crate::kit::caption("Status"));
                 ui.horizontal(|ui| {
-                    let g = glyph(&d.emoji);
-                    let label = if g.is_empty() { if d.emoji.is_empty() { "🙂".to_string() } else { format!(":{}:", d.emoji) } } else { g.to_string() };
-                    let r = ui.add_enabled(!d.saving, egui::Button::new(RichText::new(label).size(18.0)).min_size(vec2(32.0, 32.0))).on_hover_text("Choose an emoji");
+                    let button = match picture(ui, &d.emoji, 20.0, &self.custom) {
+                        Some(t) => egui::Button::image(t),
+                        None => egui::Button::new(RichText::new(if d.emoji.is_empty() { "🙂".to_string() } else { emoji_text(&d.emoji) }).size(18.0)),
+                    };
+                    let r = ui.add_enabled(!d.saving, button.min_size(vec2(32.0, 32.0))).on_hover_text("Choose an emoji");
                     crate::a11y::name(&r, if d.emoji.is_empty() { "Choose an emoji".to_string() } else { format!("Choose an emoji, now {}", d.emoji) }.as_str());
                     if r.clicked() {
                         pick = true;
@@ -478,8 +512,7 @@ impl App {
                 if !recent.is_empty() {
                     crate::kit::section_header(ui, "Recent");
                     for (e, t) in &recent {
-                        let l = [glyph(e), t.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
-                        if crate::kit::list_row(ui, &l, 36.0, false, |ui, row| row.text(ui, |ui| drop(ui.add(egui::Label::new(l.as_str()).truncate())))).clicked() && !d.saving {
+                        if crate::kit::list_row(ui, &in_words(e, t), 36.0, false, true, |ui, row| row.text(ui, |ui| show_line(ui, e, t, 14.0, &self.custom))).clicked() && !d.saving {
                             d.emoji = e.clone();
                             d.text = t.clone();
                         }
@@ -597,7 +630,7 @@ mod tests {
     fn the_set_body_is_what_the_server_expects() {
         let now = at(2026, 12, 19, 10, 15);
         assert_eq!(set_body("calendar", "  In a meeting ", Clear::Hour1, &now).unwrap(), json!({"emoji": "calendar", "text": "In a meeting", "duration": "one_hour", "expires_at": "2026-12-19T09:15:00Z"}));
-        assert_eq!(set_body("", "Out", Clear::Never, &now).unwrap(), json!({"emoji": "speech_balloon", "text": "Out", "duration": "dont_clear"}));
+        assert_eq!(set_body("", "Out", Clear::Never, &now).unwrap(), json!({"emoji": "speech_balloon", "text": "Out", "duration": ""}));
         assert_eq!(set_body("palm_tree", "", Clear::Today, &now).unwrap()["text"], "");
         assert!(set_body("", "   ", Clear::Today, &now).is_none());
         assert!(set_body("a/b", "x", Clear::Today, &now).is_none(), "an emoji name that is not a path-safe name is refused");
@@ -691,6 +724,43 @@ mod tests {
         assert_eq!(s.reread(many.iter().map(String::as_str)).len(), REREAD_MAX);
     }
 
+    /// The server's own emoji is drawn as its picture wherever a status is shown, and asked for once.
+    #[test]
+    fn a_custom_emoji_is_a_picture_once_it_is_loaded() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        (0..8).for_each(|_| demo::frame(&mut app, vec![])); // signed in
+        let set = |emoji: &str| parse(&json!({"emoji": emoji, "text": "Away"}));
+        app.me.as_mut().unwrap().custom_status = set("office_dog");
+        let friend = app.channels.iter().find_map(|c| (c.kind == "D").then(|| dm_other(&c.name, app.my_id())).flatten()).unwrap().to_string();
+        app.cstat.note(&friend, set("office_dog"));
+        app.custom.set_list(Ok(vec![custom_emoji::Emoji { id: "dog1".into(), name: "office_dog".into(), creator_id: String::new() }]));
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let pictures = |app: &mut App, of: egui::TextureId| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = app.ctx.clone().run_ui(input, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            fn count(s: &egui::Shape, of: egui::TextureId) -> usize {
+                match s {
+                    egui::Shape::Vec(v) => v.iter().map(|s| count(s, of)).sum(),
+                    s => usize::from(s.texture_id() == of),
+                }
+            }
+            out.shapes.iter().map(|s| count(&s.shape, of)).sum::<usize>()
+        };
+        (0..3).for_each(|_| demo::frame(&mut app, vec![]));
+        assert_eq!(rx.try_iter().filter(|c| matches!(c, Cmd::Media(Key::Emoji(id)) if id == "dog1")).count(), 1);
+        let t = ctx.load_texture("dog", egui::ColorImage::filled([8, 8], Color32::RED), Default::default());
+        app.custom.on_picture("dog1".into(), Some(t.clone()));
+        let main = pictures(&mut app, t.id());
+        assert!(main >= 2, "my name at the bottom and the friend's row: {main}");
+        app.open_cstat_dialog();
+        app.cstat.remember("office_dog", "Walking");
+        (0..3).for_each(|_| demo::frame(&mut app, vec![]));
+        assert_eq!(pictures(&mut app, t.id()), main + 2, "the button and the recent one");
+    }
+
     #[test]
     fn a_line_shows_the_emoji_when_it_is_a_standard_one() {
         let c = parse(&json!({"emoji": "calendar", "text": "Busy"})).unwrap();
@@ -716,7 +786,7 @@ mod tests {
 
     #[test]
     fn a_finished_set_or_clear_settles_what_i_have() {
-        let body = json!({"emoji": "calendar", "text": "Busy", "duration": "dont_clear"});
+        let body = json!({"emoji": "calendar", "text": "Busy", "duration": ""});
         let mut u = Me { id: "me".into(), ..Default::default() };
         u.custom_status = parse(&json!({"text": "from the server"}));
         assert_eq!(settled("me", Ok(Some(&u)), Some(&body)).unwrap().unwrap().text, "from the server");

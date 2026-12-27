@@ -59,7 +59,7 @@ impl App {
                     self.status = e;
                 }
             }
-            if changed && !self.settings.server_categories {
+            if changed && !self.settings.categories_on() {
                 if self.cats.busy() {
                     self.status = "Sidebar categories are off. Changes not yet sent to the server were dropped.".into();
                 }

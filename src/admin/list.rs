@@ -443,12 +443,21 @@ fn row_keys(ui: &egui::Ui, id: egui::Id, n: usize, last: usize) -> Option<usize>
 /// A table of clickable rows in the page's own scroll area (only the rows in view are built), its header staying at the top of the view;
 /// returns the index of the row clicked. Up, Down, Home and End move between rows. `open` is a row shown in full, and how to draw it.
 pub(super) fn table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], line: impl Fn(&T) -> Line, open: Open) -> Option<usize> {
+    table_of(ui, salt, cols, rows, line, open, true)
+}
+
+/// The same for rows that do nothing on a click: their text can be selected instead (in `table` it would take the row's click).
+pub(super) fn read_table<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], line: impl Fn(&T) -> Line) {
+    table_of(ui, salt, cols, rows, line, None, false);
+}
+
+fn table_of<T>(ui: &mut egui::Ui, salt: &str, cols: &[Col], rows: &[T], line: impl Fn(&T) -> Line, open: Open, clicks: bool) -> Option<usize> {
     let id = ui.scope_id().with(salt);
     let w = ui.available_width();
     let widths = widths(cols, w);
     let cell = |ui: &mut egui::Ui, x: f32, i: usize, rect: egui::Rect, text: egui::WidgetText| {
         let r = egui::Rect::from_min_size(egui::pos2(rect.min.x + x, rect.min.y), egui::vec2((widths[i] - 8.0).max(0.0), rect.height()));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| ui.add(egui::Label::new(text).truncate())).inner
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| ui.add(egui::Label::new(text).truncate().selectable(!clicks))).inner
     };
     let xs: Vec<f32> = widths.iter().scan(0.0, |a, w| { let x = *a; *a += w; Some(x) }).collect();
     let mut mem: TableMem = ui.data(|d| d.get_temp(id)).unwrap_or_default();
@@ -621,6 +630,21 @@ mod tests {
         assert_eq!(widths(&cols, 250.0), [150.0, 0.0, 100.0]);
         assert_eq!(widths(&cols, 150.0), [150.0, 0.0, 0.0]);
         assert_eq!(widths(&cols, 50.0), [50.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_text_of_a_row_opens_it_or_can_be_copied() {
+        for clicks in [true, false] {
+            let ctx = egui::Context::default();
+            crate::theme(&ctx);
+            let mut picked = None;
+            // (the first row, below the header)
+            let text = crate::kit::tests::copied(&ctx, egui::pos2(20.0, 8.0 + 1.5 * ROW_H), |ui| {
+                let line = |r: &&str| Line { cells: vec![r.to_string()], dim: false, hover: String::new(), label: r.to_string() };
+                picked = picked.or(table_of(ui, "t", &[col("Name", 100.0, 1.0, 0)], &["alexander"], line, None, clicks));
+            });
+            assert_eq!((picked.is_some(), text.as_deref()), (clicks, (!clicks).then_some("alexander")));
+        }
     }
 
     #[test]

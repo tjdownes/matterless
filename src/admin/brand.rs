@@ -110,7 +110,7 @@ impl State {
             remove = kit::secondary(ui, "Remove brand image...", idle);
         });
         ui.label(kit::caption("PNG or JPEG, at most 10 MB. Uploaded at once after a question, not with Save changes."));
-        remove.then(|| (Confirm::new(server, "Remove", "the brand image", "The sign-in page of the web app shows no picture any more.").risk("The server does not keep it: this cannot be undone."), ConfigReq::Brand(Req::Remove)))
+        remove.then(|| (Confirm::new(server, "Remove", "the brand image", "The sign-in page of the web app shows no picture any more.").risk("The server does not keep it: this cannot be undone.").typed("REMOVE"), ConfigReq::Brand(Req::Remove)))
     }
 
     pub fn due(&self) -> bool {

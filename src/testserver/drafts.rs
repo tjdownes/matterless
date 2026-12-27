@@ -300,3 +300,41 @@ fn burn_on_read_switched_on_by_the_administrator_is_known_after_a_reconnect() {
     relay.cut(false);
     until(&mut d, "burn-on-read offered", |d| d[0].app.caps.burn);
 }
+
+/// Text left in the settings file by 0.5.0, which did not note that it was typed with burn-on-read on: it stays here until it is changed.
+#[test]
+#[ignore = "needs the local test server"]
+fn a_draft_of_0_5_0_is_not_put_on_the_server_until_it_is_changed() {
+    let Some(s) = Server::get() else { return };
+    let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
+    let (team, channel) = room(&alice, &bob);
+    me.c.join_channel(&channel.id).unwrap();
+    let root = alice.send(&channel.id, "", "a question", &[], &Default::default(), "").unwrap().id;
+    let draft = |key: String, text: &str| serde_json::json!({"key": key, "text": text, "at": crate::store::unix_now() - 60});
+    let file = serde_json::json!({
+        "server": s.url, "username": "", "stay_signed_in": true, "notifications": true, "token_login": false, "last_team": "", "last_channels": {},
+        "drafts": {"owner": format!("{}\n{}", s.url, me.id), "items": [draft(format!("c:{}", channel.id), "an old secret"), draft(format!("t:{root}"), "an old secret reply")]},
+        "recent_searches": [], "recent_owner": "", "settings": {"theme": "Dark"}, "last_check": 0, "skipped_version": "",
+    });
+    let mut cfg = serde_json::from_value(file).unwrap();
+    let seen = watch(&me.c);
+    for _ in 0..2 {
+        let mut d = [Device::with(&s.url, &me.c, cfg)];
+        d[0].open(&channel.id);
+        d[0].app.open_thread(root.clone());
+        rest(&mut d, 6.0);
+        assert_eq!((d[0].app.draft.as_str(), d[0].app.thread.as_ref().unwrap().draft.as_str()), ("an old secret", "an old secret reply"));
+        assert!(me.c.drafts(&team).unwrap().is_empty(), "an old text is on the server");
+        assert!(d[0].texts().iter().filter(|t| t.starts_with("Left from an earlier version")).count() == 2);
+        cfg = d[0].app.config(&s.url);
+    }
+    assert!(!seen.try_iter().any(|e| matches!(e, WsEvent::Draft(..))), "an old text was on the server");
+    let mut d = [Device::with(&s.url, &me.c, cfg)];
+    d[0].open(&channel.id);
+    d[0].app.draft.pop();
+    rest(&mut d, 4.0);
+    assert!(me.c.drafts(&team).unwrap().is_empty(), "a part of an old text is on the server");
+    d[0].app.draft += ", changed";
+    until(&mut d, "changed draft on the server", |_| stored(&me.c, &team, &channel.id, "").is_some_and(|d| d.copy.text == "an old secre, changed"));
+    assert!(stored(&me.c, &team, &channel.id, &root).is_none());
+}

@@ -1,7 +1,7 @@
 # Feature Specification: Profile card and my own profile
 
 **Feature Branch**: `feat/profiles` (beads `mtl-d0x`, `mtl-34w`)
-**Status**: Implemented: card, own profile text fields. Not done: profile picture, local time, members list entry.
+**Status**: Implemented: card (with local time, last online, Add to channel; also from member lists), own profile text fields and picture. Username, email and password are changed in Settings > Security (bead mtl-9t9, mtl-qm5n).
 
 ## User Scenarios & Testing
 
@@ -36,4 +36,4 @@ Clicking a person's picture or name in the message list or thread panel opens a 
 
 ## Out of scope
 
-Changing the picture, local time (needs a time-zone database), custom status, a members list (does not exist yet), editing username/email/password.
+Of this spec; all of it was built later: changing the picture, local time, custom status (spec 051), a members list (spec 032), editing username, email and password (the Security window).

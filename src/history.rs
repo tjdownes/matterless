@@ -128,6 +128,8 @@ pub struct HistoryState {
     pub open: Option<History>,
     /// By channel id: when asked, and the last answer. Dropped at sign-out.
     pub rights: std::collections::HashMap<String, (f64, Rights)>,
+    /// The number of the newest question about a channel, while its answer is out: they run in a pool, and an older answer may come last.
+    rights_out: std::collections::HashMap<String, u64>,
     seq: u64,
 }
 
@@ -160,18 +162,28 @@ impl App {
         let team = if matches!(c.kind.as_str(), "D" | "G") { String::new() } else { self.team_id().unwrap_or("").to_string() };
         let last = self.history.rights.get(id).map_or_else(Rights::default, |(_, r)| *r);
         self.history.rights.insert(id.to_string(), (self.now, last));
-        let user = self.my_id().to_string();
-        self.cmd(Cmd::Rights { user, team, channel: id.to_string() });
+        self.history.seq += 1;
+        let (seq, user) = (self.history.seq, self.my_id().to_string());
+        self.history.rights_out.insert(id.to_string(), seq);
+        self.cmd(Cmd::Rights { seq, user, team, channel: id.to_string() });
     }
 
-    pub(crate) fn on_rights(&mut self, user: String, channel: String, result: Result<Rights, String>) {
-        if user != self.my_id() {
-            return; // an answer for an account that has signed out
+    pub(crate) fn rights_on_the_way(&self, channel: &str) -> bool {
+        self.history.rights_out.contains_key(channel)
+    }
+
+    pub(crate) fn on_rights(&mut self, seq: u64, user: String, channel: String, result: Result<Rights, String>) {
+        if user != self.my_id() || self.history.rights_out.get(&channel) != Some(&seq) {
+            return; // an answer for an account that has signed out, or older than the newest question
         }
+        self.history.rights_out.remove(&channel);
         let Some(entry) = self.history.rights.get_mut(&channel) else { return };
         match result {
             Ok(r) => entry.1 = r,
-            Err(_) => entry.0 = f64::NEG_INFINITY, // ask again at the next visit
+            Err(_) => {
+                entry.0 = f64::NEG_INFINITY; // ask again at the next visit
+                self.details_rights_failed(&channel);
+            }
         }
     }
 
@@ -244,12 +256,29 @@ mod tests {
         let (me, id) = (app.my_id().to_string(), app.channels[0].id.clone());
         app.load_rights_for(&id);
         let yes = Rights { edit: true, delete: true, ..Default::default() };
-        app.on_rights("someone-else".into(), id.clone(), Ok(yes));
+        let first = app.history.seq;
+        app.on_rights(first, "someone-else".into(), id.clone(), Ok(yes));
         assert_eq!(app.history.rights[&id].1, Rights::default(), "an answer for another account is dropped");
-        app.on_rights(me.clone(), id.clone(), Ok(yes));
+        app.on_rights(first, me.clone(), id.clone(), Ok(yes));
         assert_eq!(app.history.rights[&id].1, yes);
-        app.on_rights(me, id.clone(), Err("500".into()));
+        let ask = |app: &mut crate::App| {
+            app.history.rights.get_mut(&id).unwrap().0 = f64::NEG_INFINITY;
+            app.load_rights_for(&id);
+            app.history.seq
+        };
+        let failed = ask(&mut app);
+        app.on_rights(failed, me.clone(), id.clone(), Err("500".into()));
         assert_eq!(app.history.rights[&id].1, yes, "a failed refresh keeps what is known");
+        // made an admin, then not: the answers come in the wrong order
+        let (admin, member) = (ask(&mut app), ask(&mut app));
+        app.on_rights(member, me.clone(), id.clone(), Ok(Rights::default()));
+        app.on_rights(admin, me.clone(), id.clone(), Ok(yes));
+        assert_eq!(app.history.rights[&id].1, Rights::default(), "the newest wins");
+        let (admin, member) = (ask(&mut app), ask(&mut app));
+        app.on_rights(admin, me.clone(), id.clone(), Ok(yes));
+        assert!(app.history.rights[&id].1 == Rights::default() && app.rights_on_the_way(&id), "nor is it shown on the way");
+        app.on_rights(member, me, id.clone(), Ok(Rights::default()));
+        assert!(!app.rights_on_the_way(&id));
         app.open_history("p1".into());
         let old = app.history.seq;
         app.history.open = None;
