@@ -294,23 +294,26 @@ impl Draw<'_> {
         }
         // while a menu is open the keys are its own: the arrows move in it, and Esc closes it and comes back to its file
         let menus = [id.with("menu"), id.with("context"), more_id.with("menu")];
-        if menus.iter().any(|m| egui::Popup::is_id_open(ui.ctx(), *m)) {
+        let open = menus.iter().any(|m| egui::Popup::is_id_open(ui.ctx(), *m));
+        if open {
             out.menu = Some(idx);
         }
-        if resp.has_focus() {
-            // the arrow keys move by the list's own order (`step`), also to lines that are not drawn; under a menu they are let go
-            // (egui keeps the hold with the focus, so it is taken back, not only left unrenewed)
-            let hold = !self.popup;
-            ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: hold, vertical_arrows: hold, ..Default::default() }));
-            if hold {
-                out.at = Some(idx);
-            }
+        if resp.has_focus() && !self.popup {
+            out.at = Some(idx);
+            // the arrow keys move by the list's own order (`step`), also to lines that are not drawn
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
         }
         // the keyboard goes on from the file that was clicked (arrows, Cmd/Ctrl+A), and into the menu a right click opens
+        // (asking for the focus again also ends the hold on the arrows: egui keeps that with the focus)
         if resp.clicked() || resp.secondary_clicked() {
             resp.request_focus();
         }
-        if resp.clicked() {
+        // Enter or Space on the file under its own open menu only closes the menu: the file behind it is not acted on
+        let shut = open && resp.clicked() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+        if shut {
+            menus.iter().for_each(|m| egui::Popup::close_id(ui.ctx(), *m));
+        }
+        if resp.clicked() && !shut {
             let mods = ui.input(|i| i.modifiers);
             let info = || preview::row_info(r);
             out.act = match prim {
@@ -322,7 +325,7 @@ impl Draw<'_> {
             };
         }
         // (a click that selects opens no menu)
-        if prim == Primary::Menu && self.look.picked.is_empty() && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
+        if prim == Primary::Menu && !shut && self.look.picked.is_empty() && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
             egui::Popup::menu(&resp).id(menus[0]).show(|ui| self.menu(ui, r, idx, out));
         }
         egui::Popup::context_menu(&resp).id(menus[1]).show(|ui| self.menu(ui, r, idx, out));
@@ -700,6 +703,8 @@ impl App {
             }
             Some(Act::View(f)) => {
                 self.drop_still(&f);
+                // (picked from a menu, the focus was on "⋯" or gone: the dialog remembers the file for when the viewer closes)
+                ui.memory_mut(|m| m.request_focus(egui::Id::unique(("files-item", &f.id))));
                 self.media.viewer = Some(f);
                 ui.ctx().request_repaint();
             }
@@ -1028,6 +1033,48 @@ mod tests {
         app.media.viewer = None;
         (0..8).for_each(|_| both(&mut app));
         assert_eq!(focused(&ctx), item("f-1"));
+        // the same when Preview was picked with the mouse from the menu of "⋯" (which had the focus then)
+        focus(&ctx, &mut app, "f-1");
+        click(&ctx, &mut app, "Actions for notes.txt", Default::default());
+        click(&ctx, &mut app, "Preview", Default::default());
+        assert_eq!(app.media.viewer.as_ref().map(|f| f.id.as_str()), Some("f-0"));
+        (0..5).for_each(|_| both(&mut app));
+        app.media.viewer = None;
+        (0..8).for_each(|_| both(&mut app));
+        assert_eq!(focused(&ctx), item("f-0"));
+        // Enter or Space straight after a right click only closes the menu: the file behind it is not previewed
+        for k in [egui::Key::Enter, egui::Key::Space] {
+            press(&ctx, &mut app, "notes.txt,", egui::PointerButton::Secondary, Default::default());
+            assert!(frame(&ctx, &mut app, vec![], Default::default()).iter().any(|(l, _)| l == "Save as…"));
+            frame(&ctx, &mut app, key(k), Default::default());
+            let seen = frame(&ctx, &mut app, vec![], Default::default());
+            assert!(app.media.viewer.is_none() && !seen.iter().any(|(l, _)| l == "Save as…"), "{k:?}: {seen:?}");
+            (0..2).for_each(|_| drop(frame(&ctx, &mut app, vec![], Default::default())));
+            assert_eq!(focused(&ctx), item("f-0"), "{k:?}");
+        }
+        frame(&ctx, &mut app, key(egui::Key::Enter), Default::default());
+        assert!(app.media.viewer.is_some(), "with no menu, Enter previews as before");
+    }
+
+    #[test]
+    fn a_file_that_is_being_opened_is_still_tried_and_counted_by_save_all() {
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, vec![]);
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let started = || sent.try_iter().filter_map(|c| if let Cmd::SaveFile { saving, life, .. } = c { Some((saving, life)) } else { None }).collect::<Vec<_>>();
+        let files = |ids: &[&str]| ids.iter().map(|id| (id.to_string(), "plan.docx".to_string())).collect::<Vec<_>>();
+        app.file_action("f-0", "plan.docx", true);
+        assert!(started().len() == 1 && app.fl.busy[0].open);
+        // (it cannot be saved while it is on its way to the open folder: said, not passed over in silence)
+        app.save_all(files(&["f-0"]));
+        assert_eq!(app.fl.note.as_ref().unwrap().text(), "Saved 0 of 1 file to Downloads; the others failed or were cancelled");
+        app.save_all(files(&["f-0", "f-1"]));
+        let going = started();
+        assert_eq!(going.len(), 1);
+        app.on_saved(&going[0].0, going[0].1, Ok((PathBuf::from("/x"), true)));
+        assert_eq!(app.fl.note.as_ref().unwrap().text(), "Saved 1 of 2 files to Downloads; the others failed or were cancelled");
+        app.clean_open_dir();
     }
 
     #[test]
