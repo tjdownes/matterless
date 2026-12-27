@@ -2389,6 +2389,55 @@ mod tests {
     }
 
     #[test]
+    fn burn_now_asks_first_and_burns_only_on_purpose() {
+        use egui::Key::{Enter, Escape, Space, Tab};
+        // (the keys after the click, is the message still in the list, does it burn, is the question still open)
+        for (keys, listed, burns, open) in [
+            (vec![], true, false, true),
+            (vec![Enter], true, false, true),
+            (vec![Space], true, false, true),
+            (vec![Escape], true, false, false),
+            (vec![Tab, Tab, Enter], true, false, false), // Close, Cancel
+            (vec![Tab, Tab, Tab, Enter], true, true, false),
+            (vec![Tab, Tab, Tab, Enter], false, true, false), // never a deletion instead
+        ] {
+            let mut app = burn_app();
+            let (tx, sent) = channel();
+            app.tx = tx;
+            app.burn.burns.insert("a".into(), priority::Deadline::after_ms(60_000));
+            app.posts = vec![burn_post("a", "u-ann", "secret")];
+            let mut fa = FrameActs::default();
+            fa.actions.push(post_view::PostAction { burn: Some("a".into()), ..Default::default() });
+            app.apply_post_actions(&mut fa);
+            if !listed {
+                app.posts.clear();
+            }
+            let ctx = app.ctx.clone();
+            ctx.enable_accesskit();
+            let mut frame = |key: Option<egui::Key>| {
+                let events = key.into_iter().flat_map(|key| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() })).collect();
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.show_post_confirm(ui));
+                out.textures_delta.clear();
+                format!("{:?}", out.platform_output.accesskit_update)
+            };
+            let shown = (0..3).map(|_| frame(None)).last().unwrap();
+            assert!(shown.contains("Burn this message now?") && shown.contains("cannot be undone") && !shown.contains("secret"));
+            for k in &keys {
+                frame(Some(*k));
+                frame(None);
+            }
+            let sent: Vec<Cmd> = sent.try_iter().collect();
+            assert!(!sent.iter().any(|c| matches!(c, Cmd::DeletePost(_))));
+            assert_eq!(sent.iter().filter(|c| matches!(c, Cmd::Burn(id) if id == "a")).count(), usize::from(burns), "{keys:?}");
+            assert_eq!(app.edit.confirm.is_some(), open, "{keys:?}");
+            // its time runs out while the question is open
+            app.drop_post("a".into(), String::new());
+            assert!(app.edit.confirm.is_none());
+        }
+    }
+
+    #[test]
     fn dropping_a_burn_post_clears_the_viewer_the_player_and_the_caches() {
         let mut app = burn_app();
         app.burn.burns.insert("a".into(), priority::Deadline::after_ms(60_000));

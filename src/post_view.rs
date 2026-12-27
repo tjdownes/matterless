@@ -347,7 +347,7 @@ pub(crate) struct PostAction {
     pub(crate) profile: Option<String>,
     /// Acknowledge (true) or take back my acknowledgement of (false) this message.
     pub(crate) ack: Option<(String, bool)>,
-    /// Open / burn now this burn-on-read message.
+    /// Open / burn now (asks first) this burn-on-read message.
     pub(crate) reveal: Option<String>,
     pub(crate) burn: Option<String>,
     /// A button or menu choice on a card.
