@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+## 0.6.0 (2026-12-26)
+
 - Several servers in one app: switch between them; unread counts and notifications of the others arrive live.
 - Drafts follow you to your other devices; scheduled messages, reminders, forwarding, search by keyboard.
 - Collapsed reply threads, your server's sidebar categories, custom emoji, channel bookmarks, your Mattermost theme.
