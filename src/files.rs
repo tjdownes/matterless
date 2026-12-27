@@ -650,6 +650,13 @@ impl State {
 /// Height of one line of `note_row`.
 const NOTE_H: f32 = 40.0;
 
+/// The room the result line takes at the width there is: its text wraps (a long path, a warning, the line of a "Save all"), and its
+/// buttons may need a line of their own.
+fn note_height(ui: &egui::Ui, n: &Note) -> f32 {
+    let text = ui.painter().layout(n.text.clone(), FontId::proportional(12.5), pal().muted, ui.available_width());
+    (text.size().y + 28.0).max(NOTE_H)
+}
+
 /// Draw a line for each file being saved, one for those waiting, and the result line; returns (show in folder clicked, dismissed, "Cancel all" clicked).
 pub fn note_row(fl: &State, ui: &mut egui::Ui) -> (bool, bool, bool) {
     for s in &fl.busy {
@@ -759,7 +766,13 @@ impl App {
     }
 
     /// "Save all": these go to Downloads, a few at a time, and one line says how it went.
-    fn save_all(&mut self, files: Vec<(String, String)>) {
+    fn save_all(&mut self, mut files: Vec<(String, String)>) {
+        // (asked for again while it waits or runs: not a second copy in Downloads)
+        let known: HashSet<String> = self.fl.queue.iter().map(|f| f.0.clone()).chain(self.fl.busy.iter().map(|s| s.id.clone())).collect();
+        files.retain(|f| !known.contains(&f.0));
+        if files.is_empty() {
+            return;
+        }
         self.fl.queue.extend(files);
         if self.fl.batch.is_none() {
             self.fl.note = None; // (not by a second one while the first runs: what a single save said meanwhile stays)
