@@ -740,7 +740,7 @@ fn post_body(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, (
         priority::Burn::Mine if ui.add_enabled(!v.modal_open, egui::Link::new(RichText::new("Delete for everyone").size(11.5).color(pal().accent))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
             action.delete = Some(p.id.clone());
         }
-        priority::Burn::Open(_) if ui.add(egui::Link::new(RichText::new("Burn now").size(11.5).color(pal().accent))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
+        priority::Burn::Open(_) if ui.add_enabled(!v.modal_open, egui::Link::new(RichText::new("Burn now").size(11.5).color(pal().accent))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() => {
             action.burn = Some(p.id.clone());
         }
         _ => {}

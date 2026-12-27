@@ -961,7 +961,7 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome
     *c |= switch_not(ui, "Website link previews (account)", "Cards for the links in messages. Off: no preview cards.", &mut s.hide_link_previews);
     *c |= switch_not(ui, "Show pictures that messages link to (account)", "Other Mattermost apps call this expanded image previews. Off: they are not shown here at all.", &mut s.hide_inline_images);
     let mut on = s.latex_on();
-    if kit::switch_row(ui, "Show LaTeX formulas (experimental)", "Where your server allows them. Off: formulas stay as typed. A separate small program with limits on memory and time draws them.", &mut on).changed() {
+    if kit::switch_row(ui, "Show LaTeX formulas (experimental)", "Where your server allows them. Off: formulas stay as typed. A separate small program with limits on memory and time draws them; on Windows it has no sandbox yet.", &mut on).changed() {
         (s.show_latex, *c) = (Some(on), true);
     }
     if let Some(why) = crate::latex::trouble(ui.ctx()).filter(|_| on) {
@@ -1210,9 +1210,10 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) ->
 mod tests {
     #[test]
     fn latex_is_on_unless_the_config_says_off() {
-        // 0.5.0 knew no such switch; 0.6.0 wrote it in every file, `false` unless it was turned on
+        // 0.5.0 knew no such switch; 0.6.0 wrote it in every file, `false` unless it was turned on.
+        // A damaged value is no choice, so it is the default: on
         let v050 = r#"{"theme":"Light","sound":true}"#;
-        for (file, on) in [("{}", true), (v050, true), (r#"{"show_latex":null}"#, true), (r#"{"show_latex":false}"#, false), (r#"{"show_latex":true}"#, true)] {
+        for (file, on) in [("{}", true), (v050, true), (r#"{"show_latex":null}"#, true), (r#"{"show_latex":"false"}"#, true), (r#"{"show_latex":false}"#, false), (r#"{"show_latex":true}"#, true)] {
             let s: Settings = serde_json::from_str(file).unwrap();
             let again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
             assert!(s.latex_on() == on && again == s, "{file}");
