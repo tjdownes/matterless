@@ -1193,12 +1193,12 @@ Everything reachable through normal dependencies of the programs each installer 
 | yoke | 0.8.4 | Unicode-3.0 | macOS, Linux, Windows |
 | yoke-derive | 0.8.4 | Unicode-3.0 | macOS, Linux, Windows |
 | zbus | 5.19.0 | MIT | Linux |
-| zbus | 6.7.0 | MIT | Linux |
+| zbus | 6.9.0 | MIT | Linux |
 | zbus-lockstep | 0.5.2 | MIT | Linux |
 | zbus-lockstep-macros | 0.5.2 | MIT | Linux |
 | zbus-secret-service-keyring-store | 1.0.1 | MIT OR Apache-2.0 | Linux |
 | zbus_macros | 5.19.0 | MIT | Linux |
-| zbus_macros | 6.7.0 | MIT | Linux |
+| zbus_macros | 6.9.0 | MIT | Linux |
 | zbus_names | 4.3.5 | MIT | Linux |
 | zbus_utils | 6.2.0 | MIT | Linux |
 | zbus_xml | 5.2.1 | MIT | Linux |
@@ -19504,7 +19504,7 @@ SOFTWARE.
 
 ### Text 287
 
-Used by: zbus 5.19.0, zbus 6.7.0, zbus_macros 5.19.0, zbus_macros 6.7.0, zbus_names 4.3.5, zbus_utils 6.2.0, zbus_xml 5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1
+Used by: zbus 5.19.0, zbus 6.9.0, zbus_macros 5.19.0, zbus_macros 6.9.0, zbus_names 4.3.5, zbus_utils 6.2.0, zbus_xml 5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1
 
 ```text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
