@@ -204,6 +204,17 @@ pub fn elsewhere(root: &Path) -> bool {
     base(root) && lock_file(root).exists() && first(root) == Turn::Elsewhere
 }
 
+/// The switch is off: its key goes from the keychain, if it did not when the switch was used. The lock file says that there may be one, so who
+/// never used the switch is asked nothing; it goes last. `settle` is `offline_key::settle`.
+/// (Switched on again meanwhile, the next use makes and takes a new one.)
+pub fn end_use(root: &Path, settle: impl FnOnce() -> Result<(), String>) {
+    if base(root) && lock_file(root).exists() && first(root) == Turn::Mine && settle().is_ok() {
+        let mut held = lock(&HELD);
+        held.retain(|h| h.0 != lock_file(root)); // (closed first, for Windows)
+        let _ = remove(&lock_file(root));
+    }
+}
+
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }

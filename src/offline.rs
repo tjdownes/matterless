@@ -6,7 +6,7 @@
 //! written is refused by `Saved::of`, every file is sealed (`offline_key`), and what is read back is taken for hostile all the same.
 
 use crate::api::{Channel, Me, Post, Team, safe_id};
-pub use crate::offline_dir::elsewhere;
+pub use crate::offline_dir::{elsewhere, end_use};
 use crate::offline_dir::{Turn, base, entries, first, lock, make, make_base, ours, private, read, remove, to_delete, unsafe_place};
 use crate::{offline_key, store, text};
 use serde::{Deserialize, Serialize};
@@ -551,7 +551,7 @@ pub fn folder() -> Option<PathBuf> {
 }
 
 /// `folder`, if the app may use the keychain: the key is only there, and what is not to leave the sign-in on this computer leaves no messages either.
-fn allowed() -> Option<PathBuf> {
+pub fn allowed() -> Option<PathBuf> {
     #[cfg(test)]
     let storage = TEST.with_borrow(|t| t.as_ref().map_or(store::Storage::Off, |t| t.1));
     #[cfg(not(test))]
@@ -599,6 +599,11 @@ pub mod tests {
     fn text_of(file: &Path) -> String {
         let data = std::fs::read(file).unwrap();
         String::from_utf8_lossy(&offline_key::open(file, data.clone()).unwrap_or(data)).into_owned()
+    }
+
+    /// How many jobs wait for the files in `root`.
+    pub fn jobs(root: &Path) -> usize {
+        lock(&JOBS).iter().filter(|j| j.0.starts_with(root)).count()
     }
 
     /// Everything written below `dir`, sealed or not, names of files included.
@@ -937,6 +942,25 @@ pub mod tests {
         }
         TEST.set(None);
         assert_eq!((root(), folder()), (None, None), "no other test has any");
+    }
+
+    #[test]
+    fn a_key_that_was_not_deleted_is_asked_for_again_and_only_where_there_was_one() {
+        let root = place_for_copies("end-use");
+        end_use(&root, || panic!("the switch was never used"));
+        mine(&root).save(open("c1", &plain("c1", 0..2), None));
+        assert_eq!(super::root(), Some(root.clone()));
+        wipe(&root, None).unwrap();
+        let there = || lock_file(&root).exists();
+        end_use(&root, || Err("refused".into()));
+        assert!(there(), "the next start tries again");
+        end_use(&root, || Ok(()));
+        assert!(!there() && !lock(&HELD).iter().any(|h| h.0 == lock_file(&root)));
+        end_use(&root, || panic!("done"));
+        // another running app has it
+        let _other = other_app(&root);
+        end_use(&root, || panic!("not mine to delete"));
+        assert!(there());
     }
 
     #[cfg(unix)]

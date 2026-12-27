@@ -13,7 +13,7 @@ All state comes from the Mattermost REST API and WebSocket. The client keeps no 
 - is encrypted and authenticated (AES-256-GCM, a new random nonce for each write) with a random key that lives in the OS keychain and in memory, never in a file. No keychain (switched off, refused, or the development session file in its place) means no copy: nothing is written in plain text instead;
 - is bounded in size (messages, threads and bytes per channel, channels per account) and in age: 14 days after the server last answered for the account it is deleted the next time the app runs (as long as the app is not started, nothing deletes it);
 - is per server and user, in owner-only files, and never holds a burn-on-read message;
-- is deleted on sign-out (that account's) and when it is switched off (every account's, and the key);
+- is deleted on sign-out (that account's) and when it is switched off (every account's); the key goes when it is switched off, and if the system refuses that or has not answered when the app ends, the deletion is tried again at the next start. After a sign-out the key stays, and still opens copies of the files made elsewhere before;
 - is shown only without a connection, is marked as a copy, and never decides anything.
 
 Anything it must remember (server, username, session token) is stored as described in Principle III. The other exception is the user's own unsent drafts: text typed but not yet sent is kept in the owner-only config file (bounded, per user and server, deleted on sign-out, switchable off in Settings) so it survives a restart. Your last few search texts (also bounded, per user and server, deleted on sign-out, under the same switch) are kept the same way.

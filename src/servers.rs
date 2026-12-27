@@ -896,7 +896,7 @@ mod tests {
         part("media", fields!(viewers::State of &app.media => viewer, player, prefs, yt, web, inline, placed));
         part("chan", fields!(channels::State of &app.chan => dlg, confirm, owed, server, converting, fetched_at, unknown, refresh, refreshed_at));
         part("list", fields!(around::List of &app.list => more, loading_older, known, window, cap, heights, anchor, at_bottom, fresh, counted));
-        part("offline", fields!(offline_ui::State of &app.offline => user, unverified, asked, channel, thread, dirty, saved_at, changes, names, confirmed, lost, gone));
+        part("offline", fields!(offline_ui::State of &app.offline => user, unverified, asked, channel, thread, dirty, saved_at, changes, names, confirmed, lost, left, flooded, owed, gone));
         part("dels", fields!(drain_posts::Deletes of &app.dels => ids, known, drops, healed));
         part("boxes", fields!(composer::Boxes of &app.boxes => preview, ids, last, refocus));
         part("who", fields!(drain_misc::Who of &app.who => presence, presence_asked, my_status_set, typing, typing_sent));
@@ -976,7 +976,7 @@ mod tests {
             (app.team_state.order, app.panel.last, app.links.ok) = (Some(t()), Some((t(), t())), Some(t()));
             (app.announce, app.ok_status, app.status) = ((t(), t()), t(), t());
             app.custom.set_list(Ok(vec![]));
-            app.offline = offline_ui::State { unverified: true, asked: Some(1.0), channel: Some(offline_ui::Shown { at: 1, ids: HashSet::from([t()]) }), dirty: true, saved_at: Some(1.0), changes: HashMap::from([(t(), (t(), None))]), names: vec![t()], confirmed: 1, lost: HashSet::from([t()]), gone: HashSet::from([t()]), ..Default::default() };
+            app.offline = offline_ui::State { unverified: true, asked: Some(1.0), channel: Some(offline_ui::Shown { at: 1, ids: HashSet::from([t()]) }), dirty: true, saved_at: Some(1.0), changes: HashMap::from([(t(), (t(), None))]), names: vec![t()], confirmed: 1, lost: HashSet::from([t()]), left: true, flooded: true, owed: vec![Box::new(|_| true)], gone: HashSet::from([t()]), ..Default::default() };
             app.servers.saved = true;
             (app.servers.dlg, app.servers.act, app.servers.discard_asked) = (Some(Dlg::Rename(t())), Some(Act::Add), Some(leaks()));
             app.servers.live.insert(t(), Default::default());

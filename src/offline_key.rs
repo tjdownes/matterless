@@ -9,6 +9,7 @@ use crate::store;
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use zeroize::Zeroizing;
 
 const KEY_LEN: usize = 32;
 /// What a file has more than its text: the nonce before it and the tag after it.
@@ -44,7 +45,7 @@ impl Keeper {
     }
 
     /// Whatever the order of the threads that come here, the last `want` counts.
-    fn settle(&self, get: impl FnOnce() -> Result<Option<Vec<u8>>, String>, set: impl FnOnce(&[u8]) -> Result<(), String>, clear: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    fn settle(&self, get: impl Fn() -> Result<Option<Vec<u8>>, String>, set: impl FnOnce(&[u8]) -> Result<(), String>, clear: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let _one = lock(&self.asking);
         {
             let now = lock(&self.now);
@@ -57,16 +58,7 @@ impl Keeper {
                 None => {}
             }
         }
-        let key = get().and_then(|saved| match saved {
-            Some(b) if b.len() == KEY_LEN => cipher(&b),
-            _ => {
-                let mut b = [0; KEY_LEN];
-                getrandom::fill(&mut b).map_err(|e| e.to_string())?;
-                set(&b)?;
-                cipher(&b)
-            }
-        });
-        let key = key.map_err(|e| format!("Messages are not kept for reading offline: {e}"));
+        let key = fetch(get, set).map_err(|e| format!("Messages are not kept for reading offline: {e}"));
         let said = key.as_ref().map(|_| ()).map_err(Clone::clone);
         let mut now = lock(&self.now);
         if now.wanted {
@@ -74,6 +66,19 @@ impl Keeper {
         }
         said
     }
+}
+
+/// The key in the keychain; a new one if there is none, or a damaged one. What is there after saving counts: another running app may have made
+/// one at the same moment. shortcut: one that saves later still wins, and the next start deletes what was sealed with the other.
+fn fetch(get: impl Fn() -> Result<Option<Vec<u8>>, String>, set: impl FnOnce(&[u8]) -> Result<(), String>) -> Result<Key, String> {
+    let saved = || Ok::<_, String>(get()?.map(Zeroizing::new).filter(|b| b.len() == KEY_LEN));
+    if let Some(b) = saved()? {
+        return cipher(&b);
+    }
+    let mut b = Zeroizing::new([0; KEY_LEN]);
+    getrandom::fill(&mut *b).map_err(|e| e.to_string())?;
+    set(&*b)?;
+    cipher(&saved()?.ok_or("the keychain did not keep their key")?)
 }
 
 fn cipher(key: &[u8]) -> Result<Key, String> {
@@ -195,8 +200,9 @@ mod tests {
         settle(&k).unwrap();
         let first = chain.borrow().clone().unwrap();
         assert!(has(&k) && first.len() == KEY_LEN && first != [0; KEY_LEN]);
+        assert_eq!(*asked.borrow(), 2, "read back once");
         settle(&k).unwrap();
-        assert_eq!(*asked.borrow(), 1);
+        assert_eq!(*asked.borrow(), 2);
         // the next start finds it; a damaged one is replaced
         let next = Keeper::new();
         next.want(true);
@@ -215,8 +221,18 @@ mod tests {
         // switched off while the keychain asks the user: no key is left in use
         let k = Keeper::new();
         k.want(true);
-        k.settle(|| { k.want(false); Ok(None) }, |_| Ok(()), || Ok(())).unwrap();
+        k.settle(|| { k.want(false); Ok(first.clone().into()) }, |_| Ok(()), || Ok(())).unwrap();
         assert!(!has(&k));
+    }
+
+    #[test]
+    fn the_key_that_the_keychain_has_after_saving_is_used() {
+        // another app saved its own right after this one
+        let chain = RefCell::new(None::<Vec<u8>>);
+        let key = fetch(|| Ok(chain.borrow().clone()), |_| { *chain.borrow_mut() = Some(vec![9; KEY_LEN]); Ok(()) }).unwrap();
+        let file = Path::new("/x/s/u/c");
+        assert!(open_with(&cipher(&[9; KEY_LEN]).unwrap(), file, seal_with(&key, file, b"text".to_vec()).unwrap()).is_some());
+        assert!(fetch(|| Ok(None), |_| Ok(())).is_err(), "not kept: not used");
     }
 
     #[test]

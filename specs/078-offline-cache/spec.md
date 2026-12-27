@@ -25,7 +25,7 @@ Only the message types known as ordinary are stored (none, `slack_attachment`, `
 ## Where, and what protects it
 `<cache folder>/matterless/offline/<hash of the server address>/<my user id>/`: `index.bin` and one file per channel. The cache folder is the system's own (`~/Library/Caches`, `~/.cache`, `%LOCALAPPDATA%`), so it is not in roaming profiles, and most backups leave it out.
 
-**The copy is encrypted** (`src/offline_key.rs`): each file is the 12 bytes of a random nonce, the text under AES-256-GCM, and the tag of 16 bytes. The folder of the server, that of the user and the file's name are authenticated with it, so a file in the place of another, or with one bit changed, does not open and is deleted. The key is 32 random bytes, one for all servers, in the OS keychain (service `matterless`, name `offline copy key`) and in memory, never in a file. It is made when the switch is turned on and deleted when it is turned off.
+**The copy is encrypted** (`src/offline_key.rs`): each file is the 12 bytes of a random nonce, the text under AES-256-GCM, and the tag of 16 bytes. The folder of the server, that of the user and the file's name are authenticated with it, so a file in the place of another, or with one bit changed, does not open and is deleted. The key is 32 random bytes, one for all servers, in the OS keychain (service `matterless`, name `offline copy key`) and in memory, never in a file. It is made when the switch is turned on (and read back, since another running app may have saved one at that moment) and deleted when it is turned off; if that fails, again at each start with the switch off, as long as `offline.lock` is there. That file goes with the key, so who never used the switch is never asked.
 
 **No key, no copy:** with `MATTERLESS_NO_KEYCHAIN=1`, with `MATTERLESS_TOKEN_FILE=1`, or when the keychain fails or the user refuses, nothing is written or shown, and copies from before are deleted at the start. The app says so when the switch is turned on, and at a sign-in with **Stay signed in**. Until the keychain has answered, nothing is written either. The keychain is never asked on the window's thread.
 
@@ -49,6 +49,9 @@ Then `offline`, the server's folder and the user's must each be a real folder th
 8. Writing is done on the app's own pool, at most every 5 seconds for the open channel, in order. Reading is one bounded file at the click that opens the channel, and waits for no work in the background. Signing out and switching off wait for one file at most. Before the account of the session is confirmed nothing is written. Nothing is read before the first frame, or per frame.
 9. Of several running apps of one user only the first writes, tidies or shows copies; a second one leaves them alone at its sign-in, but signing out or switching off in it deletes them. The first holds `matterless/offline.lock` in the cache folder until it ends. (Windows and Linux have one app per user anyway, unless its own lock fails; macOS does not stop a second one started by hand.)
 
+10. What the server says while there is no key yet (deleted messages, lost channels, lists) waits, and is applied when the key is there. If the app quits or the keychain refuses with something waiting, or 5000 changes (or 100 lists) wait, that account's folder is deleted.
+11. Lost channels are only noted when the event comes; one job takes all of them out. At 5000 the account's folder is deleted, and nothing is written until the server's next list.
+
 ## Starting without a connection
 If the saved sign-in cannot be tried because the server is unreachable (not: refused), and there is a copy, the session starts anyway with the unverified token. It behaves like a session whose connection dropped: the live connection is tried again by itself, commands fail in their usual ways, and a server that answers "session over" twice ends it. Once the connection is up the account is read as at a sign-in. If it is not the copy's user, everything shown is dropped.
 
@@ -58,7 +61,10 @@ If the saved sign-in cannot be tried because the server is unreachable (not: ref
 - After a reload only what was loaded since is in the copy: often the last 60 messages, not 200.
 - With the list scrolled to its very top the view can move by a few rows when older messages arrive above it, as with **Load earlier messages** (`mtl-8ye9`).
 - If the cache folder moves between two runs (`XDG_CACHE_HOME` was changed), the copy in the old one is neither shown nor deleted: the app does not know where it was.
-- Files that were deleted can be recovered from an unencrypted disk, as with any file, but not read without the key. After a sign-out the key is still in the keychain; turning the switch off deletes it. If the keychain does not delete it (the user refuses, or quits before answering), the app does not try again by itself.
+- Files that were deleted can be recovered from an unencrypted disk, as with any file, but not read without the key. After a sign-out the key is still in the keychain, and opens any older copy of the files (a backup, a synced folder); turning the switch off deletes it.
+- A lost disk or a full backup usually has the keychain too: then the copy is as safe as the login password, or the keyring's, which may be empty on Linux.
+- If the system empties the cache folder, `offline.lock` included, a deletion of the key that failed is not tried again.
+- Two apps that make the key at the same moment can still end with different ones, if one saves after the other has read back: the next start deletes what does not open.
 - A server that neither answers nor refuses takes about 10 seconds to count as unreachable.
 
 ## Tests

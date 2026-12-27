@@ -186,4 +186,5 @@ Every "old copy" case above checks that the app refuses to write over a change m
 - Which entry of the sessions list is this app: the server does not say, and lists it as "Unknown/0.0", which the window shows as an unknown program (bead mtl-w0ka).
 - Forms: the web app itself was not run beside it (its source was read), nor a form by a plugin or one that answers with a link to open.
 - Two different servers at once (above it is one server under two names), notification clicks and the keychain.
+- The key of the offline copies in the real keychain: making, reading, refusing and deleting it is tested with stand-ins only, so it is on the list to try by hand in [releasing.md](releasing.md).
 - Delivery by the server's own schedule was checked once by hand, with priority and with burn-on-read: its job runs only every few minutes.

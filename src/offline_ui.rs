@@ -14,6 +14,11 @@ const EVERY: f64 = 5.0;
 const ASK_AGAIN: f64 = 30.0;
 /// Changes that wait for the disk before they go in line with the rest.
 const WAITING: usize = 5000;
+/// Lists of the server that wait for the key: more than a keychain's question can last for.
+const LISTS: usize = 100;
+
+/// Which channels still have a copy, by a list of the server.
+type Keep = Box<dyn Fn(&Entry) -> bool + Send>;
 
 /// The messages on screen that come from a copy.
 #[derive(Debug)]
@@ -44,11 +49,36 @@ pub struct State {
     pub confirmed: i64,
     /// Channels I was removed from, or that were archived, until a list from the server has them again: `App::channels` still does.
     pub lost: HashSet<String>,
+    /// Some of them are still to be taken off the disk.
+    pub left: bool,
+    /// They were too many to remember: no channel is written or shown until there is a list.
+    pub flooded: bool,
+    /// Lists that are still to be applied to the files.
+    pub owed: Vec<Keep>,
     /// Messages deleted lately: a file that is read before the change has reached it still has them.
     pub gone: HashSet<String>,
 }
 
 impl State {
+    fn lost(&self, channel: &str) -> bool {
+        self.flooded || self.lost.contains(channel)
+    }
+
+    /// Something is still to be taken out of the files.
+    fn waits(&self) -> bool {
+        self.left || !self.changes.is_empty() || !self.owed.is_empty()
+    }
+
+    fn full(&self) -> bool {
+        self.changes.len() >= WAITING || self.owed.len() >= LISTS
+    }
+
+    fn forget_waiting(&mut self) {
+        (self.left, self.dirty) = (false, false);
+        self.changes.clear();
+        self.owed.clear();
+    }
+
     pub fn holds(&self, post: &str) -> bool {
         [&self.channel, &self.thread].into_iter().flatten().any(|s| s.ids.contains(post))
     }
@@ -139,16 +169,35 @@ impl App {
     }
 
     /// I was removed from this channel, or it was archived; it may be in a team that is not open.
+    /// Only noted, whatever the number of events: the tick makes one job of all.
     pub(crate) fn lose_copy(&mut self, id: String) {
-        self.offline.lost.insert(id.clone());
-        self.keep_copies(move |c| c.id != id);
+        if self.offline.flooded {
+            return;
+        }
+        self.offline.lost.insert(id);
+        self.offline.left = true;
+        if self.offline.lost.len() >= WAITING {
+            self.offline.lost.clear();
+            self.offline.flooded = true;
+            if self.keeps_copies() && offline::root().is_some() {
+                self.forfeit_copies();
+            }
+        }
+    }
+
+    /// What is to be taken out of this account's files cannot be: all of them go, for which no key is needed.
+    fn forfeit_copies(&mut self) {
+        self.offline.forget_waiting();
+        let server = self.server.clone();
+        if !server.is_empty() && offline::folder().is_some_and(|f| offline::wipe(&f, Some(&server)).is_err()) {
+            self.wipe_copies(&server); // (says why, and has the next start try again)
+        }
     }
 
     /// Of my channels only those that `keep` says still have a copy.
-    pub(crate) fn keep_copies(&self, keep: impl Fn(&Entry) -> bool + Send + 'static) {
-        if let Some(place) = self.copies() {
-            offline::push(&place, move |p| p.retain(keep));
-            self.write_copies();
+    fn keep_copies(&mut self, keep: impl Fn(&Entry) -> bool + Send + 'static) {
+        if self.keeps_copies() {
+            self.offline.owed.push(Box::new(keep));
         }
     }
 
@@ -156,17 +205,18 @@ impl App {
     pub(crate) fn keep_listed_copies(&mut self) {
         let (Some(team), ids) = (self.team_id().map(String::from), self.channels.iter().map(|c| c.id.clone()).collect::<HashSet<_>>()) else { return };
         self.offline.lost.retain(|id| !ids.contains(id));
+        self.offline.flooded = false;
         self.keep_copies(move |c| !c.team.is_empty() && c.team != team || ids.contains(&c.id));
     }
 
     /// After the server's list of my channels in all teams. (With one team there is none, and `keep_listed_copies` sees them all.)
-    pub(crate) fn keep_known_copies(&self, all: &HashMap<String, notifprefs::Away>) {
+    pub(crate) fn keep_known_copies(&mut self, all: &HashMap<String, notifprefs::Away>) {
         let (open, known) = (self.team_id().unwrap_or_default().to_string(), all.keys().cloned().collect::<HashSet<_>>());
         self.keep_copies(move |c| c.team.is_empty() || c.team == open || known.contains(&c.id));
     }
 
     /// After the server's list of my teams.
-    pub(crate) fn keep_team_copies(&self) {
+    pub(crate) fn keep_team_copies(&mut self) {
         let teams: HashSet<String> = self.teams.iter().map(|t| t.id.clone()).collect();
         self.keep_copies(move |c| c.team.is_empty() || teams.contains(&c.team));
     }
@@ -184,15 +234,18 @@ impl App {
             }
             self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(ASK_AGAIN));
         }
-        if !self.offline.dirty && self.offline.changes.is_empty() {
+        if !self.offline.dirty && !self.offline.waits() {
             return;
+        }
+        if !self.keeps_copies() || offline::root().is_none() {
+            return self.offline.forget_waiting(); // none are kept, or another running app has them
         }
         match offline_key::state() {
             Key::Ready => {}
-            Key::Pending if self.keeps_copies() => return, // (the frame after the keychain's answer goes on from here)
-            _ => return self.offline.changes.clear(),
+            Key::Pending if !self.offline.full() => return, // (the frame after the keychain's answer goes on from here)
+            _ => return self.forfeit_copies(),
         }
-        if self.offline.changes.len() >= WAITING || offline::idle() {
+        if self.offline.full() || offline::idle() {
             self.push_changes();
         }
         if self.offline.saved_at.is_none_or(|t| self.now - t >= EVERY) {
@@ -202,8 +255,14 @@ impl App {
     }
 
     fn push_changes(&mut self) {
-        let changes = std::mem::take(&mut self.offline.changes);
-        if let Some(place) = self.copies().filter(|_| !changes.is_empty()) {
+        let (left, owed, changes) = (std::mem::take(&mut self.offline.left), std::mem::take(&mut self.offline.owed), std::mem::take(&mut self.offline.changes));
+        let Some(place) = self.copies() else { return };
+        if left || !owed.is_empty() {
+            let lost = self.offline.lost.clone();
+            offline::push(&place, move |p| p.retain(|c| !lost.contains(&c.id) && owed.iter().all(|keep| keep(c))));
+            self.write_copies();
+        }
+        if !changes.is_empty() {
             offline::push(&place, move |p| p.change(changes));
             self.write_copies();
         }
@@ -217,7 +276,7 @@ impl App {
         if !std::mem::take(&mut self.offline.dirty) || !self.list.known || self.list.window.is_some() || self.offline.channel.is_some() {
             return;
         }
-        let (Some(place), Some(c)) = (self.copies(), self.current.as_ref().and_then(|id| self.channels.iter().find(|c| c.id == *id && !self.offline.lost.contains(id)))) else { return };
+        let (Some(place), Some(c)) = (self.copies(), self.current.as_ref().and_then(|id| self.channels.iter().find(|c| c.id == *id && !self.offline.lost(id)))) else { return };
         self.offline.saved_at = Some(self.now);
         let posts = offline::newest(&self.posts, offline::POSTS);
         // (a thread that is still loading has its first message only; without its newest replies it would look finished)
@@ -237,8 +296,11 @@ impl App {
         self.write_copies();
     }
 
-    /// Before the app ends or goes to another server: what waits is written now.
+    /// Before the app ends or goes to another server: what waits is written now. Without a key it cannot be: the files would keep what is gone.
     pub(crate) fn finish_copies(&mut self) {
+        if self.offline.waits() && offline_key::state() != Key::Ready && self.keeps_copies() && offline::root().is_some() {
+            return self.forfeit_copies();
+        }
         self.push_changes();
         self.save_copy();
         offline::run();
@@ -249,7 +311,7 @@ impl App {
         if !self.disconnected() || self.list.known || self.list.window.is_some() || !self.posts.is_empty() {
             return false;
         }
-        let Some(channel) = self.current.clone().filter(|c| !self.offline.lost.contains(c)) else { return false };
+        let Some(channel) = self.current.clone().filter(|c| !self.offline.lost(c)) else { return false };
         let Some(page) = self.copies().and_then(|p| p.page(&channel)) else { return false };
         self.posts = page.posts.iter().filter(|s| self.still_there(s)).filter_map(|s| s.post(&channel)).collect();
         self.posts.sort_by_key(|p| p.create_at);
@@ -264,7 +326,7 @@ impl App {
 
     /// The same for the thread that was just opened.
     pub(crate) fn show_thread_copy(&mut self) {
-        let Some((root, channel)) = self.thread.as_ref().filter(|_| self.disconnected()).map(|t| (t.root.clone(), t.channel.clone())).filter(|t| !self.offline.gone.contains(&t.0) && !self.offline.lost.contains(&t.1)) else { return };
+        let Some((root, channel)) = self.thread.as_ref().filter(|_| self.disconnected()).map(|t| (t.root.clone(), t.channel.clone())).filter(|t| !self.offline.gone.contains(&t.0) && !self.offline.lost(&t.1)) else { return };
         let Some(page) = self.copies().and_then(|p| p.page(&channel)) else { return };
         let Some((_, saved)) = page.threads.into_iter().find(|t| t.0 == root) else { return };
         let Some(t) = self.thread.as_mut() else { return };
@@ -383,6 +445,7 @@ impl App {
     /// Copies are to be kept and there is no key yet: the keychain is asked, on a thread. The status line hears of a failure.
     pub(crate) fn ask_copy_key(&mut self) {
         if self.keeps_copies() && offline_key::state() != Key::Ready {
+            let _ = offline::root(); // (its lock file says at later starts that there may be a key to delete: `offline_dir::end_use`)
             offline_key::want(true);
             self.change_store(false, offline_key::settle);
         }
@@ -448,17 +511,25 @@ pub(crate) fn tidy(cfg: &Config, settle: impl FnOnce() -> Result<(), String> + S
     if !keep.is_empty() {
         offline_key::want(true);
     }
+    let (off, keychain) = (!cfg.settings.offline_copy, offline::allowed().is_some());
     thread::spawn(move || {
-        // without the key nobody can read them, so none stays
-        let readable = !keep.is_empty() && settle().is_ok();
-        offline::tidy(&folder, if readable { &keep } else { &[] });
+        if off {
+            offline::tidy(&folder, &[]);
+            if keychain {
+                offline::end_use(&folder, settle); // (in a run without one a key would only seem to be deleted)
+            }
+        } else {
+            // without the key nobody can read them, so none stays
+            let readable = !keep.is_empty() && settle().is_ok();
+            offline::tidy(&folder, if readable { &keep } else { &[] });
+        }
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use offline::tests::{on_disk, other_app, place_for_copies, post};
+    use offline::tests::{jobs, on_disk, other_app, place_for_copies, post};
     use serde_json::json;
     use std::sync::mpsc::Receiver;
 
@@ -485,7 +556,7 @@ mod tests {
         offline::run();
         // (the line of jobs is the process's: while another test's wait in it, changes wait for the next frame)
         let t = std::time::Instant::now();
-        while !app.offline.changes.is_empty() && offline_key::state() != Key::Pending {
+        while app.offline.waits() && offline_key::state() != Key::Pending {
             assert!(t.elapsed().as_secs() < 20, "the changes were never written");
             app.drain();
             offline::run();
@@ -568,6 +639,86 @@ mod tests {
         offline_key::TEST.set(Key::Ready);
         hear(&mut app, vec![]);
         assert!(!on_disk(&root).contains(&gone) && on_disk(&root).contains(&format!("text of {c}-2")));
+    }
+
+    #[test]
+    fn a_channel_lost_before_the_keychain_answered_has_no_copy() {
+        for how in ["event", "list", "quit", "quit, nothing lost", "refused"] {
+            let (mut app, root, _rx) = app("lost-early");
+            let (one, two) = visit_two(&mut app);
+            let team = app.team_id().unwrap().to_string();
+            offline_key::TEST.set(Key::Pending);
+            match how {
+                "quit, nothing lost" => {}
+                "list" => {
+                    app.channels.iter_mut().filter(|c| c.kind == "O").for_each(|c| c.team_id = team.clone());
+                    let left: Vec<Channel> = app.channels.iter().filter(|c| c.id != one).cloned().collect();
+                    app.chan.server.clear();
+                    app.channels.retain(|c| c.id != one);
+                    hear(&mut app, vec![Evt::Channels(team, left)]);
+                }
+                _ => hear(&mut app, vec![Evt::ChannelsStale(None, None, Some(one.clone()), true)]),
+            }
+            let there = |c: &str| on_disk(&root).contains(&format!("c-{c}"));
+            assert!(there(&one) && there(&two), "{how}: nothing can be done yet");
+            match how {
+                "quit" | "quit, nothing lost" => app.finish_copies(),
+                "refused" => {
+                    offline_key::TEST.set(Key::Refused);
+                    hear(&mut app, vec![]);
+                }
+                _ => {
+                    offline_key::TEST.set(Key::Ready);
+                    hear(&mut app, vec![]);
+                }
+            }
+            assert_eq!((there(&one), there(&two)), match how { "quit" | "refused" => (false, false), "quit, nothing lost" => (true, true), _ => (false, true) }, "{how}");
+            offline_key::TEST.set(Key::Ready);
+        }
+    }
+
+    #[test]
+    fn what_waits_for_the_key_is_bounded() {
+        let many = |n: usize| (0..n).map(|n| format!("gone{n}")).collect::<HashSet<_>>();
+        let (mut app, root, _rx) = app("bounded");
+        visit_two(&mut app);
+        offline_key::TEST.set(Key::Pending);
+        app.copy_gone(&many(WAITING - 1));
+        app.offline_tick();
+        assert!(app.offline.changes.len() == WAITING - 1 && on_disk(&root).contains("text of"));
+        app.copy_gone(&many(WAITING));
+        app.offline_tick();
+        assert!(!app.offline.waits() && !on_disk(&root).contains("text of"), "all go instead");
+        // no key will come: nothing is remembered at all
+        offline::TEST.set(Some((root, store::Storage::Off)));
+        app.copy_gone(&many(3));
+        app.offline_tick();
+        assert!(!app.offline.waits());
+        offline_key::TEST.set(Key::Ready);
+    }
+
+    #[test]
+    fn a_flood_of_removals_is_one_job() {
+        let (mut app, root, _rx) = app("flood");
+        let (one, two) = visit_two(&mut app);
+        (0..WAITING - 2).for_each(|n| app.lose_copy(format!("c{n}")));
+        app.lose_copy(one.clone());
+        assert_eq!(jobs(&root), 0);
+        app.push_changes();
+        assert!(jobs(&root) <= 1); // (a thread of the pool may have taken it)
+        hear(&mut app, vec![]);
+        assert!(!on_disk(&root).contains(&format!("c-{one}")) && on_disk(&root).contains(&format!("c-{two}")));
+        // too many to remember: all go, and nothing is written until the server's list
+        app.lose_copy("more".into());
+        assert!(app.offline.flooded && app.offline.lost.is_empty() && !on_disk(&root).contains("text of"));
+        app.lose_copy("still more".into());
+        assert!(app.offline.lost.is_empty());
+        let live = |id: &str| Evt::PostedLive(post(&two, id, 2000, json!({})), "O".into());
+        hear(&mut app, vec![live("late1")]);
+        assert!(!on_disk(&root).contains("text of"));
+        let (team, list) = (app.team_id().unwrap().to_string(), app.channels.clone());
+        hear(&mut app, vec![Evt::Channels(team, list), live("late2")]);
+        assert!(!app.offline.flooded && on_disk(&root).contains("late2"));
     }
 
     #[test]
@@ -721,7 +872,7 @@ mod tests {
         let (mut app, root, _rx) = app("not-in");
         let (one, two) = visit_two(&mut app);
         app.forget_channel(&one); // I left it
-        offline::run();
+        hear(&mut app, vec![]);
         assert!(!on_disk(&root).contains(&one) && on_disk(&root).contains(&two));
         let (one, two) = visit_two(&mut app);
         let team = app.team_id().unwrap().to_string();
@@ -735,7 +886,7 @@ mod tests {
         app.channels.retain(|c| c.id != two);
         app.leave_current();
         app.forget_channel(&two);
-        offline::run();
+        hear(&mut app, vec![]);
         assert!(!on_disk(&root).contains(&two));
         let (_, two) = visit_two(&mut app);
         app.channels.iter_mut().filter(|c| c.kind == "O").for_each(|c| c.team_id = team.clone());
@@ -743,7 +894,7 @@ mod tests {
         app.offline.dirty = true;
         let others: Vec<Team> = app.teams.iter().filter(|t| t.id != team).cloned().collect();
         app.on_teams_now(others, None);
-        offline::run();
+        hear(&mut app, vec![]);
         assert!(!on_disk(&root).contains(&two));
     }
 
@@ -1143,5 +1294,20 @@ mod tests {
         start(true, Ok(()));
         start(false, Ok(()));
         start(true, Err("the keychain said no".into()));
+    }
+
+    #[test]
+    fn a_start_with_the_switch_off_deletes_the_key_if_it_can() {
+        let root = place_for_copies("tidy-key");
+        let asked = |storage| {
+            offline::TEST.set(Some((root.clone(), storage)));
+            let (tx, rx) = std::sync::mpsc::channel();
+            tidy(&Config::default(), move || tx.send(()).map_err(|e| e.to_string()));
+            rx.recv().is_ok() // (an error: the thread ended without asking)
+        };
+        assert!(!asked(store::Storage::Keychain), "never used");
+        assert!(offline::root().is_some());
+        assert!(!asked(store::Storage::Off), "MATTERLESS_NO_KEYCHAIN=1: the next start with one does it");
+        assert!(asked(store::Storage::Keychain));
     }
 }

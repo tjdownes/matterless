@@ -621,7 +621,7 @@ pub fn copy_key_set(key: &[u8]) -> Result<(), String> {
 
 /// A missing entry counts as success, and so does a keychain that is not used.
 pub fn copy_key_clear() -> Result<(), String> {
-    if storage() == Storage::Keychain { copy_key("delete", |e| e.delete_credential()).map(drop).map_err(|e| format!("The saved messages are deleted, but the app {e}")) } else { Ok(()) }
+    if storage() == Storage::Keychain { copy_key("delete", |e| e.delete_credential()).map(drop).map_err(|e| format!("Messages saved for reading offline: the app {e}. It tries again at the next start")) } else { Ok(()) }
 }
 
 #[cfg(test)]
