@@ -137,10 +137,11 @@ fn a_start_without_the_server_shows_the_copy_and_only_to_its_user() {
     assert!(d[0].app.posts.is_empty() && d[0].app.names.is_empty() && on_disk(&root).is_empty());
     // and with settings that name the other one: the start deletes the first user's copy
     drop((d, visited(&relay, &me.c, &root, &[&room.id])));
+    assert!(on_disk(&root).contains(&sent[2]));
     relay.cut(true);
     let mut d = [restarted(&relay, &other.c, Config { offline_user: other.id.clone(), ..cfg() })];
-    until(&mut d, "the failed sign-in", |d| d[0].app.status.contains("Could not reach") && on_disk(&root).is_empty());
-    assert!(!d[0].app.logged_in && d[0].app.posts.is_empty());
+    until(&mut d, "the failed sign-in", |d| d[0].app.status.contains("Could not reach") && !on_disk(&root).contains(&me.id)); // (his folder; the server's stays, empty)
+    assert!(!d[0].app.logged_in && d[0].app.posts.is_empty() && !on_disk(&root).contains(".bin"));
     relay.cut(false);
     // signed in properly over the first user's copy
     drop((d, visited(&relay, &me.c, &root, &[&room.id])));

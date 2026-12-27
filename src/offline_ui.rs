@@ -1353,6 +1353,23 @@ mod tests {
         start(true, Err("the keychain said no".into()));
     }
 
+    /// (As `testserver::offline` has it, whose app is behind a cut connection.)
+    #[test]
+    fn a_start_whose_settings_name_somebody_else_deletes_the_first_users_copy() {
+        let (mut old, root, _rx) = app("tidy-other");
+        visit_two(&mut old);
+        let me = old.my_id().to_string();
+        assert!(on_disk(&root).contains(&me));
+        tidy(&Config { offline_user: "somebody".into(), ..old.config(A) }, || Ok(()));
+        let t = std::time::Instant::now();
+        while on_disk(&root).contains(&me) {
+            assert!(t.elapsed().as_secs() < 20, "still there");
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // the server's own folder may stay, empty: the settings name somebody there
+        assert!(!on_disk(&root).contains(".bin") && !on_disk(&root).contains("text of"));
+    }
+
     #[test]
     fn a_start_with_the_switch_off_deletes_the_key_if_it_can() {
         let root = place_for_copies("tidy-key");
