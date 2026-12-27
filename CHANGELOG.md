@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Contributing:** the new [CONTRIBUTING.md](CONTRIBUTING.md) says that bug reports and feature requests are welcome, and that code from others is not accepted for now.
 - **LaTeX formulas are on by default**, on every system, where your server allows them. Coming from 0.5.0 or new: on. Coming from 0.6.0: they stay as they were, which is off unless you turned them on, because 0.6.0 saved "off" for everybody. On Windows the program that draws them has limits on memory and time but no sandbox yet. Off: Settings > Display > **Show LaTeX formulas (experimental)**.
 - **Burn now asks first:** on a burn-on-read message you opened, one click or key press no longer burns it. Esc or **Cancel** keeps it, and Enter alone does not confirm.
 - **Security (Linux), known problem:** a flaw in the D-Bus library (RUSTSEC-2026-0724) lets another program running as you cut the app's connection to the desktop until it is restarted: the tray icon, the launcher count, Away by idle time, saved sign-ins and the screen reader can then stop working. Nothing is exposed. Only the copy that sends notifications has a fixed version (6.9.0, now used); the rest waits for the libraries that need the older one.

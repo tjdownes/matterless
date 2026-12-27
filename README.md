@@ -330,7 +330,7 @@ The design mock-ups live in a design canvas; the main window follows them.
 
 ## Contributing
 
-Issues and pull requests are welcome on [GitHub](https://github.com/tjdownes/matterless). Branch from `next`, keep changes small, add a test next to new logic, update the docs and `CHANGELOG.md` with the code, and note that new source files start with the SPDX and copyright lines (see [CLAUDE.md](CLAUDE.md)). Because the owner may offer separate commercial licences, do not submit code copied from other projects without checking its licence.
+Bug reports and feature requests are welcome as [issues](https://github.com/tjdownes/matterless/issues). Pull requests with code from others are not accepted for now: [CONTRIBUTING.md](CONTRIBUTING.md) says why.
 
 ## Licence and third-party notices
 
