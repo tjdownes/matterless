@@ -166,6 +166,8 @@ struct Out {
     /// The index (in `shown`) of the item that has the keyboard.
     at: Option<usize>,
     focused: bool,
+    /// The index of the file whose menu is open.
+    menu: Option<usize>,
 }
 
 enum Act {
@@ -189,6 +191,8 @@ struct Draw<'a> {
     year: i16,
     /// How many files are shown: each says its place among them.
     n: usize,
+    /// A menu or list is open: the arrow keys are its own.
+    popup: bool,
 }
 
 const GAP: f32 = 12.0;
@@ -288,7 +292,12 @@ impl Draw<'_> {
         if resp.gained_focus() {
             resp.scroll_to_me(None);
         }
-        if resp.has_focus() {
+        // while a menu is open the keys are its own: the arrows move in it, and Esc closes it and comes back to its file
+        let menus = [id.with("menu"), id.with("context"), more_id.with("menu")];
+        if menus.iter().any(|m| egui::Popup::is_id_open(ui.ctx(), *m)) {
+            out.menu = Some(idx);
+        }
+        if resp.has_focus() && !self.popup {
             out.at = Some(idx);
             // the arrow keys move by the list's own order (`step`), also to lines that are not drawn
             ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
@@ -307,15 +316,15 @@ impl Draw<'_> {
         }
         // (a click that selects opens no menu)
         if prim == Primary::Menu && self.look.picked.is_empty() && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
-            egui::Popup::menu(&resp).id(id.with("menu")).show(|ui| self.menu(ui, r, idx, out));
+            egui::Popup::menu(&resp).id(menus[0]).show(|ui| self.menu(ui, r, idx, out));
         }
-        resp.context_menu(|ui| self.menu(ui, r, idx, out));
+        egui::Popup::context_menu(&resp).id(menus[1]).show(|ui| self.menu(ui, r, idx, out));
         let grid = self.view == View::Grid;
         let more_at = if grid { egui::pos2(rect.right() - 16.0, rect.bottom() - TILE_TEXT + 17.0) } else { egui::pos2(rect.right() - 20.0, rect.center().y) };
         // (reached by Tab only from its own file: one stop per file, not two)
         let more = ui.interact(egui::Rect::from_center_size(more_at, vec2(24.0, 24.0)), more_id, if near { Sense::click() } else { Sense::CLICK });
         more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Actions for {}", r.name)));
-        egui::Popup::menu(&more).show(|ui| self.menu(ui, r, idx, out));
+        egui::Popup::menu(&more).id(menus[2]).show(|ui| self.menu(ui, r, idx, out));
         if !ui.is_rect_visible(rect) {
             return;
         }
@@ -455,7 +464,7 @@ impl App {
     }
 
     /// Search, kind, person, sort and the view. Returns whether the filter changed.
-    /// `over`: a viewer is open over the window, so the search box does not take the keyboard.
+    /// `over`: the viewer or the player is open over the window, so the search box does not take the keyboard.
     fn files_toolbar(ui: &mut egui::Ui, l: &mut Look, view: &mut View, first: bool, over: bool) -> bool {
         let before = l.filter.clone();
         ui.horizontal(|ui| {
@@ -517,9 +526,9 @@ impl App {
         let resp = crate::dialog::Dialog::new("files-list", &title).size(crate::dialog::Size::Xl).show(ui, |ui, parts| {
             let first = parts.first_frame;
             parts.body(ui, |ui, _| {
-                // under a viewer nothing here keeps the keyboard: egui's Tab cannot leave a widget under a modal, and typing would land in it
-                // (`a11y::keep_focus` in the dialog gives it back when the viewer closes)
-                let over = self.media.viewer.is_some();
+                // under the viewer or the player nothing here keeps the keyboard: egui's Tab cannot leave a widget under a modal, and typing
+                // would land in it (`a11y::keep_focus` in the dialog gives it back when that window closes)
+                let over = self.media.viewer.is_some() || self.media.player.is_some();
                 if over && let Some(id) = ui.memory(|m| m.focused()).filter(|id| ui.ctx().read_response(*id).is_some_and(|r| r.layer_id == ui.layer_id())) {
                     ui.memory_mut(|m| m.surrender_focus(id));
                 }
@@ -562,7 +571,7 @@ impl App {
                     let tile_w = (width - GAP * (cols - 1) as f32) / cols as f32;
                     let (line_h, gap) = if view == View::Grid { (tile_w * 0.66 + TILE_TEXT, GAP) } else { (LIST_H, 2.0) };
                     let lines = n.div_ceil(cols);
-                    let draw = Draw { app: self, look, burning: &burning, view, twelve, year: crate::dates::now().year(), n };
+                    let draw = Draw { app: self, look, burning: &burning, view, twelve, year: crate::dates::now().year(), n, popup: egui::Popup::is_any_open(ui.ctx()) };
                     let mut go: Option<usize> = None;
                     let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, gap);
                     let area = crate::kit::scroll_top(egui::ScrollArea::vertical().id_salt("files-items").max_height(height).auto_shrink([false, false]), first).show_rows(ui, line_h, lines, |ui, range| {
@@ -580,7 +589,7 @@ impl App {
                             }
                         }
                         // the keyboard: arrows, Home and End move by the list's order; the line they reach is scrolled to and drawn next
-                        if let Some(at) = out.at.filter(|_| draw.app.media.viewer.is_none()) {
+                        if let Some(at) = out.at.filter(|_| !over) {
                             let key = ui.input(|i| [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Home, egui::Key::End].into_iter().find(|k| i.key_pressed(*k)));
                             let to = key.map_or(at, |k| step(at, n, cols, k));
                             if to != at {
@@ -598,6 +607,11 @@ impl App {
                     ui.add_space(spacing - gap); // (the area was followed by the lines' gap, not the body's)
                     if out.focused {
                         look.focus = None;
+                    }
+                    // (Esc takes the focus from everything, and the search box would have it next)
+                    if let Some(i) = out.menu.filter(|_| ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+                        look.focus = look.shown.get(i).map(|&row| rows[row].id.clone());
+                        ui.ctx().request_repaint();
                     }
                     if let Some(to) = go {
                         look.focus = Some(rows[look.shown[to]].id.clone());
@@ -621,12 +635,14 @@ impl App {
                     if some > 0 {
                         text += &format!("  ·  {some} selected ({})", media::human_size(bytes));
                     }
-                    let said = ui.label(crate::kit::caption(&text));
-                    // (read out when it has settled, not for every page on its way)
+                    // (painted, and told to a screen reader when it has settled: not for every page on its way)
+                    let line = one_line(ui, &text, crate::kit::CAPTION, pal().muted, ui.available_width());
+                    let (rect, said) = ui.allocate_exact_size(line.size(), Sense::hover());
+                    ui.painter().galley(rect.min, line, pal().muted);
                     if !dlg.loading && !more {
                         look.said = text;
                     }
-                    crate::a11y::name(&said, &look.said);
+                    said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &look.said));
                     crate::a11y::live(&said, ui.ctx(), egui::accesskit::Live::Polite);
                     if idle && !unasked {
                         asked = crate::kit::secondary(ui, "Load more", true);
@@ -650,9 +666,12 @@ impl App {
         let look = &mut dlg.look;
         let id_at = |look: &Look, i: usize| look.shown.get(i).and_then(|&row| dlg.rows.get(row)).map(|r| r.id.clone());
         let mut jump = None;
+        // (one pass over the messages for a selection, not one per file)
+        let selecting = all || matches!(out.act, Some(Act::Toggle(_) | Act::Range(_)));
+        let burn: HashSet<String> = if selecting { self.burn_files_shown().map(str::to_string).chain(self.burn.files.borrow().iter().cloned()).collect() } else { HashSet::new() };
         match out.act {
             Some(Act::Toggle(i)) => {
-                if let Some(id) = id_at(look, i).filter(|id| !self.is_burn_file(id)) {
+                if let Some(id) = id_at(look, i).filter(|id| !burn.contains(id)) {
                     if !look.picked.remove(&id) {
                         look.picked.insert(id.clone());
                     }
@@ -662,7 +681,7 @@ impl App {
             Some(Act::Range(i)) => {
                 let from = look.anchor.as_ref().and_then(|a| look.shown.iter().position(|&row| dlg.rows[row].id == *a)).unwrap_or(i);
                 for k in from.min(i)..=from.max(i) {
-                    if let Some(id) = id_at(look, k).filter(|id| !self.is_burn_file(id)) {
+                    if let Some(id) = id_at(look, k).filter(|id| !burn.contains(id)) {
                         look.picked.insert(id);
                     }
                 }
@@ -680,7 +699,7 @@ impl App {
             None => {}
         }
         if all {
-            let ids: Vec<String> = look.shown.iter().map(|&row| dlg.rows[row].id.clone()).filter(|id| !self.is_burn_file(id)).collect();
+            let ids: Vec<String> = look.shown.iter().map(|&row| dlg.rows[row].id.clone()).filter(|id| !burn.contains(id)).collect();
             look.picked.extend(ids);
         }
         if unfilter {
@@ -834,6 +853,117 @@ mod tests {
         frame(&ctx, &mut app, vec![egui::Event::Text("x".into())], Default::default());
         frame(&ctx, &mut app, vec![], Default::default());
         assert!(ctx.memory(|m| m.focused()).is_none() && app.fl.dlg.as_ref().unwrap().look.filter.query.is_empty());
+        // nor under the player, which is a window over this one too
+        (app.media.viewer, app.media.player) = (None, Some(crate::player::Player::new(&preview::row_info(&row("f-9", "song.mp3", false)))));
+        (0..3).for_each(|_| drop(frame(&ctx, &mut app, vec![], Default::default())));
+        frame(&ctx, &mut app, vec![egui::Event::Text("x".into())], Default::default());
+        frame(&ctx, &mut app, vec![], Default::default());
+        assert!(ctx.memory(|m| m.focused()).is_none() && app.fl.dlg.as_ref().unwrap().look.filter.query.is_empty());
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]
+    }
+
+    fn focused(ctx: &egui::Context) -> Option<egui::Id> {
+        ctx.memory(|m| m.focused())
+    }
+
+    fn item(id: &str) -> Option<egui::Id> {
+        Some(egui::Id::unique(("files-item", id)))
+    }
+
+    /// The keyboard on this file, as an arrow key would put it there.
+    fn focus(ctx: &egui::Context, app: &mut App, id: &str) {
+        app.fl.dlg.as_mut().unwrap().look.focus = Some(id.into());
+        (0..3).for_each(|_| drop(frame(ctx, app, vec![], Default::default())));
+        assert_eq!(focused(ctx), item(id));
+    }
+
+    #[test]
+    fn the_keys_belong_to_an_open_menu_and_esc_gives_them_back_to_its_file() {
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, vec![row("f-1", "report.pdf", false), row("f-2", "setup.exe", false), row("f-3", "tool.dmg", false), row("f-4", "plan.docx", false)]);
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let saves = || sent.try_iter().filter_map(|c| if let Cmd::SaveFile { saving, .. } = c { Some((saving.id.clone(), saving.open)) } else { None }).collect::<Vec<_>>();
+        for list in [false, true] {
+            app.demo_files_look(list, &[]);
+            // Enter and Space on a document for another program show its menu: nothing is opened without the labelled choice
+            for k in [egui::Key::Enter, egui::Key::Space] {
+                focus(&ctx, &mut app, "f-4");
+                frame(&ctx, &mut app, key(k), Default::default());
+                let menu = frame(&ctx, &mut app, vec![], Default::default());
+                assert!(menu.iter().any(|(l, _)| l == "Open") && saves().is_empty() && app.media.viewer.is_none(), "{k:?}, list {list}: {menu:?}");
+                // Esc closes the menu, and the keyboard is on its file again, not in the search box
+                frame(&ctx, &mut app, key(egui::Key::Escape), Default::default());
+                (0..3).for_each(|_| drop(frame(&ctx, &mut app, vec![], Default::default())));
+                assert_eq!(focused(&ctx), item("f-4"), "{k:?}, list {list}");
+            }
+            // the arrow keys move in the menu, not among the files behind it: Enter then acts on the file whose menu it is
+            focus(&ctx, &mut app, "f-2");
+            frame(&ctx, &mut app, key(egui::Key::Enter), Default::default());
+            frame(&ctx, &mut app, vec![], Default::default());
+            frame(&ctx, &mut app, key(egui::Key::ArrowDown), Default::default());
+            frame(&ctx, &mut app, vec![], Default::default());
+            assert!(![item("f-1"), item("f-3"), item("f-4")].contains(&focused(&ctx)), "list {list}");
+            frame(&ctx, &mut app, key(egui::Key::Enter), Default::default());
+            frame(&ctx, &mut app, vec![], Default::default());
+            assert_eq!(saves(), [("f-2".to_string(), false)], "list {list}");
+            let done = app.fl.busy[0].clone();
+            app.on_saved(&done, app.fl.life, Err(String::new()));
+        }
+    }
+
+    #[test]
+    fn the_file_has_the_keyboard_again_when_the_viewer_closes() {
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, vec![row("f-0", "notes.txt", false), row("f-1", "more.txt", false)]);
+        app.tx = std::sync::mpsc::channel().0;
+        click(&ctx, &mut app, "more.txt,", Default::default());
+        assert!(app.media.viewer.is_some());
+        // (as the app draws them: the viewer, then the window under it)
+        let both = |app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.show_viewer(ui);
+                app.files_ui(ui);
+            });
+            out.textures_delta.clear();
+        };
+        (0..5).for_each(|_| both(&mut app));
+        assert_ne!(focused(&ctx), item("f-1"));
+        app.media.viewer = None;
+        (0..8).for_each(|_| both(&mut app));
+        assert_eq!(focused(&ctx), item("f-1"));
+    }
+
+    #[test]
+    fn what_a_save_all_refuses_or_a_second_one_does_not_wipe_what_a_single_save_said() {
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, vec![]);
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.burn.files.borrow_mut().insert("f-6".into());
+        let started = || sent.try_iter().filter_map(|c| if let Cmd::SaveFile { saving, life, .. } = c { Some((saving, life)) } else { None }).collect::<Vec<_>>();
+        let files = |ids: &[&str]| ids.iter().map(|id| (id.to_string(), "a.txt".to_string())).collect::<Vec<_>>();
+        app.save_all(files(&["f-0", "f-1", "f-2", "f-3"]));
+        let mut going = started();
+        app.file_action("s-1", "one.txt", false);
+        let single = started().remove(0);
+        app.on_saved(&single.0, single.1, Ok((PathBuf::from("/x/one.txt"), false)));
+        let warned = "Saved to /x/one.txt (could not mark it as downloaded: do not open it unless you trust it)";
+        // a second "Save N files" while the first runs: a burn-on-read file, and one that is on its way already
+        app.save_all(files(&["f-6", "f-0"]));
+        assert_eq!(app.fl.note.as_ref().unwrap().text(), warned);
+        while let Some((saving, life)) = going.pop() {
+            app.on_saved(&saving, life, Ok((PathBuf::from("/x"), true)));
+            if !app.fl.queue.is_empty() || app.fl.busy.iter().any(|s| s.batch) {
+                assert_eq!(app.fl.note.as_ref().unwrap().text(), warned, "after {}", saving.id);
+            }
+            going.extend(started());
+        }
+        assert_eq!(app.fl.note.as_ref().unwrap().text(), format!("{warned}  ·  Saved 4 of 6 files to Downloads; the others failed or were cancelled"));
     }
 
     #[test]
@@ -849,13 +979,16 @@ mod tests {
         look(&mut app, "nothing like it");
         // the server answers each page with files that do not match
         let answer = |app: &mut App, ctx: &egui::Context| {
-            let mut pages = 0;
+            let (mut pages, mut said) = (0, None);
             for _ in 0..12 {
                 let seen = frame(ctx, app, vec![], Default::default());
                 for c in sent.try_iter() {
                     let Cmd::ChannelFiles { channel, page, seq, .. } = c else { continue };
                     pages += 1;
                     assert!(seen.iter().any(|(l, _)| l.contains("Looking through older files")), "{seen:?}");
+                    // (a screen reader hears the count when loading has settled, not for every page)
+                    let count = seen.iter().find(|(l, _)| l.ends_with(" files")).map(|(l, _)| l.clone());
+                    assert_eq!(*said.get_or_insert(count.clone()), count);
                     let rows = (0..PER_PAGE).map(|n| row(&format!("g-{page}-{n}"), "other.png", true)).collect();
                     app.on_channel_files(channel, page, seq, Ok(Page { rows, sent: PER_PAGE }));
                 }
@@ -866,6 +999,11 @@ mod tests {
         let seen = frame(&ctx, &mut app, vec![], Default::default());
         let has = |what: &str| seen.iter().any(|(l, _)| l.contains(what));
         assert!(has("Load more") && has("No files match among those loaded so far") && !has("Looking through"), "{seen:?}");
+        assert!(has(&format!("0 of {} files", PER_PAGE * 4)), "{seen:?}");
+        // another search, typed in the box, starts the count again
+        click(&ctx, &mut app, "Search file names", Default::default());
+        frame(&ctx, &mut app, vec![egui::Event::Text("z".into())], Default::default());
+        assert_eq!(answer(&mut app, &ctx), usize::from(AUTO_PAGES), "typed: {:?}", app.fl.dlg.as_ref().unwrap().look.filter.query);
         click(&ctx, &mut app, "Load more", Default::default());
         assert_eq!(answer(&mut app, &ctx), usize::from(AUTO_PAGES) + 1, "asked for: that page and a few more");
         // another search starts the count again
@@ -887,9 +1025,6 @@ mod tests {
         let asked = app.pics.want_files.borrow().len();
         assert!(asked > 0 && asked <= drawn, "{asked} pictures asked for: only for the tiles in sight");
         app.fl.dlg.as_mut().unwrap().look.focus = Some("f-0".into());
-        let key = |key| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }];
-        let focused = |ctx: &egui::Context| ctx.memory(|m| m.focused());
-        let item = |id: &str| Some(egui::Id::unique(("files-item", id)));
         (0..3).for_each(|_| drop(frame(&ctx, &mut app, vec![], Default::default())));
         assert_eq!(focused(&ctx), item("f-0"));
         frame(&ctx, &mut app, key(egui::Key::Tab), Default::default());

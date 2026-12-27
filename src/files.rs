@@ -761,12 +761,14 @@ impl App {
     /// "Save all": these go to Downloads, a few at a time, and one line says how it went.
     fn save_all(&mut self, files: Vec<(String, String)>) {
         self.fl.queue.extend(files);
+        if self.fl.batch.is_none() {
+            self.fl.note = None; // (not by a second one while the first runs: what a single save said meanwhile stays)
+        }
         self.fl.batch.get_or_insert_default();
-        self.fl.note = None;
         self.pump_saves();
     }
 
-    /// Start waiting files while there is room, always leaving one place for a single Save or Open; one that is refused (a burn-on-read file, one already on its way) counts as not saved.
+    /// Start waiting files while there is room, in at most three of the four places (so one single Save or Open can start meanwhile); one that is refused (a burn-on-read file, one already on its way) counts as not saved.
     fn pump_saves(&mut self) {
         while self.fl.busy.len() < MAX_BUSY && self.fl.busy.iter().filter(|s| s.batch).count() < MAX_BUSY - 1 && let Some((id, name)) = self.fl.queue.pop_front() {
             let before = self.fl.busy.len();
@@ -800,12 +802,17 @@ impl App {
         if safe_id(id).is_err() {
             return;
         }
+        // (a file of "Save all" that is refused counts as not saved, and says nothing over what a single save said)
         if self.is_burn_file(id) {
-            self.note(format!("{name} is in a burn-on-read message: it can only be viewed here."), None);
+            if !batch {
+                self.note(format!("{name} is in a burn-on-read message: it can only be viewed here."), None);
+            }
             return;
         }
         if self.fl.busy.iter().any(|s| s.id == id) {
-            self.note(format!("{name} is already being saved."), None);
+            if !batch {
+                self.note(format!("{name} is already being saved."), None);
+            }
             return;
         }
         if self.fl.busy.len() >= MAX_BUSY {

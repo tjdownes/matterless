@@ -8,10 +8,10 @@ The full per-feature notes written during development, kept for reference. The r
 - **The Files window is larger and shows the files, not buttons**: a **grid** with large pictures (and an icon with the extension for everything else) or a **list** with one line per file (name, size, sender, date; nothing wraps, long names are cut in the middle so the extension stays).
 - **A click previews or plays.** For any other file it shows the menu ("⋯" beside the name, or a right click): **Preview** or **Play**, **Open**, **Save**, **Save as…**, **Go to message**, **Copy public link**, **Select**. No click hands a file to another program: that is the menu's **Open** (`docs/decisions.md`).
 - **Finding**: search by file name, filters by kind and sender, sort by date, name or size. They look at the files loaded so far; when little matches, three more pages are fetched and then **Load more** asks.
-- **Several at once**: Cmd/Ctrl+click, Shift+click, Cmd/Ctrl+A; **Save N files** saves three at a time (a single Save or Open still starts meanwhile) with **Cancel all**, and one line at the end that keeps what a single save said meanwhile. A file that a filter hides is deselected.
+- **Several at once**: Cmd/Ctrl+click, Shift+click, Cmd/Ctrl+A; **Save N files** saves three at a time (so one more Save or Open can start meanwhile) with **Cancel all**, and one line at the end that keeps what a single save said meanwhile. A file that a filter hides is deselected.
 - **Keyboard and screen reader**: arrow keys, Home and End move between files, also after a click on one; Tab from a file reaches its "⋯"; each file says its place ("12 of 500"); the count line is read out when loading has settled.
 - **Size**: up to 5,000 files (was 500 with **Load more** for every page), loaded as you scroll; only the lines in view are drawn (about 0.08 ms a frame with 5,000 rows), and pictures are fetched only for what is in view once the list stands still.
-- **Unchanged**: programs, scripts and installers have no **Open**; burn-on-read files have no action at all.
+- **Unchanged**: programs, scripts and installers have no **Open**; burn-on-read files cannot be previewed, opened, saved or selected here; their menu has only **Go to message**.
 - Developers: demo scenes `files`, `fileslist` and `filespick`.
 
 ## Unreleased (as developed)

@@ -4,7 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **The Files window is a file browser** (spec 078, bead mtl-tzyx): a grid of pictures or a one-line list, search by name, filters by kind and sender, sort, a menu per file (**Open**, **Save**, **Save as…**, **Go to message**, **Copy public link**, **Select**), saving several at once, arrow keys, and up to 5,000 files loaded as you scroll. A click previews or plays; no click hands a file to another program. Detail: `docs/changelog-detail.md`.
+- The Files window is a file browser: a grid of pictures or a list, search, filters, sort, a menu per file, and saving several at once.
 
 ## 0.6.0 (2026-12-26)
 
