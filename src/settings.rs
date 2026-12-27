@@ -218,8 +218,8 @@ pub struct Settings {
     /// Off by default: start when the user signs in to the computer (see `autostart`; the entry is written when this changes).
     #[serde(deserialize_with = "lenient")]
     pub start_at_login: bool,
-    /// Draw LaTeX formulas, as chosen here; `None`: never chosen, so on (`latex_on`). 0.6.0, where the default was off, wrote `false` in
-    /// every file, chosen or not: they keep it.
+    /// Draw LaTeX formulas, as chosen here; `None`: never chosen, so on (`latex_on`). Development builds before 0.6.0, where the
+    /// default was off, wrote `false` in every file, chosen or not: they keep it.
     #[serde(deserialize_with = "lenient")]
     pub show_latex: Option<bool>,
 }
@@ -1210,7 +1210,7 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) ->
 mod tests {
     #[test]
     fn latex_is_on_unless_the_config_says_off() {
-        // 0.5.0 knew no such switch; 0.6.0 wrote it in every file, `false` unless it was turned on.
+        // 0.5.0 knew no such switch; development builds after it wrote it in every file, `false` unless it was turned on.
         // A damaged value is no choice, so it is the default: on
         let v050 = r#"{"theme":"Light","sound":true}"#;
         for (file, on) in [("{}", true), (v050, true), (r#"{"show_latex":null}"#, true), (r#"{"show_latex":"false"}"#, true), (r#"{"show_latex":false}"#, false), (r#"{"show_latex":true}"#, true)] {
