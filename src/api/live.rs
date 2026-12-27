@@ -54,16 +54,16 @@ pub enum WsEvent {
     Scheduled,
     /// A followed thread changed (new reply, read, follow or unfollow, here or on another device): the thread list is out of date.
     Threads,
-    /// A channel was renamed, edited, converted or restored (`channel_updated`, `channel_converted`, `channel_restored`): refetch the list.
-    ChannelChanged,
+    /// A channel was renamed, edited, converted or restored (`channel_updated`, `channel_converted`, `channel_restored`) or deleted (`channel_deleted`): refetch the list. Carries the channel.
+    ChannelChanged(Option<String>),
     /// The bookmarks of this channel changed.
     Bookmarks(String),
     /// My settings for a channel changed (`channel_member_updated`; muted here, by a muted category or on another device): (channel id, user id, muted).
     MemberMuted(String, String, crate::notify::ChannelProps),
     /// Somebody added a custom emoji (`emoji_added`).
     EmojiAdded(crate::custom_emoji::Emoji),
-    /// I was added to or removed from a channel, or one was deleted (`user_added`, `user_removed`, `channel_deleted`): refetch the list. Carries the user and the team the event names (`None` when it names none).
-    ChannelMember(Option<String>, Option<String>),
+    /// I was added to or removed from a channel, or one was deleted (`user_added`, `user_removed`, `channel_deleted`): refetch the list. Carries the user, the team and the channel the event names (`None` when it names none).
+    ChannelMember(Option<String>, Option<String>, Option<String>),
     /// A team event (`added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`).
     Team(crate::teams::TeamEvent),
     /// The server's settings changed (`config_changed`): whether burn-on-read is offered now, and its seconds.
@@ -75,7 +75,8 @@ pub enum WsEvent {
     /// The connection is up and answering.
     Connected,
     /// I read channels, here or on another device (`multiple_channels_viewed`).
-    Viewed,
+    /// With them: whom it was sent to ("": not said), and each channel with the time of the last post that is read there (`channel_times`).
+    Viewed(String, Vec<(String, i64)>),
     /// A connection was made: its socket, so that it can be closed from outside.
     Socket(Arc<TcpStream>),
     /// The connection's thread is awake: at least every `WS_TICK`.
@@ -186,8 +187,8 @@ pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
 pub(super) const PREFS_LIVE_MAX: usize = 100;
 
 /// `preferences_changed` and `preferences_deleted` carry a JSON list in `data.preferences`, `preference_changed` one object in `data.preference`
-/// (both as strings). Only the sidebar's (favorites too), saved posts, the emoji skin tone, my theme, my recent custom statuses
-/// and my choice of collapsed reply threads are kept;
+/// (both as strings). Only the sidebar's (favorites too), saved posts, the emoji skin tone, my theme, my recent custom statuses,
+/// my choice of collapsed reply threads and the settings the app shares with my account are kept;
 /// anything else (or an unreadable value) is ignored.
 fn prefs_event(v: &Value) -> Option<WsEvent> {
     let one = v["event"] == "preference_changed";
@@ -197,8 +198,8 @@ fn prefs_event(v: &Value) -> Option<WsEvent> {
     let wanted = |p: &Value| match p["category"].as_str() {
         Some("direct_channel_show" | "group_channel_show" | "favorite_channel" | "flagged_post" | "sidebar_settings" | "emoji" | "teams_order" | "theme" | "light_theme" | "dark_theme") => true,
         Some("custom_status") => p["name"] == "recent_custom_statuses",
-        Some("display_settings") => p["name"] == "collapsed_reply_threads" || p["name"] == "sync_theme_with_os",
-        _ => false,
+        Some("display_settings") if p["name"] == "collapsed_reply_threads" || p["name"] == "sync_theme_with_os" => true,
+        _ => crate::serverprefs::synced(p),
     };
     let keep: Vec<Value> = items.into_iter().filter(wanted).collect();
     (!keep.is_empty()).then(|| WsEvent::Prefs(keep, v["event"] == "preferences_deleted"))
@@ -210,6 +211,12 @@ pub fn typing_scope(channel: &str, root: &str) -> String {
     if root.is_empty() { channel.to_string() } else { format!("{channel}/{root}") }
 }
 
+/// The channel an event is about: the server sends it there, or names it in the data when it goes to a team or a person.
+fn channel_of(v: &Value) -> Option<String> {
+    let to = v["broadcast"]["channel_id"].as_str().filter(|c| !c.is_empty());
+    to.or_else(|| v["data"]["channel_id"].as_str()).filter(|c| safe_id(c).is_ok()).map(String::from)
+}
+
 /// `post_edited` / `post_deleted` events: `data.post` is the whole post as a JSON string. Anything else (or an unreadable post) is ignored.
 pub(super) fn post_change_event(v: &Value) -> Option<WsEvent> {
     if matches!(v["event"].as_str(), Some("draft_created" | "draft_updated" | "draft_deleted")) {
@@ -217,7 +224,7 @@ pub(super) fn post_change_event(v: &Value) -> Option<WsEvent> {
         return ServerDraft::parse(&d).map(|d| WsEvent::Draft(v["event"] == "draft_deleted", Box::new(d)));
     }
     if matches!(v["event"].as_str(), Some("channel_updated" | "channel_converted" | "channel_restored")) {
-        return Some(WsEvent::ChannelChanged);
+        return Some(WsEvent::ChannelChanged(channel_of(v)));
     }
     if v["event"] == "emoji_added" {
         let e: Value = serde_json::from_str(v["data"]["emoji"].as_str()?).ok()?;
@@ -231,17 +238,19 @@ pub(super) fn post_change_event(v: &Value) -> Option<WsEvent> {
     }
     if matches!(v["event"].as_str(), Some("user_added" | "user_removed")) {
         let key = |k: &str| v["data"][k].as_str().map(String::from);
-        return Some(WsEvent::ChannelMember(key("user_id"), key("team_id")));
+        return Some(WsEvent::ChannelMember(key("user_id"), key("team_id"), channel_of(v)));
     }
     if matches!(v["event"].as_str(), Some("channel_bookmark_created" | "channel_bookmark_updated" | "channel_bookmark_deleted" | "channel_bookmark_sorted")) {
         let channel = v["broadcast"]["channel_id"].as_str().filter(|c| safe_id(c).is_ok())?;
         return Some(WsEvent::Bookmarks(channel.to_string()));
     }
     if v["event"] == "channel_deleted" {
-        return Some(WsEvent::ChannelChanged);
+        return Some(WsEvent::ChannelChanged(channel_of(v)));
     }
     if v["event"] == "multiple_channels_viewed" {
-        return Some(WsEvent::Viewed);
+        let times = v["data"]["channel_times"].as_object().into_iter().flatten().take(FLAGS_MAX);
+        let user = v["broadcast"]["user_id"].as_str().unwrap_or("").to_string();
+        return Some(WsEvent::Viewed(user, times.filter(|(id, _)| safe_id(id).is_ok()).filter_map(|(id, at)| Some((id.clone(), at.as_i64()?))).collect()));
     }
     if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
         let r: Reaction = serde_json::from_str(v["data"]["reaction"].as_str()?).ok()?;

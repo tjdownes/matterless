@@ -5,8 +5,15 @@
 //! run only with `MATTERLESS_TEST_SERVER` set; no other host is ever contacted. Nothing here touches the keychain or the app's files.
 
 mod account;
+mod admin;
+mod channels;
 pub(crate) mod device;
 mod drafts;
+mod everyday;
+mod finding;
+mod live;
+mod messages;
+mod people;
 mod reading;
 mod security_window;
 mod sign_out;
@@ -496,7 +503,7 @@ fn channel_management_and_a_group_message_made_a_channel() {
     let body = crate::channels::rename_body(&channel.display_name, &channel.name, "Renamed", &name).unwrap().unwrap();
     let now = alice.patch_channel(&channel.id, body).unwrap();
     assert_eq!((now.display_name.as_str(), now.name.as_str()), ("Renamed", name.as_str()));
-    wait(&rx, "rename", |e| matches!(e, WsEvent::ChannelChanged));
+    wait(&rx, "rename", |e| matches!(e, WsEvent::ChannelChanged(Some(_))));
     assert_eq!(bob.channel(&channel.id).unwrap().display_name, "Renamed");
     let (_, other) = room(&alice, &bob);
     assert!(refused(alice.patch_channel(&channel.id, json!({"name": other.name})), "400"), "a web name was taken twice");
@@ -512,7 +519,7 @@ fn channel_management_and_a_group_message_made_a_channel() {
     let admin = s.login("admin");
     assert!(refused(alice.convert_channel(&channel.id, true), "403"));
     assert_eq!(admin.convert_channel(&channel.id, true).unwrap().kind, "P");
-    wait(&rx, "conversion", |e| matches!(e, WsEvent::ChannelChanged));
+    wait(&rx, "conversion", |e| matches!(e, WsEvent::ChannelChanged(Some(_))));
     assert!(refused(carol.c.join_channel(&channel.id), "403"), "anyone can join a private channel");
     assert_eq!(admin.convert_channel(&channel.id, false).unwrap().kind, "O");
 
@@ -958,6 +965,45 @@ fn live_connection_of_another_server() {
     // signed out elsewhere
     me.logout().unwrap();
     told(&rx, "end of the session", |e| matches!(e, Evt::ServerEnded(u, SIGNED_OUT) if *u == s.url));
+}
+
+/// `multiple_channels_viewed` goes to who read, not to the others in the channel; and what a new account has none of is an empty list: the
+/// server's 404 has its version (`api::own`), or these would be errors.
+#[test]
+#[ignore = "needs the local test server"]
+fn only_the_reader_is_told_what_was_read_and_a_new_account_has_no_lists() {
+    let Some(s) = Server::get() else { return };
+    let (reader, other, alice) = (person(&s), person(&s), s.login("alice"));
+    assert_eq!(reader.c.teams_order().unwrap(), "");
+    assert!(reader.c.recent_emojis().unwrap().is_empty() && reader.c.favorite_ids().unwrap().is_empty() && reader.c.flagged_ids().unwrap().is_empty());
+
+    let (_, channel) = room(&alice, &reader.c);
+    alice.add_channel_member(&channel.id, &other.id).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let _stop = Undo("the end of two connections", { let stop = stop.clone(); move || { stop.store(true, Ordering::Relaxed); Ok(()) } });
+    for (who, p) in [&reader, &other].into_iter().enumerate() {
+        let (c, stop, tx) = (p.c.clone(), stop.clone(), tx.clone());
+        std::thread::spawn(move || ws_loop(c, stop, move |e| drop(tx.send((who, e)))));
+    }
+    let next = |what: &str| rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| panic!("no {what}"));
+    let mut up = [false; 2];
+    while up != [true; 2] {
+        if let (who, WsEvent::Connected) = next("connection") { up[who] = true }
+    }
+    let post = send(&alice, &channel.id, "", "read me");
+    reader.c.mark_read(&channel.id).unwrap();
+    send(&alice, &channel.id, "", "the end");
+    // both get the message after it, so whatever the reading caused is in by then
+    let (mut viewed, mut ended) = (vec![], [false; 2]);
+    while ended != [true; 2] {
+        match next("message") {
+            (who, WsEvent::Viewed(user, times)) => viewed.push((who, user, times)),
+            (who, WsEvent::Post(p, ..)) if p.message == "the end" => ended[who] = true,
+            _ => {}
+        }
+    }
+    assert_eq!(viewed, [(0, reader.id.clone(), vec![(channel.id.clone(), post.create_at)])]);
 }
 
 /// Two servers in the app at once: the two names of this computer, with another account on each, and one receiver as in the app.

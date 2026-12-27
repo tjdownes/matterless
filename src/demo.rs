@@ -366,7 +366,7 @@ impl crate::App {
 /// The newer version the update scenes announce.
 fn demo_offer() -> update_core::Offer {
     let asset = update_core::Asset { os: "macos".into(), arch: "aarch64".into(), kind: "dmg".into(), url: "https://github.com/tjdownes/matterless/releases/download/v0.5.0/matterless-0.5.0-arm64.dmg".into(), sha256: "ab".repeat(32), size: 30_000_000 };
-    update_core::Offer { version: "0.5.0".into(), published_at: String::new(), notes: "Read receipts.\nDelete for everyone.\nFaster start-up.".into(), asset }
+    update_core::Offer { version: "0.5.0".into(), notes: "Read receipts.\nDelete for everyone.\nFaster start-up.".into(), asset }
 }
 
 impl crate::App {
@@ -725,7 +725,7 @@ pub fn events(scene: &str) -> Vec<Evt> {
         Evt::Caps(crate::priority::Caps::parse(&json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "true", "PersistentNotificationIntervalMinutes": "5", "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600", "EnableConfirmNotificationsToChannel": "true", "EnableLatex": "true", "EnableInlineLatex": "true"}))),
         Evt::Names(names()),
         Evt::Channels(team_id().into(), channels()),
-        Evt::Members(team_id().into(), members()),
+        Evt::Members(team_id().into(), members(), std::time::Instant::now()),
         Evt::Favs(Ok(favorites())),
         Evt::Statuses(statuses()),
         Evt::Flags(Ok(vec!["p-s1".into(), "p-s2".into(), "p-s3".into()])),

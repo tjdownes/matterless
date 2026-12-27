@@ -197,18 +197,27 @@ fn thread_urls_check_their_ids() {
 fn channel_events_ask_for_a_refetch() {
     for e in ["channel_updated", "channel_converted", "channel_restored", "channel_deleted"] {
         let v = serde_json::from_str::<super::Value>(&format!(r#"{{"event":"{e}","data":{{}}}}"#)).unwrap();
-        assert!(matches!(super::post_change_event(&v), Some(super::WsEvent::ChannelChanged)), "{e}");
+        assert!(matches!(super::post_change_event(&v), Some(super::WsEvent::ChannelChanged(_))), "{e}");
+    }
+}
+
+#[test]
+fn a_change_of_a_channel_names_it() {
+    // (as the server sends them: to the channel, or to the team with the channel in the data)
+    for (event, to, data) in [("channel_updated", "c1", ""), ("channel_converted", "", "c1"), ("channel_restored", "", "c1"), ("channel_deleted", "c1", "c1"), ("channel_deleted", "", "c1")] {
+        let e = super::json!({"event": event, "data": {"channel_id": data}, "broadcast": {"channel_id": to}});
+        assert!(matches!(super::post_change_event(&e), Some(super::WsEvent::ChannelChanged(Some(c))) if c == "c1"), "{event}");
     }
 }
 
 #[test]
 fn membership_events_name_their_user() {
     let ev = |e: &str, d: &str| serde_json::from_str::<super::Value>(&format!(r#"{{"event":"{e}","data":{d}}}"#)).unwrap();
-    assert!(matches!(super::post_change_event(&ev("user_added", r#"{"user_id":"u1"}"#)), Some(super::WsEvent::ChannelMember(Some(u), None)) if u == "u1"));
-    assert!(matches!(super::post_change_event(&ev("user_added", r#"{"user_id":"u1","team_id":"t1"}"#)), Some(super::WsEvent::ChannelMember(_, Some(t))) if t == "t1"));
+    assert!(matches!(super::post_change_event(&ev("user_added", r#"{"user_id":"u1"}"#)), Some(super::WsEvent::ChannelMember(Some(u), None, None)) if u == "u1"));
+    assert!(matches!(super::post_change_event(&ev("user_added", r#"{"user_id":"u1","team_id":"t1"}"#)), Some(super::WsEvent::ChannelMember(_, Some(t), None)) if t == "t1"));
     // to the removed user: channel_id and remover_id, no user_id; the channel-scoped copy names the user
-    assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"channel_id":"c","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(None, None))));
-    assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"user_id":"u2","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(Some(u), None)) if u == "u2"));
+    assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"channel_id":"c","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(None, None, Some(c))) if c == "c"));
+    assert!(matches!(super::post_change_event(&ev("user_removed", r#"{"user_id":"u2","remover_id":"r"}"#)), Some(super::WsEvent::ChannelMember(Some(u), None, None)) if u == "u2"));
 }
 
 #[test]
@@ -359,6 +368,23 @@ fn broken_attachment_metadata_never_fails_the_page() {
     }
 }
 
+/// serde_json reads an object that begins with one of these keys in a way of its own when its feature `raw_value` or `arbitrary_precision` is
+/// on, and any dependency can switch those on for the whole app (`deny.toml` forbids it). Then one post could fail its page, or pass off
+/// a text as real props.
+#[test]
+fn a_key_that_serde_json_uses_itself_is_plain_data_in_a_post() {
+    for key in ["$serde_json::private::RawValue", "$serde_json::private::Number"] {
+        for value in ["1", "null", r#""{\"username\":\"mallory\"}""#, r#""12""#] {
+            for field in ["props", "metadata"] {
+                let body = format!(r#"{{"order":["b","a"],"posts":{{"a":{{"id":"a","user_id":"u","channel_id":"c","message":"m","{field}":{{"{key}":{value}}}}},
+                    "b":{{"id":"b","user_id":"u","channel_id":"c","message":"m","props":{{"{key}":{value},"username":"bob"}}}}}}}}"#);
+                let p = super::oldest_first(&body).unwrap_or_else(|e| panic!("{field} {key} {value}: {e}"));
+                assert_eq!((p.len(), p[0].props.about.len(), p[1].props.about.as_slice()), (2, 0, ["bob".to_string()].as_slice()), "{field} {key} {value}");
+            }
+        }
+    }
+}
+
 #[test]
 fn acknowledgement_and_burn_events_are_read_and_junk_is_ignored() {
     let ev = |name: &str, data: &str| serde_json::from_str::<serde_json::Value>(&format!(r#"{{"event":"{name}","data":{data}}}"#)).unwrap();
@@ -398,8 +424,12 @@ fn live_preference_events_keep_only_the_sidebar_ones_and_are_bounded() {
     for event in ["preferences_changed", "preferences_deleted"] {
         assert!(matches!(super::post_change_event(&ev(event, "preferences", list.into())), Some(super::WsEvent::Prefs(l, d)) if l.len() == 2 && d == (event == "preferences_deleted")));
     }
+    let shared = r#"[{"category":"display_settings","name":"military_time","value":"true"},{"category":"advanced_settings","name":"send_on_ctrl_enter","value":"true"},{"category":"advanced_settings","name":"formatting","value":"true"}]"#;
+    assert!(matches!(super::post_change_event(&ev("preferences_changed", "preferences", shared.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 2), "the settings the app shares with the account");
     let recent = r#"[{"category":"custom_status","name":"recent_custom_statuses","value":"[]"},{"category":"custom_status","name":"custom_status_modal_viewed","value":"1"}]"#;
     assert!(matches!(super::post_change_event(&ev("preferences_changed", "preferences", recent.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1 && l[0]["name"] == "recent_custom_statuses"));
+    let viewed = serde_json::json!({"event": "multiple_channels_viewed", "data": {"channel_times": {"c1": 7, "../x": 8, "c2": "9"}}, "broadcast": {"user_id": "me"}});
+    assert!(matches!(super::post_change_event(&viewed), Some(super::WsEvent::Viewed(u, l)) if u == "me" && l == [("c1".to_string(), 7)]));
     let added = |e: &str| super::post_change_event(&ev("emoji_added", "emoji", e.into()));
     assert!(matches!(added(r#"{"id":"e1","name":"party"}"#), Some(super::WsEvent::EmojiAdded(e)) if e.name == "party"));
     assert!(added(r#"{"id":"../x","name":"party"}"#).is_none() && added("nope").is_none());
@@ -664,6 +694,24 @@ fn client_of(answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static) ->
         Some(what.strip_prefix("GET /api/v4").and_then(&answer).map_or_else(|| reply("404 Not Found", 0, "{}"), |b| reply("200 OK", 0, &b)))
     });
     super::Client::from_token(&base, "t").unwrap()
+}
+
+/// The server has no empty list of preferences: it answers 404. One without its version is a proxy's, and says nothing about what I have.
+#[test]
+fn no_preferences_of_a_kind_are_an_empty_list_and_a_failure_is_not() {
+    let none = client_of(|_| None);
+    assert!(none.flagged_ids().unwrap().is_empty() && none.favorite_ids().unwrap().is_empty() && none.recent_emojis().unwrap().is_empty());
+    assert_eq!(none.teams_order().unwrap(), "");
+    let some = client_of(|path| Some(format!(r#"[{{"category":"x","name":"{}","value":"true"}}]"#, path.rsplit('/').next().unwrap())));
+    assert_eq!(some.favorite_ids().unwrap(), ["favorite_channel"]);
+    let base = scripted(|_, _| Some(reply("500 Internal Server Error", 0, "{}")));
+    let broken = super::Client::from_token(&base, "t").unwrap();
+    assert!(broken.flagged_ids().is_err() && broken.favorite_ids().is_err() && broken.teams_order().is_err());
+    let base = scripted(|_, _| Some(reply("404 Not Found", 0, "{}").replace("X-Version-Id: 12\r\n", "")));
+    let proxy = super::Client::from_token(&base, "t").unwrap();
+    assert!(proxy.flagged_ids().is_err() && proxy.favorite_ids().is_err() && proxy.recent_emojis().is_err() && proxy.teams_order().is_err());
+    assert!(proxy.my_status("me").is_err() && proxy.brand_image().is_err());
+    assert!(none.my_status("me").is_ok() && none.brand_image().unwrap().is_none());
 }
 
 #[test]

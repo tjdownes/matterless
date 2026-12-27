@@ -243,7 +243,7 @@ pub(crate) fn check_for_updates(out: &Out, manual: bool, seen: String) {
     let o = out.clone();
     let run = once(&UPDATE_CHECK, Box::new(move || {
         let result = crate::update::check(&seen);
-        if matches!(result, Ok(Some(_))) {
+        if result.as_ref().is_ok_and(|a| a.offer.is_some()) {
             crate::update_install::probe(); // the banner asks whether this copy can install it
         }
         o.send(Evt::Update { manual, result })
@@ -660,13 +660,14 @@ pub(crate) fn live_events(c: Client, out: &Out, stop: Arc<AtomicBool>, [hinted, 
             WsEvent::BurnOffered(on, secs) => live(Evt::BurnOffered(on, secs)),
             WsEvent::Bookmarks(c) => live(Evt::BookmarksStale(c)),
             WsEvent::Team(t) => live(Evt::TeamEvent(t)),
-            WsEvent::ChannelChanged => live(Evt::ChannelsStale(None, None)),
-            WsEvent::ChannelMember(u, t) => live(Evt::ChannelsStale(u, t)),
+            WsEvent::ChannelChanged(c) => live(Evt::ChannelsStale(None, None, c)),
+            WsEvent::ChannelMember(u, t, c) => live(Evt::ChannelsStale(u, t, c)),
             WsEvent::Categories(t) => live(Evt::CatsStale(t)),
             WsEvent::Reconnected => live(Evt::Resync),
             WsEvent::Draft(deleted, d) => live(Evt::DraftLive(deleted, d)),
             WsEvent::AuthFailed => {} // perhaps a gateway's: the `Retry` after it asks
-            WsEvent::Viewed | WsEvent::Socket(_) | WsEvent::Tick => {} // for the servers not on screen (`servers_live`)
+            WsEvent::Viewed(user, times) => live(Evt::ReadThere(user, times)),
+            WsEvent::Socket(_) | WsEvent::Tick => {} // for the servers not on screen (`servers_live`)
             WsEvent::Connected => {
                 fails.set(0);
                 live(Evt::Retry(0));

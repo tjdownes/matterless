@@ -402,6 +402,12 @@ impl App {
         self.admin.open.is_some() || self.admin.ask_leave.is_some() || self.admin.confirm.is_some() || self.admin.hooks.confirm_open() || self.admin.oauth.page.confirm_open() || self.admin.plugins.page.confirm_open() || self.admin.accounts.confirm_open() || self.admin.reports.confirm_open() || self.admin.config.confirm_open() || self.admin.schemes.confirm_open()
     }
 
+    #[cfg(test)]
+    pub fn bench_users(&mut self, n: usize) {
+        self.demo_admin("users");
+        self.admin.users.bench_fill(n);
+    }
+
     /// Screenshot scenes `adminusers`, `adminedition` and so on: that page with fixture rows.
     #[cfg(any(test, feature = "demo"))]
     pub fn demo_admin(&mut self, page: &'static str) {

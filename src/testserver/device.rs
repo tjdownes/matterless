@@ -80,6 +80,11 @@ impl Device {
         self.frame(vec![]).iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == text).then(|| t.visual_bounding_rect().center()) } else { None }).collect()
     }
 
+    /// How wide this (last drawn) text is.
+    pub(crate) fn width(&mut self, text: &str) -> f32 {
+        self.frame(vec![]).iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == text).then(|| t.visual_bounding_rect().width()) } else { None }).next_back().unwrap_or(0.0)
+    }
+
     /// A click on this text.
     #[track_caller]
     pub(crate) fn click(&mut self, text: &str) {
@@ -94,20 +99,75 @@ impl Device {
 
     /// Types into the (last drawn) box with this label, in place of what is there.
     pub(crate) fn type_in(&mut self, label: &str, text: &str) {
-        crate::icons::SEEN.with(|s| s.borrow_mut().clear());
-        self.frame(vec![]);
-        let at = crate::icons::SEEN.with(|s| s.borrow().iter().rev().find(|(l, _)| *l == format!("field {label}")).map(|s| s.1.center()));
-        self.press(at.unwrap_or_else(|| panic!("no box {label:?} in the window")));
+        self.tap(&format!("field {label}"));
+        self.replace(text);
+    }
+
+    /// Types into the box that has the focus, in place of what is there.
+    pub(crate) fn replace(&mut self, text: &str) {
         let all = |pressed| egui::Event::Key { key: egui::Key::A, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
         self.frame(vec![all(true), all(false)]);
         self.frame(vec![egui::Event::Text(text.into())]);
         self.frame(vec![]);
     }
 
+    /// A click on the (last drawn) control with this name in `icons::SEEN`: what has a picture and no text.
+    #[track_caller]
+    pub(crate) fn tap(&mut self, name: &str) {
+        crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+        self.frame(vec![]);
+        let at = crate::icons::SEEN.with(|s| s.borrow().iter().rev().find(|(l, _)| l == name).map(|s| s.1.center()));
+        self.press(at.unwrap_or_else(|| panic!("no {name:?} in the window")));
+    }
+
+    /// A click on a button of the bar over the message with this text ("Reply", "Save", "More actions").
+    #[track_caller]
+    pub(crate) fn tool(&mut self, message: &str, tool: &str) {
+        let at = self.all(message).pop().unwrap_or_else(|| panic!("no message {message:?} in the window"));
+        self.frame(vec![egui::Event::PointerMoved(at)]);
+        self.tap(&format!("tool {tool}"));
+    }
+
+    /// A choice in the "More actions" menu of the message with this text.
+    #[track_caller]
+    pub(crate) fn menu(&mut self, message: &str, item: &str) {
+        self.tool(message, "More actions");
+        self.click(item);
+    }
+
     pub(crate) fn press(&mut self, pos: egui::Pos2) {
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![]] {
             self.frame(events);
+        }
+    }
+
+    /// Turns the wheel down over this text, to bring up what is below it.
+    #[track_caller]
+    pub(crate) fn scroll(&mut self, over: &str, by: f32) {
+        let at = self.all(over).pop().unwrap_or_else(|| panic!("no {over:?} in the window"));
+        self.frame(vec![egui::Event::PointerMoved(at)]);
+        self.frame(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -by), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]);
+        rest(std::slice::from_mut(self), 0.5);
+    }
+
+    /// Presses this text once it is there and stands still; what is under `x` is scrolled down to it.
+    pub(crate) fn press_below(&mut self, x: f32, text: &str) {
+        let start = Instant::now();
+        let mut last = None;
+        loop {
+            let at = self.all(text).pop().filter(|p| p.y < 850.0); // (not at the edge, where it may be cut off)
+            match at {
+                Some(pos) if at == last => return self.press(pos),
+                Some(_) => {}
+                None => {
+                    let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -60.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
+                    self.frame(vec![egui::Event::PointerMoved(egui::pos2(x, 450.0)), wheel]);
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "no {text:?} in the window; status: {}", self.app.status);
+            last = at;
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -142,6 +202,17 @@ pub(crate) fn within(secs: u64, all: &mut [Device], what: &str, is: impl Fn(&[De
         all.iter_mut().for_each(|d| drop(d.frame(vec![])));
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Runs the apps until the `n`th one shows this text.
+#[track_caller]
+pub(crate) fn shown(all: &mut [Device], n: usize, text: &str) {
+    let start = Instant::now();
+    while all[n].all(text).is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(40), "no {text:?} in the window: {:?}", all[n].texts());
+        rest(all, 0.05);
+    }
+    rest(all, 0.3); // (it may still move)
 }
 
 /// Runs the apps for a while.

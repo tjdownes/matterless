@@ -400,7 +400,7 @@ pub mod tests {
                     bad.push(format!("{s}: a window without a title, or a button that says it is text: {:?} {:?}", n.role(), n.value().or(n.label())));
                 }
                 // in the admin console a button that repeats says whose it is
-                if s.starts_with("admin") && is_control(n) && n.label().is_some_and(|l| l != "Refresh" && !buttons.insert(l)) {
+                if s.starts_with("admin") && is_control(n) && n.label().is_some_and(|l| !buttons.insert(l)) {
                     bad.push(format!("{s}: two controls are called {:?}", n.label()));
                 }
             }
@@ -525,6 +525,34 @@ pub mod tests {
         let known = Default::default();
         let bad = every_scene(|s| walk(s, &known));
         assert!(bad.is_empty(), "{} problems:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// Tab goes to a message, then through what is in it, then its bar; Shift+Tab the same way back.
+    #[test]
+    fn tab_visits_a_message_before_its_own_buttons_and_shift_tab_goes_the_same_way_back() {
+        let (ctx, mut app, _) = scene("main");
+        let mut i = 40;
+        let mut go = |shift| {
+            let modifiers = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+            let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers };
+            for events in [vec![tab], vec![], vec![]] {
+                i += 1;
+                frame(&ctx, &mut app, i, events);
+            }
+            i += 1;
+            let nodes = step(&ctx, &mut app, i, vec![]);
+            let at = ctx.memory(|m| m.focused()).map(|id| id.accesskit_id());
+            nodes.into_iter().find(|(id, _)| Some(*id) == at).map_or_else(String::new, |(_, n)| n.label().or(n.value()).unwrap_or("").to_string())
+        };
+        while !go(false).starts_with("Message from bob") {}
+        let mut there: Vec<_> = std::iter::repeat_with(|| go(false)).take_while(|l| !l.starts_with("Message from cy")).collect();
+        assert_eq!(there.last().map(String::as_str), Some("More actions"), "the bar comes last");
+        there.truncate(there.iter().position(|l| l.starts_with("React with")).expect("the bar"));
+        assert!(there.len() >= 5 && there[0] == "Profile of bob" && there.iter().any(|l| l == "changelog"), "{there:?}");
+        // the bar is drawn only while the keyboard is on the message, so the way back comes to what is in it first
+        let mut back: Vec<_> = std::iter::repeat_with(|| go(true)).take_while(|l| !l.starts_with("Message from bob")).collect();
+        back.reverse();
+        assert_eq!(back, there);
     }
 
     /// The text of a burn-on-read message is in the tree only between opening it and its end, in view or not, whatever the server sent.

@@ -1,18 +1,32 @@
 # Releasing matterless
 
-Status: the macOS pipeline has run (dry run and the v0.5.0 tag). The Windows and Linux packages have their own workflows (below); the signed update manifest has its own, `manifest.yml`, run by hand after them (section "The update manifest"). Nothing is published until a tag build succeeds and you publish the draft.
+Status (2026-12-26): 0.5.0 was released on 2026-12-21 with these workflows: `release.yml` (macOS), `package-windows.yml` and `package-linux.yml`. The signed update manifest has its own, `manifest.yml`, run by hand after them; it was not on `main` then and **has never run** (bead mtl-f5ec), so 0.6.0 is its first use. Nothing is published until a tag build succeeds and you publish the draft.
+
+Examples below use `X.Y.Z`; the tag is `vX.Y.Z`.
 
 ## Cut a release
 
-Once, before the next release: Settings > Actions > General > "Require actions to be pinned to a full-length commit SHA" (off on 2026-12-25), after a run of each workflow has been green. See "Pinned tools".
+Once, before the next release (the owner's part, in the GitHub settings):
 
-1. On `next`: bump the version in the manifests and lock file, move the CHANGELOG "Unreleased" lines under the new version, hostile review of the release diff, merge `next` into `main` (by pull request). Run the certificate test that CI leaves out because it needs the internet: `cargo test certificates_are_verified_against_the_os_store -- --ignored`.
-2. **Dry run first**: Actions > release > Run workflow, branch `main` (or `next`), leave "dry_run" ticked (the default; only a run on a tag with it unticked, or a pushed tag, can publish). It builds, signs, notarizes and uploads the dmg as a workflow artifact (kept 14 days) but publishes nothing. Download the artifact and verify it (below). Never tag without a green dry run on `next` after a change to the build itself (`[profile.release]`, `tools/bundle-macos.sh`, a workflow): whole-program optimisation of the app needs about 4.5 GB of the runner's 7 GB, and no other CI job tries it on a Mac.
-3. Tag the commit on `main`: `git tag v0.5.0 && git push origin v0.5.0`. The tag must equal `v` plus the `Cargo.toml` version and be on `main`, or the build stops.
+- **Move the six Apple secrets into the `release` environment** (bead mtl-rp1r; steps under "Secrets"). Only the `macos` job of `release.yml` uses them, and it already says `environment: release`.
+- Environment `release`: remove `next` from its deployment branches (see "Risk to know"; dry runs then start from `main`), and add a rule set that protects `v*` tags (bead mtl-2a45).
+- Settings > Actions > General > "Require actions to be pinned to a full-length commit SHA" (off on 2026-12-25), after a run of each workflow has been green. See "Pinned tools".
+
+Then, for every release:
+
+1. On a branch from `next`: set `version = "X.Y.Z"` in the 10 `Cargo.toml` files (the root, `latex-helper`, `pdf-helper`, `signin-helper`, `spell-win`, `taskbar-badge`, `update-core`, `update-tool`, `url-handler`, `video-helper`) and let `cargo build --workspace` update `Cargo.lock`. Never search and replace in `Cargo.lock`: eight crates of other people were at 0.5.0 too. In `CHANGELOG.md` rename `## Unreleased` to **`## X.Y.Z (date)`**, for example `## 0.6.0 (2026-12-31)`, and put a new, empty `## Unreleased` above it. The space after the version matters: `manifest.yml` looks for a line that starts with `## X.Y.Z ` and stops when there is none.
+   - The section starts with **six short bullets for users**, before any other text: the app's update bar shows the first six lines of the notes, each cut at 120 characters. `update-tool` cuts the whole notes at 8,000 characters, so upgrade notes and known gaps come right after them and the long list last.
+   - Refresh the numbers in `README.md` (`tools/stats.sh`), run `tools/audit.sh`, and compare Homebrew's FFmpeg version with `THIRD-PARTY-FFMPEG.md` ("Pinned tools").
+   - No edit needed: `Info.plist`, the installers' names and the About window take the version from `Cargo.toml`. Never change the bundle identifier, the MSI's UpgradeCode or `MATTERLESS_START`: installed copies could no longer update.
+   - Pull request into `next`; hostile review of the whole release diff; then a pull request from `next` into `main`.
+   - **Merge the pull request into `main` with a merge commit, never squashed.** 0.5.0 was squashed, so git no longer saw that `main` and `next` share its changes, and 0.6.0 met 49 conflicting files. Once, for 0.6.0: `git merge -s ours origin/main` on the release branch repairs the history without changing a file (everything on `main` is in `next` already; its one fix of its own, pull request 18, is there as 2894dfb5).
+   - Run the certificate test that CI leaves out because it needs the internet: `cargo test certificates_are_verified_against_the_os_store -- --ignored`.
+2. **Dry run first**: Actions > release > Run workflow, branch `main` (or `next`, while the environment allows it), leave "dry_run" ticked (the default; only a run on a tag with it unticked, or a pushed tag, can publish). Approve the `release` environment when it asks. It builds, signs, notarizes and uploads the dmg as a workflow artifact (kept 14 days) but publishes nothing. Download the artifact and verify it (below). Never tag without a green dry run after a change to the build itself (`[profile.release]`, `tools/bundle-macos.sh`, a workflow): whole-program optimisation of the app needs about 4.5 GB of the runner's 7 GB, and no other CI job tries it on a Mac.
+3. Tag the merge commit on `main`: `git fetch origin && git tag vX.Y.Z origin/main && git push origin vX.Y.Z`. You approve the `release` environment for the macOS job. The tag must equal `v` plus the `Cargo.toml` version and be on `main`, or the build stops.
 4. The `publish` job creates a **draft** release for the tag (or fills an existing draft) with the dmg, `SHA256SUMS`, `SOURCE-OFFER.md` and the third-party source archive; the notes of a draft it creates mention the source offer (a draft you made yourself keeps your notes: add the sentence from the FFmpeg checklist). It refuses to touch an already published release.
-5. The same tag starts `package-windows.yml` and `package-linux.yml`, which add their files to the draft. Read the draft and check the files against the three `SHA256SUMS` files.
-6. **Last, right before publishing**: run `manifest.yml` ("The update manifest" below). The time of signing orders the releases: apps refuse a manifest signed before one they have already seen. So a manifest that waited in a draft while another release was signed and published is refused by everyone who was offered that other one. **If anything else was published since, run it again**; it replaces both files on the draft.
-7. Press Publish. Nothing publishes by itself.
+5. The same tag starts `package-windows.yml` and `package-linux.yml`, which add their files to the draft. Wait until all three workflows are done. Read the draft (its text is a stock sentence: paste the start of the changelog section, and keep the sentence about the source offer) and check the files against the three `SHA256SUMS` files.
+6. **Last, right before publishing**: run `manifest.yml` from `main` with the tag, and approve it ("The update manifest" below). It wants exactly one dmg, one msi, one AppImage and one .deb on the draft and the changelog heading of step 1. Check that `latest.json` and `latest.json.sig` are on the draft. The time of signing orders the releases: apps refuse a manifest signed before one they have already seen. So a manifest that waited in a draft while another release was signed and published is refused by everyone who has seen that other one. **If anything else was published since, run it again**; it replaces both files on the draft.
+7. Press Publish, as the latest release and not as a pre-release: the app asks for `releases/latest/download/latest.json`. Nothing publishes by itself. Then press **Check for updates** in a copy of the release: it should find itself the newest. Update the status line at the top of this file.
 8. **If you ever withdraw a release: at once sign a newer manifest**, for a fixed version, or again for the release that is now the newest ("The signing date is a serial" below). Until then the copies that saw the withdrawn one only get an error: a copy that has not checked since still offers it, and may have it downloaded and waiting for "Restart to update", and none of them hears of any update.
 
 ## Scripts the workflows share
@@ -45,7 +59,7 @@ It builds `matterless-<version>-windows-x86_64.msi`, the portable `.zip` (`matte
 - WiX is pinned to 4.0.6, the last v4 release on NuGet; later versions ask you to accept the WiX maintenance-fee licence, a decision for the owner.
 - `assets/logo/app-icon.ico` is made by `tools/make-ico.py` from the PNG exports (16 to 256 px); rerun it after changing the logo.
 - **Signing is off.** The files are unsigned and Windows SmartScreen will warn. The repository variable `SIGN_WINDOWS` (Settings > Secrets and variables > Actions > Variables) is the switch for later: while signing is not written, setting it to `true` makes the build fail on purpose, so nothing unsigned goes out believed signed. Where to add it is marked in the workflow (sign both exe files before `build.ps1`, the msi after, then rewrite the sums). Options are in bead mtl-ff4v.5 and spec 072.
-- The first run proves: the YAML and pinned actions work; the WiX 4.0.6 install and the `.wxs` compile (the `Root`/`Version` variables, per-user directories, shortcut, HKCU key path, and the ICE validation output of `wix build`, whose warnings are in the log); the File table lists the exe and notices; silent install, upgrade by a higher version and uninstall leave what `test-install.ps1` expects; the zip and sums are made. It does not prove that the app launches, hands a `mattermost://` argument to the running instance, or looks right under SmartScreen; nobody has clicked a `mattermost://` link on Windows yet. The `WiX` `RegistryValue Value=""` for `URL Protocol` and the quoting of `"%1"` are the first things to check if links do nothing.
+- A green run proves: the `.wxs` compiles (warnings of the ICE validation are in the log); the File table lists the programs and notices; silent install, a failing upgrade, an upgrade and uninstall leave what `test-install.ps1` expects; the zip and sums are made. The maintainer installed and used the 0.5.0 msi. A run does not prove that the app launches, hands a `mattermost://` argument to the running instance, or looks right under SmartScreen; nobody has clicked a `mattermost://` link on Windows yet. The `WiX` `RegistryValue Value=""` for `URL Protocol` and the quoting of `"%1"` are the first things to check if links do nothing.
 
 ## Linux packages (x86_64)
 
@@ -60,7 +74,7 @@ It builds `matterless-<version>-windows-x86_64.msi`, the portable `.zip` (`matte
 - The desktop file registers `mattermost://` (`Exec=matterless %u`, `MimeType=x-scheme-handler/mattermost;`), which makes matterless the handler for those links and takes the scheme from the official Mattermost client when both are installed (docs/help.md says so). The app reads the link from argv and keeps one instance per user (`src/instance.rs`; the lock and port file are in `$XDG_RUNTIME_DIR/matterless`). The `.deb` postinst already runs `update-desktop-database`; an AppImage only gets the handler once a desktop-integration tool (AppImageLauncher) installs its desktop file. Not run on a desktop yet.
 - The workflow runs on `ubuntu-22.04`; GitHub will retire that image, so move to the next oldest LTS runner (and raise the stated minimum) when it does.
 - Not in the packages: video and sound (`video-helper` is macOS only), FFmpeg, so no source offer is attached.
-- The first PR run proves: both scripts run, `dpkg-deb -I/-c` contents, lintian (warnings only), install, `ldd` without missing libraries, `desktop-file-validate`, removal, the AppImage extracted and checked. It does not prove that the app starts on a desktop.
+- A green run proves: both scripts run, `dpkg-deb -I/-c` contents, lintian (warnings only), install, `ldd` without missing libraries, `desktop-file-validate`, removal, the AppImage extracted and checked, and the sign-in window taking a server's answer on a virtual display. It does not prove that the app starts on a desktop; nobody has tried that by hand yet.
 
 ## The update manifest (spec 072, phase 2; `.github/workflows/manifest.yml`, run by hand)
 
@@ -75,15 +89,17 @@ One-time setup (the maintainer; Claude never holds the private key):
 
 Before a release that should check for updates, make sure `src/update_key.rs` no longer holds the all-zero placeholder (a build with it ships with updates silently off; `manifest.yml` refuses the placeholder, so a release carrying it gets no manifest).
 
-Per release: `UPDATE_SIGNING_KEY="$(cat ~/.matterless-update-key/update-signing.key)" tools/make-manifest.sh <dir with the installers> 0.5.0 <notes.md>` writes `latest.json` into the directory, signs it, and verifies the signature against the key in `src/update_key.rs`. Attach both files to the release. Installers must be named `matterless-<version>-<arm64|aarch64|x86_64|x64|amd64>.<dmg|msi|AppImage|deb>`; other files (SHA256SUMS, source archives) are ignored. Check with `update-tool verify latest.json --pub <public key>`.
+Per release: `UPDATE_SIGNING_KEY="$(cat ~/.matterless-update-key/update-signing.key)" tools/make-manifest.sh <dir with the installers> X.Y.Z <notes.md>` writes `latest.json` into the directory, signs it, and verifies the signature against the key in `src/update_key.rs`. Attach both files to the release. Installers must be named as the workflows name them: `matterless-<version>-arm64.dmg`, `matterless-<version>-windows-x86_64.msi`, `matterless-<version>-x86_64.AppImage`, `matterless_<version>_amd64.deb` (`classify` in `update-tool/src/main.rs`); other files (SHA256SUMS, source archives) are ignored. Check with `update-tool verify latest.json --pub <public key>`.
 
 Publish the two files **with** the installers in one release, and never edit `latest.json` afterwards (any change breaks the signature: make a new one). The workflow attaches only to a draft and never publishes: you publish after both files are on it, because the app asks for `releases/latest/download/latest.json`. The workflow also needs exactly one dmg, msi, AppImage and deb on the draft (so the three installer workflows must be finished) and only runs from the `main` branch.
 
-**The signing date is a serial.** `make-manifest.sh` writes the current time as `published_at`, and an app that was offered something by one manifest refuses every older one (and one dated more than a day ahead of its clock). So if you withdraw a release, do not just let the previous one become the latest again: people who saw the withdrawn one would only get "older than what this copy has already seen". (That answer does take the offer, and a download waiting for the restart, off their screen at the next check, up to a day later; it offers nothing in their place.) It is urgent. Publish a fixed release with a higher version, or sign the previous release's manifest again by hand (command above) and replace both files on it.
+**The signing date is a serial.** `make-manifest.sh` writes the current time as `published_at`, and an app that has believed one manifest, also one that offered it nothing, refuses every older one (and one dated more than a day ahead of its clock). So if you withdraw a release, do not just let the previous one become the latest again: people who saw the withdrawn one would only get "older than what this copy has already seen". (That answer does take the offer, and a download waiting for the restart, off their screen at the next check, up to a day later; it offers nothing in their place.) It is urgent. Publish a fixed release with a higher version, or sign the previous release's manifest again by hand (command above) and replace both files on it. A copy that has checked since then is never offered the withdrawn release again, even if somebody serves its old files to it.
+
+**What this does not stop:** somebody who controls a user's connection can serve the same signed manifest for ever, because it has no expiry date. That copy then never hears of a newer release; About shows the date its update information was signed.
 
 **Risk to know**: the key lives in the `release` environment, whose branch policy also allows `next` and `v*`. The job itself only runs from `main`, but a workflow file edited on `next` could be dispatched from there with your one approval. Removing `next` from the environment's deployment branches closes that (Settings > Environments > release); the approval screen shows the branch, so read it before approving.
 
-## Secrets (GitHub repository secrets, by name only)
+## Secrets (by name only)
 
 | Name | What it is |
 |---|---|
@@ -95,7 +111,18 @@ Publish the two files **with** the installers in one release, and never edit `la
 | `NOTARY_KEY_ID` | the key id of that API key |
 | `NOTARY_ISSUER_ID` | the issuer id of the App Store Connect team |
 
-Never paste any of these into an issue, a pull request, a workflow log or a chat; never commit the .p8 or .p12 (`.gitignore` and `tools/check-secrets.sh` refuse them). The workflow does not run on pull requests, so a fork never gets them. Anyone with write access could push a tag or branch carrying an edited workflow, so **before the first tag**: create a GitHub Environment named `release`, move the six secrets into it (not repository secrets), require your approval for each run, restrict deployment refs to `main`, `next` and `v*`, and add a tag protection rule for `v*`. The job already says `environment: release`. The build (cargo, which runs dependency build scripts) happens before the certificate and key are written; it runs on `v*` tags and on manual runs of `main` or `next`. If one leaks: revoke it at Apple (the API key in App Store Connect, the certificate in the developer account), make a new one, replace the secret.
+Never paste any of these into an issue, a pull request, a workflow log or a chat; never commit the .p8 or .p12 (`.gitignore` and `tools/check-secrets.sh` refuse them). The workflow does not run on pull requests, so a fork never gets them. Anyone with write access could push a tag or branch carrying an edited workflow, so all seven belong in the `release` environment, where every run waits for your approval.
+
+**As of 2026-12-26 only `UPDATE_SIGNING_KEY` is there; the six Apple ones are repository secrets**, which any workflow file on any branch can read without an approval (security audit 10, bead mtl-rp1r). The owner's steps, before the next tag:
+
+1. Settings > Environments > `release`: add the six under the same names. GitHub does not show a stored value, so take them from the originals (the .p12, its password, the .p8, the ids). If an original is gone, make a new one at Apple.
+2. Settings > Secrets and variables > Actions: delete the six repository secrets.
+3. Check: `gh secret list` shows none of them, `gh secret list --env release` shows all seven.
+4. A dry run of `release.yml` from `main` must sign and notarize.
+
+The jobs already say `environment: release`, so no workflow changes. The environment asks for a reviewer and allows `main`, `next` and `v*`; no rule protects `v*` tags yet (bead mtl-2a45).
+
+The build (cargo, which runs dependency build scripts) happens before the certificate and key are written; it runs on `v*` tags and on manual runs of `main` or `next`. If one leaks: revoke it at Apple (the API key in App Store Connect, the certificate in the developer account), make a new one, replace the secret.
 
 ## What the macOS job does
 
@@ -115,7 +142,7 @@ codesign -dvv /Volumes/matterless*/matterless.app # Authority: Developer ID Appl
 spctl --assess --type execute -vv /Volumes/matterless*/matterless.app   # source=Notarized Developer ID
 ```
 
-## If the first real run fails
+## If a run fails
 
 - "the signed video-helper does not start (exit 134)": library validation refused a library. Re-run with `HELPER_DISABLE_LIB_VALIDATION=1` set in the workflow step (spec 072, "Phase 1a status") and tell the maintainer.
 - Notarization "Invalid": the script prints `notarytool log`; the usual causes are a binary without the hardened runtime or without a secure timestamp.
@@ -125,7 +152,7 @@ spctl --assess --type execute -vv /Volumes/matterless*/matterless.app   # source
 
 Before a release, run `tools/check-helpers.sh matterless.app/Contents/MacOS` with the app from the dmg on the oldest macOS that `LSMinimumSystemVersion` in `tools/bundle-macos.sh` names (11.0): the sandbox of the helper programs was only tried on macOS 27.2 with Apple silicon (bead mtl-0mpb). If no such Mac is at hand, say so in the release notes.
 
-The app inside the dmg is not stapled itself (only the dmg is), so its first launch after copying needs an online Gatekeeper check. The start test in the script runs `video-helper` unsandboxed; `tools/check-helpers.sh` then has it open a sound file, and `matterless-latex` and `matterless-pdf` draw something, in the sandbox as the app has them do it. The runner image (`macos-latest`) and Homebrew's FFmpeg are not pinned, so the minimum macOS for video can drift.
+The app inside the dmg is not stapled itself (only the dmg is), so its first launch after copying needs an online Gatekeeper check. The start test in the script runs `video-helper` unsandboxed; `tools/check-helpers.sh` then has it open a sound file, and `matterless-latex` and `matterless-pdf` draw something, in the sandbox as the app has them do it. The runner image (`macos-latest`) is not pinned, and Homebrew's libraries are built for the runner's macOS, so the minimum macOS for video can drift (FFmpeg's own version is checked, see "Pinned tools").
 
 Apple silicon only. The FFmpeg libraries are Homebrew's.
 
@@ -145,5 +172,21 @@ Every release must keep these, or installed copies refuse it (they stay as they 
 
 - **Windows MSI:** the per-user scope, the folder `%LOCALAPPDATA%\Programs\matterless` and the property `MATTERLESS_START` (it starts the new version after an update; without it the update installs but nothing opens). A unit test compares these with `matterless.wxs`, and `test-install.ps1` upgrades with the property and has Windows report the start of `matterless.exe` (so it needs an administrator, as on the runner).
 - **`.deb`:** the package name `matterless` and the program `/usr/bin/matterless`; that is how a copy knows it came from the package.
+
+**What a later manifest may add.** 0.6.0 is the first release that reads `latest.json`, so its rules (`parse_manifest` in `update-core/src/lib.rs`) bind every later one. Installed copies skip or ignore these:
+
+- Downloads for a new system, processor or kind of file. The copy skips an entry whose `os`, `arch` or `kind` is not, letter for letter, in its lists, and uses nothing else in it. 0.6.0 knows `macos`, `windows`, `linux`; `aarch64`, `x86_64`; `dmg`, `msi`, `appimage`, `deb`. Every entry must still name all three as text. For `update-tool` to write a new one, add it to those lists and to `classify`; until then it refuses to sign or verify such a manifest, so a misspelled name cannot slip through.
+- New fields, in an entry or beside `version`. Old copies ignore them, so a field cannot hold them back: one that said "needs macOS 14" would not stop 0.6.0 from offering the file.
+
+To keep old copies from being offered a file they cannot use (a release that needs a newer macOS, say), publish it under a new `kind` and leave out `dmg`. 0.6.0 then offers nothing and says "No newer version for this system" when asked. (`manifest.yml` insists on exactly one dmg, msi, AppImage and .deb: that check would have to change with it.)
+
+What it may never change, or 0.6.0 refuses the whole manifest or offers nothing:
+
+- An entry with known names has the same fields and rules as now, also when it is for another system: `url` exactly `https://github.com/tjdownes/matterless/releases/download/v<version>/<file>`, `sha256` as 64 lowercase hex digits, `size` from 1 byte to 1 GiB, and each `os`, `arch` and `kind` together only once.
+- Each system keeps an entry under the names it has now, unless old copies are to be left out on purpose (above). If macOS came only as a `pkg`, or as `universal`, installed copies would never hear of the release.
+- `schema` stays 1; `version` is `X.Y.Z` or `X.Y.Z-prerelease`; `published_at` has the form `YYYY-MM-DDTHH:MM:SSZ`; `release_notes` has at most 8,000 characters. There are 1 to 32 entries, skipped ones included, and the file has at most 64 KiB.
+- The two files keep their names, their place on the newest release and the way they are signed.
+
+**A new signing key is not supported by the tools yet** (bead mtl-1hvs). The plan in spec 072 ("Key rotation") is a release that carries the new public key but whose manifest is signed with the old one. `tools/make-manifest.sh`, which `manifest.yml` runs, checks the signature against the key in `src/update_key.rs`, the new one, and would stop. It would have to check against the old key for that release; `UPDATE_SIGNING_KEY` changes only after it.
 
 What CI cannot show, so try it once by hand from one published release to the next: on Windows, that matterless closes before msiexec needs its files, that no "files in use" window appears, that the new version opens, and that Cancel in the progress window leaves the old version; on Ubuntu and Debian, that the package opens in the software centre and installs over the running copy.

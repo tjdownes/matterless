@@ -59,7 +59,7 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   `tools/check-secrets.sh` refuses to commit files with those names, and the script's `curl` calls never use a proxy.
 - The tests run only with `MATTERLESS_TEST_SERVER` set (`server.sh test` sets it) and refuse any address other than
   `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files (see "What a test run may touch").
-- A run takes about 13 minutes; two of them are the wait for a refused sign-in to be believed.
+- A run (130 tests: 129 need the server, the last, `only_this_computer_is_accepted`, only has a name the filter picks up) takes about 16 minutes; two of them are the wait for a refused sign-in to be believed.
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
 - Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
   cannot be put back. Test channels (over 200 per run) and teams are archived and test users and
@@ -78,6 +78,16 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 
 ## Covered
 
+What each row of the parity matrices is checked by, one by one: [server-coverage.md](server-coverage.md).
+
+- **Everyday use, in the whole app on two or three devices** (`src/testserver/messages.rs`, `finding.rs`, `channels.rs`, `people.rs`, `everyday.rs`): a message sent, edited, deleted,
+  pinned, saved, forwarded, marked unread, acknowledged, burned after reading, scheduled, sent again after a failure; reactions and an emoji of ours; threads followed
+  and left; files up and down with the same bytes, one that the server refuses, a public link; the search operators and what a day is in Tokyo and Honolulu; channels
+  made, found, joined, left, archived with the typed name, restored and changed in their details; conversations closed and back; favorites, mutes, read marks and
+  categories on both devices; the question before `@channel`; profile, picture, status, Do Not Disturb; which messages are told; what was missed without a
+  connection; teams made, joined by invitation, ordered, changed and left; links into another team; typing, older pages, link previews, the switcher, names offered while typing.
+- **Admin console pages** (`src/admin/testserver/pages.rs`, by clicks): a user deactivated, activated, given a password, signed out and made an administrator with the typed name; a team and
+  a channel changed on their pages; statistics and the log; one harmless setting of nearly every settings page saved, read back and put back, with everything else in the configuration unchanged.
 - **Messages:** sign in and out, send, edit, delete, threads, unread and mention counts, direct messages, live events; what was deleted and edited
   since a moment (as after being offline, also in a channel that was empty before), and the edit history; what the server makes
   of an image's address with its image proxy on.
@@ -97,7 +107,7 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   elsewhere is known as such; two devices typing in one box at once lose nothing (words can come twice, bead mtl-zxa7).
 - **Drafts between two whole apps** (`src/testserver/drafts.rs`; window code, worker and live connection of each, without a screen): changes in two
   places are merged; a send from one empties the other; a file goes along and is sent from the other; words taken out elsewhere a minute later
-  can be restored, in the message box and the reply box; a quit with a write still out, and text typed without a connection. Burn-on-read: such a text is never a draft
+  can be restored, in the message box and the reply box; a quit with a write still out, and text typed without a connection; drafts in a settings file of 0.5.0 stay off the server until something is added to them. Burn-on-read: such a text is never a draft
   on the server, a draft made or sent burn-on-read elsewhere (both orders of the events, a crossing write, a reply) is plain neither there nor in
   the settings file, except text typed on in a draft that was deleted first: that is held back (the line above the box says so); switched on by the
   administrator, it is known after a reconnect.
@@ -140,7 +150,13 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - **Links, notification settings and what was missed** (`src/testserver/reading.rs`, the whole app): a link to a message far back in another channel loads the messages
   around it and shows it, one that arrives meanwhile is only counted, "Load newer messages" goes on to the newest without a gap, and Jump to latest goes
   straight there; a channel's notification level, mute and "Ignore @channel" from the dialog, read back from the server and seen by a second device; after a lost
-  connection one summary with the new mentions, without the muted channel, an older mention and messages that name nobody.
+  connection one summary with the new mentions, without the muted channel, an older mention and messages that name nobody; missed
+  replies in a followed thread over two outages, each told once (`replies_missed_on_a_bad_connection_are_told_once`).
+- **The Admin console's questions** (`src/testserver/admin.rs`, the whole app): team admin, an administrator role and the removal of the brand image
+  are not sent before the word is typed and the button pressed, Enter in the box included.
+- **What others change while I look** (`src/testserver/live.rs`, the whole app): people added to and removed from a channel, and my own role in it,
+  in the open Channel details window; a custom status without an end and with the server's own emoji, drawn as its picture on two accounts;
+  the server's sidebar categories as the default, and the app's own sections with them switched off.
 - **Security window** (`src/testserver/security_window.rs`, the whole app): a browser and this app in the list, the browser signed out from it (its session
   is refused at once), then this app itself; both apps find that out on their own, within about a minute since they ask twice, and are back
   at the sign-in with nothing of the account left. A deleted access token stops working while another goes on.
@@ -163,7 +179,6 @@ Every "old copy" case above checks that the app refuses to write over a change m
 - A restart in the middle of a run. Tried once by hand (2026-12-26): the rate limit, the web server mode and the CORS settings work after a restart, and the metrics settings at once.
 - A cloud server (needs a cloud licence) and a server with no setting from its environment.
 - "Revoke everyone" was run once by hand (2026-12-25; it would sign the other tests out): refused for a plain user, and it ends every session.
-- Not run yet: setting and ending a weekly repeat (`a_scheduled_message_can_start_and_stop_repeating_every_week`, written with bead mtl-1dl1).
 - Not run: a successful S3 test, how formulas look beside the web app, and a sign-in through a single sign-on service.
 - Which entry of the sessions list is this app: the server does not say, and lists it as "Unknown/0.0", which the window shows as an unknown program (bead mtl-w0ka).
 - Forms: the web app itself was not run beside it (its source was read), nor a form by a plugin or one that answers with a link to open.

@@ -35,9 +35,9 @@ pub fn serve(connections: usize, mut reply: impl FnMut(Request) -> Vec<u8> + Sen
     url
 }
 
-/// A whole reply.
+/// A whole reply, as Mattermost sends it: with its version.
 pub fn answer(status: u16, body: &str) -> Vec<u8> {
-    format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    format!("HTTP/1.1 {status} X\r\nX-Version-Id: 12\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
 }
 
 /// One request.

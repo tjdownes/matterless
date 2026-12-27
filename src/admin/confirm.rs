@@ -14,6 +14,8 @@ pub const DETAILS_MAX: usize = 60;
 const DETAIL_LEN: usize = 1100;
 /// What is asked for when the object's own name cannot be used.
 const FIXED_WORD: &str = "DELETE";
+/// The same, for giving someone a role.
+pub const GRANT_WORD: &str = "GRANT";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Answer {
@@ -69,10 +71,15 @@ impl Confirm {
 
     /// Require typing `word` (for permanent or mass actions: the object's name, or a word such as DELETE). A name that is empty, too long
     /// to type, or has hidden characters in it (so that two different names could look the same) is replaced by the fixed word, never dropped.
-    pub fn typed(mut self, word: &str) -> Confirm {
+    pub fn typed(self, word: &str) -> Confirm {
+        self.typed_or(word, FIXED_WORD)
+    }
+
+    /// The same, with the word that is asked for in place of such a name.
+    pub fn typed_or(mut self, word: &str, instead: &str) -> Confirm {
         let w = word.trim();
         let clean = tidy(w, usize::MAX);
-        self.word = Some(if clean.is_empty() || clean != w || clean.chars().count() > WORD_MAX { FIXED_WORD.to_string() } else { clean });
+        self.word = Some(if clean.is_empty() || clean != w || clean.chars().count() > WORD_MAX { instead.to_string() } else { clean });
         self
     }
 

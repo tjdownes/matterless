@@ -48,7 +48,7 @@ impl Presence {
 
 /// What a sidebar row marks besides its name: a muted channel, and an unsent message waiting in it.
 #[derive(Default, Clone, Copy)]
-pub(crate) struct RowFlags {
+pub(crate) struct RowFlags<'a> {
     pub(crate) muted: bool,
     pub(crate) draft: bool,
     /// Picture or icon in front of the name instead of the plain glyph (spec 065).
@@ -57,8 +57,14 @@ pub(crate) struct RowFlags {
     pub(crate) more: bool,
     /// The row can be dragged to another place (the server's categories): it senses drags and says so to a screen reader.
     pub(crate) drag: bool,
-    /// The person's custom status emoji ("" for none); custom emoji pictures are not drawn here.
-    pub(crate) status: &'static str,
+    /// The person's custom status emoji ("" for none): the character, or the name of the custom one that `status_pic` shows.
+    pub(crate) status: &'a str,
+    pub(crate) status_pic: Option<egui::load::SizedTexture>,
+}
+
+/// A small picture in a line of text, its left middle at `at`.
+pub(crate) fn paint_picture(p: &egui::Painter, at: egui::Pos2, t: egui::load::SizedTexture) {
+    p.image(t.id, Align2::LEFT_CENTER.anchor_size(at, t.size), egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
 }
 
 /// Ids of a row's "…" button and its menu, derived from the row's own.
@@ -93,7 +99,7 @@ pub(crate) fn sidebar_row(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: 
 
 /// `sidebar_row`, and whether the row is hot (shows its "…"; always false without `flags.more`), worked out once.
 pub(crate) fn sidebar_row_hot(ui: &mut egui::Ui, label: &str, glyph: Glyph, active: bool, unread: bool, badge: i64, flags: RowFlags) -> (egui::Response, bool) {
-    let RowFlags { muted, draft, art, more, drag, status } = flags;
+    let RowFlags { muted, draft, art, more, drag, status, status_pic } = flags;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), if drag { Sense::click_and_drag() } else { Sense::click() });
     let presence = match glyph {
         Glyph::Person(Presence::Online) => ", online",
@@ -142,7 +148,11 @@ pub(crate) fn sidebar_row_hot(ui: &mut egui::Ui, label: &str, glyph: Glyph, acti
         let g = p.layout_job(job);
         let w = g.size().x;
         p.galley(at - vec2(0.0, g.size().y / 2.0), g, col);
-        p.text(at + vec2(w + 6.0, 0.0), Align2::LEFT_CENTER, status, FontId::proportional(13.0), col);
+        let at = at + vec2(w + 6.0, 0.0);
+        match status_pic {
+            Some(t) => paint_picture(&p, at, t),
+            None => drop(p.text(at, Align2::LEFT_CENTER, status, FontId::proportional(13.0), col)),
+        }
     }
     let shift = if more { 24.0 * crate::motion::hover(ui.ctx(), "row_shift", resp.id, hot) } else { 0.0 }; // (bounded: only the hot row and the last three own state)
     let mut right = rect.right() - 10.0 - shift;

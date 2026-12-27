@@ -1,7 +1,7 @@
 # Feature Specification: Received files
 
 **Feature Branch**: `feat/files`
-**Status**: Implemented (not yet checked against a real server: the UI and the file search endpoint are unverified)
+**Status**: Implemented. A channel's file list runs against the test server (docs/testing.md); saving and opening have unit tests.
 
 ## User Scenarios & Testing
 

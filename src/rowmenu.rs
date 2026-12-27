@@ -382,17 +382,22 @@ impl App {
             }
         }
         if direct {
-            kit::menu_separator(ui);
-            ui.menu_button("Show…", |ui| {
-                kit::menu(ui);
-                for n in DM_LIMITS {
-                    if crate::kit::outlined(ui, |ui| ui.radio(self.settings.dm_shown() == n as usize, format!("{n} conversations"))).clicked() {
-                        acts.sec = Some(SecAct::DmLimit(n));
-                        ui.close();
-                    }
-                }
-            });
+            self.limit_menu(ui, acts);
         }
+    }
+
+    /// How many direct messages the sidebar lists: in the menu of their title, whoever grouped the channels.
+    pub(crate) fn limit_menu(&self, ui: &mut egui::Ui, acts: &mut SideActs) {
+        kit::menu_separator(ui);
+        ui.menu_button("Show…", |ui| {
+            kit::menu(ui);
+            for n in DM_LIMITS {
+                if crate::kit::outlined(ui, |ui| ui.radio(self.settings.dm_shown() == n as usize, format!("{n} conversations"))).clicked() {
+                    acts.sec = Some(SecAct::DmLimit(n));
+                    ui.close();
+                }
+            }
+        });
     }
 
     pub fn row_apply(&mut self, ctx: &egui::Context, a: RowAct) {

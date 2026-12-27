@@ -319,7 +319,7 @@ fn post_failed(e: &str) -> String {
 
 #[derive(Default)]
 pub struct State {
-    list: Vec<Item>,
+    pub(crate) list: Vec<Item>,
     /// The team the list is for.
     team: String,
     /// The list must be asked for again.

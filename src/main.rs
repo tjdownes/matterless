@@ -1241,7 +1241,6 @@ impl App {
             return;
         }
         self.last_notified.insert(p.channel_id.clone(), self.now);
-        self.threads_told(&p.root_id, v.mention);
         if self.notif.status_known {
             self.show_post(p, kind);
         } else {
@@ -1658,6 +1657,9 @@ impl App {
         self.counted_live(&p.channel_id, total, i64::from(v.mention));
         // with collapsed reply threads a reply is no channel message: not listed there, not counted, not a reason to mark the channel read
         let threaded = self.caps.crt && !p.root_id.is_empty();
+        if threaded && !mine && channel_type.is_some() && (self.chat_hidden() || self.thread.as_ref().is_none_or(|t| t.root != p.root_id)) {
+            self.threads.counted_live(&p.root_id, v.mention); // (one in the open thread is read)
+        }
         if !p.root_id.is_empty() {
             self.posted_reply(&p, mine, threaded);
         }
@@ -2202,7 +2204,7 @@ mod tests {
         // the marker must be let through while signed out, or no sign-in can complete (review 2)
         assert_eq!(ev_kind(&Evt::Attempt(4)), boot::Ev::Attempt(4));
         assert_eq!(ev_kind(&Evt::Stored(Ok(None))), boot::Ev::Stored);
-        assert_eq!(ev_kind(&Evt::Update { manual: false, result: Ok(None) }), boot::Ev::Always);
+        assert_eq!(ev_kind(&Evt::Update { manual: false, result: Err(String::new()) }), boot::Ev::Always);
         assert_eq!(ev_kind(&Evt::Err(String::new())), boot::Ev::Attempted);
         assert_eq!(ev_kind(&Evt::ResumeFailed { url: String::new(), error: String::new(), expired: false, pat: false, unreachable: false }), boot::Ev::Attempted);
         assert_eq!(ev_kind(&Evt::DialogAnswer(1, Err(String::new()))), boot::Ev::Other);

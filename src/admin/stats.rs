@@ -284,9 +284,9 @@ fn head(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
 }
 
-/// One request's answer, asked for when the page is first drawn and again on "Refresh".
-fn report<T>(ui: &mut egui::Ui, slot: &mut Slot<T>, count: &mut u64, req: impl FnOnce() -> Req, draw: impl FnOnce(&mut egui::Ui, &T)) -> Option<(u64, Req)> {
-    let again = slot.seq == 0 || (slot.data.is_some() && ui.button("Refresh").clicked());
+/// One request's answer, asked for when the page is first drawn and again on `refresh`.
+fn report<T>(ui: &mut egui::Ui, refresh: &str, slot: &mut Slot<T>, count: &mut u64, req: impl FnOnce() -> Req, draw: impl FnOnce(&mut egui::Ui, &T)) -> Option<(u64, Req)> {
+    let again = slot.seq == 0 || (slot.data.is_some() && ui.button(refresh).clicked());
     let out = again.then(|| slot.ask(count, req()));
     if let Some(data) = list::loaded(ui, &slot.data) {
         draw(ui, data);
@@ -294,13 +294,13 @@ fn report<T>(ui: &mut egui::Ui, slot: &mut Slot<T>, count: &mut u64, req: impl F
     out
 }
 
-/// The same, but asked for only when the button `load` is pressed: the server counts more for these (FR-012).
-fn on_request<T>(ui: &mut egui::Ui, load: &str, slot: &mut Slot<T>, count: &mut u64, req: impl FnOnce() -> Req, draw: impl FnOnce(&mut egui::Ui, &T)) -> Option<(u64, Req)> {
+/// The same, but asked for only when "Load `what`" is pressed: the server counts more for these (FR-012).
+fn on_request<T>(ui: &mut egui::Ui, what: &str, slot: &mut Slot<T>, count: &mut u64, req: impl FnOnce() -> Req, draw: impl FnOnce(&mut egui::Ui, &T)) -> Option<(u64, Req)> {
     ui.add_space(10.0);
-    if slot.seq == 0 && !ui.button(load).clicked() {
+    if slot.seq == 0 && !ui.button(format!("Load {what}")).clicked() {
         return None;
     }
-    report(ui, slot, count, req, draw)
+    report(ui, &format!("Refresh {what}"), slot, count, req, draw)
 }
 
 fn draw_charts(ui: &mut egui::Ui, charts: &[Chart]) {
@@ -332,20 +332,20 @@ fn tiles(ui: &mut egui::Ui, lines: &Lines) {
 
 pub fn edition(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
     head(ui, "Edition and License");
-    report(ui, &mut st.edition, &mut st.count, || Req::Edition, |ui, lines| list::grid(ui, "admin_edition", lines.iter().map(|(k, v)| (*k, v.clone()))))
+    report(ui, "Refresh", &mut st.edition, &mut st.count, || Req::Edition, |ui, lines| list::grid(ui, "admin_edition", lines.iter().map(|(k, v)| (*k, v.clone()))))
 }
 
 pub fn site(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
     head(ui, "Site Statistics");
-    let out = report(ui, &mut st.site, &mut st.count, || Req::Site, tiles);
-    let more = on_request(ui, "Load advanced statistics", &mut st.advanced, &mut st.count, || Req::Advanced, tiles);
-    let charts = on_request(ui, "Load charts", &mut st.charts[0], &mut st.count, || Req::Charts(String::new()), |ui, c| draw_charts(ui, c));
+    let out = report(ui, "Refresh", &mut st.site, &mut st.count, || Req::Site, tiles);
+    let more = on_request(ui, "advanced statistics", &mut st.advanced, &mut st.count, || Req::Advanced, tiles);
+    let charts = on_request(ui, "charts", &mut st.charts[0], &mut st.count, || Req::Charts(String::new()), |ui, c| draw_charts(ui, c));
     out.or(more).or(charts)
 }
 
 pub fn workspace(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
     head(ui, "Workspace Optimization");
-    report(ui, &mut st.checks, &mut st.count, || Req::Checks, |ui, c| checks::draw(ui, c))
+    report(ui, "Refresh", &mut st.checks, &mut st.count, || Req::Checks, |ui, c| checks::draw(ui, c))
 }
 
 pub fn team(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
@@ -379,8 +379,8 @@ pub fn team(ui: &mut egui::Ui, st: &mut StatsState) -> Option<(u64, Req)> {
         st.pick = pick;
         (st.team, st.charts[1]) = Default::default(); // the old team's figures are not shown under the new name
     }
-    let out = report(ui, &mut st.team, &mut st.count, || Req::Team(st.pick.clone()), tiles);
-    let charts = on_request(ui, "Load charts", &mut st.charts[1], &mut st.count, || Req::Charts(st.pick.clone()), |ui, c| draw_charts(ui, c));
+    let out = report(ui, "Refresh", &mut st.team, &mut st.count, || Req::Team(st.pick.clone()), tiles);
+    let charts = on_request(ui, "charts", &mut st.charts[1], &mut st.count, || Req::Charts(st.pick.clone()), |ui, c| draw_charts(ui, c));
     out.or(charts)
 }
 

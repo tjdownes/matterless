@@ -41,7 +41,9 @@ impl App {
             Evt::Cats { team, life, result } => self.on_cats(team, life, result),
             Evt::CatDone { team, life, error } => self.on_cat_done(team, life, error),
             Evt::CatsStale(team) => {
-                if team.is_empty() || self.team_id() == Some(team.as_str()) {
+                if !self.settings.categories_on() {
+                    self.reload_favs();
+                } else if team.is_empty() || self.team_id() == Some(team.as_str()) {
                     self.cats_request();
                 }
             }
@@ -73,7 +75,12 @@ impl App {
             Evt::Converted { id, win, result } => self.on_converted(id, win, result),
             Evt::Archived { team, seq, result } => self.on_archived(team, seq, result),
             Evt::Restored { team, id, win, result } => self.on_restored(team, id, win, result),
-            Evt::ChannelsStale(u, t) => self.chan.owed |= crate::channels::stale_for(u.as_deref(), t.as_deref(), self.my_id(), self.team_id()),
+            Evt::ChannelsStale(u, t, c) => {
+                self.chan.owed |= crate::channels::stale_for(u.as_deref(), t.as_deref(), self.my_id(), self.team_id());
+                if let Some(c) = c {
+                    self.details_stale(&c);
+                }
+            }
             Evt::MemberDone { channel, win, user, act, error } => self.on_member_done(channel, win, user, act, error),
             Evt::GroupConverted { id, win, team, result } => self.on_group_converted(id, win, team, result),
             Evt::Dm(c) => self.on_dm_opened(c),

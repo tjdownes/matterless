@@ -1,5 +1,7 @@
 # 071 Message priority, acknowledgements and burn-on-read
 
+**Status**: Implemented. Priority and burn-on-read run against the test server where scheduled messages and drafts use them (docs/testing.md).
+
 Owner request: "the Mattermost client has an option to set message priority and another one for a burner message on the composer. We should probably include those."
 
 ## What the web client shows (read-only look at the owner's server, 2026-12-20, nothing sent or saved)

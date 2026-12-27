@@ -117,3 +117,31 @@ fn one_summary_tells_what_was_missed_while_offline() {
     // (one muted, and neither the old mention nor what names nobody)
     assert_eq!(SHOWN.with(|s| s.borrow().clone()), [("While you were offline".to_string(), "2 new messages in Integration test".to_string())]);
 }
+
+/// With collapsed threads: the list of threads is read again before the app asks for everything, and must not make the replies look known.
+#[test]
+#[ignore = "needs the local test server"]
+fn replies_missed_on_a_bad_connection_are_told_once() {
+    let Some(s) = Server::get() else { return };
+    let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
+    let (_, channel) = room(&alice, &bob);
+    me.c.join_channel(&channel.id).unwrap();
+    let root = send(&me.c, &channel.id, "", "root").id;
+    send(&alice, &channel.id, &root, "known before");
+    let relay = Relay::new(&s);
+    let mut d = [Device::with(&relay.url, &me.c, Config { notifications: true, ..Default::default() })];
+    assert!(d[0].app.caps.crt, "a new server has collapsed reply threads on");
+    until(&mut d, "the thread", |d| d[0].app.threads.waiting().1);
+    for (replies, text) in [(2, "2 new replies to threads you follow in Integration test"), (1, "1 new reply to threads you follow in Integration test")] {
+        SHOWN.with(|s| s.borrow_mut().clear());
+        relay.cut(true);
+        until(&mut d, "lost connection", |d| d[0].app.ws_fails > 0);
+        (0..replies).for_each(|_| drop(send(&alice, &channel.id, &root, "a reply")));
+        relay.cut(false);
+        within(60, &mut d, "connection", |d| d[0].app.ws_fails == 0);
+        d[0].app.threads_stale();
+        until(&mut d, "summary", |_| SHOWN.with(|s| !s.borrow().is_empty()));
+        rest(&mut d, 6.0);
+        assert_eq!(SHOWN.with(|s| s.borrow().clone()), [("While you were offline".to_string(), text.to_string())]);
+    }
+}

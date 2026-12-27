@@ -116,7 +116,7 @@ pub(crate) enum Cmd {
     /// Read my roles and what they allow in the Admin console.
     AdminAccess,
     /// My rights over other people's messages in a channel (`team` is "" for a direct or group message).
-    Rights { user: String, team: String, channel: String },
+    Rights { seq: u64, user: String, team: String, channel: String },
     /// Earlier versions of a post of mine.
     History { seq: u64, post: String },
     /// A read of the Admin console's Users page (request number, what to read).
@@ -260,8 +260,8 @@ pub(crate) enum Cmd {
 pub(crate) type CompRows = Vec<(String, String)>;
 
 pub(crate) enum Evt {
-    /// The update check ended (spec 072): `manual` when the user asked from About. `Ok(None)`: this version is the newest. Needs no sign-in.
-    Update { manual: bool, result: Result<Option<update_core::Offer>, String> },
+    /// The update check ended (spec 072): `manual` when the user asked from About. Needs no sign-in.
+    Update { manual: bool, result: Result<update_core::Answer, String> },
     /// The download and checks of an update ended; the flag says which request (a cancelled one's answer is dropped).
     UpdateStaged(std::sync::Arc<std::sync::atomic::AtomicBool>, Result<crate::update::Install, String>),
     Session { server: String, token: String },
@@ -378,7 +378,7 @@ pub(crate) enum Evt {
     NamesFailed(Vec<String>),
     Me(Me),
     AdminAccess(Result<admin::Access, String>),
-    Rights { user: String, channel: String, result: Result<history::Rights, String> },
+    Rights { seq: u64, user: String, channel: String, result: Result<history::Rights, String> },
     History { seq: u64, result: Result<Vec<history::Version>, String> },
     AdminUsers { seq: u64, result: Result<admin::UsersAns, String> },
     AdminStats { seq: u64, result: Result<admin::StatsAns, String> },
@@ -410,9 +410,12 @@ pub(crate) enum Evt {
     TeamAns { seq: u64, team: String, req: crate::teamdlg::TeamReq, result: Result<serde_json::Value, String> },
     TeamEvent(TeamEvent),
     Channels(String, Vec<Channel>),
-    Members(String, Vec<Member>),
+    /// My memberships in a team's channels, and when they were asked for (before the `Channels` that go with them).
+    Members(String, Vec<Member>, std::time::Instant),
     /// A channel was marked read: where my read mark stood before (None if the server did not say).
     Viewed(String, Option<i64>),
+    /// I read channels, here or on another device: (channel, time of the last post read).
+    ReadThere(String, Vec<(String, i64)>),
     /// My read mark of a channel moved back (live, from any device).
     UnreadAt(String, UnreadAt),
     /// "Mark as unread" ended: (post id, channel, where the read mark stands now or the server's reason).
@@ -476,7 +479,7 @@ pub(crate) enum Evt {
     Archived { team: String, seq: u64, result: Result<(Vec<Channel>, Option<String>), String> },
     Restored { team: String, id: String, win: u64, result: Result<Channel, String> },
     /// The channel list is out of date; the user and team it names, if any (ignored when it names another user or team).
-    ChannelsStale(Option<String>, Option<String>),
+    ChannelsStale(Option<String>, Option<String>, Option<String>),
     /// An add, remove or admin change of a channel member ended: `error` is the server's reason when it was refused.
     MemberDone { channel: String, win: u64, user: Me, act: crate::details::MemberAct, error: Option<String> },
     /// A group message was (or could not be) turned into a channel of `team`.

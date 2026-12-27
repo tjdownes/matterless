@@ -1,8 +1,8 @@
 # Feature Specification: Admin console (administer the server from matterless)
 
-**Feature Branch**: `docs/admin-plan` (planning only), then `feat/admin-*` per bead
+**Feature Branch**: `docs/admin-plan` (planning), then `feat/admin-*` per bead
 **Epic bead**: `mtl-b37` (children `mtl-b37.1` to `mtl-b37.24`); non-admin gaps are separate beads (listed at the end)
-**Status**: Plan. The console shell (mtl-b37.1: window, left menu, permission gating, confirm dialog) is built; the Edition, Statistics, Users, Teams, Channels, Server Logs, Permissions, webhook and slash command pages are built; the user actions (mtl-b37.5), the team and channel actions (mtl-b37.6, .7), the webhook and command changes (mtl-b37.16, .17) and the settings pages (mtl-b37.9) change the server. Companion: `parity-matrix.md` (every feature found, with endpoints).
+**Status**: Built: the console shell, the Edition, Statistics, Workspace Optimization, Users, Teams, Channels, Bot Accounts, Server Logs, Permissions with team override schemes, System Roles, webhook, slash command, OAuth app and plugin pages, the server settings pages and the test and maintenance actions; the other pages are placeholders. What each has been run against is in `docs/testing.md` ("Not covered": what needs a paid licence). Companion: `parity-matrix.md` (every feature found, with endpoints).
 
 ## Background
 
@@ -69,7 +69,7 @@ Scheduled messages, team settings/invite/manage members, channel rename and conv
 - **FR-014**: The Workspace Optimization checks are computed from `GET /config`, `/license/client`, `/system/ping` and statistics; no data leaves the machine except calls to the owner's server. The "update available" link opens the server's URL in the browser through the existing link guard.
 
 ### Writing (the safety rules)
-- **FR-020**: Every write goes through one `confirm` dialog helper. The dialog names the server, the object ("user *name*", "channel *name* in team *team*", "setting *Section.Key*") and the effect in a sentence ("Deactivating signs them out and they cannot log in"), and its confirm button repeats the verb. Esc and Cancel do nothing. For permanent or mass actions (permanent delete, Revoke All Sessions, regenerate public-link salt, enforce MFA, change of allowed untrusted connections) the admin must type the object's name or the word shown.
+- **FR-020**: Every write goes through one `confirm` dialog helper. The dialog names the server, the object ("user *name*", "channel *name* in team *team*", "setting *Section.Key*") and the effect in a sentence ("Deactivating signs them out and they cannot log in"), and its confirm button repeats the verb. Esc and Cancel do nothing. For permanent or mass actions (permanent delete, Revoke All Sessions, regenerate public-link salt, enforce MFA, change of allowed untrusted connections) and for those that give someone administrator rights, the admin must type the object's name or the word shown.
 - **FR-021**: Write controls are not drawn when `sysconsole_write_*` (or the specific permission) is missing; if drawn and the server answers 403, show the reason once and hide them.
 - **FR-022**: A write is sent once (no automatic retry), on the worker thread, with a visible in-progress state and the server's answer shown (success text or cleaned error). After success, the affected page is re-read from the server (principle II: the server is the source of truth); nothing is applied optimistically.
 - **FR-023**: Actions that affect only the owner's own account (deactivate self, remove own admin role) get an extra warning and are refused when they would leave no system admin the client can see.

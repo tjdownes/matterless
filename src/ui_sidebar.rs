@@ -208,13 +208,16 @@ impl App {
               });
             }
             let my_emoji = self.my_custom().map_or("", |c| custom_status::glyph(&c.emoji));
-            let room = row.right() - 8.0 - (foot.left() + 52.0) - if my_emoji.is_empty() { 0.0 } else { 22.0 };
+            let my_picture = self.my_custom().and_then(|c| custom_status::picture(ui, &c.emoji, 15.0, &self.custom));
+            let room = row.right() - 8.0 - (foot.left() + 52.0) - my_picture.map_or(if my_emoji.is_empty() { 0.0 } else { 22.0 }, |t| t.size.x + 7.0);
             let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(13.0), pal().text);
             job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
             let galley = ui.painter().layout_job(job);
             let name_rect = egui::Align2::LEFT_CENTER.anchor_size(foot.left_top() + vec2(52.0, 24.0), galley.size());
             ui.painter().galley(name_rect.min, galley, pal().text);
-            if !my_emoji.is_empty() {
+            if let Some(t) = my_picture {
+                crate::sidebar::paint_picture(ui.painter(), name_rect.right_center() + vec2(5.0, 0.0), t);
+            } else if !my_emoji.is_empty() {
                 ui.painter().text(name_rect.right_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, my_emoji, FontId::proportional(13.0), pal().text);
             }
             if let Some(end) = self.my_custom().and_then(|c| c.expires) {
