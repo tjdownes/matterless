@@ -768,7 +768,8 @@ impl App {
     /// "Save all": these go to Downloads, a few at a time, and one line says how it went.
     fn save_all(&mut self, mut files: Vec<(String, String)>) {
         // (asked for again while it waits or runs in a "Save all": not a second copy in Downloads. A file on its way for a single
-        // Save, Open or Save as… is tried, refused and counted as not saved, so the line at the end says so)
+        // Save, Open or Save as… is tried when its turn comes: refused and counted as not saved if it is still on its way then, saved
+        // again under the next free name if that single save has finished)
         let known: HashSet<String> = self.fl.queue.iter().map(|f| f.0.clone()).chain(self.fl.busy.iter().filter(|s| s.batch).map(|s| s.id.clone())).collect();
         files.retain(|f| !known.contains(&f.0));
         if files.is_empty() {
