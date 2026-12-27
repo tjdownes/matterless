@@ -2466,7 +2466,7 @@ mod tests {
         assert!(!latex::scrubbed_by(&ctx, || { let same = app.settings.clone(); app.latex_switched(&same) }));
         app.prepared.borrow_mut().insert("c".into(), post_view::Prepared { text: String::new(), known_gen: 0, out: String::new(), spots: Vec::new(), images: Vec::new(), videos: Vec::new() });
         let before = app.settings.clone();
-        app.settings.show_latex = !before.show_latex;
+        app.settings.show_latex = Some(!before.latex_on());
         assert!(latex::scrubbed_by(&ctx, || app.latex_switched(&before)) && app.prepared.borrow().is_empty());
         // a second drop (the live echo) announces nothing new
         app.announce = Default::default();

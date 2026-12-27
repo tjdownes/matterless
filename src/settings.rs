@@ -218,15 +218,19 @@ pub struct Settings {
     /// Off by default: start when the user signs in to the computer (see `autostart`; the entry is written when this changes).
     #[serde(deserialize_with = "lenient")]
     pub start_at_login: bool,
-    /// Off by default: LaTeX stays as typed. The library that reads it is young, see `latex`.
+    /// Draw LaTeX formulas, as chosen here; `None`: never chosen, so on (`latex_on`). 0.6.0, where the default was off, wrote `false` in
+    /// every file, chosen or not: they keep it.
     #[serde(deserialize_with = "lenient")]
-    pub show_latex: bool,
+    pub show_latex: Option<bool>,
 }
 
 /// The numbers the "Show" menu of the Direct messages section offers.
 pub const DM_LIMITS: [u8; 4] = [10, 15, 20, 40];
 
 impl Settings {
+    pub fn latex_on(&self) -> bool {
+        self.show_latex != Some(false)
+    }
     pub fn categories_on(&self) -> bool {
         self.server_categories != Some(false)
     }
@@ -686,7 +690,7 @@ pub fn picture_host(url: &str) -> bool {
 
 /// Mirrors the switches for the drawing code, like `set_still`.
 pub fn set_view(s: &Settings) {
-    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode, s.show_latex, s.play_limit));
+    VIEW.set((s.hide_link_previews, s.hide_inline_images, s.send_mode, s.latex_on(), s.play_limit));
     PICTURE_HOSTS.with_borrow_mut(|h| {
         if h.0 != s.picture_hosts {
             *h = (s.picture_hosts.clone(), picture_hosts(&s.picture_hosts).0);
@@ -956,8 +960,11 @@ fn display_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome
     }
     *c |= switch_not(ui, "Website link previews (account)", "Cards for the links in messages. Off: no preview cards.", &mut s.hide_link_previews);
     *c |= switch_not(ui, "Show pictures that messages link to (account)", "Other Mattermost apps call this expanded image previews. Off: they are not shown here at all.", &mut s.hide_inline_images);
-    *c |= kit::switch_row(ui, "Show LaTeX formulas (experimental)", "Where your server allows them. Off: formulas stay as typed. A separate small program with limits on memory and time draws them.", &mut s.show_latex).changed();
-    if let Some(why) = crate::latex::trouble(ui.ctx()).filter(|_| s.show_latex) {
+    let mut on = s.latex_on();
+    if kit::switch_row(ui, "Show LaTeX formulas (experimental)", "Where your server allows them. Off: formulas stay as typed. A separate small program with limits on memory and time draws them.", &mut on).changed() {
+        (s.show_latex, *c) = (Some(on), true);
+    }
+    if let Some(why) = crate::latex::trouble(ui.ctx()).filter(|_| on) {
         ui.label(kit::muted(why));
     }
     *c |= switch_not(ui, "Show join and leave messages (account)", "Off: who joined, left, was added or removed is not listed, except when it is about you.", &mut s.hide_join_leave);
@@ -1202,12 +1209,14 @@ pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) ->
 #[cfg(test)]
 mod tests {
     #[test]
-    fn latex_is_off_unless_the_config_says_on() {
-        let on = |json: &str| serde_json::from_str::<Settings>(json).unwrap().show_latex;
-        for off in ["{}", r#"{"hide_latex": false}"#, r#"{"hide_latex": true}"#, r#"{"show_latex": false}"#, r#"{"show_latex": "true"}"#, r#"{"show_latex": 1}"#, r#"{"show_latex": null}"#, r#"{"show_latex": [true]}"#] {
-            assert!(!on(off), "{off}");
+    fn latex_is_on_unless_the_config_says_off() {
+        // 0.5.0 knew no such switch; 0.6.0 wrote it in every file, `false` unless it was turned on
+        let v050 = r#"{"theme":"Light","sound":true}"#;
+        for (file, on) in [("{}", true), (v050, true), (r#"{"show_latex":null}"#, true), (r#"{"show_latex":false}"#, false), (r#"{"show_latex":true}"#, true)] {
+            let s: Settings = serde_json::from_str(file).unwrap();
+            let again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert!(s.latex_on() == on && again == s, "{file}");
         }
-        assert!(on(r#"{"show_latex": true}"#));
     }
 
     #[test]
@@ -1227,7 +1236,7 @@ mod tests {
     fn each_settings_switch_changes_its_own_field_only() {
         use egui::accesskit::{Action, ActionRequest, NodeId, Role, Toggled, TreeId};
         let me: crate::api::Me = serde_json::from_value(serde_json::json!({"id": "u", "username": "me"})).unwrap();
-        let start = Settings { tray: true, server_categories: Some(true), ..Default::default() }; // (the row under the tray's is greyed out without; a choice never made is not "on")
+        let start = Settings { tray: true, server_categories: Some(true), show_latex: Some(true), ..Default::default() }; // (the row under the tray's is greyed out without; a choice never made is not "on")
         let frame = |ctx: &egui::Context, s: &mut Settings, tab: Tab, press: Option<NodeId>| {
             ctx.enable_accesskit();
             let events = press.map(|target_node| egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None })).into_iter().collect();

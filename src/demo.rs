@@ -227,7 +227,7 @@ impl crate::App {
     pub(crate) fn demo_start(&mut self, tx: std::sync::mpsc::SyncSender<Evt>) {
         let Some(run) = self.demo.as_mut() else { return };
         let scene = run.scene();
-        self.settings.show_latex = scene == "latex";
+        self.settings.show_latex = Some(scene == "latex");
         if let Some(s) = &run.shot {
             self.settings.theme = s.theme;
             self.settings.custom_theme = (s.theme == Theme::Custom).then(|| serde_json::from_str(CUSTOM).expect("the fixture is a theme"));
