@@ -5,8 +5,10 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ## Unreleased
 
 - The Files window is a file browser: a grid of pictures or a list, search, filters, sort, a menu per file, and saving several at once.
+- **Security (Linux), known problem:** a flaw in the D-Bus library (RUSTSEC-2026-0724) lets another program running as you cut the app's connection to the desktop until it is restarted: the tray icon, the launcher count, Away by idle time, saved sign-ins and the screen reader can then stop working. Nothing is exposed. Only the copy that sends notifications has a fixed version (6.9.0, now used); the rest waits for the libraries that need the older one.
+- **Release tooling:** the source of the bundled video libraries is fetched at the Homebrew commit its checksums belong to, so a release build no longer fails when Homebrew updates a library in the meantime.
 
-## 0.6.0 (2026-12-26)
+## 0.6.0 (2026-12-27)
 
 - Several servers in one app: switch between them; unread counts and notifications of the others arrive live.
 - Drafts follow you to your other devices; scheduled messages, reminders, forwarding, search by keyboard.
