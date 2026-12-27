@@ -315,6 +315,46 @@ pub fn shift_category(cats: &mut [Category], i: usize, delta: i32) -> bool {
     true
 }
 
+/// Drop `channel` into category `to` so it lands at slot `at` of the rows drawn there (`shown`: per category, the channel ids as drawn). It
+/// leaves every other category, and `to` turns to manual order with the drawn order frozen (ids not drawn stay after). Direct messages keep
+/// no order on the server, so a drop there is only a move. Returns the indices of the categories that changed (empty: nothing to save).
+pub fn drop_channel(cats: &mut [Category], shown: &[Vec<String>], channel: &str, to: usize, at: usize) -> Vec<usize> {
+    let (Some(cat), Some(rows)) = (cats.get(to), shown.get(to)) else { return vec![] };
+    let from = rows.iter().position(|x| x == channel);
+    if cat.kind == Kind::Direct {
+        let id = cat.id.clone();
+        return if from.is_some() { vec![] } else { move_to(cats, channel, &id) };
+    }
+    let mut order: Vec<String> = rows.iter().filter(|x| *x != channel).cloned().collect();
+    let at = if from.is_some_and(|p| p < at) { at - 1 } else { at };
+    order.insert(at.min(order.len()), channel.to_string());
+    if (from.is_some() && order == *rows) || (from.is_none() && cat.ids.iter().any(|x| x == channel)) {
+        return vec![]; // dropped where it was (or back into the category that lists it while it is filtered out of the drawn rows)
+    }
+    let mut changed = vec![to];
+    for (i, c) in cats.iter_mut().enumerate() {
+        let before = c.ids.len();
+        c.ids.retain(|x| x != channel);
+        if i != to && c.ids.len() != before {
+            changed.push(i);
+        }
+    }
+    let rest: Vec<String> = cats[to].ids.iter().filter(|x| !rows.contains(x)).cloned().collect();
+    cats[to].ids = order.into_iter().chain(rest).collect();
+    cats[to].sort = Sort::Manual;
+    changed
+}
+
+/// Move category `i` to sit before the one at `slot` (`cats.len()` = last). False when that leaves it where it is.
+pub fn drop_category(cats: &mut [Category], i: usize, slot: usize) -> bool {
+    let t = if slot > i { slot - 1 } else { slot };
+    if i >= cats.len() || t >= cats.len() || t == i {
+        return false;
+    }
+    if t < i { cats[t..=i].rotate_right(1) } else { cats[i..=t].rotate_left(1) }
+    true
+}
+
 fn category_json(c: &Category, me: &str, team: &str, gone: &HashSet<String>) -> Value {
     let ids: Vec<&String> = c.ids.iter().filter(|i| !gone.contains(*i)).collect();
     json!({"id": c.id, "user_id": me, "team_id": team, "type": c.kind.wire(), "display_name": c.raw_name, "sorting": c.sort.wire(), "muted": c.muted, "collapsed": c.collapsed, "channel_ids": ids})
@@ -369,7 +409,7 @@ pub enum Pending {
 #[derive(Default)]
 pub struct CatState {
     /// The server's categories; empty = not loaded (or unsupported): the sidebar falls back to its own grouping.
-    pub list: Vec<Category>,
+    pub list: crate::sidebar::Tracked<Vec<Category>>,
     /// The server's full category order, including ids that were not parsed.
     pub order: Vec<String>,
     fetching: bool,
@@ -382,8 +422,8 @@ pub struct CatState {
     pub life: u64,
     /// Channels that left my channel list this session: never sent back.
     pub gone: HashSet<String>,
-    /// `App::chan_rev` when the channel set was last compared.
-    pub seen_rev: u64,
+    /// The stamp of `App::channels` when the channel set was last compared.
+    pub seen_at: u64,
     /// The name of a Create that is in flight (the list does not have it until the next fetch).
     creating: Option<String>,
     /// The channel ids last seen (to notice a change of the set).
@@ -392,7 +432,7 @@ pub struct CatState {
 }
 
 impl CatState {
-    /// Forget everything (sign-out, team switch, the option turned off); the generation moves on.
+    /// Forget everything (team switch, the option turned off); the generation moves on.
     pub fn reset(&mut self) {
         *self = Self { life: self.life + 1, ..Default::default() };
     }
@@ -436,7 +476,7 @@ impl CatState {
         }
         let stale = std::mem::take(&mut self.stale);
         if let (Ok((l, o)), false) = (result, stale) {
-            self.list = l;
+            *self.list = l;
             self.order = o;
         }
         stale
@@ -564,7 +604,25 @@ pub struct SideActs {
     pub plus: Option<crate::channels::Plus>,
 }
 
+/// What a sidebar drag carries (egui keeps it until the pointer is released or Escape is pressed).
+#[derive(Clone)]
+pub enum Dragged {
+    Chan { id: String, kind: String, label: String },
+    Cat { id: String, name: String },
+}
+
+/// Where a drag would drop: a slot among a category's drawn rows, or before a category (`cats.len()` = last).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Target {
+    Rows { cat: usize, at: usize },
+    Before(usize),
+}
+
 pub enum CatAct {
+    /// A channel dropped into category `to` at slot `at` of its drawn rows.
+    DropChan { channel: String, to: String, at: usize },
+    /// A category dropped before `before` (None = last).
+    DropCat { id: String, before: Option<String> },
     Collapse(String),
     Sort(String, Sort),
     New,
@@ -585,8 +643,8 @@ impl App {
 
     /// Ask for the categories of the current team (once at a time).
     pub fn cats_request(&mut self) {
-        if !self.settings.server_categories {
-            return; // the experimental option is off: no category request of any kind
+        if !self.settings.categories_on() || self.demo.is_some() {
+            return; // the option is off: no category request of any kind (and demo mode sends nothing, so none would be answered)
         }
         let (Some(team), me) = (self.team_id().map(String::from), self.my_id().to_string()) else { return };
         if !me.is_empty() && self.cats.request() {
@@ -595,7 +653,7 @@ impl App {
     }
 
     pub fn on_cats(&mut self, team: String, life: u64, result: Result<Fetched, String>) {
-        if self.team_id() != Some(team.as_str()) || life != self.cats.life || !self.settings.server_categories {
+        if self.team_id() != Some(team.as_str()) || life != self.cats.life || !self.settings.categories_on() {
             return; // another team's, an earlier life's, or the option was turned off meanwhile
         }
         if self.cats.on_fetched(result) {
@@ -621,12 +679,12 @@ impl App {
     }
 
     /// Notice a change of my channel set (join, leave, new direct message, archive): the server moved channels between categories too.
-    /// Called every frame while categories are in use; free unless `chan_rev` moved (it is bumped wherever the channel list changes).
+    /// Called every frame while categories are in use; free unless the channel list was touched.
     pub fn cats_watch_channels(&mut self) {
-        if self.cats.seen_rev == self.chan_rev {
+        if self.cats.seen_at == self.channels.stamp() {
             return;
         }
-        self.cats.seen_rev = self.chan_rev;
+        self.cats.seen_at = self.channels.stamp();
         if self.cats.note_channels(self.channels.iter().map(|c| c.id.as_str())) {
             self.cats_request();
         }
@@ -652,7 +710,7 @@ impl App {
     /// The favorites the server's category holds are the favorites (one source of truth when categories are in use).
     pub fn sync_favs(&mut self) {
         if let Some(f) = self.cats.list.iter().find(|c| c.kind == Kind::Favorites) {
-            self.fav.favs = f.ids.iter().cloned().collect();
+            *self.fav.favs = f.ids.iter().cloned().collect();
         }
     }
 
@@ -713,17 +771,21 @@ impl App {
         out
     }
 
-    fn cat_rows(&self) -> Vec<Vec<(String, &Channel)>> {
+    fn cat_rows(&self) -> Vec<crate::sidebar::Rows<'_>> {
+        self.cached_rows(|| self.build_cat_rows())
+    }
+
+    fn build_cat_rows(&self) -> Vec<crate::sidebar::Rows<'_>> {
         let labels: Vec<String> = self.channels.iter().map(|c| self.label(c)).collect();
         let chans: Vec<Chan> = self.channels.iter().zip(&labels).map(|(c, l)| Chan { id: &c.id, kind: &c.kind, key: l.to_lowercase(), recent: c.last_post_at }).collect();
         let (cur, shown) = (self.current.as_deref(), self.settings.dm_shown());
         let keep = |c: &Channel| cur == Some(c.id.as_str()) || self.unread.contains_key(&c.id);
         layout(&self.cats.list, &chans)
             .into_iter()
-            .zip(&self.cats.list)
+            .zip(self.cats.list.iter())
             .map(|(m, cat)| {
                 // closed conversations and the "Show N" limit apply here too
-                let mut rows: crate::sidebar::Rows = m.into_iter().filter(|&i| !self.dm_hidden(&self.channels[i])).map(|i| (labels[i].clone(), &self.channels[i])).collect();
+                let mut rows: crate::sidebar::Rows = m.into_iter().filter(|&i| !self.row_hidden(&self.channels[i])).map(|i| (labels[i].as_str().into(), &self.channels[i])).collect();
                 if cat.kind == Kind::Direct {
                     crate::rowmenu::limit_recent(&mut rows, shown, keep);
                 }
@@ -778,6 +840,26 @@ impl App {
                 }
             }
             CatAct::MoveChan { channel, to } => self.cats_move(&channel, &to),
+            CatAct::DropChan { channel, to, at } => {
+                let (Some(kind), Some(t)) = (self.channels.iter().find(|c| c.id == channel).map(|c| c.kind.clone()), self.cat_index(&to)) else { return };
+                if safe_id(&channel).is_err() || !can_move_to(self.cats.list[t].kind, &kind) {
+                    return;
+                }
+                let shown: Vec<Vec<String>> = self.cat_rows().iter().map(|r| r.iter().map(|(_, c)| c.id.clone()).collect()).collect();
+                let changed = drop_channel(&mut self.cats.list, &shown, &channel, t, at);
+                if !changed.is_empty() {
+                    self.cats.list[t].collapsed = false; // so that what was dropped is seen; saved with the move
+                }
+                self.cats_save(changed);
+            }
+            CatAct::DropCat { id, before } => {
+                let slot = before.map_or(Some(self.cats.list.len()), |b| self.cat_index(&b));
+                if let (Some(i), Some(slot)) = (self.cat_index(&id), slot)
+                    && drop_category(&mut self.cats.list, i, slot)
+                {
+                    self.cats_send(Pending::Order);
+                }
+            }
             CatAct::Shift { cat, channel, delta } => {
                 let Some(i) = self.cat_index(&cat) else { return };
                 let shown: Vec<String> = self.cat_rows().get(i).map(|r| r.iter().map(|(_, c)| c.id.clone()).collect()).unwrap_or_default();
@@ -788,6 +870,7 @@ impl App {
         }
     }
 
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_cat(&mut self, delete: bool) {
         self.cats_dialog(if delete { DlgKind::Delete("c1".into()) } else { DlgKind::New }, "Projects".into(), if delete { String::new() } else { "Projects".into() });
     }
@@ -898,34 +981,65 @@ impl App {
     /// The sidebar list while categories are in use: a header per category (click to fold, right-click for sorting and more), its channels below.
     pub fn cats_sidebar(&self, ui: &mut egui::Ui, acts: &mut SideActs) {
         let rows = self.cat_rows();
+        if self.unread_only && !self.channels.is_empty() && !self.teams.is_empty() && rows.iter().all(Vec::is_empty) {
+            ui.add_space(10.0);
+            ui.label(RichText::new("  No unread channels").size(12.0).color(pal().muted));
+        }
         let names: Vec<(&str, &str, Kind)> = self.cats.list.iter().map(|c| (c.id.as_str(), c.name.as_str(), c.kind)).collect();
+        // a drag in progress (one plugin lookup per frame when there is none)
+        let drag = egui::DragAndDrop::payload::<Dragged>(ui.ctx());
+        let ptr = drag.as_ref().and_then(|_| ui.ctx().pointer_hover_pos()).filter(|p| ui.clip_rect().contains(*p)); // (rows scrolled out of view are not targets)
+        let mut hit: Option<(Target, f32)> = None; // where a drop would land, and the y of its insertion line (NaN: the end of the category being drawn)
+        if let Some(p) = ptr {
+            edge_scroll(ui, p);
+        }
         for (i, (cat, list)) in self.cats.list.iter().zip(&rows).enumerate() {
+            if self.unread_only && list.is_empty() {
+                continue;
+            }
             let title = if cat.muted { format!("{} (muted)", cat.name) } else { cat.name.clone() };
-            let (r, open_t, plus, more) = cat_header_plus(ui, &title, cat.collapsed, 0, (cat.kind == Kind::Direct).then_some(DM_PLUS), !self.menus_blocked());
+            let (r, open_t, plus, more) = cat_header_plus(ui, &title, cat.collapsed, 0, (cat.kind == Kind::Direct).then_some(DM_PLUS), !self.menus_blocked(), !self.menus_blocked());
             acts.open_dm |= plus;
             let run_id = r.id;
+            if !self.menus_blocked() {
+                r.dnd_set_drag_payload(Dragged::Cat { id: cat.id.clone(), name: cat.name.clone() });
+            }
+            if let (Some(p), Some(d)) = (ptr, &drag)
+                && r.rect.contains(p)
+            {
+                let upper = p.y < r.rect.center().y;
+                hit = match &**d {
+                    Dragged::Chan { kind, .. } if can_move_to(cat.kind, kind) => Some((Target::Rows { cat: i, at: 0 }, r.rect.bottom())),
+                    Dragged::Cat { .. } => Some((Target::Before(i + !upper as usize), if upper { r.rect.top() } else { f32::NAN })),
+                    Dragged::Chan { .. } => None,
+                };
+            }
+            let head_bottom = r.rect.bottom();
             if r.clicked() {
                 acts.cat = Some(CatAct::Collapse(cat.id.clone()));
             }
             let mut menu = |ui: &mut egui::Ui| {
+                crate::kit::menu(ui);
                 let all: Vec<&str> = list.iter().filter(|(_, c)| self.unread.contains_key(&c.id)).map(|(_, c)| c.id.as_str()).collect();
                 let unread = crate::rowmenu::read_batch(all.iter().copied());
                 if ui.add_enabled(!unread.is_empty(), egui::Button::new("Mark category as read")).on_disabled_hover_text("Nothing here is unread").clicked() {
                     acts.sec = Some(crate::rowmenu::SecAct::MarkRead(cat.name.clone(), unread, all.len()));
                     ui.close();
                 }
-                if ui.button(if cat.muted { "Unmute category" } else { "Mute category" }).clicked() {
+                if crate::kit::menu_item(ui, if cat.muted { "Unmute category" } else { "Mute category" }) {
                     acts.cat = Some(CatAct::Mute(cat.id.clone()));
-                    ui.close();
                 }
-                ui.separator();
+                crate::kit::menu_separator(ui);
                 for (s, text) in [(Sort::Alpha, "Sort alphabetically"), (Sort::Recent, "Sort by recent activity"), (Sort::Manual, "Sort manually")] {
-                    if ui.radio(cat.sort == s, text).clicked() {
+                    if crate::kit::outlined(ui, |ui| ui.radio(cat.sort == s, text)).clicked() {
                         acts.cat = Some(CatAct::Sort(cat.id.clone(), s));
                         ui.close();
                     }
                 }
-                ui.separator();
+                if cat.kind == Kind::Direct {
+                    self.limit_menu(ui, acts);
+                }
+                crate::kit::menu_separator(ui);
                 if ui.add_enabled(i > 0, egui::Button::new("Move category up")).clicked() {
                     acts.cat = Some(CatAct::MoveCat(cat.id.clone(), -1));
                     ui.close();
@@ -934,19 +1048,16 @@ impl App {
                     acts.cat = Some(CatAct::MoveCat(cat.id.clone(), 1));
                     ui.close();
                 }
-                ui.separator();
-                if ui.button("New category…").clicked() {
+                crate::kit::menu_separator(ui);
+                if crate::kit::menu_item(ui, "New category…") {
                     acts.cat = Some(CatAct::New);
-                    ui.close();
                 }
                 if cat.kind == Kind::Custom {
-                    if ui.button("Rename…").clicked() {
+                    if crate::kit::menu_item(ui, "Rename…") {
                         acts.cat = Some(CatAct::Rename(cat.id.clone()));
-                        ui.close();
                     }
-                    if ui.button("Delete…").clicked() {
+                    if crate::kit::menu_danger(ui, "Delete…") {
                         acts.cat = Some(CatAct::Delete(cat.id.clone()));
-                        ui.close();
                     }
                 }
             };
@@ -958,11 +1069,72 @@ impl App {
                 r.context_menu(&mut menu);
             }
             let current = self.current.as_deref();
-            fold_list(ui, run_id, open_t, list, |(_, c)| self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (label, c)| self.chan_row(ui, label, c, Some((cat.id.as_str(), names.as_slice())), acts));
-            if cat.kind == Kind::Channels && !cat.collapsed {
+            fold_list(ui, run_id, open_t, list, |(_, c)| self.unread.contains_key(&c.id) || current == Some(&c.id), |(_, c)| &c.id, |ui, (label, c)| {
+                let top = ui.cursor().top();
+                self.chan_row(ui, label, c, Some((cat.id.as_str(), names.as_slice())), acts);
+                if let (Some(p), Some(d)) = (ptr, &drag)
+                    && p.y >= top
+                    && p.y < ui.cursor().top()
+                    && ui.max_rect().x_range().contains(p.x)
+                {
+                    let (upper, k) = (p.y < top + crate::sidebar::ROW_H / 2.0, list.iter().position(|(_, x)| x.id == c.id).unwrap_or(0));
+                    hit = match &**d {
+                        // the server keeps no order in Direct messages: the line stays under the title
+                        Dragged::Chan { kind, .. } if can_move_to(cat.kind, kind) && cat.kind == Kind::Direct => Some((Target::Rows { cat: i, at: 0 }, head_bottom)),
+                        Dragged::Chan { kind, .. } if can_move_to(cat.kind, kind) => Some((Target::Rows { cat: i, at: k + !upper as usize }, if upper { top } else { ui.cursor().top() - ui.spacing().item_spacing.y })),
+                        Dragged::Cat { .. } => Some((Target::Before(i + 1), f32::NAN)),
+                        Dragged::Chan { .. } => None,
+                    };
+                }
+            });
+            if cat.kind == Kind::Channels && !cat.collapsed && !self.unread_only {
                 self.add_channels_row(ui, acts);
             }
+            if let Some((_, y)) = hit.as_mut()
+                && y.is_nan()
+            {
+                *y = ui.cursor().top();
+            }
         }
+        if let (Some(d), Some(p)) = (&drag, ptr) {
+            self.paint_drag(ui, d, p, hit, acts);
+        }
+    }
+}
+
+/// Scroll the list a little while a drag is held near its top or bottom edge.
+fn edge_scroll(ui: &egui::Ui, p: egui::Pos2) {
+    let clip = ui.clip_rect();
+    let d = if p.y < clip.top() + 24.0 { 8.0 } else if p.y > clip.bottom() - 24.0 { -8.0 } else { return };
+    ui.scroll_with_delta(vec2(0.0, d));
+    ui.ctx().request_repaint();
+}
+
+impl App {
+    /// While a drag is held: the insertion line at the drop target and the dragged name by the pointer; on release over a target, ask for the drop.
+    fn paint_drag(&self, ui: &egui::Ui, d: &Dragged, p: egui::Pos2, hit: Option<(Target, f32)>, acts: &mut SideActs) {
+        if let Some((t, y)) = hit {
+            if ui.input(|i| i.pointer.any_released()) {
+                let list = &self.cats.list;
+                acts.cat = match (t, d) {
+                    (Target::Rows { cat, at }, Dragged::Chan { id, .. }) => list.get(cat).map(|c| CatAct::DropChan { channel: id.clone(), to: c.id.clone(), at }),
+                    (Target::Before(s), Dragged::Cat { id, .. }) => Some(CatAct::DropCat { id: id.clone(), before: list.get(s).map(|c| c.id.clone()) }),
+                    _ => None,
+                };
+            } else if y.is_finite() {
+                ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(2.0, pal().accent));
+            }
+        }
+        let name = match d {
+            Dragged::Chan { label, .. } => label,
+            Dragged::Cat { name, .. } => name,
+        };
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::NULL.with("sidebar_drag"));
+        let painter = ui.ctx().layer_painter(layer);
+        let g = painter.layout_no_wrap(name.to_string(), FontId::proportional(13.0), pal().text);
+        let at = p + vec2(14.0, 10.0);
+        painter.rect_filled(egui::Rect::from_min_size(at, g.size()).expand(3.0), 4.0, pal().panel); // the name may hang over the content
+        painter.galley(at, g, pal().text);
     }
 }
 
@@ -989,9 +1161,9 @@ pub fn fold_list<T>(ui: &mut egui::Ui, base: egui::Id, open_t: f32, rows: &[T], 
 pub const DM_PLUS: &str = "Create a direct message (Cmd+Shift+K)";
 
 /// A category title row, and how open the category is (0 folded, 1 open, between while it moves) for the rows below it, with an optional "+" button at the right (shown while the title is hovered); true when it was clicked. `plus` is its tooltip.
-pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64, plus: Option<&str>, menu: bool) -> (egui::Response, f32, bool, Option<egui::Response>) {
+pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions: i64, plus: Option<&str>, menu: bool, drag: bool) -> (egui::Response, f32, bool, Option<egui::Response>) {
     ui.add_space(8.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), if drag { Sense::click_and_drag() } else { Sense::click() });
     let c = rect.left_center() + vec2(18.0, 0.0);
     // the triangle turns between pointing right (folded) and down (open)
     let t = crate::motion::fade(ui.ctx(), resp.id.with("fold"), !collapsed, crate::motion::BASE);
@@ -1009,7 +1181,9 @@ pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions
     } else {
         format!("{title}, {}", if collapsed { "collapsed" } else { "expanded" })
     };
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+    let drag_note = if drag { ", draggable: drag to reorder, or use the menu" } else { "" };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}{drag_note}")));
+    crate::kit::focus_ring_in(ui, &resp);
     // both buttons show while the pointer is anywhere on the row (a button over the title takes the hover from `resp`, so `resp.hovered()`
     // alone would hide the "+" the moment the pointer reaches the "…"), or one has the focus, or the menu is open
     let hot = crate::sidebar::row_hot(ui, &resp) || ui.memory(|m| m.has_focus(resp.id.with("plus"))); // (the "+" keeps the "…" alive so Tab reaches it)
@@ -1033,6 +1207,7 @@ pub fn cat_header_plus(ui: &mut egui::Ui, title: &str, collapsed: bool, mentions
             ui.painter().rect_filled(b, 5.0, pal().raised.gamma_multiply(0.3 + 0.7 * h));
             ui.painter().text(b.center(), Align2::CENTER_CENTER, "+", FontId::proportional(16.0), if pr.hovered() { pal().text } else { pal().muted });
         }
+        crate::kit::focus_ring_in(ui, &pr);
         plus_clicked = pr.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked();
     }
     // the "…" sits left of the "+"; it is a later widget too, so the title folds everywhere else
@@ -1050,13 +1225,13 @@ impl App {
         let (top, clip) = (ui.cursor().top(), ui.clip_rect());
         let cull = self.channels.len() >= crate::a11y::KEEP_ALL_ROWS || !crate::a11y::tree_on(ui.ctx()); // a screen reader needs the labelled rows
         if cull && (top + crate::sidebar::ROW_H < clip.top() - crate::sidebar::ROW_H || top > clip.bottom() + crate::sidebar::ROW_H) {
-            ui.allocate_exact_size(vec2(ui.available_width(), crate::sidebar::ROW_H), Sense::hover());
+            ui.allocate_space(vec2(ui.available_width(), crate::sidebar::ROW_H)); // no widget to hit-test
             return;
         }
         let g = match c.kind.as_str() {
             "P" => Glyph::Ring,
             "O" => Glyph::Hash,
-            "D" => dm_other(&c.name, self.my_id()).map_or(Glyph::Dot, |u| Glyph::Person(self.presence.get(u).copied().unwrap_or(Presence::Offline))),
+            "D" => dm_other(&c.name, self.my_id()).map_or(Glyph::Dot, |u| Glyph::Person(self.who.presence.get(u).copied().unwrap_or(Presence::Offline))),
             _ => Glyph::Dot,
         };
         let (n, m) = self.unread.get(&c.id).copied().unwrap_or_default();
@@ -1064,22 +1239,34 @@ impl App {
         let person = if lead == Some(icons::Lead::Person) { dm_other(&c.name, self.my_id()) } else { None };
         let art = lead.map(|lead| RowArt {
             lead,
-            pic: person.and_then(|u| avatar_texture(&self.avatars, u)).map(|t| t.id()),
+            pic: person.and_then(|u| avatar_texture(&self.pics.avatars, u)).map(|t| t.id()),
             color: avatar_color(person.unwrap_or("")),
-            presence: person.and_then(|u| self.presence.get(u).copied()).unwrap_or(Presence::Offline),
+            presence: person.and_then(|u| self.who.presence.get(u).copied()).unwrap_or(Presence::Offline),
         });
         let blocked = self.menus_blocked();
-        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && self.drafts.get(&c.id).is_some_and(|d| !d.trim().is_empty()), art, more: !blocked });
+        let status = dm_other(&c.name, self.my_id()).filter(|_| c.kind == "D").and_then(|u| if u == self.my_id() { self.my_custom() } else { self.custom_of(u) });
+        let status_pic = status.and_then(|s| crate::custom_status::picture(ui, &s.emoji, 15.0, &self.custom));
+        let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && (self.drafts.others.get(&c.id).is_some_and(|d| !d.trim().is_empty()) || self.has_failed(&c.id)), art, more: !blocked, drag: cat.is_some() && !blocked, status: match status {
+            Some(s) if status_pic.is_some() => &s.emoji,
+            s => s.map_or("", |s| crate::custom_status::glyph(&s.emoji)),
+        }, status_pic });
+        let r = match status {
+            Some(s) => r.on_hover_ui(|ui| crate::custom_status::show_line(ui, &s.emoji, &s.text, 14.0, &self.custom)),
+            None => r,
+        };
         if let Some(u) = person
             && ui.is_rect_visible(r.rect)
         {
-            self.avatar_drawn.borrow_mut().insert(u.to_string(), self.frame);
-            if !self.avatars.contains_key(u) {
-                self.want_avatars.borrow_mut().push(u.to_string()); // only rows on screen ask, so only the people shown are fetched
+            self.pics.avatars_drawn.borrow_mut().insert(u.to_string(), self.frame);
+            if !self.pics.avatars.contains_key(u) {
+                self.pics.want_avatars.borrow_mut().push(u.to_string()); // only rows on screen ask, so only the people shown are fetched
             }
         }
         if r.clicked() {
             acts.pick = Some(c.id.clone());
+        }
+        if cat.is_some() && !blocked {
+            r.dnd_set_drag_payload(Dragged::Chan { id: c.id.clone(), kind: c.kind.clone(), label: label.to_string() });
         }
         if (self.demo_opens("rowmenu") && c.id == "c-design") || (self.demo_opens("dmmenu") && c.id == "d-ann") {
             egui::Popup::open_id(ui.ctx(), crate::sidebar::menu_id(r.id)); // (a screenshot scene)
@@ -1121,15 +1308,15 @@ mod tests {
     #[test]
     fn the_direct_category_hides_closed_conversations_and_obeys_the_limit_but_a_custom_one_does_not() {
         let ctx = egui::Context::default();
-        let mut app = crate::App::new(ctx, Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&ctx, "main");
         let me = crate::demo::me();
         app.me = Some(me.clone());
         let dm = |i: usize| -> crate::api::Channel { serde_json::from_value(json!({"id": format!("d{i:02}"), "display_name": "", "name": format!("{}__u{i}", me.id), "type": "D", "last_post_at": i + 1})).unwrap() };
-        app.channels = (0..28).map(dm).collect();
+        *app.channels = (0..28).map(dm).collect();
         let ids = |r: std::ops::Range<usize>| -> Vec<String> { r.map(|i| format!("d{i:02}")).collect() };
         let direct = ids(0..25);
         let mine = ids(25..28);
-        app.cats.list = vec![cat("dms", Kind::Direct, Sort::Recent, &direct.iter().map(String::as_str).collect::<Vec<_>>()), cat("mine", Kind::Custom, Sort::Alpha, &mine.iter().map(String::as_str).collect::<Vec<_>>())];
+        *app.cats.list = vec![cat("dms", Kind::Direct, Sort::Recent, &direct.iter().map(String::as_str).collect::<Vec<_>>()), cat("mine", Kind::Custom, Sort::Alpha, &mine.iter().map(String::as_str).collect::<Vec<_>>())];
         app.current = Some("d00".into()); // the oldest: open, so exempt
         app.unread.insert("d01".into(), (1, 0)); // unread, so exempt
         app.close_conversation("d24"); // the newest, closed
@@ -1140,6 +1327,27 @@ mod tests {
         assert!(!got.contains(&"d02") && !got.contains(&"d03"), "older than the 20 most recent: {got:?}");
         assert_eq!(got.len(), 22);
         assert_eq!(rows[1].len(), 3, "a custom category is not limited");
+    }
+
+    #[test]
+    fn the_unread_filter_keeps_an_unread_channel_of_a_folded_category_and_never_changes_stepping() {
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "main");
+        let me = crate::demo::me();
+        let dm = |i: usize| -> crate::api::Channel { serde_json::from_value(json!({"id": format!("d{i}"), "display_name": "", "name": format!("{}__u{i}", me.id), "type": "D", "last_post_at": i + 1})).unwrap() };
+        app.me = Some(me.clone());
+        *app.channels = (0..3).map(dm).collect();
+        let mut folded = cat("mine", Kind::Custom, Sort::Alpha, &["d0", "d1", "d2"]);
+        folded.collapsed = true;
+        *app.cats.list = vec![folded];
+        app.current = Some("d0".into());
+        app.unread.insert("d1".into(), (1, 0));
+        app.unread_only = true;
+        let ids = |a: &crate::App| a.cat_rows()[0].iter().map(|(_, c)| c.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&app), ["d0", "d1"], "open and unread stay, the quiet one goes");
+        app.unread_only = false;
+        assert_eq!(ids(&app), ["d0", "d1", "d2"]);
+        assert_eq!(app.cats_step_ids().len(), 2, "folded: the open and the unread one");
     }
 
     #[test]
@@ -1331,7 +1539,7 @@ mod tests {
 
     #[test]
     fn a_write_in_flight_keeps_older_answers_from_undoing_it() {
-        let mut s = CatState { list: vec![cat("a", Kind::Channels, Sort::Alpha, &[])], ..Default::default() };
+        let mut s = CatState { list: vec![cat("a", Kind::Channels, Sort::Alpha, &[])].into(), ..Default::default() };
         assert!(s.request());
         s.enqueue(Pending::Update("a".into())); // I change something while the fetch is out
         assert!(s.next_op("me", "t").is_some());
@@ -1349,7 +1557,7 @@ mod tests {
 
     #[test]
     fn writes_go_out_one_at_a_time_in_the_order_asked_and_are_built_late() {
-        let mut s = CatState { list: standard(), order: vec!["fav".into(), "chs".into(), "dms".into()], ..Default::default() };
+        let mut s = CatState { list: standard().into(), order: vec!["fav".into(), "chs".into(), "dms".into()], ..Default::default() };
         s.enqueue(Pending::Update("chs".into()));
         s.enqueue(Pending::Order);
         s.enqueue(Pending::Order); // not queued twice
@@ -1373,13 +1581,13 @@ mod tests {
 
     #[test]
     fn neighbouring_updates_share_one_body_and_a_deleted_category_is_skipped() {
-        let mut s = CatState { list: standard(), ..Default::default() };
+        let mut s = CatState { list: standard().into(), ..Default::default() };
         for id in ["fav", "chs", "fav", "gone"] {
             s.queue.push_back(Pending::Update(id.into()));
         }
         let Some(CatOp::Update(b)) = s.next_op("me", "t") else { panic!("no update") };
         assert_eq!(b.as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), ["fav", "chs"]);
-        let mut s = CatState { list: standard(), ..Default::default() };
+        let mut s = CatState { list: standard().into(), ..Default::default() };
         s.enqueue(Pending::Update("gone".into()));
         assert!(s.next_op("me", "t").is_none() && !s.busy()); // nothing to send, nothing stuck
     }
@@ -1406,7 +1614,7 @@ mod tests {
 
     #[test]
     fn a_reset_moves_the_life_on_and_forgets_everything() {
-        let mut s = CatState { list: standard(), ..Default::default() };
+        let mut s = CatState { list: standard().into(), ..Default::default() };
         s.enqueue(Pending::Order);
         let before = s.life;
         s.reset();
@@ -1414,9 +1622,21 @@ mod tests {
         assert!(!s.active() && !s.busy());
     }
 
+    /// The ids the server gives its built-in categories: `{type}_{user}_{team}`, the longest is 69 characters.
+    #[test]
+    fn the_built_in_categories_of_the_server_are_all_known() {
+        let (me, team) = ("u".repeat(26), "t".repeat(26));
+        let ids = ["favorites", "channels", "direct_messages"].map(|k| format!("{k}_{me}_{team}"));
+        let list: Vec<Value> = ids.iter().zip(["favorites", "channels", "direct_messages"]).map(|(id, k)| json!({"id": id, "type": k, "display_name": k, "channel_ids": []})).collect();
+        let (mut cats, order) = parse_all(&json!({"categories": list, "order": ids}));
+        assert_eq!(cats.iter().map(|c| c.kind).collect::<Vec<_>>(), [Kind::Favorites, Kind::Channels, Kind::Direct]);
+        assert!(shift_category(&mut cats, 2, -1));
+        assert_eq!(order_ids(&cats, &order), [0, 2, 1].map(|i| ids[i].clone())); // the server refuses an order that leaves one out
+    }
+
     #[test]
     fn a_failed_write_drops_what_was_queued_behind_it() {
-        let mut s = CatState { list: standard(), ..Default::default() };
+        let mut s = CatState { list: standard().into(), ..Default::default() };
         s.enqueue(Pending::Update("fav".into()));
         s.enqueue(Pending::Order);
         assert!(s.next_op("me", "t").is_some());
@@ -1427,7 +1647,7 @@ mod tests {
 
     #[test]
     fn an_order_is_not_built_around_a_category_that_is_still_being_created() {
-        let mut s = CatState { list: standard(), ..Default::default() };
+        let mut s = CatState { list: standard().into(), ..Default::default() };
         s.enqueue(Pending::Create("Work".into()));
         s.enqueue(Pending::Order); // refused: a Create is ahead
         assert_eq!(s.pending_names(), ["Work"]);
@@ -1442,7 +1662,7 @@ mod tests {
 
     #[test]
     fn an_edit_during_a_plain_fetch_is_allowed_but_not_when_known_stale() {
-        let mut s = CatState { list: standard(), ..Default::default() };
+        let mut s = CatState { list: standard().into(), ..Default::default() };
         assert!(s.request());
         assert!(!s.unsettled()); // only fetching
         assert!(!s.request()); // an event: now the list is known to be behind
@@ -1468,7 +1688,7 @@ mod tests {
 
     #[test]
     fn a_failed_fetch_keeps_what_was_there() {
-        let mut s = CatState { list: vec![cat("a", Kind::Channels, Sort::Alpha, &[])], ..Default::default() };
+        let mut s = CatState { list: vec![cat("a", Kind::Channels, Sort::Alpha, &[])].into(), ..Default::default() };
         assert!(s.request());
         assert!(!s.on_fetched(Err("404".into())));
         assert!(s.active());
@@ -1506,5 +1726,171 @@ mod tests {
         assert_eq!(name_error("chs", &cats, Some("chs"), &[]), None); // my own name is fine when renaming
         assert_eq!(name_error("Work", &cats, None, &[]), None);
         assert_eq!(name_error("work", &cats, None, &["Work".to_string()]), Some("A category with this name exists.")); // one still being created
+    }
+
+    #[test]
+    fn dropping_a_channel_puts_it_at_the_slot_in_manual_order() {
+        let mut cats = standard();
+        cats[1].ids = vec!["a".into(), "b".into(), "c".into(), "hid".into()];
+        cats[0].ids = vec!["z".into()];
+        let shown: Vec<Vec<String>> = vec![vec!["z".into()], ["a", "b", "c"].map(String::from).into(), vec![]];
+        let mut c = cats.clone();
+        assert_eq!(drop_channel(&mut c, &shown, "z", 1, 1), [1, 0]); // between a and b, from Favorites
+        assert_eq!((c[1].ids.clone(), c[1].sort, c[0].ids.clone()), (["a", "z", "b", "c", "hid"].map(String::from).into(), Sort::Manual, vec![]));
+        let mut c = cats.clone();
+        assert_eq!(drop_channel(&mut c, &shown, "a", 1, 3), [1]); // to the end: slot after c, earlier rows shift up
+        assert_eq!(c[1].ids, ["b", "c", "a", "hid"]); // the hidden id stays after the drawn ones
+        let mut c = cats.clone();
+        drop_channel(&mut c, &shown, "c", 1, 0); // first
+        assert_eq!(c[1].ids, ["c", "a", "b", "hid"]);
+    }
+
+    #[test]
+    fn dropping_a_channel_where_it_is_changes_nothing() {
+        let mut cats = standard();
+        cats[1].ids = vec!["a".into(), "b".into()];
+        let shown: Vec<Vec<String>> = vec![vec![], ["a", "b"].map(String::from).into(), vec![]];
+        for at in [0, 1] {
+            assert!(drop_channel(&mut cats, &shown, "a", 1, at).is_empty()); // before itself, and after itself
+        }
+        assert!(drop_channel(&mut cats, &shown, "b", 1, 2).is_empty());
+        assert_eq!(cats[1].sort, Sort::Alpha, "a no-op must not turn the sort to manual");
+        assert!(drop_channel(&mut cats, &shown, "a", 9, 0).is_empty()); // no such category
+    }
+
+    #[test]
+    fn dropping_into_an_empty_category_and_into_direct_messages() {
+        let mut cats = standard();
+        cats.push(cat("mine", Kind::Custom, Sort::Alpha, &[]));
+        cats[1].ids = vec!["a".into()];
+        cats[2].ids = vec!["d1".into()];
+        let shown: Vec<Vec<String>> = vec![vec![], vec!["a".into()], vec!["d1".into()], vec![]];
+        assert_eq!(drop_channel(&mut cats, &shown, "a", 3, 0), [3, 1]);
+        assert_eq!((cats[3].ids.clone(), cats[1].ids.is_empty()), (vec!["a".to_string()], true));
+        cats[0].ids = vec!["d2".into()];
+        let shown: Vec<Vec<String>> = vec![vec!["d2".into()], vec![], vec!["d1".into()], vec![]];
+        assert!(drop_channel(&mut cats, &shown, "d1", 2, 0).is_empty()); // already there: the server keeps no order
+        assert_eq!(drop_channel(&mut cats, &shown, "d2", 2, 0), [0, 2]); // out of Favorites: a plain move
+        assert_eq!(cats[2].sort, Sort::Recent);
+    }
+
+    #[test]
+    fn dropping_a_category_moves_it_before_the_slot() {
+        let ids = |c: &[Category]| c.iter().map(|c| c.id.clone()).collect::<Vec<_>>().join(",");
+        let mut cats = standard();
+        assert!(drop_category(&mut cats, 2, 0));
+        assert_eq!(ids(&cats), "dms,fav,chs");
+        assert!(drop_category(&mut cats, 0, 3)); // to the end
+        assert_eq!(ids(&cats), "fav,chs,dms");
+        assert!(!drop_category(&mut cats, 1, 1) && !drop_category(&mut cats, 1, 2)); // onto itself: before or after it
+        assert!(!drop_category(&mut cats, 5, 0) && !drop_category(&mut cats, 0, 9));
+        assert_eq!(ids(&cats), "fav,chs,dms");
+    }
+
+    #[test]
+    fn a_dropped_order_goes_out_whole() {
+        let mut cats = standard();
+        let full: Vec<String> = ["fav", "unknown", "chs", "dms"].map(String::from).into();
+        drop_category(&mut cats, 2, 0);
+        assert_eq!(order_ids(&cats, &full), ["dms", "unknown", "fav", "chs"]); // every id, the unknown one in its slot
+    }
+
+    #[test]
+    fn a_drop_saves_what_the_menu_saves_and_leaves_filtered_rows_in_place() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        let chan = |id: &str, kind: &str| -> crate::api::Channel { serde_json::from_value(json!({"id": id, "display_name": id, "name": id, "type": kind})).unwrap() };
+        *app.channels = vec![chan("c1", "O"), chan("c2", "O"), chan("c3", "O"), chan("d1", "D")];
+        *app.cats.list = vec![cat("fav", Kind::Favorites, Sort::Alpha, &[]), cat("mine", Kind::Custom, Sort::Alpha, &["c1", "c2", "c3"]), cat("chs", Kind::Channels, Sort::Alpha, &[])];
+        app.current = None;
+        app.unread_only = true;
+        app.unread.insert("c1".into(), (1, 0));
+        app.unread.insert("c3".into(), (1, 0)); // c2 is filtered out of the drawn rows
+        app.cats.list[1].collapsed = true;
+        app.cats_apply(CatAct::DropChan { channel: "c3".into(), to: "mine".into(), at: 0 });
+        assert!(!app.cats.list[1].collapsed, "a folded category opens for what is dropped on it");
+        assert_eq!(app.cats.list[1].ids, ["c3", "c1", "c2"]);
+        assert_eq!(app.cats.list[1].sort, Sort::Manual);
+        assert!(app.cats.queue.contains(&Pending::Update("mine".into())) || app.cats.inflight, "saved through the same write the menu uses");
+        app.cats_apply(CatAct::DropChan { channel: "d1".into(), to: "chs".into(), at: 0 }); // a direct message may not go to Channels
+        assert!(!app.cats.list[2].ids.contains(&"d1".to_string()));
+        app.cats_apply(CatAct::DropCat { id: "mine".into(), before: Some("fav".into()) });
+        assert_eq!(app.cats.list[0].id, "mine");
+        app.cats_apply(CatAct::DropCat { id: "nope".into(), before: None });
+        assert_eq!(app.cats.list.len(), 3);
+    }
+
+    /// One frame at 1280x800 with these pointer events (the sidebar's header rects are read from `icons::SEEN`).
+    fn frame(app: &mut crate::App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let time = Some(START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64());
+        let input = egui::RawInput { time, events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+        ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        crate::icons::SEEN.with(|s| s.borrow().clone())
+    }
+
+    #[test]
+    fn the_menu_of_direct_messages_sets_how_many_are_listed() {
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "main");
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+            app.demo_tick(&ctx);
+        }
+        *app.cats.list = vec![cat("dms", Kind::Direct, Sort::Alpha, &[]), cat("chs", Kind::Channels, Sort::Alpha, &[])];
+        let title = |seen: Vec<(String, egui::Rect)>, n: &str| seen.iter().find(|(l, _)| l == n).unwrap_or_else(|| panic!("{n} not drawn")).1.center();
+        let seen = frame(&mut app, &ctx, vec![]);
+        let (dms, chs) = (title(seen.clone(), "header dms"), title(seen, "header chs"));
+        // where this text stands after these events, a few frames later (menus fade in)
+        let find = |app: &mut App, events: Vec<egui::Event>, text: &str| {
+            let mut events = Some(events);
+            (0..8).fold(None, |_, _| {
+                let input = egui::RawInput { events: events.take().unwrap_or_default(), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+                out.textures_delta.clear();
+                out.shapes.iter().find_map(|s| if let egui::Shape::Text(t) = &s.shape { t.galley.text().starts_with(text).then(|| t.visual_bounding_rect().center()) } else { None })
+            })
+        };
+        let press = |pos, button| [true, false].map(|pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+        let click = |pos, button| std::iter::once(egui::Event::PointerMoved(pos)).chain(press(pos, button)).collect::<Vec<_>>();
+        let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
+        assert!(find(&mut app, click(chs, right), "Move category up").is_some() && find(&mut app, vec![], "Show…").is_none(), "not in the others");
+        find(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], "");
+        let show = find(&mut app, click(dms, right), "Show…").expect("Show…");
+        let forty = find(&mut app, click(show, left), "40 conversations").expect("the numbers");
+        find(&mut app, click(forty, left), "");
+        assert_eq!(app.settings.dm_limit, 40);
+    }
+
+    #[test]
+    fn dragging_a_category_header_onto_another_reorders_and_escape_cancels() {
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "main");
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+            app.demo_tick(&ctx);
+        }
+        *app.cats.list = vec![cat("fav", Kind::Favorites, Sort::Alpha, &[]), cat("mine", Kind::Custom, Sort::Alpha, &[]), cat("chs", Kind::Channels, Sort::Alpha, &[])]; // (Channels, long with the demo's channels, goes last: off screen)
+        let seen = frame(&mut app, &ctx, vec![]);
+        let rect = |seen: &[(String, egui::Rect)], n: &str| seen.iter().find(|(l, _)| l == n).map(|(_, r)| *r).unwrap_or_else(|| panic!("{n} not drawn"));
+        let (from, to) = (rect(&seen, "header mine").center(), rect(&seen, "header fav"));
+        let ptr = |p: egui::Pos2| egui::Event::PointerMoved(p);
+        let button = |p: egui::Pos2, pressed: bool| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let above = to.center_top() + vec2(0.0, 3.0);
+        frame(&mut app, &ctx, vec![ptr(from), button(from, true)]);
+        frame(&mut app, &ctx, vec![ptr(from + vec2(0.0, -12.0))]);
+        frame(&mut app, &ctx, vec![ptr(above)]);
+        assert!(egui::DragAndDrop::has_payload_of_type::<Dragged>(&ctx), "the drag started");
+        frame(&mut app, &ctx, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(!egui::DragAndDrop::has_any_payload(&ctx), "Escape cancels");
+        frame(&mut app, &ctx, vec![button(above, false)]);
+        assert_eq!(app.cats.list[0].id, "fav", "nothing was dropped");
+        // again, and let go over the upper half of the first header
+        frame(&mut app, &ctx, vec![ptr(from), button(from, true)]);
+        frame(&mut app, &ctx, vec![ptr(from + vec2(0.0, -12.0))]);
+        frame(&mut app, &ctx, vec![ptr(above)]);
+        frame(&mut app, &ctx, vec![button(above, false)]);
+        assert_eq!(app.cats.list.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["mine", "fav", "chs"]);
+        assert!(app.cats.queue.contains(&Pending::Order) || app.cats.inflight, "the same order write as Move category up");
     }
 }

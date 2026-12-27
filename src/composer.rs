@@ -11,6 +11,18 @@ use egui::text::{CCursor, CCursorRange};
 use format::{Kind, Sel};
 use icons::Icon;
 
+/// The two message boxes (0 the channel's, 1 the reply's) beside their text.
+#[derive(Default)]
+pub struct Boxes {
+    /// Preview instead of editor in the channel box and the thread box, and the ids of their text boxes (the emoji picker and the
+    /// formatting bar edit them from outside).
+    pub preview: [bool; 2],
+    pub ids: [Option<egui::Id>; 2],
+    /// The box that had the keyboard last (0 message, 1 reply), and how many frames are left to hand it back after a window: see `refocus_box`.
+    pub last: usize,
+    pub refocus: u8,
+}
+
 /// What a click on a file card asks for.
 pub enum CardAct {
     Remove(u64),
@@ -51,6 +63,7 @@ pub fn cards(ui: &mut egui::Ui, list: &[Att], compact: bool) -> Option<CardAct> 
                     Up::Failed(_) => "failed, press to retry",
                 };
                 r.widget_info(|| egui::WidgetInfo::labeled(if failed { egui::Role::Button } else { egui::Role::Label }, true, format!("{}, {state}", a.name)));
+                crate::kit::focus_ring(ui, &r);
                 let p = ui.painter();
                 p.rect(rect, 8, pal().raised, Stroke::new(1.0, if failed { pal().error } else { pal().border }), StrokeKind::Inside);
                 let tr = egui::Rect::from_min_size(rect.left_top() + vec2(if compact { 5.0 } else { 8.0 }, (h - th) / 2.0), vec2(th, th));
@@ -93,7 +106,8 @@ pub fn cards(ui: &mut egui::Ui, list: &[Att], compact: bool) -> Option<CardAct> 
                 if a.up == Up::Uploading {
                     p.rect_filled(tr, 6, Color32::from_black_alpha(110));
                     // a spinning arc drawn by hand: egui::Spinner asks for a repaint every frame, this one every 66 ms (see below)
-                    let t = ui.input(|i| i.time) as f32;
+                    let moving = !crate::motion::reduced();
+                    let t = if moving { ui.input(|i| i.time) as f32 } else { 0.7 }; // still: the arc, and the bar in the middle
                     let (c, r_arc) = (tr.center(), th.min(18.0) / 2.0);
                     let arc = (0..=12).map(|k| { let a = t * 6.0 + k as f32 * 0.4; c + vec2(a.cos(), a.sin()) * r_arc }).collect();
                     ui.painter().add(egui::Shape::line(arc, Stroke::new(2.0, Color32::WHITE)));
@@ -102,7 +116,9 @@ pub fn cards(ui: &mut egui::Ui, list: &[Att], compact: bool) -> Option<CardAct> 
                     let seg = bar.width() * 0.3;
                     let x = bar.left() + (bar.width() + seg) * ((t * 0.9) % 1.0) - seg;
                     ui.painter().with_clip_rect(bar).rect_filled(egui::Rect::from_min_size(egui::pos2(x, bar.top()), vec2(seg, bar.height())), 1, pal().accent);
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
+                    if moving {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
+                    }
                 }
                 if let Up::Failed(e) = &a.up {
                     r.clone().on_hover_text(e);
@@ -138,6 +154,7 @@ pub struct Bar {
     pub attach: bool,
     pub emoji: bool,
     pub send: bool,
+    pub schedule: bool,
 }
 
 /// What the helpers read from the app for the preview.
@@ -145,6 +162,7 @@ pub struct Env<'a> {
     pub known: &'a markdown::Known,
     pub md: &'a std::cell::RefCell<egui_commonmark::CommonMarkCache>,
     pub guard: &'a std::cell::RefCell<HashMap<String, String>>,
+    pub custom: &'a crate::custom_emoji::State,
 }
 
 /// One message box (the channel's or a thread's) for `show`.
@@ -163,7 +181,11 @@ pub struct Core<'a> {
     pub focused: bool,
     /// The narrow thread panel: one-line cards.
     pub compact: bool,
+    /// The text is being scheduled: it can be read, not changed.
+    pub locked: bool,
     pub env: Env<'a>,
+    /// The server offers scheduled messages.
+    pub schedule: bool,
     /// What the server offers and what this message will carry (priority, burn-on-read): the channel box only (a reply is never either).
     pub send: Option<(&'a crate::priority::Caps, &'a mut crate::priority::SendOpts)>,
 }
@@ -171,7 +193,6 @@ pub struct Core<'a> {
 pub struct Out {
     pub edit: Option<egui::text_edit::TextEditOutput>,
     pub bar: Bar,
-    pub gate: attach::Gate,
     pub retry: Option<u64>,
 }
 
@@ -212,7 +233,7 @@ pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
         Some(CardAct::Retry(uid)) => retry = Some(uid),
         None => {}
     }
-    if c.focused && !c.modal && c.format_on && !c.preview && let Some(k) = shortcut(ui) {
+    if c.focused && !c.modal && !c.locked && c.format_on && !c.preview && let Some(k) = shortcut(ui) {
         apply_format(ui.ctx(), c.id, c.draft, k);
     }
     let edit = text_area(ui, c);
@@ -228,7 +249,7 @@ pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (k, on) in format::active_kinds(c.draft, sel) {
                 let tip = if k.keys().is_empty() { k.label().to_string() } else { format!("{} ({})", k.label(), k.keys()) };
-                if icons::button(ui, k.into(), k.label(), &tip, !c.preview && on, !c.preview).clicked() {
+                if icons::button(ui, k.into(), k.label(), &tip, !c.preview && on, !c.preview && !c.locked).clicked() {
                     apply_format(ui.ctx(), c.id, c.draft, k);
                 }
             }
@@ -246,12 +267,15 @@ pub fn show(ui: &mut egui::Ui, c: &mut Core) -> Out {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             bar.send = icons::send_button(ui, has && gate == attach::Gate::Ready, tip(gate, has)).clicked();
+            if c.schedule {
+                bar.schedule = icons::button(ui, Icon::Clock, "Schedule message", "Schedule this message for later", false, !c.modal && !c.locked && has && gate == attach::Gate::Ready).clicked();
+            }
             ui.add_space(4.0);
             bar.attach = icons::button(ui, Icon::Paperclip, "Attach files", "Attach files (or drop them on the window, or paste a picture)", false, !c.modal).clicked();
-            bar.emoji = icons::button(ui, Icon::Smile, "Emoji", "Add an emoji", false, !c.modal).clicked();
+            bar.emoji = icons::button(ui, Icon::Smile, "Emoji", "Add an emoji", false, !c.modal && !c.locked).clicked();
         });
     });
-    Out { edit, bar, gate, retry }
+    Out { edit, bar, retry }
 }
 
 /// The text area, or the Markdown preview in its place (read only, at least as high as the editor was). `Some` with the editor's output
@@ -265,12 +289,19 @@ fn text_area(ui: &mut egui::Ui, c: &mut Core) -> Option<egui::text_edit::TextEdi
             preview(ui, c);
             None
         } else {
-            let mut edit = egui::TextEdit::multiline(&mut *c.draft).id(c.id).frame(egui::Frame::NONE).margin(Margin::ZERO).desired_width(f32::INFINITY).desired_rows(1).hint_text(c.hint);
+            // a `&str` buffer is egui's read-only text: typing, paste and undo change nothing
+            let mut read_only = c.draft.as_str();
+            let buffer: &mut dyn egui::TextBuffer = if c.locked { &mut read_only } else { &mut *c.draft };
+            let mut edit = egui::TextEdit::multiline(buffer).id(c.id).frame(egui::Frame::NONE).margin(Margin::ZERO).desired_width(f32::INFINITY).desired_rows(1).hint_text(c.hint);
             if c.keep_keys {
                 // While the suggestion list is open egui must not treat Tab and Esc as "move focus" / "leave the box" before we see them.
                 edit = edit.event_filter(egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
             }
             let out = edit.show(ui);
+            if !c.locked {
+                crate::spell::mark(ui, &out, c.draft);
+            }
+            crate::a11y::name(&out.response, c.hint);
             ui.data_mut(|d| d.insert_temp(height_id, out.response.rect.height().min(200.0)));
             Some(out)
         }
@@ -282,25 +313,27 @@ fn text_area(ui: &mut egui::Ui, c: &mut Core) -> Option<egui::text_edit::TextEdi
 fn preview(ui: &mut egui::Ui, c: &Core) {
     if c.draft.trim().is_empty() {
         ui.label(RichText::new("Nothing to preview").color(pal().faint));
-    } else if markdown::is_plain(c.draft) {
+    } else if latex::is_plain(ui.ctx(), c.draft) {
         ui.add(egui::Label::new(RichText::new(text::clean(c.draft).into_owned()).color(pal().body)).wrap());
     } else {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        c.draft.hash(&mut h);
+        (c.draft.as_str(), latex::inline_on(ui.ctx()), c.env.custom.version()).hash(&mut h);
         let (key, slot) = (h.finish(), c.id.with("prepared"));
-        let prepared = match ui.data(|d| d.get_temp::<(u64, String)>(slot)) {
-            Some((k, s)) if k == key => s,
-            _ => {
-                let s = markdown::prepare(c.draft, c.env.known);
-                ui.data_mut(|d| d.insert_temp(slot, (key, s.clone())));
-                s
-            }
-        };
+        let (_, (prepared, spots)) = ui.data(|d| d.get_temp::<(u64, latex::Prepared)>(slot)).filter(|(k, _)| *k == key).unwrap_or_else(|| {
+            let (out, mut spots) = latex::prepare(ui.ctx(), c.draft, c.env.known);
+            spots.extend(markdown::emoji_spots(&out, |n| c.env.custom.id(n).is_some()));
+            spots.sort_by_key(|(r, _)| r.start);
+            let new = (key, (out, spots));
+            ui.data_mut(|d| d.insert_temp(slot, new.clone()));
+            new
+        });
         // every frame, not only when the text was prepared: a link whose words name another site is checked like one in a posted
         // message before it opens, even if the guard was cleared meanwhile
         c.env.guard.borrow_mut().extend(markdown::disguised_links(&prepared));
-        egui_commonmark::CommonMarkViewer::new().show(ui, &mut c.env.md.borrow_mut(), &prepared);
+        let now = ui.input(|i| i.time);
+        let shown = markdown::pictured(&prepared, &spots, |n| latex::uri(ui, n).or_else(|| c.env.custom.texture_at(n, now, true).map(crate::custom_emoji::uri)));
+        egui_commonmark::CommonMarkViewer::new().show(ui, &mut c.env.md.borrow_mut(), &shown);
     }
 }
 
@@ -324,7 +357,7 @@ pub fn selection(ctx: &egui::Context, id: egui::Id, text: &str) -> Sel {
     })
 }
 
-fn set_selection(ctx: &egui::Context, id: egui::Id, sel: Sel) {
+pub fn set_selection(ctx: &egui::Context, id: egui::Id, sel: Sel) {
     let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(sel.0), CCursor::new(sel.1))));
     st.store(ctx, id);

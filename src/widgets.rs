@@ -64,7 +64,8 @@ pub(crate) fn avatar_at(ui: &mut egui::Ui, rect: egui::Rect, id: &str, name: &st
 }
 
 pub(crate) fn day_divider(ui: &mut egui::Ui, text: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text)); // painted text is not in the screen reader's tree
     let font = FontId::proportional(12.0);
     let w = ui.painter().layout_no_wrap(text.into(), font, pal().faint).size().x;
     let (y, mid) = (rect.center().y, rect.center().x);
@@ -74,20 +75,21 @@ pub(crate) fn day_divider(ui: &mut egui::Ui, text: &str) {
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), pal().faint);
 }
 
-/// The "New messages" line: like a day divider, in the accent color.
+/// The "New messages" line: like a day divider, in the accent color or the theme's own.
 pub(crate) fn new_messages_line(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
     let font = FontId::proportional(12.0);
-    let w = ui.painter().layout_no_wrap("New messages".into(), font.clone(), pal().accent).size().x;
+    let col = crate::settings::extra().new_line.unwrap_or(pal().accent);
+    let w = ui.painter().layout_no_wrap("New messages".into(), font.clone(), col).size().x;
     let (y, mid) = (rect.center().y, rect.center().x);
-    let line = Stroke::new(1.0, pal().accent);
+    let line = Stroke::new(1.0, col);
     ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(mid - w / 2.0 - 12.0, y)], line);
     ui.painter().line_segment([egui::pos2(mid + w / 2.0 + 12.0, y), egui::pos2(rect.right(), y)], line);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "New messages", font, pal().accent);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "New messages", font, col);
 }
 
 pub(crate) fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password: bool) -> egui::Response {
-    ui.label(RichText::new(label).size(12.0).color(pal().muted));
+    let caption = ui.label(RichText::new(label).size(12.0).color(pal().muted)).id;
     // an outline and the raised colour: in the light theme the page colour was the box's colour, so the box could not be seen at all
     let r = ui
         .scope(|ui| {
@@ -96,7 +98,11 @@ pub(crate) fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password:
             v.widgets.inactive.bg_stroke = Stroke::new(1.0, pal().border);
             ui.add(egui::TextEdit::singleline(text).id_salt(label).password(password).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 11)))
         })
-        .inner;
+        .inner
+        .labelled_by(caption);
+    if password {
+        crate::kit::forget_undo(ui.ctx(), r.id);
+    }
     ui.add_space(8.0);
     r
 }
@@ -104,6 +110,31 @@ pub(crate) fn field(ui: &mut egui::Ui, label: &str, text: &mut String, password:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn egui_keeps_no_history_of_a_login_password() {
+        let ctx = egui::Context::default();
+        let (mut typed, mut time, mut id) = (String::new(), 0.0, None::<egui::Id>);
+        let mut frame = |typed: &mut String, events: Vec<egui::Event>| {
+            time += 2.0; // long enough for egui to make an undo point
+            if let Some(id) = id {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            let input = egui::RawInput { events, time: Some(time), ..Default::default() };
+            ctx.run_ui(input, |ui| id = Some(field(ui, "Password", typed, true).id)).textures_delta.clear();
+            id
+        };
+        frame(&mut typed, vec![]);
+        let mut last = None;
+        for t in ["sec", "ret"] {
+            frame(&mut typed, vec![egui::Event::Text(t.into())]);
+            last = frame(&mut typed, vec![]);
+        }
+        assert_eq!(typed, "secret", "the field was typed into");
+        let state = egui::TextEdit::load_state(&ctx, last.unwrap()).unwrap();
+        let other = (state.cursor.char_range().unwrap_or_default(), String::new());
+        assert!(!state.undoer().has_undo(&other), "nothing to undo back to");
+    }
 
     #[test]
     fn avatar_colour_is_stable_per_id() {

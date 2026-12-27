@@ -1,11 +1,14 @@
 [package]
 name = "update-tool"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Maintainer tool: update signing keys, latest.json and its signature. Not shipped in the app."
 rust-version = "1.96"
 license = "GPL-3.0-or-later"
 publish = false
+
+[lints]
+workspace = true
 
 [dependencies]
 getrandom = "0.4.4"

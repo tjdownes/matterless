@@ -13,6 +13,7 @@ use crate::{
     media::Rgba,
     proto::{Evt, Key},
 };
+use crate::settings::Theme;
 use eframe::egui;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -25,10 +26,10 @@ pub const ME: &str = "u-tj";
 /// The channel that is open at start, the root of the demo thread, and the chart picture.
 pub const MAIN: &str = "c-engineering";
 pub const ROOT: &str = "p-thread";
-const CHART: &str = "f-chart";
+pub const CHART: &str = "f-chart";
 
-pub const SCENES: [&str; 54] = [
-    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "settings", "saved", "admin", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "teamsettings", "teamaccess", "teammembers",
+pub const SCENES: [&str; 90] = [
+    "update", "aboutupdate", "rowmenu", "dmmenu", "catmenu", "catmenu2", "main", "rich", "rich2", "rich3", "format", "emojis", "latex", "settings", "setsidebar", "setnotify", "setadvanced", "saved", "admin", "adminusers", "adminuser", "adminteams", "adminchannels", "adminteam", "adminchannel", "adminhooks", "adminoutgoing", "admincommand", "adminbots", "adminoauth", "adminplugins", "adminconfig", "adminsettings", "adminedition", "adminstats", "adminteamstats", "adminlogs", "adminpermissions", "thread", "switcher", "picker", "splash", "login", "dm", "dm2", "priority", "priority2", "confirmburn", "about", "confirm", "archive", "leavechan", "create", "browse", "archived", "details", "card", "cardadd", "myprofile", "status", "notif", "search", "files", "threads", "pinned", "jointeam", "leaveteam", "link", "catnew", "confirmread", "plusmenu", "addmenu", "createtaken", "createcat", "teammenu", "createteam", "inviteteam", "addpeople", "teamsettings", "teamaccess", "teammembers", "scheduled", "security", "bookmarks", "bookmarkedit", "pdf", "audio", "admincustom", "adminworkspace", "pdfzoom",
 ];
 
 /// What `MATTERLESS_SCREENSHOT*` asked for.
@@ -37,7 +38,7 @@ pub struct Shot {
     pub path: PathBuf,
     pub scene: &'static str,
     pub size: (f32, f32),
-    pub light: bool,
+    pub theme: crate::settings::Theme,
     pub hover: Option<(f32, f32)>,
     pub scale: f32,
 }
@@ -62,10 +63,13 @@ impl Shot {
                 (n(w)?, n(h)?)
             }
         };
-        let light = match get("MATTERLESS_THEME").as_deref() {
-            None | Some("dark") => false,
-            Some("light") => true,
-            Some(t) => return Err(format!("MATTERLESS_THEME is dark or light, not {t:?}")),
+        let theme = match get("MATTERLESS_THEME").as_deref() {
+            None => Theme::Dark,
+            Some(t) => [("dark", Theme::Dark), ("light", Theme::Light), ("denim", Theme::Denim), ("sapphire", Theme::Sapphire), ("quartz", Theme::Quartz), ("indigo", Theme::Indigo), ("onyx", Theme::Onyx), ("custom", Theme::Custom)]
+                .iter()
+                .find(|(n, _)| *n == t)
+                .map(|(_, v)| *v)
+                .ok_or_else(|| format!("MATTERLESS_THEME is dark, light, denim, sapphire, quartz, indigo, onyx or custom, not {t:?}"))?,
         };
         let hover = match get("MATTERLESS_SCREENSHOT_HOVER") {
             None => None,
@@ -79,7 +83,7 @@ impl Shot {
             None => 1.0,
             Some(s) => s.trim().parse::<f32>().ok().filter(|v| (1.0..=3.0).contains(v)).ok_or("MATTERLESS_SCREENSHOT_SCALE: 1 to 3")?,
         };
-        Ok(Some(Shot { path, scene, size, light, hover, scale }))
+        Ok(Some(Shot { path, scene, size, theme, hover, scale }))
     }
 }
 
@@ -93,6 +97,30 @@ pub struct Run {
     asked: bool,
 }
 
+/// Tests: the app in demo mode showing `scene`, its fixtures still in the queue (the first frames apply them).
+#[cfg(test)]
+pub fn app(ctx: &egui::Context, scene: &'static str) -> crate::App {
+    crate::App::new(ctx.clone(), Default::default(), Some(Run::for_scene(scene)))
+}
+
+/// Tests: one frame of the main window at the size of the design, 1280 x 800.
+#[cfg(test)]
+pub fn frame(app: &mut crate::App, events: Vec<egui::Event>) {
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
+    app.ctx.clone().run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear(); // (egui panics if they are dropped unhandled)
+}
+
+/// Tests: four frames (`events` in the first), and the drawn icons with their places in the last.
+#[cfg(test)]
+pub fn frames(app: &mut crate::App, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+    let mut events = Some(events);
+    for _ in 0..4 {
+        crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+        frame(app, events.take().unwrap_or_default());
+    }
+    crate::icons::SEEN.with(|s| s.borrow().clone())
+}
+
 /// Frames to let the layout settle before the scene is set up (in two steps, a few frames apart), and again before the picture is taken.
 const SETTLE: u32 = 6;
 
@@ -100,13 +128,10 @@ impl Run {
     /// `Some` when demo mode is on (`MATTERLESS_DEMO` set and not `0`, or a screenshot asked for) and this build has it (cargo feature `demo`,
     /// and always in tests); a release build ignores all of these variables. A bad screenshot variable is a hard stop.
     pub fn from_env() -> Option<Run> {
-        Self::parse_env(cfg!(any(feature = "demo", test)), |k| std::env::var(k).ok())
+        Self::parse_env(|k| std::env::var(k).ok())
     }
 
-    fn parse_env(enabled: bool, get: impl Fn(&str) -> Option<String>) -> Option<Run> {
-        if !enabled {
-            return None;
-        }
+    fn parse_env(get: impl Fn(&str) -> Option<String>) -> Option<Run> {
         let shot = Shot::parse(&get).unwrap_or_else(|e| {
             eprintln!("matterless: {e}");
             std::process::exit(2)
@@ -126,6 +151,11 @@ impl Run {
     pub fn for_scene(scene: &'static str) -> Run {
         crate::store::set_demo();
         Run { shot: None, scene, tx: None, frames: 0, asked: false }
+    }
+
+    /// The window's size when a screenshot asks for one.
+    pub fn window_size(&self) -> Option<(f32, f32)> {
+        self.shot.as_ref().map(|s| s.size)
     }
 
     pub fn scene(&self) -> &'static str {
@@ -189,22 +219,29 @@ fn write_png(path: &std::path::Path, img: &egui::ColorImage, points_wide: f32, s
 
 // ---- the app side ----
 
+/// The colours of `MATTERLESS_THEME=custom`: warm and light, with text a little too pale, so that Settings shows its warning.
+const CUSTOM: &str = r##"{"sidebarBg":"#073642","sidebarText":"#eee8d5","sidebarTextHoverBg":"#0b4a5a","sidebarTeamBarBg":"#002b36","onlineIndicator":"#859900","awayIndicator":"#b58900","dndIndicator":"#dc322f","mentionBg":"#cb4b16","mentionColor":"#ffffff","centerChannelBg":"#fdf6e3","centerChannelColor":"#657b83","linkColor":"#0b66a0","buttonBg":"#0b66a0","buttonColor":"#ffffff","errorTextColor":"#dc322f","mentionHighlightBg":"#eee8d5"}"##;
+
 impl crate::App {
     /// Called once from `App::new` in demo mode: the theme asked for, the open channel, and the signed-in fixtures (not for the login scenes).
     pub(crate) fn demo_start(&mut self, tx: std::sync::mpsc::SyncSender<Evt>) {
         let Some(run) = self.demo.as_mut() else { return };
         let scene = run.scene();
-        if run.shot.as_ref().is_some_and(|s| s.light) {
-            self.settings.theme = crate::settings::Theme::Light;
+        self.settings.show_latex = scene == "latex";
+        if let Some(s) = &run.shot {
+            self.settings.theme = s.theme;
+            self.settings.custom_theme = (s.theme == Theme::Custom).then(|| serde_json::from_str(CUSTOM).expect("the fixture is a theme"));
         }
         match scene {
             "login" => {}
             "splash" => {
-                self.url = "chat.example.com".into();
+                self.login.url = "chat.example.com".into();
                 self.boot = crate::boot::Boot::new(true); // the real splash: a saved sign-in is being restored
             }
             _ => {
-                self.last_channels.insert(team_id().into(), MAIN.into());
+                self.last.channels.insert(team_id().into(), MAIN.into());
+                self.burn.members.insert(MAIN.into(), 4); // as many as the details window lists
+                self.pics.files.insert(CHART.into(), crate::PicState::Loading); // (a picture nobody asked for is dropped)
                 for e in events(scene) {
                     tx.try_send(e).expect("the queue holds the fixtures");
                 }
@@ -229,14 +266,60 @@ impl crate::App {
         };
         match (scene, stage) {
             ("settings", Some(0)) => self.settings_open = Some(crate::settings::Tab::default()),
+            ("emojis", Some(0)) => self.open_emoji_manage(),
+            ("format" | "emojis", Some(1)) => {
+                send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([])))));
+                // (now: a picture is only taken once the message has asked for it)
+                send(Evt::Picture(Key::Emoji("e-duck".into()), Ok(chart())));
+                send(Evt::Picture(Key::Emoji("e-ship".into()), Ok(team_icon())));
+            }
+            ("setsidebar", Some(0)) => self.settings_open = Some(crate::settings::Tab::Sidebar),
+            ("setnotify", Some(0)) => self.settings_open = Some(crate::settings::Tab::Notifications),
+            ("setadvanced", Some(0)) => self.settings_open = Some(crate::settings::Tab::Advanced),
             ("saved", Some(0)) => {
                 self.open_saved();
                 send(Evt::SavedList { team: team_id().into(), page: 0, result: Ok(saved_posts()) });
             }
-            ("admin", Some(0)) => send(Evt::AdminAccess { epoch: 0, result: Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))) }),
-            ("admin", Some(1)) => self.open_admin(),
+            ("admin" | "adminusers", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("admin" | "adminusers", Some(1)) => self.demo_admin("users"),
+            ("adminuser", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminuser", Some(1)) => self.demo_admin("user"),
+            ("adminteams", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminteams", Some(1)) => self.demo_admin("teams"),
+            ("adminchannels", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminchannels", Some(1)) => self.demo_admin("channels"),
+            ("adminteam", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminteam", Some(1)) => self.demo_admin("team"),
+            ("adminchannel", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminchannel", Some(1)) => self.demo_admin("channel"),
+            ("adminhooks", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminhooks", Some(1)) => self.demo_admin("incoming_hooks"),
+            ("adminoutgoing", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminoutgoing", Some(1)) => self.demo_admin("outgoing_hooks"),
+            ("admincommand", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("admincommand", Some(1)) => self.demo_admin("commands"),
+            ("adminbots" | "adminoauth" | "adminplugins", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminbots", Some(1)) => self.demo_admin("bots"),
+            ("adminoauth", Some(1)) => self.demo_admin("oauth_apps"),
+            ("adminplugins", Some(1)) => self.demo_admin("plugins"),
+            ("adminconfig" | "adminsettings" | "admincustom", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminconfig", Some(1)) => self.demo_admin("smtp"),
+            ("admincustom", Some(1)) => self.demo_admin("customization"),
+            ("adminsettings", Some(1)) => self.demo_admin("all_settings"),
+            ("adminedition", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminedition", Some(1)) => self.demo_admin("edition"),
+            ("adminstats" | "adminworkspace", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminstats", Some(1)) => self.demo_admin("site_stats"),
+            ("adminworkspace", Some(1)) => self.demo_admin("workspace"),
+            ("adminteamstats", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminteamstats", Some(1)) => self.demo_admin("team_stats"),
+            ("adminlogs" | "adminpermissions", Some(0)) => send(Evt::AdminAccess(Ok(crate::admin::Access::from_roles(&["system_admin".to_string()], &json!([]))))),
+            ("adminlogs", Some(1)) => self.demo_admin("logs"),
+            ("adminpermissions", Some(1)) => self.demo_admin("permissions"),
             ("thread", Some(0)) => self.open_thread(ROOT.into()),
             ("thread", Some(1)) => send(Evt::ThreadPosts(ROOT.into(), crate::api::THREAD_CAP, crate::api::ThreadFetch { posts: thread_posts(), ..Default::default() })),
+            ("bookmarks", Some(0)) => self.demo_bookmarks(false),
+            ("bookmarkedit", Some(0)) => self.demo_bookmarks(true),
             ("switcher", Some(0)) => self.switcher = Some(crate::Switcher::default()),
             ("dm", Some(0)) => self.demo_dm(true),
             ("dm2", Some(0)) => self.demo_dm(false),
@@ -251,7 +334,7 @@ impl crate::App {
                 (self.burn.skew, self.burn.members, self.burn.asked) = (Some(0), [(MAIN.to_string(), 4)].into(), [(MAIN.to_string(), std::time::Instant::now())].into());
                 for (id, unread, all) in [("q-6", (6 * 24 + 18) * 3_600_000, 0), ("q-7", 0, 4 * 60_000 + 32_000)] {
                     if let Some(p) = self.posts.iter_mut().find(|p| p.id == id) {
-                        (p.burn.expire_at, p.metadata.expire_at) = (if unread > 0 { now + unread } else { 0 }, if all > 0 { now + all } else { 0 });
+                        (p.props.expire_at, p.metadata.expire_at) = (if unread > 0 { now + unread } else { 0 }, if all > 0 { now + all } else { 0 });
                     }
                 }
             }
@@ -261,6 +344,14 @@ impl crate::App {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("demo_open_priority"), true));
             }
             ("update", Some(0)) => (self.update.active, self.update.found) = (true, Some(demo_offer())),
+            ("scheduled", Some(0)) => {
+                (self.caps.scheduled, self.caps.weekly) = (true, true);
+                self.sched_side(crate::scheduled::Side::Toggle);
+                self.sched_sync();
+                self.draft = "Release notes go out tomorrow morning.".into();
+                send(Evt::Sched(crate::scheduled::demo_list(team_id())));
+            }
+            ("scheduled", Some(1)) => self.open_schedule(MAIN.into(), String::new()),
             ("picker", Some(0)) => self.picker = Some((crate::PickFor::Box { thread: false }, String::new(), true)),
             (s, st) if st.is_some_and(|i| i < 2) => self.demo_dialog(s, st.unwrap_or(0) == 1, &send),
             _ => {}
@@ -281,7 +372,7 @@ fn demo_offer() -> update_core::Offer {
 impl crate::App {
     /// The dialog scenes of the design audit: stage 0 opens the window, stage 1 answers its request with fixtures.
     fn demo_dialog(&mut self, scene: &str, answer: bool, _send: &dyn Fn(Evt)) {
-        let person = |id: &str, first: &str, last: &str| Me { id: uid(id), username: id.into(), first_name: first.into(), last_name: last.into(), nickname: "Archie".into(), position: "Staff engineer".into(), email: format!("{id}@example.com"), ..Default::default() };
+        let person = |id: &str, first: &str, last: &str| Me { id: uid(id), username: id.into(), first_name: first.into(), last_name: last.into(), nickname: "Archie".into(), position: "Staff engineer".into(), email: format!("{id}@example.com"), timezone: crate::profile::Zone { zone: crate::dates::zone("Europe/Paris"), ..Default::default() }, admin: id == "ann", ..Default::default() };
         let team = team_id().to_string();
         let ann = person("ann", "Ann", "Archer");
         match (scene, answer) {
@@ -292,49 +383,67 @@ impl crate::App {
                 (self.update.last_check, self.update.found) = (crate::update::now() - 3 * 3600, Some(demo_offer()));
                 self.update.line = "matterless 0.5.0 is available.".into();
             }
-            ("confirmburn", false) => self.confirm_delete = Some("q-6".into()),
-            ("confirm", false) => self.confirm_delete = self.posts.iter().find(|p| !p.message.is_empty()).map(|p| p.id.clone()),
+            ("confirmburn", false) => self.edit.confirm = Some(("q-6".into(), None)),
+            ("confirm", false) => self.edit.confirm = self.posts.iter().find(|p| !p.message.is_empty()).map(|p| (p.id.clone(), None)),
             ("archive", false) => self.ask_leave("c-design".into(), "design".into(), false, true),
             ("leavechan", false) => self.ask_leave("c-design".into(), "design".into(), true, false),
             ("create", false) => self.demo_chans("create"),
             ("createtaken", false) => self.demo_chans("taken"),
             ("createcat", false) => {
                 let cat = |id: &str, kind: &str, name: &str| json!({"id": format!("{id:x<26}"), "type": kind, "display_name": name, "channel_ids": []});
-                self.cats.list = crate::categories::parse(&json!([cat("catfav", "favorites", "Favorites"), cat("catchan", "channels", "Channels"), cat("catproj", "custom", "Projects"), cat("catdm", "direct_messages", "Direct Messages")]));
+                *self.cats.list = crate::categories::parse(&json!([cat("catfav", "favorites", "Favorites"), cat("catchan", "channels", "Channels"), cat("catproj", "custom", "Projects"), cat("catdm", "direct_messages", "Direct Messages")]));
                 self.demo_chans("cat");
             }
             ("archived", false) => self.demo_chans("archived"),
             ("browse", false) => self.open_chans(),
-            ("browse", true) => self.on_browse(team, String::new(), Ok(channels().into_iter().filter(|c| c.kind == "O").take(6).map(|mut c| { c.id = format!("x-{}", c.id); c.purpose = format!("Everything about {}", c.display_name); c }).collect())),
+            ("browse", true) => {
+                let list: Vec<_> = channels().into_iter().filter(|c| c.kind == "O").take(6).enumerate().map(|(i, mut c)| { if i > 1 { c.id = format!("x-{}", c.id); } c.purpose = format!("Everything about {}", c.display_name); c }).collect();
+                let (seq, win) = self.chan.dlg.as_ref().map_or((0, 0), |d| (d.seq, d.win));
+                let counts = list.iter().enumerate().map(|(i, c)| (c.id.clone(), 3 + 7 * i as i64)).collect();
+                self.on_browse(team, String::new(), 0, seq, Ok(list));
+                self.on_chan_counts(win, counts);
+            }
             ("details", false) => self.open_details(),
             ("details", true) => self.demo_details(vec![ann, person("bob", "Bob", "Baker"), person("cy", "Cy", "Cole"), person("dee", "Dee", "Dalton")]),
-            ("card", false) => self.open_profile(uid("ann")),
-            ("card", true) => self.on_profile(uid("ann"), Ok(ann)),
+            ("card" | "cardadd", false) => self.open_profile(uid("ann")),
+            ("card" | "cardadd", true) => {
+                self.on_profile(uid("ann"), Ok(ann));
+                self.on_may_add_to(&team, Ok(self.channels.iter().map(|c| (c.id.clone(), (true, true))).collect()));
+                if scene == "cardadd" {
+                    self.demo_card_add();
+                }
+            }
             ("myprofile", false) => self.open_my_profile(),
+            ("security", false) => self.open_security(),
             ("status", false) => self.open_cstat_dialog(),
             ("notif", false) => self.open_notif_dialog(MAIN.into()),
             ("notif", true) => self.on_notify_loaded(MAIN.into(), Ok(Default::default())),
-            ("search", false) => self.search = Some(Default::default()),
+            ("search", false) => self.find.open = Some(Default::default()),
             ("files", false) => self.open_files(),
             ("files", true) => {
-                let row = |id: &str, name: &str, size: i64, user: &str| crate::files::Row { id: id.into(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - 40 * MIN, thumb: false };
+                let row = |id: &str, name: &str, size: i64, user: &str| crate::files::Row { id: id.into(), post: String::new(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - 40 * MIN, thumb: false };
                 self.demo_files(vec![row("f1", "throughput.png", 184_320, "ivy"), row("f2", "release-notes.pdf", 2_411_008, "bob"), row("f3", "benchmarks.csv", 9_216, "ann")]);
             }
+            ("pdf" | "pdfzoom", false) => {
+                self.media.viewer = Some(crate::api::FileInfo { id: "f-report".into(), name: "q4-report.pdf".into(), size: 1_204_511, ..Default::default() });
+                self.demo_pdf(scene == "pdfzoom");
+            }
+            ("audio", false) => self.media.player = Some(crate::player::Player::demo(&crate::api::FileInfo { id: "f-song".into(), name: "standup-recording.m4a".into(), size: 2_310_144, ..Default::default() }, 154_000)),
             ("threads", false) => self.open_threads(),
             ("threads", true) => {
                 let row = |id: &str, author: &str, text: &str, replies, unread| crate::threads::Row { id: id.into(), channel: MAIN.into(), author: uid(author), text: text.into(), replies, last_reply_at: BASE / 1000, unread, mentions: 0 };
-                self.demo_threads(crate::threads::Page { rows: vec![row("p-thread", "ann", "Can we get this into the next release?", 6, 2), row("p-t2", "bob", "Rebased on main, CI is running.", 3, 0)], total_unread: 2, listed: 2 });
+                self.demo_threads(crate::threads::Page { rows: vec![row("p-thread", "ann", "Can we get this into the next release?", 6, 2), row("p-t2", "bob", "Rebased on main, CI is running.", 3, 0)], total_unread: 2, total_mentions: 0, listed: 2 });
             }
             ("pinned", false) => self.open_pinned(),
             ("pinned", true) => self.on_pinned_list(MAIN.into(), Ok(saved_posts())),
             ("jointeam", false) => self.open_join_team(),
             ("jointeam", true) => self.on_team_browse(Ok(vec![crate::teams::JoinRow { id: "t-lab".into(), title: "Research Lab".into(), about: "Open to everyone".into() }, crate::teams::JoinRow { id: "t-eng".into(), title: "Platform".into(), about: String::new() }])),
             ("leaveteam", false) => self.ask_leave_team(1),
-            ("link", false) => self.link_ask = Some(("example.com/docs".into(), "https://login.example.net/docs?ref=chat".into())),
+            ("link", false) => self.links.ask = Some(("example.com/docs".into(), "https://login.example.net/docs?ref=chat".into())),
             ("confirmread", false) => self.rows.confirm_read = Some(("Channels".into(), (0..25).map(|i| format!("c{i}")).collect(), 25)),
             ("catnew", false) => self.demo_cat(false),
-            ("teammenu", false) => drop(self.team_admin.insert(team, true)),
-            ("createteam" | "inviteteam" | "teamsettings" | "teamaccess" | "teammembers", a) => self.demo_team(scene, a),
+            ("teammenu", false) => drop(self.team_state.admin.insert(team, true)),
+            ("createteam" | "inviteteam" | "addpeople" | "teamsettings" | "teamaccess" | "teammembers", a) => self.demo_team(scene, a),
             _ => {}
         }
     }
@@ -406,7 +515,8 @@ pub fn channels() -> Vec<Channel> {
         .into_iter()
         .enumerate()
         .map(|(i, (id, kind, name, display, total))| {
-            serde_json::from_value(json!({"id": id, "type": kind, "name": name, "display_name": display, "total_msg_count": total, "last_post_at": BASE - i as i64 * 7 * MIN, "header": "", "purpose": ""})).unwrap()
+            let (header, purpose) = if id == MAIN { ("Release 0.6 on Friday | [Build status](https://ci.example.com/) | on call: ann", "Everything about building the app: designs, reviews and releases. Questions from other teams are welcome.") } else { ("", "") };
+            serde_json::from_value(json!({"id": id, "type": kind, "name": name, "display_name": display, "total_msg_count": total, "last_post_at": BASE - i as i64 * 7 * MIN, "header": header, "purpose": purpose})).unwrap()
         })
         .collect()
 }
@@ -462,13 +572,14 @@ fn main_posts() -> Vec<Value> {
         That round trip used to block the first frame; now the window opens at once with the last layout and fills in when the answer arrives. The remaining cost is the first channel list, which on a large team is a few hundred rows, \
         so we only lay out what is visible and keep the heights of the rest from the last frame. If you see the list jump while scrolling, tell me which channel it was.";
     let mut v = vec![
-        json!({"id": "p-join", "channel_id": c, "user_id": uid("lee"), "create_at": BASE - 1500 * MIN, "message": "lee joined the channel.", "type": "system_join_channel"}),
+        json!({"id": "p-join", "channel_id": c, "user_id": uid("lee"), "create_at": BASE - 1500 * MIN, "message": "lee joined the channel.", "type": "system_join_channel", "props": {"username": "lee"}}),
         post("p-1", c, "ann", -1490, "Morning all. Standup notes are in the thread below.", json!({})),
         post("p-2", c, "bob", -1480, "**Release 0.4** is cut. Highlights:\n\n- faster startup\n- a *new* sidebar\n- `Cmd+K` switcher\n\nSee the [changelog](https://example.com/changelog) for the rest.", json!({"metadata": {"reactions": [{"user_id": uid("ann"), "post_id": "p-2", "emoji_name": "tada"}, {"user_id": uid("cy"), "post_id": "p-2", "emoji_name": "tada"}, {"user_id": ME, "post_id": "p-2", "emoji_name": "+1"}]}})),
         post("p-3", c, "cy", -1470, "Here is the fix:\n\n```rust\nfn resume(token: &str) -> Result<Session, Error> {\n    let s = client.get(\"/users/me\").bearer(token).send()?;\n    Ok(Session::from(s))\n}\n```", json!({})),
         post("p-4", c, "dee", -1460, "Timings from this morning:\n\n| Step | Before | After |\n|---|---|---|\n| Window up | 410 ms | 90 ms |\n| First channel | 1.2 s | 0.6 s |\n| Full list | 2.8 s | 1.1 s |", json!({})),
         post("p-5", c, "eli", -1440, long, json!({})),
         post("p-6", c, "fay", -1430, "🎉🎉🎉", json!({"metadata": {"reactions": [{"user_id": uid("eli"), "post_id": "p-6", "emoji_name": "rocket"}]}})),
+        json!({"id": "p-header", "channel_id": c, "user_id": uid("ann"), "create_at": BASE - 1425 * MIN, "message": "@ann updated the channel header to: Release notes and standups", "type": "system_header_change", "props": {"username": "ann", "new_header": "Release notes and standups"}}),
         post("p-7", c, "gus", -1420, "@tj can you review #214 when you have a minute? Also cc @ann, and see ~design for the mockups.", json!({})),
         post("p-8", c, "hal", -1410, "Have you seen this? https://example.com/blog/zero-copy-parsing", json!({"metadata": {"embeds": [{"type": "opengraph", "url": "https://example.com/blog/zero-copy-parsing", "data": {"site_name": "Example Engineering", "title": "Zero-copy parsing in practice", "description": "How we cut allocations in the hot path by borrowing from the input buffer instead of copying it, and what it cost in lifetimes."}}]}})),
         post("p-9", c, "ivy", -1400, "Throughput after the change (640x360):", json!({"metadata": {"files": [{"id": CHART, "name": "throughput.png", "size": 48211, "mime_type": "image/png", "width": 640, "height": 360, "has_preview_image": true}]}})),
@@ -525,6 +636,32 @@ fn priority_posts() -> Vec<Post> {
     v.into_iter().map(|p| serde_json::from_value(p).unwrap()).collect()
 }
 
+/// The "latex" scene: formulas in blocks and in text, one with a mistake, and prices that are none.
+fn latex_posts() -> Vec<Post> {
+    let c = MAIN;
+    let v = [
+        post("l-1", c, "ann", -40, "The roots of $ax^2 + bx + c = 0$ for $a \\neq 0$:\n\n```latex\nx = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\n```\nand the area is $\\frac{1}{2}ab$, not $\\sqrt[3]{x_i}$ or $\\sum_{i=1}^n i$, for every side.", json!({})),
+        post("l-2", c, "bob", -30, "> quoted\n> ```tex\n> \\left(\\begin{array}{c:c} a & b \\\\ \\hdashline c & d \\end{array}\\right) \\xrightarrow{\\;f\\;} \\left\\{\\begin{aligned} u &= \\color{red}{1} \\\\ v &= \\overbrace{x+y}^{n} \\end{aligned}\\right.\n> ```", json!({})),
+        post("l-3", c, "cy", -20, "```latex\nf(x) = \\int_{-\\infty}^{\\infty} \\hat f(\\xi)\\,e^{2 \\pi i \\xi x} \\,d\\xi + \\sum_{n=0}^{\\infty} \\frac{f^{(n)}(a)}{n!}(x-a)^n + \\prod_{k=1}^{N} \\left(1 + \\frac{x_k}{y_k}\\right) + \\oint_C \\mathbf{F} \\cdot d\\mathbf{r} + \\iint_D \\left( \\frac{\\partial Q}{\\partial x} - \\frac{\\partial P}{\\partial y} \\right) dA\n```", json!({})),
+        post("l-4", c, "dee", -10, "A mistake stays as typed:\n```latex\n\\frac{1}{\n```\nIt costs $5 today and $10 tomorrow. Here $x$ is **bold $y^2$**.", json!({})),
+    ];
+    v.into_iter().map(|p| serde_json::from_value(p).unwrap()).collect()
+}
+
+/// Formatting the other scenes do not have (`format`): headings, lists and tasks, a quote, a wide table, the server's own emoji, a fold.
+fn format_posts() -> Vec<Post> {
+    let c = MAIN;
+    let code: String = (1..=30).map(|n| format!("step_{n}(); // number {n}\n")).collect();
+    let v = [
+        post("m-1", c, "ann", -50, &format!("A long one, folded:\n\n```rust\n{code}```\nand the end."), json!({})),
+        post("m-2", c, "bob", -40, "## Release checklist\n- [x] changelog\n- [ ] screenshots, with a line that is long enough to wrap when the window is narrow, so that its second line shows where it starts\n- [ ] tag\n    1. sign it\n    2. push it\n\n> Nothing ships on a **Friday**.\n> ~~Never~~ Hardly ever.", json!({})),
+        post("m-3", c, "cy", -30, "| Platform | Status | Who | Notes |\n|:--|:-:|--:|---|\n| macOS | :shipit: | ann | signed, `arm64` only |\n| Windows | open | bob | waits for a [certificate](https://example.com/) |\n| Linux | **done** | cy | .deb and AppImage |", json!({})),
+        post("m-4", c, "dee", -20, "Our own emoji in a line :shipit: beside :tada: and at the end :partyduck:", json!({"metadata": {"reactions": [{"user_id": uid("eli"), "post_id": "m-4", "emoji_name": "partyduck"}, {"user_id": ME, "post_id": "m-4", "emoji_name": "shipit"}]}})),
+        post("m-5", c, "eli", -10, ":partyduck: :shipit:", json!({})),
+    ];
+    v.into_iter().map(|p| serde_json::from_value(p).unwrap()).collect()
+}
+
 /// A few messages of other channels for the Saved window.
 pub fn saved_posts() -> Vec<Post> {
     let v = [
@@ -567,20 +704,23 @@ pub fn chart() -> Rgba {
 
 /// Everything the app needs to look like a signed-in session, in the order the worker would send it.
 pub fn events(scene: &str) -> Vec<Evt> {
+    let emoji = |id: &str, name: &str, by: &str| crate::custom_emoji::Emoji { id: id.into(), name: name.into(), creator_id: uid(by) };
     vec![
         Evt::Me(me()),
         Evt::Teams(teams()),
-        Evt::Caps(crate::priority::Caps::parse(&json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "true", "PersistentNotificationIntervalMinutes": "5", "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600"}))),
+        Evt::TeamsOrderRead(Some(String::new())),
+        Evt::Caps(crate::priority::Caps::parse(&json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "true", "PersistentNotificationIntervalMinutes": "5", "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600", "EnableConfirmNotificationsToChannel": "true", "EnableLatex": "true", "EnableInlineLatex": "true"}))),
         Evt::Names(names()),
         Evt::Channels(team_id().into(), channels()),
-        Evt::Members(team_id().into(), members()),
+        Evt::Members(team_id().into(), members(), std::time::Instant::now()),
         Evt::Favs(Ok(favorites())),
         Evt::Statuses(statuses()),
         Evt::Flags(Ok(vec!["p-s1".into(), "p-s2".into(), "p-s3".into()])),
-        Evt::Picture(Key::Picture(CHART.into()), Some(chart())),
-        Evt::Picture(Key::TeamIcon("t-america".into(), 1), Some(team_icon())),
+        Evt::Picture(Key::Picture(CHART.into()), Ok(chart())),
+        Evt::Picture(Key::TeamIcon("t-america".into(), 1), Ok(team_icon())),
+        Evt::CustomEmoji(Ok(if matches!(scene, "format" | "emojis") { vec![emoji("e-duck", "partyduck", "ann"), emoji("e-ship", "shipit", "tj"), emoji("e-long", "a_very_long_emoji_name_that_somebody_thought_was_a_good_idea_64ch", "bob")] } else { vec![] })),
         // the "rich" scenes end the channel at the first posts, so the code, table, card and picture are in view instead of scrolled away
-        Evt::Posts(MAIN.into(), if matches!(scene, "priority2" | "confirmburn") { priority_posts() } else { posts().into_iter().take(match scene { "rich" => 8, "rich2" => 10, "rich3" => 14, _ => usize::MAX }).collect() }),
+        Evt::Posts(MAIN.into(), if matches!(scene, "priority2" | "confirmburn") { priority_posts() } else if scene == "latex" { latex_posts() } else if matches!(scene, "format" | "emojis") { format_posts() } else { posts().into_iter().take(match scene { "rich" => 8, "rich2" => 10, "rich3" => 14, _ => usize::MAX }).collect() }),
     ]
 }
 
@@ -596,26 +736,14 @@ mod tests {
 
     #[test]
     #[cfg(unix)] // the test paths are Unix-style
-    fn a_build_without_the_demo_feature_ignores_the_demo_variables() {
-        let get = |k: &str| match k {
-            "MATTERLESS_DEMO" => Some("1".to_string()),
-            "MATTERLESS_SCREENSHOT" => Some("/tmp/never-written.png".to_string()),
-            _ => None,
-        };
-        assert!(Run::parse_env(false, get).is_none(), "off: no demo, no screenshot, no config switch-off");
-        assert!(Run::parse_env(true, get).is_some_and(|r| r.shot.is_some()));
-    }
-
-    #[test]
-    #[cfg(unix)] // the test paths are Unix-style
     fn screenshot_variables_are_checked() {
         assert_eq!(Shot::parse(env(&[])), Ok(None));
         let p = [("MATTERLESS_SCREENSHOT", "/tmp/a.png")];
         let s = Shot::parse(env(&p)).unwrap().unwrap();
-        assert_eq!((s.scene, s.size, s.light, s.hover, s.scale), ("main", (1280.0, 800.0), false, None, 1.0));
+        assert_eq!((s.scene, s.size, s.theme, s.hover, s.scale), ("main", (1280.0, 800.0), Theme::Dark, None, 1.0));
         let all = [("MATTERLESS_SCREENSHOT", "/tmp/a.png"), ("MATTERLESS_SCREENSHOT_SCENE", "settings"), ("MATTERLESS_SCREENSHOT_SIZE", "900x600"), ("MATTERLESS_THEME", "light"), ("MATTERLESS_SCREENSHOT_HOVER", "30,70"), ("MATTERLESS_SCREENSHOT_SCALE", "2")];
         let s = Shot::parse(env(&all)).unwrap().unwrap();
-        assert_eq!((s.scene, s.size, s.light, s.hover, s.scale), ("settings", (900.0, 600.0), true, Some((30.0, 70.0)), 2.0));
+        assert_eq!((s.scene, s.size, s.theme, s.hover, s.scale), ("settings", (900.0, 600.0), Theme::Light, Some((30.0, 70.0)), 2.0));
         for bad in [("MATTERLESS_SCREENSHOT", "rel.png"), ("MATTERLESS_SCREENSHOT", "/tmp/a.jpg"), ("MATTERLESS_SCREENSHOT", "/tmp/png")] {
             assert!(Shot::parse(env(&[bad])).is_err(), "{bad:?}");
         }

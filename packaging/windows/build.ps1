@@ -2,12 +2,14 @@
 # Copyright (C) 2026 TJ Downes
 #
 # Package the release build for Windows (spec 072 phase 1b): dist/matterless-<version>-windows-x86_64.msi, the portable .zip and SHA256SUMS-windows,
-# plus dist/test/ with a copy of the msi one patch version higher (only used by test-install.ps1 to prove the major upgrade; never published).
-# Run from the repository root after `cargo build --release -p matterless --locked`, with the WiX CLI (`wix`) on the PATH.
+# plus dist/test/ with two copies of the msi one patch version higher, one of which always fails (only used by test-install.ps1 to prove the
+# major upgrade and its rollback; never published).
+# Run from the repository root after `cargo build --release -p matterless -p latex-helper --locked`, with the WiX CLI (`wix`) on the PATH.
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
 $exe = Join-Path $root 'target\release\matterless.exe'
-if (-not (Test-Path $exe)) { throw "no ${exe}: build the release first" }
+$latex = Join-Path $root 'target\release\matterless-latex.exe' # draws formulas; the app looks for it next to itself
+foreach ($f in $exe, $latex) { if (-not (Test-Path $f)) { throw "no ${f}: build the release first" } }
 
 # Cargo.toml's [package] version (the first `version =` after the [package] line). An MSI version is numeric major.minor.patch (major and
 # minor below 256, patch below 65535 so the test msi can add one), so a pre-release suffix is dropped.
@@ -21,18 +23,22 @@ $name = "matterless-$version-windows-x86_64"
 Remove-Item dist -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory dist\test, "dist\$name" | Out-Null
 
-foreach ($v in @(@{ Version = $msiVersion; Out = "dist\$name.msi" }, @{ Version = $newer; Out = "dist\test\matterless-newer.msi" })) {
-    wix build packaging\windows\matterless.wxs -arch x64 -d "Version=$($v.Version)" -d "Root=$root" -o $v.Out
+foreach ($v in @(
+        @{ Version = $msiVersion; Out = "dist\$name.msi"; More = @() }
+        @{ Version = $newer; Out = "dist\test\matterless-newer.msi"; More = @() }
+        @{ Version = $newer; Out = "dist\test\matterless-failing.msi"; More = @('-d', 'FailForTest=1') })) {
+    $more = $v.More
+    wix build packaging\windows\matterless.wxs -arch x64 -d "Version=$($v.Version)" -d "Root=$root" @more -o $v.Out
     if ($LASTEXITCODE -ne 0) { throw "wix build failed for $($v.Out)" }
 }
 
-# The portable build: the exe and the licence notices, no installer, nothing written outside its own folder
-Copy-Item $exe, LICENSE, THIRD-PARTY-NOTICES.md "dist\$name"
+# The portable build: the two programs and the licence notices, no installer, nothing written outside its own folder
+Copy-Item $exe, $latex, LICENSE, THIRD-PARTY-NOTICES.md "dist\$name"
 Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
 Remove-Item "dist\$name" -Recurse
 
 # sha256sum format (lower case hash, two spaces, name, LF line ends, no BOM) so `sha256sum -c` works on Linux; Set-Content would write CRLF
-$lines = Get-ChildItem dist -File | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
+$lines = Get-ChildItem dist -File | Where-Object { $_.Extension -in '.msi', '.zip' } | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
 $sums = (($lines -join "`n") + "`n")
 [IO.File]::WriteAllText((Join-Path $root 'dist\SHA256SUMS-windows'), $sums, [Text.UTF8Encoding]::new($false))
 Write-Host $sums

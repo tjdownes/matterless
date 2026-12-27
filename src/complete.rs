@@ -146,7 +146,7 @@ fn plain_name(n: &str) -> bool {
 }
 
 fn short(s: &str) -> String {
-    crate::text::clean_name(s).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_DESC).collect()
+    crate::text::one_line(s, MAX_DESC).chars().take(MAX_DESC).collect()
 }
 
 /// A person the server found: (text to insert, label), or None for a user name that is not a plain word. `full` is the real name, may be empty.

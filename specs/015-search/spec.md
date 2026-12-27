@@ -25,4 +25,4 @@ Ctrl/Cmd+Shift+F opens a search window. I type words and press Enter; matching m
 
 ## Out of scope
 
-Search for files, highlighting the match, paging beyond 50, searching other teams.
+Search for files. (Highlighting, more pages and other teams came with spec 047.)

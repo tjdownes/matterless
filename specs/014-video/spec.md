@@ -1,7 +1,7 @@
 # Feature Specification: Video attachments
 
 **Feature Branch**: `feat/video-*` (epic bead `mtl-w4k`, spike bead `mtl-bp9`)
-**Status**: Specified from the spike (verdict GO). Phase 1 (poster frames) and phase 2 (in-window playback with sound, seek, volume) implemented; phase 3 is partly done (rotation, pixel shape and color matrix are in the helper; HDR tone mapping, coverage-guided fuzzing and the LGPL FFmpeg build are not).
+**Status**: Specified from the spike (verdict GO). Phase 1 (poster frames) and phase 2 (in-window playback with sound, seek, volume) implemented; phase 3 is partly done (rotation, pixel shape, color matrix and HDR tone mapping are in the helper; coverage-guided fuzzing and the LGPL FFmpeg build are not).
 
 ## User Scenarios & Testing
 
@@ -24,9 +24,9 @@ Clicking the poster opens a player inside the app window: play/pause, seek bar, 
 ## Requirements
 
 - **FR-001 (isolation)**: Decoding runs in a separate `video-helper` process, one per attachment, never in the app process. The app crashing or hanging because of a hostile file must be impossible: SEGV, hang and memory bomb in the helper only yield a "can't play this" line.
-- **FR-002 (input)**: FFmpeg reads the media only from memory through a custom AVIO: the helper never receives a path or URL. Phase 1: the app sends the downloaded bytes (at most 16 MiB are previewed) on the helper's stdin. Phase 2 sends its commands on the same stdin after the media (framed messages), so no extra descriptor is needed.
+- **FR-002 (input)**: FFmpeg reads the media only from memory through a custom AVIO: the helper never receives a path or URL. Phase 1: the app sends the downloaded bytes (at most 16 MiB are previewed) on the helper's stdin. Phase 2 sends its commands on the same stdin after the media (framed messages), so no extra descriptor is needed. For playback of more than 16 MiB (up to the limit in Settings, at most 1 GiB) the length on stdin is a marker and the media is one unlinked temporary file, open for reading only, that the helper gets as its stderr: still no path.
 - **FR-003 (hardening)**: format whitelist (mov/mp4/m4a/3gp/matroska/webm), `protocol_whitelist=crypto`, codec whitelist (h264, hevc, vp8, vp9, av1 via libdav1d, aac, opus, vorbis, mp3 via mp3float), `max_pixels`, `av_max_alloc`, caps on dimensions, fps, duration, stream count (refuse when count reaches the limit) and frames per seek.
-- **FR-004 (sandbox)**: On macOS the helper runs under a deny-default sandbox profile (no file, network, exec). Spawned with `env_clear()` and stderr to null. Rust opens its own descriptors close-on-exec, so only 0, 1, 2 pass (a sandbox does not stop use of a leaked socket); the app crate stays free of `unsafe`.
+- **FR-004 (sandbox)**: On macOS the helper runs under a deny-default sandbox profile (no file, network, exec; `src/helper.sb`, and FFmpeg's libraries from the bundle or `src/ffmpeg.sb`). Before it reads anything the helper sets its limits for open files, file size, processes and core files to 0, allows itself 10 s of processor time for each step, and checks that a file, a socket and a child process are refused; otherwise it ends (`video-helper/src/limits.rs`). Spawned with `env_clear()` and stderr to null (or the open media file, FR-002). Rust opens its own descriptors close-on-exec, so only 0, 1, 2 pass (a sandbox does not stop use of a leaked socket); the app crate stays free of `unsafe`.
 - **FR-005 (limits)**: `RLIMIT_AS` does not work on macOS 27, so memory is capped by `av_max_alloc` plus a parent watchdog (kill above 1.5 GiB RSS, polled every 10 ms) and a wall-clock timeout. `RLIMIT_CPU`, `RLIMIT_CORE`, `RLIMIT_NOFILE` are set.
 - **FR-006 (untrusted output)**: Everything the helper sends is validated by the parent (frame dimensions vs length, audio length, message type, size) before use; invalid output kills the helper.
 - **FR-007 (protocol)**: Framed `[type][u32 len][payload]` over stdin/stdout. Commands: Probe, Poster, Play, Seek, Pause, Resume, Stop. Replies: Meta, Frame (RGBA), Audio (f32 stereo, device rate), Error, Eof, Done. Frames travel over the pipe (measured 2 GB/s; no shared memory).
@@ -46,7 +46,7 @@ Clicking the poster opens a player inside the app window: play/pause, seek bar, 
 
 1. **Phase 1**: helper, protocol, hardening, sandbox, poster + metadata, video tile in message list.
 2. **Phase 2** (done): in-window player, audio (cpal), seek, volume.
-3. **Phase 3** (rotation, SAR, color matrix done; the rest open): rotation/SAR/color matrix, HDR, deeper fuzzing (coverage-guided), LGPL FFmpeg build for releases.
+3. **Phase 3** (rotation, SAR, color matrix, HDR done; the rest open): rotation/SAR/color matrix, HDR, deeper fuzzing (coverage-guided), LGPL FFmpeg build for releases.
 
 ## Out of scope
 

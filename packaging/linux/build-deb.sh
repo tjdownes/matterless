@@ -12,7 +12,10 @@
 set -euo pipefail
 cd -P "$(dirname "$0")/../.."
 bin=target/release/matterless
-[ -x "$bin" ] || { echo "build first: cargo build --release -p matterless --locked"; exit 1; }
+helper=target/release/matterless-signin # the single sign-on window (signin-helper): its WebKitGTK ends up in Depends
+latex=target/release/matterless-latex # draws formulas (latex-helper)
+pdf=target/release/matterless-pdf # draws PDF pages (pdf-helper)
+[ -x "$bin" ] && [ -x "$helper" ] && [ -x "$latex" ] && [ -x "$pdf" ] || { echo "build first: cargo build --release -p matterless -p signin-helper -p latex-helper -p pdf-helper --locked"; exit 1; }
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out=target/linux
 root=$out/deb-root
@@ -20,6 +23,12 @@ rm -rf "$root"
 install -d "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/applications" "$root/usr/share/doc/matterless"
 install -m 0755 "$bin" "$root/usr/bin/matterless"
 strip --strip-unneeded "$root/usr/bin/matterless"
+install -m 0755 "$helper" "$root/usr/bin/matterless-signin"
+strip --strip-unneeded "$root/usr/bin/matterless-signin"
+install -m 0755 "$latex" "$root/usr/bin/matterless-latex"
+strip --strip-unneeded "$root/usr/bin/matterless-latex"
+install -m 0755 "$pdf" "$root/usr/bin/matterless-pdf"
+strip --strip-unneeded "$root/usr/bin/matterless-pdf"
 install -m 0644 packaging/linux/matterless.desktop "$root/usr/share/applications/matterless.desktop"
 for s in 16 32 64 128 256 512; do
   install -D -m 0644 "assets/logo/app-icon-$s.png" "$root/usr/share/icons/hicolor/${s}x${s}/apps/matterless.png"
@@ -43,7 +52,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/debian"
 printf 'Source: matterless\n\nPackage: matterless\nArchitecture: amd64\n' > "$tmp/debian/control"
-linked=$(cd "$tmp" && dpkg-shlibdeps -O -e"$OLDPWD/$root/usr/bin/matterless" | sed -n 's/^shlibs:Depends=//p')
+linked=$(cd "$tmp" && dpkg-shlibdeps -O -e"$OLDPWD/$root/usr/bin/matterless" -e"$OLDPWD/$root/usr/bin/matterless-signin" -e"$OLDPWD/$root/usr/bin/matterless-latex" -e"$OLDPWD/$root/usr/bin/matterless-pdf" | sed -n 's/^shlibs:Depends=//p')
 [ -n "$linked" ] || { echo "dpkg-shlibdeps found nothing"; exit 1; }
 # Opened with dlopen at run time: Wayland and X11 windowing (winit), OpenGL/EGL (glutin), the keyboard map, and the file dialogs go through xdg-desktop-portal over D-Bus (rfd, no GTK; see Recommends)
 dlopened="libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libgl1, libegl1"
@@ -57,14 +66,14 @@ Priority: optional
 Homepage: https://github.com/tjdownes/matterless
 Installed-Size: $(du -sk "$root" | cut -f1)
 Depends: $linked, $dlopened
-Recommends: gnome-keyring | kwalletd5 | kwalletd6 | keepassxc, xdg-desktop-portal
+Recommends: gnome-keyring | kwalletd5 | kwalletd6 | keepassxc, xdg-desktop-portal, hunspell-en-us
 Description: Native desktop client for Mattermost
  matterless is a fast, native Mattermost client written in Rust with egui.
  The session token is kept in the desktop's secret service (gnome-keyring,
  KWallet or KeePassXC). Without one an error is shown and the sign-in is not
  kept; set MATTERLESS_NO_KEYCHAIN=1 to keep nothing on purpose.
- Video previews are not available on Linux yet. The mattermost:// link handler
- is not registered yet.
+ Video previews are not available on Linux yet. It registers itself as the
+ handler for mattermost:// links (the official Mattermost client uses them too).
 CTRL
 cat > "$root/DEBIAN/postinst" <<'POST'
 #!/bin/sh

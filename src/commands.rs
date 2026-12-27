@@ -6,14 +6,17 @@
 //! module is a child of the crate root, so it can reach `App`'s private fields).
 
 use super::*;
+use post_view::{PostView, markdown_body};
 use serde_json::Value;
 
 /// Most commands kept from the server's list, and the longest trigger accepted.
 const MAX_COMMANDS: usize = 200;
 const MAX_TRIGGER: usize = 64;
 /// Most lines and longest line of an answer shown to the user.
-const NOTICE_LINES: usize = 12;
-const NOTICE_LINE: usize = 300;
+const NOTICE_LINES: usize = 40;
+/// Long enough for an address in the middle of a line; the whole text is bounded too.
+const NOTICE_LINE: usize = 4000;
+const NOTICE_TOTAL: usize = 16_000;
 
 /// Commands every Mattermost server has, used for running (and completing) a command before the server's list has arrived or when it
 /// could not be read. A trigger the server does not know is refused by the server with its reason and the text comes back.
@@ -70,11 +73,13 @@ pub struct Outcome {
     pub notice: Option<String>,
     /// Where the server wants me to go, as it said it (checked by `goto`).
     pub goto: Option<String>,
+    pub trigger: String,
 }
 
 /// The answer text as plain, cleaned lines: control characters and invisible marks are gone, lines and their number are capped.
 pub fn notice_text(text: &str) -> Option<String> {
-    let all: Vec<&str> = text.lines().collect();
+    let bounded = text.char_indices().nth(NOTICE_TOTAL).map_or(text, |(i, _)| &text[..i]);
+    let all: Vec<&str> = bounded.lines().collect();
     let mut lines: Vec<String> = all.iter().take(NOTICE_LINES).map(|l| clean_to(l, NOTICE_LINE)).collect();
     if all.len() > NOTICE_LINES {
         lines.push("…".into());
@@ -83,11 +88,18 @@ pub fn notice_text(text: &str) -> Option<String> {
     (!t.trim().is_empty()).then(|| t.trim().to_string())
 }
 
+/// `notice_text` of a command answer or a private post: Slack links become Markdown first, so both copies of an answer read the same.
+fn answer_text(text: &str) -> Option<String> {
+    let bounded = text.char_indices().nth(NOTICE_TOTAL).map_or(text, |(i, _)| &text[..i]);
+    notice_text(&cards::slack_links(bounded))
+}
+
 /// Read the server's answer. An `in_channel` answer is posted by the server itself (it arrives like any message), so only the other kinds
-/// (ephemeral, or none given) are shown. `trigger_id` and dialogs are not looked at: a dialog arrives as its own live event.
+/// (ephemeral, or none given) are shown. `trigger_id` tells which dialog event is this command's (`interact.rs`).
 pub fn outcome(v: &Value) -> Outcome {
     let shown = v["response_type"].as_str() != Some("in_channel");
-    Outcome { notice: if shown { v["text"].as_str().and_then(notice_text) } else { None }, goto: v["goto_location"].as_str().filter(|g| !g.is_empty() && g.len() <= 2048).map(String::from) }
+    let trigger = v["trigger_id"].as_str().filter(|t| t.len() <= 512).unwrap_or("").to_string();
+    Outcome { trigger, notice: if shown { v["text"].as_str().and_then(answer_text) } else { None }, goto: v["goto_location"].as_str().filter(|g| !g.is_empty() && g.len() <= 2048).map(String::from) }
 }
 
 /// What to do with a `goto_location`.
@@ -121,21 +133,133 @@ pub fn goto(server: &str, loc: &str) -> Goto {
     }
 }
 
+/// Most notes kept; the oldest goes first.
+const MAX_NOTES: usize = 5;
+
+/// A message only I can see.
+#[derive(Debug, Default)]
+pub struct Note {
+    channel: String,
+    /// The thread it belongs to ("": the channel itself).
+    root: String,
+    /// The server's post id ("" while only the command's HTTP answer has arrived).
+    pub id: String,
+    text: String,
+    cards: Vec<cards::Card>,
+    /// It answers a command I ran. The server sends such an answer twice (the HTTP answer and a live event): the two are one note.
+    answer: bool,
+    /// It came after the last command was sent, so it may be that command's other copy.
+    fresh: bool,
+}
+
+impl Note {
+    /// Shown at the reply box of the open thread, not at the channel's (where it is while its thread is closed).
+    pub fn in_thread(&self, open: Option<&str>) -> bool {
+        !self.root.is_empty() && open == Some(self.root.as_str())
+    }
+}
+
+/// A click on a card in a note, and the note to dismiss.
+pub type NoteDid = (Option<crate::interact::Click>, Option<usize>);
+
+/// How long a command's page waits for the reloaded channel list.
+const GOTO_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// What the app keeps about commands. Reset on sign-out and team switch.
 #[derive(Default)]
 pub struct State {
     /// The team the list is for (an answer for another team is dropped).
     team: String,
     list: Vec<Command>,
-    /// My answer to show above the message box: (channel it belongs to, text).
-    pub notice: Option<(String, String)>,
+    /// What only I can see, shown above the message box of its channel, or of its thread while that is open: command answers and the server's ephemeral posts, oldest first.
+    pub notes: Vec<Note>,
     /// A page to open once the channel list has been reloaded (a `/join` answer points at a channel I only just joined).
-    goto_after: Option<permalink::Link>,
+    goto_after: Option<(permalink::Link, std::time::Instant)>,
     /// A web page to open in the browser this frame.
     pub open: Option<String>,
 }
 
 impl State {
+    fn push(&mut self, note: Note) {
+        self.notes.push(Note { fresh: true, ..note });
+        if self.notes.len() > MAX_NOTES {
+            self.notes.remove(0);
+        }
+    }
+
+    /// A command's HTTP answer.
+    fn answered(&mut self, (channel, root): (String, String), text: String) {
+        match self.notes.iter_mut().find(|n| n.fresh && !n.answer && (&n.channel, &n.root) == (&channel, &root) && n.text == text) {
+            Some(n) => n.answer = true,
+            None => self.push(Note { channel, root, text, answer: true, ..Default::default() }),
+        }
+    }
+
+    /// A command is being sent: the last answer at this message box goes, and no older note can stand in for the new one.
+    fn asked(&mut self, channel: &str, root: &str) {
+        self.notes.retain(|n| !n.answer || (n.channel.as_str(), n.root.as_str()) != (channel, root));
+        self.notes.iter_mut().for_each(|n| n.fresh = false);
+    }
+
+    /// A live ephemeral post.
+    fn ephemeral(&mut self, p: &api::Post) {
+        let text = answer_text(&p.message).unwrap_or_default();
+        let cards = p.props.cards.clone();
+        if text.is_empty() && cards.is_empty() {
+            self.notes.retain(|n| n.id != p.id); // edited to nothing
+            return;
+        }
+        let twin = |n: &Note| n.id == p.id || (n.id.is_empty() && n.answer && (&n.channel, &n.root) == (&p.channel_id, &p.root_id) && n.text == text);
+        match self.notes.iter_mut().find(|n| twin(n)) {
+            Some(n) => (n.id, n.text, n.cards) = (p.id.clone(), text, cards),
+            None => self.push(Note { channel: p.channel_id.clone(), root: p.root_id.clone(), id: p.id.clone(), text, cards, ..Default::default() }),
+        }
+    }
+
+    /// The server changed an ephemeral post (a `post_edited` for its id).
+    pub fn edited(&mut self, p: &api::Post) {
+        if !p.id.is_empty() && self.notes.iter().any(|n| n.id == p.id) {
+            self.ephemeral(p);
+        }
+    }
+
+    /// The notes that belong `here`, newest first, in a box above a message box.
+    pub fn draw(&self, ui: &mut egui::Ui, view: &crate::post_view::PostView, here: impl Fn(&Note) -> bool) -> NoteDid {
+        let (mut click, mut close) = (None, None);
+        if !self.notes.iter().any(&here) {
+            return (click, close);
+        }
+        let fade = crate::motion::appear(ui.ctx(), ui.scope_id().with("cmd_notice"), crate::motion::BASE);
+        let prev = ui.opacity();
+        ui.set_opacity(prev * fade);
+        egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("notes").max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (i, n) in self.notes.iter().enumerate().rev().filter(|(_, n)| here(n)) {
+                    ui.push_id(("note", i), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Only visible to you").size(11.0).color(pal().faint));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                let x = ui.small_button("✕").on_hover_text("Dismiss");
+                                crate::a11y::name(&x, "Dismiss");
+                                if x.clicked() {
+                                    close = Some(i);
+                                }
+                            });
+                        });
+                        if !n.text.is_empty() {
+                            markdown_body(ui, &format!("note:{i}"), &n.text, &[], view);
+                        }
+                        click = click.take().or(cards::draw(ui, &n.cards, view, &n.id, &n.channel));
+                    });
+                }
+                crate::a11y::reveal(ui);
+            });
+        });
+        ui.set_opacity(prev);
+        ui.add_space(6.0);
+        (click, close)
+    }
+
     /// Is this message a command to run? Any first word shaped like a trigger is: the server's list leaves out commands without
     /// autocomplete and may not have arrived, and a command must never be posted to the channel as text. An unknown one is refused by
     /// the server and the text comes back (start with `//` or a space to post it).
@@ -167,6 +291,13 @@ impl App {
         }
     }
 
+    /// After a reconnect: ask again for a list that never came (the notes and the rest of the state stay).
+    pub fn retry_commands(&mut self) {
+        if self.cmdst.list.is_empty() && let Some(t) = self.team_id().map(String::from) {
+            self.cmd(Cmd::CommandList(t));
+        }
+    }
+
     /// Suggestions for `~prefix` from the channels of this team I am in (public and private).
     pub fn channel_items(&self, prefix: &str) -> Vec<(String, String)> {
         complete::suggest_channels(prefix, &local_channels(&self.channels), complete::MAX_ROWS)
@@ -177,14 +308,14 @@ impl App {
         let Some(trigger) = trigger_of(msg).filter(|_| self.cmdst.is_command(msg)) else { return false };
         let Some(team) = self.team_id().map(String::from) else { return false };
         self.status = format!("Running /{trigger}…");
-        self.cmdst.notice = None;
+        self.cmdst.asked(channel, root);
         self.cmdst.goto_after = None;
         self.cmd(Cmd::Command { team, channel: channel.to_string(), root: root.to_string(), command: msg.trim_end().to_string() });
         true
     }
 
     /// A command ran. Show what it says, go where it says, and refresh what it may have changed.
-    pub fn on_command_done(&mut self, team: String, channel: String, trigger: String, out: Outcome) {
+    pub fn on_command_done(&mut self, team: String, place: (String, String), trigger: String, out: Outcome) {
         if !self.logged_in {
             return; // an answer from a session that has ended
         }
@@ -192,69 +323,77 @@ impl App {
             self.status.clear();
         }
         let here = self.team_id() == Some(team.as_str());
+        self.interact.asked(out.trigger, place.0.clone(), team.clone());
         if let Some(n) = out.notice {
-            self.cmdst.notice = Some((channel.clone(), n));
+            self.cmdst.answered(place, n);
         }
         if !here {
             return;
         }
         if STATUS_TRIGGERS.contains(&trigger.as_str()) {
-            self.my_status_set = None;
-            self.presence_asked = -1000.0; // the dot shows what the server says now
+            self.who.my_status_set = None;
+            self.who.presence_asked = -1000.0; // the dot shows what the server says now
         }
         if CHANNEL_TRIGGERS.contains(&trigger.as_str()) {
             self.cmd(Cmd::Channels(team));
         }
-        match out.goto.map(|g| goto(&self.server, &g)) {
-            Some(Goto::Here(l)) => {
-                if matches!(&l, permalink::Link::Channel { name, .. } if !self.channels.iter().any(|c| &c.name == name)) {
-                    self.cmdst.goto_after = Some(l); // not in the list yet: open it when the reloaded list is here
-                    if !CHANNEL_TRIGGERS.contains(&trigger.as_str()) && let Some(t) = self.team_id().map(String::from) {
+        if let Some(g) = out.goto {
+            self.follow_goto(&g, CHANNEL_TRIGGERS.contains(&trigger.as_str()));
+        }
+    }
+
+    /// Open the page a command or card button asked for. `listing`: the channel list is already being reloaded.
+    pub fn follow_goto(&mut self, loc: &str, listing: bool) {
+        match goto(&self.server, loc) {
+            Goto::Here(l) => {
+                if matches!(&l, permalink::Link::Channel { team, name } if self.teams.get(self.team).is_some_and(|t| &t.name == team) && !self.channels.iter().any(|c| &c.name == name)) {
+                    self.cmdst.goto_after = Some((l, std::time::Instant::now())); // not in the list yet: open it when the reloaded list is here
+                    if !listing && let Some(t) = self.team_id().map(String::from) {
                         self.cmd(Cmd::Channels(t));
                     }
                 } else {
                     self.open_link(l);
                 }
             }
-            Some(Goto::Web(u)) => self.cmdst.open = Some(u),
-            Some(Goto::No) => self.status = "The command asked to open an address that is not allowed. It was not opened.".into(),
-            None => {}
+            Goto::Web(u) => self.cmdst.open = Some(u),
+            Goto::No => self.status = "An integration asked to open an address that is not allowed. It was not opened.".into(),
         }
     }
 
     /// The channel list was reloaded: open the page a command asked for, if it is there now.
     pub fn after_channels(&mut self) {
         // an older answer (asked before the join) may come first: keep waiting until the channel is in the list
-        if matches!(&self.cmdst.goto_after, Some(permalink::Link::Channel { name, .. }) if self.channels.iter().any(|c| &c.name == name))
-            && let Some(l) = self.cmdst.goto_after.take()
+        self.cmdst.goto_after.take_if(|g| g.1.elapsed() >= GOTO_WAIT); // long after the command it would pull me away
+        if matches!(&self.cmdst.goto_after, Some((permalink::Link::Channel { team, name }, _)) if self.teams.get(self.team).is_some_and(|t| &t.name == team) && self.channels.iter().any(|c| &c.name == name))
+            && let Some((l, _)) = self.cmdst.goto_after.take()
         {
             self.open_link(l);
         }
     }
 
-    /// The answer of a command, above the message box, until dismissed or the team changes.
+    /// The server showed me a post that nobody else sees.
+    pub fn on_ephemeral(&mut self, p: api::Post) {
+        if self.logged_in {
+            self.cmdst.ephemeral(&p);
+        }
+    }
+
+    /// The notes of this channel, above the message box, until dismissed or the team changes.
     pub fn notice_ui(&mut self, ui: &mut egui::Ui) {
-        let Some((ch, text)) = self.cmdst.notice.as_ref() else { return };
-        if self.current.as_deref() != Some(ch.as_str()) {
-            return;
+        let open = self.thread.as_ref().map(|t| t.root.as_str());
+        let view = crate::view_of!(self, false, false, None);
+        let did = self.cmdst.draw(ui, &view, |n| self.current.as_ref() == Some(&n.channel) && !n.in_thread(open));
+        self.note_did(did);
+    }
+
+    /// What was clicked in the notes: a card's button, "Dismiss".
+    pub fn note_did(&mut self, (click, close): NoteDid) {
+        if let Some(c) = click {
+            self.card_click(c);
         }
-        let mut close = false;
-        let fade = crate::motion::appear(ui.ctx(), egui::Id::NULL.with("cmd_notice"), crate::motion::BASE);
-        let prev = ui.opacity();
-        ui.set_opacity(prev * fade);
-        egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.add(egui::Label::new(RichText::new(text).color(pal().muted)).wrap());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                    close = ui.button("✕").on_hover_text("Dismiss").clicked();
-                });
-            });
-        });
-        ui.set_opacity(prev);
-        if close {
-            self.cmdst.notice = None;
+        if let Some(i) = close {
+            self.cmdst.notes.remove(i);
         }
-        ui.add_space(6.0);
     }
 }
 
@@ -277,6 +416,114 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    fn eph(id: &str, channel: &str, message: &str) -> api::Post {
+        serde_json::from_value(json!({"id": id, "user_id": "u", "channel_id": channel, "message": message, "type": "system_ephemeral"})).unwrap()
+    }
+
+    #[test]
+    fn the_demo_window_shows_an_ephemeral_card_and_a_bot_card() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        app.me = Some(demo::me());
+        *app.channels = demo::channels();
+        (app.logged_in, app.login.stay, app.server) = (true, true, "https://x.test".into());
+        app.current = Some("c-engineering".into());
+        let post = |id: &str, title: &str| -> api::Post {
+            serde_json::from_value(json!({"id": id, "user_id": "u", "channel_id": "c-engineering", "message": "", "create_at": 1, "props": {"attachments": [{"title": title, "title_link": "https://a.com", "text": "body", "color": "good", "fields": [{"title": "f", "value": 1}], "image_url": "https://a.com/i.png", "actions": [{"id": "a1", "name": "Approve"}, {}]}]}})).unwrap()
+        };
+        let mut seen = String::new();
+        for i in 0..4 {
+            if i == 1 {
+                app.posts = vec![post("p1", "Build failed")]; // after the demo scene has filled its own
+                app.list.more = true; // (the channel's introduction would push the card out of view)
+                app.on_ephemeral(post("e1", "Connect your account"));
+            }
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), egui::vec2(1280.0, 900.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            seen = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect::<Vec<_>>().join("|");
+        }
+        for want in ["Build failed", "Connect your account", "Only visible to you", "Approve", "Some buttons or menus are not available"] {
+            assert!(seen.contains(want), "{want}: {seen}");
+        }
+    }
+
+    #[test]
+    fn a_note_of_a_thread_shows_at_its_reply_box_while_it_is_open() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "thread");
+        let frame = |app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), egui::vec2(1280.0, 900.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            app.demo_tick(&ctx);
+            out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { t.galley.text().contains("only for me").then_some(t.pos.x) } else { None }).collect::<Vec<_>>()
+        };
+        for _ in 0..8 {
+            frame(&mut app);
+        }
+        let (channel, root) = app.thread.as_ref().map(|t| (t.channel.clone(), t.root.clone())).expect("the scene opens a thread");
+        app.on_command_done("t".into(), (channel.clone(), root.clone()), "echo".into(), Outcome { notice: Some("only for me".into()), ..Default::default() });
+        app.on_ephemeral(api::Post { root_id: root, ..eph("e1", &channel, "only for me") });
+        assert_eq!(app.cmdst.notes.len(), 1, "both copies are one note");
+        let side = |xs: Vec<f32>| xs.into_iter().map(|x| x > 900.0).collect::<Vec<_>>();
+        assert_eq!(side((0..3).map(|_| frame(&mut app)).last().unwrap()), [true]);
+        app.thread = None;
+        assert_eq!(side((0..3).map(|_| frame(&mut app)).last().unwrap()), [false], "nothing is lost with the panel");
+    }
+
+    #[test]
+    fn a_command_answer_that_arrives_twice_is_one_note() {
+        let raw = format!("{} <mailto:a@b.c|mail> <ftp://x|f> <https://a.com/{}|here>", "w".repeat(500), "p".repeat(900));
+        let raw = raw.as_str();
+        for http_first in [true, false] {
+            let mut s = State::default();
+            for step in if http_first { [0, 1] } else { [1, 0] } {
+                match step {
+                    0 => s.answered(("c".into(), String::new()), outcome(&json!({"text": raw})).notice.unwrap()),
+                    _ => s.ephemeral(&eph("p1", "c", &raw.replace("<mailto:a@b.c|mail>", "[mail](mailto:a@b.c)"))),
+                }
+            }
+            assert_eq!(s.notes.len(), 1, "http first: {http_first}");
+            assert!(s.notes[0].id == "p1" && s.notes[0].answer);
+        }
+    }
+
+    #[test]
+    fn an_old_private_note_does_not_swallow_a_new_answer_and_an_empty_edit_removes_it() {
+        let mut s = State::default();
+        s.ephemeral(&eph("old", "c", "done"));
+        s.asked("c", "");
+        s.answered(("c".into(), String::new()), "done".into());
+        assert_eq!(s.notes.len(), 2);
+        s.ephemeral(&eph("new", "c", "done"));
+        assert_eq!((s.notes.len(), s.notes[1].id.as_str()), (2, "new"));
+        s.edited(&eph("old", "c", " "));
+        assert_eq!(s.notes.len(), 1);
+    }
+
+    #[test]
+    fn a_long_line_keeps_its_address_and_stays_bounded() {
+        let url = format!("https://a.com/{}", "q".repeat(600));
+        assert_eq!(notice_text(&format!("{} {url}", "w".repeat(400))).unwrap().split(' ').nth(1), Some(url.as_str()));
+        let huge = notice_text(&format!("{}\n", "x".repeat(3999)).repeat(100)).unwrap();
+        assert!(huge.chars().count() <= NOTICE_TOTAL + 8, "{}", huge.len());
+    }
+
+    #[test]
+    fn ephemeral_posts_are_capped_updated_and_the_empty_ones_dropped() {
+        let mut s = State::default();
+        s.ephemeral(&eph("e", "c", " \n "));
+        assert!(s.notes.is_empty());
+        for i in 0..20 {
+            s.ephemeral(&eph(&format!("p{i}"), "c", "same words"));
+        }
+        assert_eq!((s.notes.len(), s.notes.last().unwrap().id.as_str()), (MAX_NOTES, "p19"));
+        s.edited(&eph("p19", "c", "new words"));
+        s.edited(&eph("other", "c", "not a note"));
+        assert_eq!((s.notes.len(), s.notes.last().unwrap().text.as_str()), (MAX_NOTES, "new words"));
+    }
 
     fn state(list: &[&str]) -> State {
         State { list: list.iter().map(|t| Command { trigger: t.to_string(), hint: String::new(), desc: String::new() }).collect(), ..Default::default() }
@@ -330,7 +577,7 @@ mod tests {
     #[test]
     fn answers_are_shown_unless_the_server_posts_them() {
         let o = outcome(&json!({"response_type": "ephemeral", "text": "You are now away"}));
-        assert_eq!(o, Outcome { notice: Some("You are now away".into()), goto: None });
+        assert_eq!(o, Outcome { notice: Some("You are now away".into()), goto: None, trigger: String::new() });
         assert_eq!(outcome(&json!({"text": "no type given"})).notice.as_deref(), Some("no type given"));
         assert_eq!(outcome(&json!({"response_type": "in_channel", "text": "*waves*"})), Outcome::default()); // the server posts it
         assert_eq!(outcome(&json!({"response_type": "ephemeral", "text": "  \n "})).notice, None);

@@ -8,6 +8,7 @@
 use super::*;
 use crate::categories::{CatAct, CatMenu, SideActs};
 use crate::icons::Icon;
+use crate::kit;
 use crate::settings::DM_LIMITS;
 use std::collections::{HashMap, VecDeque};
 
@@ -30,6 +31,7 @@ pub enum Item {
     MoveTo,
     CopyLink,
     AddMembers,
+    Profile,
     Sep,
     Close,
     Leave,
@@ -55,6 +57,7 @@ pub fn items(f: &Facts) -> Vec<Item> {
     v.extend(f.move_to.then_some(Item::MoveTo));
     v.extend(f.link.then_some(Item::CopyLink));
     v.extend(channel.then_some(Item::AddMembers));
+    v.extend((f.kind == "D").then_some(Item::Profile));
     v.push(Item::Sep);
     if channel {
         v.extend((f.kind != "O" || f.name != "town-square").then_some(Item::Leave));
@@ -125,7 +128,7 @@ pub fn read_needs_ask(n: usize) -> bool {
 #[derive(Default)]
 pub struct RowState {
     /// Conversations I closed (see `closed_key`).
-    pub closed: HashSet<String>,
+    pub closed: crate::sidebar::Tracked<HashSet<String>>,
     /// My own changes the server has not confirmed: key -> (closed, write number, when). They win over what the server says meanwhile.
     want: HashMap<String, (bool, u64, std::time::Instant)>,
     /// Channels still to mark read, and when the last burst went.
@@ -133,6 +136,8 @@ pub struct RowState {
     sent_at: Option<std::time::Instant>,
     /// "Mark category as read" waits for a yes: (section title, channels).
     pub confirm_read: Option<(String, Vec<String>, usize)>,
+    /// Shift+Esc asked "mark all as read?" in this team.
+    pub confirm_all: Option<String>,
 }
 
 /// Write numbers never repeat in a run, also across sign-outs, so a late answer of an earlier session cannot match a new write.
@@ -166,7 +171,7 @@ impl RowState {
     /// Take the server's list of closed conversations; what I changed and the server has not confirmed yet stays as I set it.
     pub fn adopt(&mut self, server: HashSet<String>) -> usize {
         let lost = self.expire(WANT_FOR);
-        self.closed = server;
+        *self.closed = server;
         self.keep_wanted();
         lost
     }
@@ -209,6 +214,8 @@ pub enum RowAct {
     Unread(String),
     CopyLink(String),
     AddMembers(String),
+    /// The card of the other person in a direct message (their user id).
+    Profile(String),
     Close(String),
     Leave { id: String, name: String, private: bool },
 }
@@ -240,10 +247,12 @@ pub fn more_button(ui: &mut egui::Ui, owner: &egui::Response, center: egui::Pos2
 }
 
 /// Shift+F10 or the Menu key on the focused row or title opens its menu.
-pub fn key_opens(ui: &egui::Ui, owner: &egui::Response) {
-    if owner.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10) || i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)) {
+pub fn key_opens(ui: &egui::Ui, owner: &egui::Response) -> bool {
+    let open = owner.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10) || i.consume_key(egui::Modifiers::NONE, egui::Key::Menu));
+    if open {
         egui::Popup::open_id(ui.ctx(), crate::sidebar::menu_id(owner.id));
     }
+    open
 }
 
 impl App {
@@ -262,6 +271,11 @@ impl App {
         closed_key(&c.kind, &c.name, &c.id, self.my_id()).is_some_and(|k| self.rows.closed.contains(k)) && self.current.as_deref() != Some(c.id.as_str()) && !self.unread.contains_key(&c.id)
     }
 
+    /// Out of the sidebar: a closed conversation, or (with "Filter by unread" on) anything that is neither unread nor open.
+    pub fn row_hidden(&self, c: &Channel) -> bool {
+        self.dm_hidden(c) || (self.unread_only && !favorites::filter_keeps(self.unread.contains_key(&c.id), self.current.as_deref() == Some(c.id.as_str())))
+    }
+
     /// A window is open: rows and titles show no "…" and open no menu under it.
     pub fn menus_blocked(&self) -> bool {
         self.any_modal()
@@ -271,48 +285,49 @@ impl App {
     pub fn row_menu(&self, ui: &mut egui::Ui, c: &Channel, label: &str, cat: Option<CatMenu>, acts: &mut SideActs) {
         let facts = Facts { kind: &c.kind, name: &c.name, fav: self.fav.favs.contains(&c.id), muted: self.fav.muted.contains(&c.id), unread: self.unread.contains_key(&c.id), move_to: cat.is_some(), link: self.row_link(c).is_some() };
         let id = c.id.clone();
+        kit::menu(ui);
         for it in items(&facts) {
             let (text, act): (&str, Option<RowAct>) = match it {
                 Item::Sep => {
-                    ui.separator();
+                    kit::menu_separator(ui);
                     continue;
                 }
                 Item::Read => ("Mark as read", Some(RowAct::Read(id.clone()))),
                 Item::Unread => ("Mark as unread", Some(RowAct::Unread(id.clone()))),
                 Item::Favorite(on) => {
-                    if ui.button(if on { "Unfavorite" } else { "Favorite" }).clicked() {
+                    if kit::menu_item(ui, if on { "Unfavorite" } else { "Favorite" }) {
                         acts.toggle_fav = Some(id.clone());
-                        ui.close();
                     }
                     continue;
                 }
                 Item::Mute(on) => {
-                    if ui.button(if on { "Unmute" } else { "Mute" }).clicked() {
+                    if kit::menu_item(ui, if on { "Unmute" } else { "Mute" }) {
                         acts.toggle_muted = Some(id.clone());
-                        ui.close();
                     }
                     continue;
                 }
                 Item::Notif => {
-                    if ui.button("Notification preferences…").clicked() {
+                    if kit::menu_item(ui, "Notification preferences…") {
                         acts.open_notif = Some(id.clone());
-                        ui.close();
                     }
                     continue;
                 }
                 Item::MoveTo => {
                     if let Some((here, all)) = cat {
-                        ui.menu_button("Move to…", |ui| {
-                            for (to, name, _) in all.iter().filter(|(to, _, k)| *to != here && crate::categories::can_move_to(*k, &c.kind)) {
-                                if ui.button(*name).clicked() {
-                                    acts.cat = Some(CatAct::MoveChan { channel: id.clone(), to: to.to_string() });
-                                    ui.close();
+                        // a click closes only outside: inside, the lines close it themselves and the scroll bar stays usable
+                        let stays = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                        egui::containers::menu::SubMenuButton::new("Move to…").config(stays).ui(ui, |ui| {
+                            kit::menu(ui);
+                            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                                for (to, name, _) in all.iter().filter(|(to, _, k)| *to != here && crate::categories::can_move_to(*k, &c.kind)) {
+                                    if kit::menu_item(ui, *name) {
+                                        acts.cat = Some(CatAct::MoveChan { channel: id.clone(), to: to.to_string() });
+                                    }
                                 }
-                            }
-                            ui.separator();
-                            if ui.button("New category…").clicked() {
+                            });
+                            kit::menu_separator(ui);
+                            if kit::menu_item(ui, "New category…") {
                                 acts.cat = Some(CatAct::New);
-                                ui.close();
                             }
                         });
                         for (text, delta) in [("Move up", -1), ("Move down", 1)] {
@@ -326,30 +341,29 @@ impl App {
                 }
                 Item::CopyLink => ("Copy link", self.row_link(c).map(RowAct::CopyLink)),
                 Item::AddMembers => ("Add members…", Some(RowAct::AddMembers(id.clone()))),
+                Item::Profile => ("View profile", dm_other(&c.name, self.my_id()).map(|u| RowAct::Profile(u.to_string()))),
                 Item::Close => {
-                    if ui.button(RichText::new("Close conversation").color(pal().error)).clicked() {
+                    if kit::menu_danger(ui, "Close conversation") {
                         acts.row = Some(RowAct::Close(id.clone()));
-                        ui.close();
                     }
                     continue;
                 }
                 Item::Leave => {
-                    if ui.button(RichText::new("Leave channel…").color(pal().error)).clicked() {
+                    if kit::menu_danger(ui, "Leave channel…") {
                         acts.row = Some(RowAct::Leave { id: id.clone(), name: clean_name(label), private: c.kind == "P" });
-                        ui.close();
                     }
                     continue;
                 }
             };
-            if ui.button(text).clicked() {
+            if kit::menu_item(ui, text) {
                 acts.row = act;
-                ui.close();
             }
         }
     }
 
     /// The lines of a section title's menu in the app's own grouping. `rows` are the section's channels; `bit` is its fold bit.
     pub fn section_menu(&self, ui: &mut egui::Ui, title: &str, bit: u8, rows: &crate::sidebar::Rows<'_>, acts: &mut SideActs) {
+        kit::menu(ui);
         let all: Vec<&str> = rows.iter().filter(|(_, c)| self.unread.contains_key(&c.id)).map(|(_, c)| c.id.as_str()).collect();
         let unread = read_batch(all.iter().copied());
         if ui.add_enabled(!unread.is_empty(), egui::Button::new("Mark category as read")).on_disabled_hover_text("Nothing here is unread").clicked() {
@@ -359,25 +373,31 @@ impl App {
         let direct = bit == settings::FOLD_DIRECT;
         if direct || bit == settings::FOLD_CHANNELS {
             let recent = if direct { self.settings.sort_dms_recent } else { self.settings.sort_channels_recent };
-            ui.separator();
+            kit::menu_separator(ui);
             for (text, r) in [("Sort alphabetically", false), ("Sort by recent activity", true)] {
-                if ui.radio(recent == r, text).clicked() {
+                if crate::kit::outlined(ui, |ui| ui.radio(recent == r, text)).clicked() {
                     acts.sec = Some(SecAct::Sort(bit, r));
                     ui.close();
                 }
             }
         }
         if direct {
-            ui.separator();
-            ui.menu_button("Show…", |ui| {
-                for n in DM_LIMITS {
-                    if ui.radio(self.settings.dm_shown() == n as usize, format!("{n} conversations")).clicked() {
-                        acts.sec = Some(SecAct::DmLimit(n));
-                        ui.close();
-                    }
-                }
-            });
+            self.limit_menu(ui, acts);
         }
+    }
+
+    /// How many direct messages the sidebar lists: in the menu of their title, whoever grouped the channels.
+    pub(crate) fn limit_menu(&self, ui: &mut egui::Ui, acts: &mut SideActs) {
+        kit::menu_separator(ui);
+        ui.menu_button("Show…", |ui| {
+            kit::menu(ui);
+            for n in DM_LIMITS {
+                if crate::kit::outlined(ui, |ui| ui.radio(self.settings.dm_shown() == n as usize, format!("{n} conversations"))).clicked() {
+                    acts.sec = Some(SecAct::DmLimit(n));
+                    ui.close();
+                }
+            }
+        });
     }
 
     pub fn row_apply(&mut self, ctx: &egui::Context, a: RowAct) {
@@ -389,7 +409,7 @@ impl App {
             RowAct::Unread(id) => self.mark_channel_unread(id),
             RowAct::CopyLink(url) => {
                 ctx.copy_text(url);
-                self.status = "Link copied".into();
+                self.notice("Link copied");
             }
             RowAct::AddMembers(id) => {
                 if self.current.as_deref() != Some(id.as_str()) {
@@ -397,6 +417,7 @@ impl App {
                 }
                 self.open_details();
             }
+            RowAct::Profile(user) => self.open_profile(user),
             RowAct::Close(id) => self.close_conversation(&id),
             RowAct::Leave { id, name, private } => self.ask_leave(id, name, private, false),
             RowAct::Read(_) => {}
@@ -409,7 +430,7 @@ impl App {
         if me.is_empty() || safe_id(&channel).is_err() {
             return;
         }
-        let newest = (self.current.as_deref() == Some(channel.as_str())).then(|| self.posts.iter().rev().find(|p| p.channel_id == channel).map(|p| p.id.clone())).flatten();
+        let newest = (self.current.as_deref() == Some(channel.as_str()) && self.list.window.is_none()).then(|| self.posts.iter().rev().find(|p| p.channel_id == channel && !p.is_system()).map(|p| p.id.clone())).flatten();
         match newest {
             Some(post) => self.mark_unread(post),
             None if self.unread_state.busy.insert(format!("last:{channel}")) => self.cmd(Cmd::SetUnreadLast { me, channel }),
@@ -453,8 +474,6 @@ impl App {
         }
     }
 
-    /// A preference changed elsewhere (`preferences_changed`, `preference_changed`; `deleted` for `preferences_deleted`): conversations I
-    /// closed or opened on another device, and the sidebar settings. My own unconfirmed changes win.
     /// Say so when a change of mine was never answered and the server's state took over.
     pub fn note_lost(&mut self, lost: usize) {
         if lost > 0 {
@@ -462,14 +481,41 @@ impl App {
         }
     }
 
+    /// A preference changed elsewhere (`preferences_changed`, `preference_changed`; `deleted` for `preferences_deleted`): conversations I
+    /// closed or opened on another device, favorites, saved posts, the sidebar settings, my theme and the emoji skin tone. My own unconfirmed changes win.
     pub fn on_prefs_live(&mut self, list: Vec<serde_json::Value>, deleted: bool) {
-        let mut lost = 0;
+        let (mut lost, mut saved) = (0, false);
         for p in &list {
+            if p["category"] == "display_settings" && p["name"] == "collapsed_reply_threads" && let Some(default) = self.caps.crt_default {
+                self.crt_changed(if deleted { default } else { p["value"] == "on" });
+                continue;
+            }
+            if p["category"] == "teams_order" {
+                // deleted: back to alphabetical
+                self.team_order_changed(if deleted { String::new() } else { teams::order_value(&serde_json::json!([p])) });
+                continue;
+            }
+            self.cstat.note_recent(p, deleted);
+            if serverprefs::is_theme(p) {
+                self.sp.note_theme(p, deleted);
+                continue;
+            }
+            if p["category"] == "favorite_channel" {
+                self.on_favorite_live(p["name"].as_str().unwrap_or(""), !deleted && p["value"] == "true");
+                continue;
+            }
+            if p["category"] == "flagged_post" {
+                saved |= self.on_flag_live(p["name"].as_str().unwrap_or(""), !deleted && p["value"] == "true");
+                continue;
+            }
             if let Some((name, closed)) = serverprefs::conversation_pref(p) {
                 lost += self.rows.adopt_one(name, closed && !deleted);
             }
         }
         self.note_lost(lost);
+        if saved {
+            self.refresh_saved();
+        }
         if !deleted {
             let skip = serverprefs::inflight(&self.sp);
             let new = serverprefs::merged(&self.settings, &list, &skip);
@@ -493,7 +539,7 @@ impl App {
                 self.save_settings();
             }
             SecAct::DmLimit(n) => {
-                let old = self.settings;
+                let old = self.settings.clone();
                 self.settings.dm_limit = n;
                 self.write_prefs(serverprefs::diff(&old, &self.settings));
                 self.save_settings();
@@ -501,11 +547,11 @@ impl App {
         }
     }
 
-    fn mark_all_read(&mut self, ids: Vec<String>, total: usize) {
+    pub(crate) fn mark_all_read(&mut self, ids: Vec<String>, total: usize) {
         for id in &ids {
             self.unread.remove(id);
         }
-        self.status = read_status(ids.len(), total);
+        self.notice(read_status(ids.len(), total));
         self.rows.queue.extend(ids);
     }
 
@@ -524,23 +570,31 @@ impl App {
         ctx.request_repaint_after(READ_EVERY);
     }
 
+    fn read_all_confirm_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(team) = self.rows.confirm_all.take() else { return };
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_all", "Mark all messages as read?").no_default(), "Mark all read", false, |ui| {
+            ui.label(kit::muted("Channels, threads and direct messages of this team lose their unread marks."));
+            true
+        });
+        match answer {
+            Some(true) => self.read_all(&team),
+            Some(false) => {}
+            None => self.rows.confirm_all = Some(team),
+        }
+    }
+
     /// The question before marking more than 20 channels read.
     pub fn read_confirm_ui(&mut self, ui: &mut egui::Ui) {
+        self.read_all_confirm_ui(ui);
         let Some((title, ids, total)) = self.rows.confirm_read.take() else { return };
-        let (mut go, mut cancel) = (false, false);
-        let resp = crate::dialog::Dialog::new("confirm_read", &format!("Mark {} channels as read?", ids.len())).actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                ui.label(crate::kit::muted(&format!("Every unread channel in {} loses its unread mark. You can mark one unread again from its menu.", clean_to(&title, 40))));
-            });
-            dlg.footer(ui, |ui| {
-                go = crate::kit::primary(ui, "Mark as read", true);
-                cancel = crate::kit::secondary(ui, "Cancel", true);
-            });
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_read", &format!("Mark {} channels as read?", ids.len())).no_default(), "Mark as read", false, |ui| {
+            ui.label(kit::muted(&format!("Every unread channel in {} loses its unread mark. You can mark one unread again from its menu.", clean_to(&title, 40))));
+            true
         });
-        if go {
-            self.mark_all_read(ids, total);
-        } else if !cancel && !resp.close {
-            self.rows.confirm_read = Some((title, ids, total));
+        match answer {
+            Some(true) => self.mark_all_read(ids, total),
+            Some(false) => {}
+            None => self.rows.confirm_read = Some((title, ids, total)),
         }
     }
 }
@@ -575,6 +629,14 @@ mod tests {
     }
 
     #[test]
+    fn only_a_direct_message_row_can_show_a_profile() {
+        assert!(items(&facts("D", "a__b")).contains(&Item::Profile));
+        for kind in ["G", "O", "P"] {
+            assert!(!items(&facts(kind, "x")).contains(&Item::Profile), "{kind}");
+        }
+    }
+
+    #[test]
     fn the_lines_follow_the_state() {
         let v = items(&Facts { fav: true, muted: true, unread: true, move_to: true, link: false, ..facts("O", "dev") });
         assert_eq!(&v[..4], [Item::Read, Item::Favorite(true), Item::Mute(true), Item::Notif]);
@@ -597,19 +659,19 @@ mod tests {
     #[test]
     fn sort_by_name_or_by_recent_activity() {
         let cs = [ch("b", 5), ch("a", 1), ch("c", 5), ch("d", 9)];
-        let mut rows: crate::sidebar::Rows = cs.iter().map(|c| (c.id.clone(), c)).collect();
+        let mut rows: crate::sidebar::Rows = cs.iter().map(|c| (c.id.as_str().into(), c)).collect();
         order(&mut rows, false);
-        assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<String>(), "abcd");
+        assert_eq!(rows.iter().map(|r| &*r.0).collect::<String>(), "abcd");
         order(&mut rows, true);
-        assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<String>(), "dbca", "newest first, equal times by name");
+        assert_eq!(rows.iter().map(|r| &*r.0).collect::<String>(), "dbca", "newest first, equal times by name");
     }
 
     #[test]
     fn the_limit_keeps_the_most_recent_and_the_unread() {
         let cs: Vec<Channel> = (0..6).map(|i| ch(&format!("c{i}"), i * 10)).collect();
-        let mut rows: crate::sidebar::Rows = cs.iter().map(|c| (c.id.clone(), c)).collect();
+        let mut rows: crate::sidebar::Rows = cs.iter().map(|c| (c.id.as_str().into(), c)).collect();
         limit_recent(&mut rows, 2, |c| c.id == "c0");
-        assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["c0", "c4", "c5"]);
+        assert_eq!(rows.iter().map(|r| &*r.0).collect::<Vec<_>>(), ["c0", "c4", "c5"]);
         limit_recent(&mut rows, 10, |_| false);
         assert_eq!(rows.len(), 3, "under the limit nothing goes");
     }
@@ -653,7 +715,7 @@ mod tests {
 
     #[test]
     fn live_setting_changes_are_written_at_most_every_two_seconds() {
-        let mut app = App::new(egui::Context::default(), Default::default(), Some(crate::demo::Run::for_scene("main")));
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
         let limit = |v: &str| vec![serde_json::json!({"category": "sidebar_settings", "name": "limit_visible_dms_gms", "value": v})];
         app.now = 10.0;
         app.on_prefs_live(limit("40"), false);
@@ -684,6 +746,42 @@ mod tests {
         assert_eq!(s.expire(std::time::Duration::ZERO), 1, "dropped once old enough");
         assert_eq!(s.adopt(HashSet::new()), 0);
         assert!(!s.closed.contains("u1"), "the server's list now rules");
+    }
+
+    #[test]
+    fn a_click_on_the_move_to_scroll_bar_keeps_the_list_open_and_a_line_still_picks() {
+        let ctx = egui::Context::default();
+        let app = crate::demo::app(&ctx, "main");
+        let c = ch("c1", 0);
+        let all: Vec<(&str, &str, crate::categories::Kind)> = (0..30).map(|_| ("to", "Somewhere", crate::categories::Kind::Custom)).collect();
+        let mut acts = SideActs::default();
+        let frame = |events, acts: &mut SideActs| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 800.0))), events, ..Default::default() };
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = ui.button("row");
+                egui::Popup::menu(&r).open(true).show(|ui| app.row_menu(ui, &c, "c1", Some(("here", &all)), acts));
+            });
+            out.textures_delta.clear();
+            crate::icons::SEEN.with(|s| s.borrow().iter().filter(|(n, _)| n == "menu item").map(|(_, r)| *r).collect::<Vec<_>>())
+        };
+        let click = |pos| [true, false].map(|pressed| vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        (0..3).for_each(|_| { frame(vec![], &mut acts); });
+        let main = frame(vec![], &mut acts);
+        // "Move to…" is the line under the fourth ("Notification preferences…")
+        let move_to = main[3].center() + vec2(0.0, kit::CONTROL_H);
+        (0..3).for_each(|_| { frame(vec![egui::Event::PointerMoved(move_to)], &mut acts); });
+        let open = frame(vec![], &mut acts);
+        let first = *open.iter().find(|r| r.left() > main[0].right()).expect("the submenu is open");
+        for events in click(egui::pos2(first.right() - 2.0, first.center().y + 60.0)) {
+            frame(events, &mut acts);
+        }
+        let after = frame(vec![], &mut acts);
+        assert!(after.iter().any(|r| r.left() > main[0].right()), "a click on the scroll bar closed the list");
+        for events in click(first.center()) {
+            frame(events, &mut acts);
+        }
+        assert!(matches!(acts.cat, Some(CatAct::MoveChan { .. })));
     }
 
     #[test]

@@ -1,18 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
+use crate::draftsync::{Remote, ServerDraft};
+use crate::{clean_to, forms::{self, Choice}, interact::Lookup};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::net::TcpStream;
-use std::{collections::HashMap, error::Error, io, time::Duration};
+use std::{collections::HashMap, error::Error, io, time::{Duration, Instant}};
 use tungstenite::{Message, stream::MaybeTlsStream};
 
-type R<T> = Result<T, Box<dyn Error>>;
+mod live;
+mod media;
+mod types;
+pub use live::*;
+pub use media::*;
+pub use types::*;
 
-/// Ids from the server are 26 letters/digits; refuse anything else before putting it in a URL path or query.
+pub(crate) type R<T> = Result<T, Box<dyn Error>>;
+
+/// Ids from the server are 26 letters/digits (a built-in sidebar category: `direct_messages_<user>_<team>`, 69); refuse anything else before
+/// putting it in a URL path or query.
 pub fn safe_id(id: &str) -> R<&str> {
-    if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         Ok(id)
     } else {
         Err(format!("unexpected id {id:?} from the server").into())
@@ -25,20 +35,21 @@ pub const ERR_MAX: usize = 300;
 pub const LIST_MAX: usize = 100;
 pub const FLAGS_MAX: usize = 5000;
 
-/// The body that saves or unsaves one post: my preference list `[{user_id, category, name, value}]`. Both ids are checked.
 /// At most this many of my teams are used (the rail, the icon fetches).
 const MAX_TEAMS: usize = 200;
 
-/// The HTTP verb to use for `method`: only these four are sent, anything else is a GET. The body (or none) never changes the verb: a POST or PUT without one sends `{}`.
+/// The HTTP verb to use for `method`: only these five are sent, anything else is a GET. The body (or none) never changes the verb: a POST or PUT without one sends `{}`.
 fn verb(method: &str) -> &'static str {
     match method {
         "POST" => "POST",
         "PUT" => "PUT",
         "DELETE" => "DELETE",
+        "PATCH" => "PATCH",
         _ => "GET",
     }
 }
 
+/// The body that saves or unsaves one post: my preference list `[{user_id, category, name, value}]`. Both ids are checked.
 fn flag_body(me: &str, post: &str) -> R<Value> {
     Ok(json!([{"user_id": safe_id(me)?, "category": "flagged_post", "name": safe_id(post)?, "value": "true"}]))
 }
@@ -57,12 +68,22 @@ fn mute_props(muted: bool) -> Value {
 pub const THREADS_PER_PAGE: usize = 25;
 
 /// The list of threads I follow in a team, newest activity first; `before` (a thread id, or "") asks for the ones older than that thread.
-pub fn threads_url(team: &str, before: &str) -> R<String> {
-    let mut u = format!("/users/me/teams/{}/threads?per_page={THREADS_PER_PAGE}&extended=true&unread=false", safe_id(team)?);
+pub fn threads_url(team: &str, before: &str, unread: bool) -> R<String> {
+    let mut u = format!("/users/me/teams/{}/threads?per_page={THREADS_PER_PAGE}&extended=true&unread={unread}", safe_id(team)?);
     if !before.is_empty() {
         u.push_str(&format!("&before={}", safe_id(before)?));
     }
     Ok(u)
+}
+
+/// Overwrite the channel counts of one object with the `_root` ones (replies not counted), where the server sends them.
+fn rooted(v: &mut Value) {
+    let Some(o) = v.as_object_mut() else { return };
+    for key in ["total_msg_count", "msg_count", "mention_count"] {
+        if let Some(n) = o.get(&format!("{key}_root")).cloned() {
+            o.insert(key.into(), n);
+        }
+    }
 }
 
 /// `/threads/{id}` plus a suffix ("", "/following", "/read/{ms}") for one thread.
@@ -70,8 +91,28 @@ pub fn thread_path(team: &str, thread: &str, suffix: &str) -> R<String> {
     Ok(format!("/users/me/teams/{}/threads/{}{suffix}", safe_id(team)?, safe_id(thread)?))
 }
 
-/// How many public channels the browser lists at most (the filter box asks the server beyond that).
-pub const BROWSE_MAX: usize = 1000;
+/// How many public channels the browser keeps at most; the filter box asks the server for the rest.
+pub const BROWSE_MAX: usize = 5000;
+
+/// Every page of a list of channels up to `BROWSE_MAX`, and a sentence when it is not the whole list: it was cut there, or a later page
+/// failed (what was read is kept). Ends at a page that is not full or brings nothing new (a server that ignores the page number).
+fn all_pages(mut page: impl FnMut(usize) -> R<Vec<Channel>>) -> R<(Vec<Channel>, Option<String>)> {
+    let (mut all, mut seen) = (Vec::new(), std::collections::HashSet::new());
+    for n in 0..BROWSE_MAX / BROWSE_PAGE {
+        let rows = match page(n) {
+            Err(e) if n > 0 => return Ok((all, Some(format!("Some archived channels are missing: {e}")))),
+            r => r?,
+        };
+        let (full, before) = (rows.len() >= BROWSE_PAGE, all.len());
+        all.extend(rows.into_iter().filter(|c| seen.insert(c.id.clone())));
+        if !full || all.len() == before {
+            return Ok((all, None));
+        }
+    }
+    Ok((all, Some(format!("Only the first {BROWSE_MAX} archived channels are listed."))))
+}
+/// Channels per page of the browser (the server's own maximum `per_page`).
+pub const BROWSE_PAGE: usize = 200;
 
 /// Posts per request; a full page means there may be more.
 pub const PAGE: usize = 60;
@@ -82,324 +123,28 @@ pub const THREAD_CAP: usize = 1000;
 /// The most requests one thread fetch makes.
 pub const THREAD_MAX_PAGES: usize = 50;
 
-#[derive(Deserialize, Clone, Debug, PartialEq)]
-pub struct Team {
-    pub id: String,
-    /// The name in the team's URLs (`{server}/{name}/channels/...`).
-    #[serde(default, deserialize_with = "crate::text::de_name")]
-    pub name: String,
-    #[serde(deserialize_with = "crate::text::de_name")]
-    pub display_name: String,
-    /// When the team was deleted (milliseconds), 0 while it is live.
-    #[serde(default)]
-    pub delete_at: i64,
-    /// When the team icon was last changed (milliseconds); 0 while the team has none (`GET /teams/{id}/image` is a 404 then).
-    #[serde(default)]
-    pub last_team_icon_update: i64,
-}
-
-#[derive(Deserialize, Clone, Debug)]
-pub struct Channel {
-    pub id: String,
-    #[serde(deserialize_with = "crate::text::de_name")]
-    pub display_name: String,
-    #[serde(deserialize_with = "crate::text::de_name")]
-    pub name: String,
-    /// "O" public, "P" private, "D" direct, "G" group
-    #[serde(rename = "type")]
-    pub kind: String,
-    #[serde(default, deserialize_with = "crate::text::de")]
-    pub purpose: String,
-    #[serde(default, deserialize_with = "crate::text::de")]
-    pub header: String,
-    #[serde(default)]
-    pub total_msg_count: i64,
-    /// Time of the last post (ms); sorts "recent" sidebar categories.
-    #[serde(default)]
-    pub last_post_at: i64,
-    /// When the channel was archived (milliseconds), 0 while it is live.
-    #[serde(default)]
-    pub delete_at: i64,
-}
-
-#[derive(Deserialize, Clone, Debug)]
-pub struct Member {
-    pub channel_id: String,
-    pub msg_count: i64,
-    pub mention_count: i64,
-    /// My notification settings for the channel; absent, null or odd values mean "default".
-    #[serde(default)]
-    pub notify_props: Option<std::collections::HashMap<String, Value>>,
-}
-
-impl Member {
-    /// Muted: the channel only raises the unread mark for mentions (`mark_unread: "mention"`).
-    pub fn muted(&self) -> bool {
-        self.notify_props.as_ref().and_then(|p| p.get("mark_unread")).and_then(Value::as_str) == Some("mention")
-    }
-}
-
-/// Where a channel's read mark stands after "mark as unread": the answer of `set_unread` and the data of the `post_unread` event.
-#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
-pub struct UnreadAt {
-    #[serde(default)]
-    pub last_viewed_at: i64,
-    #[serde(default)]
-    pub msg_count: i64,
-    #[serde(default)]
-    pub mention_count: i64,
-}
-
-/// A user as the server describes them. The profile fields are optional and only what the server's privacy settings let us see is filled
-/// (a hidden email comes empty); a missing, `null` or non-text value reads as empty, so an odd value never fails the whole answer.
-#[derive(Deserialize, Clone, Debug, Default)]
-pub struct Me {
-    pub id: String,
-    #[serde(deserialize_with = "crate::text::de_name")]
-    pub username: String,
-    #[serde(default, deserialize_with = "text")]
-    pub first_name: String,
-    #[serde(default, deserialize_with = "text")]
-    pub last_name: String,
-    #[serde(default, deserialize_with = "text")]
-    pub nickname: String,
-    #[serde(default, deserialize_with = "text")]
-    pub position: String,
-    #[serde(default, deserialize_with = "text")]
-    pub email: String,
-    /// My global notification settings (only present on my own user); read by `notify::Prefs::of`, odd values mean defaults.
-    #[serde(default, deserialize_with = "props")]
-    pub notify_props: Option<HashMap<String, Value>>,
-    /// The custom status inside `props` (spec 051); not checked for expiry here (see `CustomStatus::active`).
-    #[serde(default, rename = "props", deserialize_with = "custom_status")]
-    pub custom_status: Option<crate::custom_status::CustomStatus>,
-    /// When the account was deactivated (milliseconds), 0 while it is active.
-    #[serde(default)]
-    pub delete_at: i64,
-}
-
-/// Longest profile text kept from the server (characters); the windows cut further.
-const TEXT_MAX: usize = 300;
-
-fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let v = Value::deserialize(d)?;
-    Ok(crate::text::clean_name(v.as_str().unwrap_or_default()).chars().take(TEXT_MAX).collect())
-}
-
-/// `props.customStatus` of a user; anything unreadable is no status.
-fn custom_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<crate::custom_status::CustomStatus>, D::Error> {
-    Ok(crate::custom_status::from_props(&Value::deserialize(d)?))
-}
-
-/// A props object that is not an object (or has too many entries) reads as absent.
-fn props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<HashMap<String, Value>>, D::Error> {
-    Ok(match Value::deserialize(d)? {
-        Value::Object(m) if m.len() <= 100 => Some(m.into_iter().collect()),
-        _ => None,
-    })
-}
-
-/// An attachment, as the server describes it in a post's metadata.
-#[derive(Deserialize, Clone, Debug, Default)]
-pub struct FileInfo {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub size: i64,
-    #[serde(default)]
-    pub mime_type: String,
-    #[serde(default)]
-    pub width: i64,
-    #[serde(default)]
-    pub height: i64,
-    #[serde(default)]
-    pub has_preview_image: bool,
-}
-
-/// One person's reaction to one post.
-#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
-pub struct Reaction {
-    #[serde(default)]
-    pub user_id: String,
-    #[serde(default)]
-    pub post_id: String,
-    #[serde(default)]
-    pub emoji_name: String,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Metadata {
-    pub files: Vec<FileInfo>,
-    pub reactions: Vec<Reaction>,
-    /// Link previews, already cleaned and capped (see `embeds`).
-    pub embeds: Vec<crate::embeds::Embed>,
-    /// Priority label, and who acknowledged (spec 071).
-    pub priority: Option<crate::priority::Prio>,
-    pub acks: Vec<crate::priority::Ack>,
-    /// Burn-on-read: when the post burns for me (0 = not revealed yet, or not such a post). For the author: when it is deleted for everyone,
-    /// known only once every other member opened it.
-    pub expire_at: i64,
-    /// Burn-on-read, author's view only: who opened it so far (valid ids, capped, see `priority::recipients`).
-    pub recipients: Vec<String>,
-}
-
-/// Post metadata is optional decoration: whatever shape the server sends, a bad entry is skipped and never fails the whole page.
-fn lenient_metadata<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Metadata, D::Error> {
-    let v = Value::deserialize(d)?;
-    let files = v.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(|f| serde_json::from_value::<FileInfo>(f.clone()).ok()).collect()).unwrap_or_default();
-    // a reaction with a name that no real server would send (too long, control characters) is dropped, so it can never be displayed
-    let reactions = v.get("reactions").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| serde_json::from_value::<Reaction>(r.clone()).ok()).filter(|r| valid_emoji_name(&r.emoji_name)).collect()).unwrap_or_default();
-    Ok(Metadata { files, reactions, embeds: crate::embeds::parse(&v), priority: crate::priority::Prio::from_json(&v["priority"]), acks: crate::priority::acks(&v["acknowledgements"]), expire_at: v["expire_at"].as_i64().unwrap_or(0), recipients: crate::priority::recipients(&v["recipients"]) })
-}
-
-/// Emoji names (standard and custom) go into a URL path: only the characters real names use (letters of either case, digits, `_`, `+`, `-`),
-/// at most 64. Also used to ignore anything else a server sends as a reaction name.
-pub fn valid_emoji_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-'))
-}
-
-/// Path of one of my reactions, as the official client builds it: names like "+1" go in literally (a `+` means nothing special in a path).
-fn reaction_path(user: &str, post: &str, emoji: &str) -> R<String> {
-    if !valid_emoji_name(emoji) {
-        return Err(format!("unsupported emoji name {emoji:?}").into());
-    }
-    Ok(format!("/users/{}/posts/{}/reactions/{emoji}", safe_id(user)?, safe_id(post)?))
-}
-
-#[derive(Deserialize, Clone, Debug)]
-pub struct Post {
-    pub id: String,
-    pub user_id: String,
-    pub channel_id: String,
-    pub message: String,
-    #[serde(default)]
-    pub create_at: i64,
-    /// Id of the first post of the thread this one replies to ("" for a thread's root and for plain posts).
-    #[serde(default)]
-    pub root_id: String,
-    #[serde(default)]
-    pub reply_count: i64,
-    /// When the post was last edited (milliseconds; 0 = never).
-    #[serde(default)]
-    pub edit_at: i64,
-    /// Pinned to its channel (the server's own flag; some events and old servers may lack it).
-    #[serde(default)]
-    pub is_pinned: bool,
-    /// "" for a normal message; "system_join_channel" etc. for notices.
-    #[serde(default, rename = "type")]
-    pub kind: String,
-    #[serde(default, deserialize_with = "lenient_metadata")]
-    pub metadata: Metadata,
-    /// Burn-on-read numbers in `props` (the unread deadline and the reading time of this post); anything odd reads as absent.
-    #[serde(default, rename = "props", deserialize_with = "burn_props")]
-    pub burn: crate::priority::BurnProps,
-}
-
-fn burn_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::priority::BurnProps, D::Error> {
-    Ok(crate::priority::BurnProps::from_json(&Value::deserialize(d)?))
-}
-
-impl Post {
-    pub fn is_system(&self) -> bool {
-        self.kind.starts_with("system_")
-    }
-}
-
-#[derive(Deserialize)]
-struct PostList {
-    order: Vec<String>,
-    posts: HashMap<String, Post>,
-}
-
-/// The listed posts (each once; the ones listed but not sent are skipped), in the server's order.
-fn listed(mut l: PostList) -> Vec<Post> {
-    l.order.iter().filter_map(|id| l.posts.remove(id)).collect()
-}
-
-/// The posts of a search answer in the server's order (newest first), at most 50.
-fn newest_first(l: PostList) -> Vec<Post> {
-    let mut out = listed(l);
-    out.truncate(crate::searchq::PER_PAGE as usize);
-    out
-}
-
-/// Listed posts newest first by their own time (the lists of pinned and saved posts), at most `cap`.
-fn newest_of(l: PostList, cap: usize) -> Vec<Post> {
-    let mut out = listed(l);
-    out.sort_by_key(|p| std::cmp::Reverse(p.create_at));
-    out.truncate(cap);
-    out
-}
-
-/// A thread as fetched: the root and the newest replies that were kept, oldest first.
-#[derive(Clone, Debug, Default)]
-pub struct ThreadFetch {
-    pub posts: Vec<Post>,
-    /// Older replies were dropped to stay within the cap ("Load earlier replies" can bring them back).
-    pub cut: bool,
-    /// The page limit was reached with more to read: the newest replies are missing (asking again does not help).
-    pub newest_missing: bool,
-}
-
-/// Reads a thread through `fetch(cursor)` (the next page after the cursor post: id and time), keeping the root and the newest `cap - 1`
-/// replies. Written for servers that misbehave: the page length is judged before duplicates are removed, posts are deduplicated by id
-/// (a page may repeat the cursor post, or the whole thread when the paging parameters are ignored), and reading stops at a short page, at
-/// a page with nothing new, or after `max_pages` pages.
-fn page_thread(cap: usize, max_pages: usize, mut fetch: impl FnMut(Option<(&str, i64)>) -> R<Vec<Post>>) -> R<ThreadFetch> {
-    let (mut all, mut seen) = (Vec::<Post>::new(), std::collections::HashSet::<String>::new());
-    let (mut cut, mut newest, mut finished) = (false, None::<(String, i64)>, false);
-    for _ in 0..max_pages {
-        let mut page = fetch(newest.as_ref().map(|(id, at)| (id.as_str(), *at)))?;
-        let raw = page.len();
-        page.sort_by_key(|p| p.create_at); // don't rely on the server's `order` direction
-        page.retain(|p| seen.insert(p.id.clone()));
-        let added = page.len();
-        if let Some(last) = page.last() {
-            newest = Some((last.id.clone(), last.create_at));
-        }
-        all.extend(page);
-        if all.len() > cap + THREAD_PAGE {
-            cut |= keep_newest(&mut all, cap); // memory stays bounded while paging
-        }
-        if raw < THREAD_PAGE || added == 0 {
-            finished = true;
-            break;
-        }
-    }
-    cut |= keep_newest(&mut all, cap);
-    Ok(ThreadFetch { posts: all, cut, newest_missing: !finished })
-}
-
-/// Keeps the first post (a thread's root) and the newest `cap - 1` after it; true when something was dropped.
-fn keep_newest(posts: &mut Vec<Post>, cap: usize) -> bool {
-    let cap = cap.max(2);
-    if posts.len() <= cap {
-        return false;
-    }
-    posts.drain(1..posts.len() - cap + 1);
-    true
-}
-
-/// The server sends `order` newest-first; the UI wants oldest-first.
-pub fn oldest_first(body: &str) -> R<Vec<Post>> {
-    let mut l: PostList = serde_json::from_str(body)?;
-    if l.order.is_empty() {
-        // some responses list posts without an order: fall back to time
-        let mut all: Vec<Post> = l.posts.into_values().collect();
-        all.sort_by_key(|p| p.create_at);
-        return Ok(all);
-    }
-    Ok(l.order.iter().rev().filter_map(|id| l.posts.remove(id)).collect())
-}
-
 #[derive(Clone)]
 pub struct Client {
     base: String,
     token: String,
     agent: ureq::Agent,
+    /// Answers of `roles_kept`, by path; lives and dies with the sign-in.
+    kept: Arc<Mutex<HashMap<String, Value>>>,
+    /// Collapsed reply threads are on for me (decided at sign-in): channels, unread counts and read marks are about root posts only.
+    /// Shared by every clone, so a changed preference reaches the live connection too.
+    pub crt: Arc<AtomicBool>,
+    /// The id of the live connection, sent with draft writes so that the server does not echo them back to me.
+    conn: Arc<Mutex<String>>,
+    /// Mattermost answered some request with 401 since this was last cleared: my session may be over (`worker::live_events` finds out).
+    pub refused: Arc<AtomicBool>,
+    /// The posts `send` was answered with, so that `arrived` never takes one message for another with the same text.
+    sent: Arc<Mutex<std::collections::HashSet<String>>>,
 }
+
+/// Most time a usual request may take.
+const USUAL: Duration = Duration::from_secs(30);
+/// A download of any length goes on while something comes at least this often.
+const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 
 /// Turn what the user typed into a base URL (`https://host[:port][/path]`), or say why it is unusable.
 /// Only https is accepted (http only for localhost), so the password and token never cross the network in the clear.
@@ -422,48 +167,32 @@ pub fn normalize(input: &str) -> R<String> {
 }
 
 /// 30 s per request, and never follow redirects: the API does not redirect, and a redirect could move credentials to another URL.
-fn agent() -> ureq::Agent {
+/// `refused` is set by every 401 of Mattermost's own, whichever thread asked: `worker::live_events` alone decides what it means.
+fn agent(base: &str, refused: Arc<AtomicBool>, connect: Option<Duration>) -> ureq::Agent {
+    let note = move |req: ureq::http::Request<ureq::SendBody>, next: ureq::middleware::MiddlewareNext| {
+        // the image proxy passes the other site's status on, under Mattermost's own header (`imageproxy/local.go`, `ServeImage`)
+        let third_party = req.uri().path().ends_with("/api/v4/image");
+        let r = next.handle(req)?;
+        refused.fetch_or(!third_party && own_401(&r), Ordering::Relaxed);
+        Ok(r)
+    };
     // Trust what the operating system trusts (including a company CA installed on this computer), not a built-in list.
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).max_redirects(0).tls_config(tls).build())
+    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(USUAL)).timeout_connect(connect).max_redirects(0).proxy(proxy_for(base, ureq::Proxy::try_from_env())).tls_config(tls).middleware(note).build())
 }
 
-/// Resolves names like the system does but keeps only public addresses, and the connection is made to exactly the addresses returned
-/// (so there is no gap between "check" and "connect" for DNS rebinding). A name with no public address is "host not found".
-#[derive(Debug)]
-struct PublicOnly;
-
-impl ureq::unversioned::resolver::Resolver for PublicOnly {
-    fn resolve(&self, uri: &ureq::http::Uri, config: &ureq::config::Config, timeout: ureq::unversioned::transport::NextTimeout) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
-        let all = ureq::unversioned::resolver::DefaultResolver::default().resolve(uri, config, timeout)?;
-        let mut keep = self.empty();
-        for a in all.iter().filter(|a| crate::embeds::public_ip(a.ip())) {
-            keep.push(*a);
-        }
-        if keep.is_empty() { Err(ureq::Error::HostNotFound) } else { Ok(keep) }
-    }
+/// An answer from Mattermost, not from a gateway in front of it: it puts its version on every one, also on a refusal (seen on 12.2.1).
+fn own(r: &ureq::http::Response<ureq::Body>) -> bool {
+    r.headers().contains_key("x-version-id")
 }
 
-/// A picture fetched straight from the site it is on (the user clicked "Load directly"). No sign-in token or any other header of ours;
-/// `https` on port 443 only and a real host name (see `embeds::direct_ok`); only public addresses (`PublicOnly`); no proxy from the
-/// environment; no redirects; 8 s; at most `PICTURE.max_bytes` (the picture limits are checked by the decoder).
-pub fn direct_image(url: &str) -> R<Vec<u8>> {
-    let url = crate::embeds::direct_ok(url).ok_or("not an address that may be loaded directly")?;
-    let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).max_redirects(0).proxy(None).tls_config(tls).build();
-    let agent = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::default(), PublicOnly);
-    let mut r = agent.get(url).call()?;
-    if !r.status().is_success() {
-        return Err(format!("the site answered {}", r.status()).into());
-    }
-    Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
+fn own_401(r: &ureq::http::Response<ureq::Body>) -> bool {
+    r.status() == 401 && own(r)
 }
 
-/// The same OS-backed certificate checking for the WebSocket. There is deliberately no way to switch verification off.
-fn ws_tls() -> R<Arc<rustls::ClientConfig>> {
-    use rustls_platform_verifier::ConfigVerifierExt;
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default(); // fails harmlessly if one is already installed
-    Ok(Arc::new(rustls::ClientConfig::with_platform_verifier()?))
+/// No proxy for plain http (localhost only, see `normalize`): ureq would hand it the password and token unencrypted.
+fn proxy_for(base: &str, env: Option<ureq::Proxy>) -> Option<ureq::Proxy> {
+    env.filter(|_| !base.starts_with("http:"))
 }
 
 /// True for a 4xx that will fail the same way every time (bad request, not found); not for timeouts or rate limits.
@@ -471,8 +200,140 @@ pub fn is_client_error(e: &(dyn Error + 'static)) -> bool {
     matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(s)) if (400..500).contains(s) && !matches!(s, 401 | 403 | 408 | 429))
 }
 
-/// Seconds each sign-in step (login, `me`, `teams`) may take. Worst case a new login waits this long behind a hung restore, which
-/// stops after its current call (`worker::stale`). shortcut: the steps still run on the one worker thread (bead mtl-st1q).
+/// A change that was answered by nothing readable, or by a failing server or gateway: it may have been carried out all the same.
+pub fn may_have_happened(e: &(dyn Error + 'static)) -> bool {
+    e.is::<ureq::Error>() || matches!(status(&e.to_string()), Some(500 | 502..=504))
+}
+
+/// How long `Client::send` goes on after a lost answer (the server knows a pending id for 30 s, and the ordered worker waits), and how long one
+/// try and each request of a look may take.
+const SEND_WINDOW: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 28 });
+const SEND_TRY: Duration = Duration::from_secs(15);
+const SEND_LOOK: Duration = Duration::from_secs(5);
+/// A message first tried this long ago (ms) is a retry, or waited behind another request: `Client::send` looks for it first.
+const SEND_LATE_MS: i64 = 5000;
+/// How much earlier (ms) than the first try a post may be dated and still be it: the server tells its time in whole seconds, and late.
+const SEND_SLACK_MS: i64 = 5000;
+
+/// A message with images as the author wrote it, to compare two of them: a server with an image proxy rewrites each address to its own
+/// `/api/v4/image?url=…` in what it returns, and writes others anew (`PostWithProxyAddedToImageURLs`), so escapes are resolved on both sides.
+/// shortcut: an address without a scheme or with `&amp;` in it still differs.
+fn unproxied(text: &str) -> String {
+    const PROXY: &str = "/api/v4/image?url=";
+    if !text.contains("![") {
+        return text.into();
+    }
+    let decoded = |s: &str| url::form_urlencoded::parse(s.as_bytes()).next().map(|(k, _)| k.into_owned()).unwrap_or_default();
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once(PROXY) {
+        let host = before.rfind("://").filter(|i| !before[*i..].contains(|c: char| c.is_whitespace() || "()<>".contains(c)));
+        out += host.map_or(before, |i| before[..i].trim_end_matches(|c: char| c.is_ascii_alphabetic()));
+        let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || "-_.~%+".contains(c))).unwrap_or(after.len());
+        out += &decoded(&after[..end]);
+        rest = &after[end..];
+    }
+    out += rest;
+    decoded(&out.replace('\\', "").replace('+', "%2B").replace('&', "%26").replace('=', "%3D"))
+}
+
+/// The request may have been carried out although no answer says so. `lost`: an earlier one was, so also "I am still at it" (a 500) and
+/// not reaching the server leave it open.
+fn answer_lost(e: &(dyn Error + 'static), lost: bool) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, HostUnreachable, NetworkUnreachable};
+    use ureq::{Error as E, Timeout};
+    match e.downcast_ref::<E>() {
+        Some(E::StatusCode(s)) => lost && *s >= 500,
+        Some(E::HostNotFound | E::ConnectionFailed | E::Tls(_) | E::Rustls(_) | E::Timeout(Timeout::Resolve | Timeout::Connect)) => lost,
+        Some(E::Io(io)) if matches!(io.kind(), ConnectionRefused | HostUnreachable | NetworkUnreachable) => lost,
+        Some(_) => true,
+        None => match status(&e.to_string()) {
+            Some(500) => lost,
+            s => matches!(s, Some(502..=504)),
+        },
+    }
+}
+
+/// Longest wait a server's `Retry-After` can ask of us.
+const RETRY_AFTER_MAX: u64 = 60;
+
+/// HTTP 429. Mattermost's rate limiter refuses before the request is handled. The wait is what the server asked, bounded.
+#[derive(Debug)]
+pub struct RateLimited(pub Duration);
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "429 Too Many Requests: the server is busy (rate limit), try again in {} s", self.0.as_secs())
+    }
+}
+
+impl Error for RateLimited {}
+
+/// The server said no: its words, as every caller shows them, and its own name for the reason (`model.config.is_valid.site_url.app_error`).
+#[derive(Debug)]
+pub struct Refusal {
+    pub id: String,
+    text: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl Error for Refusal {}
+
+/// The HTTP status of a refusal in words (`Refusal` and `RateLimited` begin with it), which is how errors reach the window. None for any other
+/// text, also for ureq's own ("http status: 404").
+pub fn status(error: &str) -> Option<u16> {
+    error.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok().filter(|n| (100..600).contains(n))
+}
+
+/// `Retry-After` (seconds or an HTTP date, read against the answer's `Date`), else `X-RateLimit-Reset`, else 5 s; 1..=`RETRY_AFTER_MAX`.
+fn retry_after(h: &ureq::http::HeaderMap) -> Duration {
+    let text = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::trim);
+    let date = |k: &str| text(k).and_then(crate::priority::parse_http_date);
+    let secs = text("retry-after")
+        .and_then(|v| v.parse::<u64>().ok())
+        .or_else(|| {
+            let (until, now) = (date("retry-after")?, date("date")?);
+            Some((until.saturating_sub(now).max(0) / 1000) as u64)
+        })
+        .or_else(|| text("x-ratelimit-reset").and_then(|v| v.parse().ok()));
+    Duration::from_secs(secs.unwrap_or(5).clamp(1, RETRY_AFTER_MAX))
+}
+
+/// For requests made with `http_status_as_error(false)`: 429 becomes `RateLimited`, any other non-2xx the usual `ureq` status error. A 404 often
+/// means "there is none", so one that is not Mattermost's own is another error: what is there would be taken for nothing and written over.
+fn checked(r: ureq::http::Response<ureq::Body>) -> R<ureq::http::Response<ureq::Body>> {
+    match r.status() {
+        s if s.is_success() => Ok(r),
+        s if s.as_u16() == 429 => Err(RateLimited(retry_after(r.headers())).into()),
+        s if s.as_u16() == 404 && !own(&r) => Err(ureq::Error::Other("a 404 that is not from Mattermost, perhaps from a proxy in front of it".into()).into()),
+        s => Err(ureq::Error::StatusCode(s.as_u16()).into()),
+    }
+}
+
+/// The server's own clock, from the answer's `Date` header (milliseconds).
+fn clock(r: &ureq::http::Response<ureq::Body>) -> Option<i64> {
+    r.headers().get("date").and_then(|d| d.to_str().ok()).and_then(crate::priority::parse_http_date)
+}
+
+/// Sleep for `d`, looking at `stopped` often; false when it stopped.
+pub fn pause(d: Duration, stopped: impl Fn() -> bool) -> bool {
+    let end = std::time::Instant::now() + d;
+    while !stopped() {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(200)));
+    }
+    false
+}
+
+/// Seconds each sign-in step (login, `me`, `teams`) may take. They run on a thread of their own (`worker::begin`), which stops after its
+/// current call once a newer attempt started (`worker::stale`).
 const SIGN_IN_SECS: u64 = 10;
 
 /// True when the server could not be reached or its gateway failed (no route, DNS, refused, timed out, HTTP 5xx such as 502/503/504).
@@ -494,9 +355,15 @@ impl Client {
         &self.token
     }
 
+    pub fn crt(&self) -> bool {
+        self.crt.load(Ordering::Relaxed)
+    }
+
     /// Reuse a saved session token. Nothing is checked here: the first request (`me`) fails with 401 if it has expired.
     pub fn from_token(url: &str, token: &str) -> R<Self> {
-        Ok(Self { base: normalize(url)?, token: token.to_string(), agent: agent() })
+        let base = normalize(url)?;
+        let refused = Arc::<AtomicBool>::default();
+        Ok(Self { agent: agent(&base, refused.clone(), None), base, token: token.to_string(), kept: Default::default(), crt: Default::default(), conn: Default::default(), refused, sent: Default::default() })
     }
 
     pub fn logout(&self) -> R<()> {
@@ -505,22 +372,49 @@ impl Client {
     }
 
     pub fn login(url: &str, user: &str, pass: &str, mfa: &str) -> R<Self> {
-        let base = normalize(url)?;
-        let agent = agent();
-        let mut resp = agent
-            .post(format!("{base}/api/v4/users/login"))
+        Self::sign_in(url, "/users/login", json!({"login_id": user, "password": pass, "token": mfa.trim()}))
+    }
+
+    /// POST the credentials and take the session token from the `Token` header.
+    fn sign_in(url: &str, path: &str, body: Value) -> R<Self> {
+        let mut c = Self::from_token(url, "")?;
+        let mut resp = c
+            .agent
+            .post(format!("{}/api/v4{path}", c.base))
             .config()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(SIGN_IN_SECS)))
             .build()
-            .send_json(json!({"login_id": user, "password": pass, "token": mfa.trim()}))?;
+            .send_json(body)?;
         if !resp.status().is_success() {
             // Mattermost explains failures in a JSON body: {"id": "...", "message": "..."}
             let v: Value = resp.body_mut().read_json().unwrap_or_default();
             return Err(crate::clean_to(&format!("{}: {} ({})", resp.status(), v["message"].as_str().unwrap_or("login failed"), v["id"].as_str().unwrap_or("?")), ERR_MAX).into());
         }
-        let token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
-        Ok(Self { base, token, agent })
+        c.token = resp.headers().get("Token").ok_or("no token in login response")?.to_str()?.to_string();
+        Ok(c)
+    }
+
+    /// What a signed-out client may read of the server's settings (the sign-in services it offers).
+    pub fn public_config(url: &str) -> R<(String, Value)> {
+        let base = normalize(url)?;
+        let v = agent(&base, Default::default(), None).get(format!("{base}/api/v4/config/client?format=old")).config().timeout_global(Some(Duration::from_secs(SIGN_IN_SECS))).build().call()?.body_mut().read_json()?;
+        Ok((base, v))
+    }
+
+    /// Trade the one-time code of a browser sign-in (`sso`) for a session. The server consumes the code.
+    pub fn login_desktop(url: &str, code: &str) -> R<Self> {
+        Self::sign_in(url, "/users/login/desktop_token", json!({"token": code}))
+    }
+
+    /// An authorised GET with its own time limit; 429 and other refusals are errors (see `checked`).
+    fn fetch(&self, path: &str, limit: Duration) -> R<ureq::http::Response<ureq::Body>> {
+        checked(self.agent.get(format!("{}/api/v4{path}", self.base)).config().http_status_as_error(false).timeout_global(Some(limit)).timeout_per_read(Some(SILENCE)).build().header("Authorization", format!("Bearer {}", self.token)).call()?)
+    }
+
+    /// A small file: at most `max` bytes (a longer one is an error, never a truncated success).
+    fn bytes(&self, path: &str, limit: Duration, max: u64) -> R<Vec<u8>> {
+        Ok(self.fetch(path, limit)?.body_mut().with_config().limit(max).read_to_vec()?)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> R<T> {
@@ -529,18 +423,56 @@ impl Client {
 
     /// A GET that gives up after `secs` (the sign-in steps use `SIGN_IN_SECS`, so a hung server cannot hold up the next attempt for long).
     fn get_within<T: DeserializeOwned>(&self, path: &str, secs: u64) -> R<T> {
-        let mut r = self.agent.get(format!("{}/api/v4{path}", self.base)).config().timeout_global(Some(Duration::from_secs(secs))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
-        Ok(r.body_mut().read_json()?)
+        Ok(self.fetch(path, Duration::from_secs(secs))?.body_mut().read_json()?)
     }
 
     fn post<T: DeserializeOwned>(&self, path: &str, body: Value) -> R<T> {
-        let mut r = self.agent.post(format!("{}/api/v4{path}", self.base)).header("Authorization", format!("Bearer {}", self.token)).send_json(body)?;
+        let r = self.agent.post(format!("{}/api/v4{path}", self.base)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).send_json(body)?;
+        let mut r = checked(r)?;
         Ok(r.body_mut().read_json()?)
     }
 
     /// Per-channel read state for one team: how many messages I've seen and how many mentioned me.
     pub fn members(&self, team: &str) -> R<Vec<Member>> {
-        self.get(&format!("/users/me/teams/{}/channels/members", safe_id(team)?))
+        self.get_rooted(&format!("/users/me/teams/{}/channels/members", safe_id(team)?))
+    }
+
+    /// My channels of all teams and my part in each (without direct and group messages, which every team's list has).
+    pub fn away(&self) -> R<std::collections::HashMap<String, crate::notifprefs::Away>> {
+        Ok(crate::notifprefs::Away::join(self.get_rooted("/users/me/channels")?, self.memberships()?))
+    }
+
+    /// My part in every channel of every team, direct and group messages included (at most `FLAGS_MAX`).
+    pub fn memberships(&self) -> R<Vec<Member>> {
+        const PER_PAGE: usize = 200; // the server's maximum
+        let mut members: Vec<Member> = vec![];
+        for page in 0..FLAGS_MAX / PER_PAGE {
+            let ms: Vec<Member> = self.get_rooted(&format!("/users/me/channel_members?page={page}&per_page={PER_PAGE}"))?;
+            let last = ms.len() < PER_PAGE;
+            members.extend(ms);
+            if last {
+                break;
+            }
+        }
+        Ok(members)
+    }
+
+    /// A list of channels or memberships; with collapsed reply threads its counts are replaced by the root ones (`rooted`).
+    fn get_rooted<T: DeserializeOwned>(&self, path: &str) -> R<T> {
+        if !self.crt() {
+            return self.get(path);
+        }
+        let mut v: Value = self.get(path)?;
+        v.as_array_mut().into_iter().flatten().for_each(rooted);
+        Ok(serde_json::from_value(v)?)
+    }
+
+    /// One channel object from an answer; with collapsed reply threads its counts are the root ones, like the list's.
+    fn channel_of(&self, mut v: Value) -> R<Channel> {
+        if self.crt() {
+            rooted(&mut v);
+        }
+        Ok(serde_json::from_value(v)?)
     }
 
     /// Presence of these users: (user id, status text), asked 100 at a time. Ids that are not valid are skipped (one odd id must not cost everyone
@@ -549,8 +481,10 @@ impl Client {
         let ids: Vec<&str> = ids.iter().filter_map(|i| safe_id(i).ok()).collect();
         let mut out = Vec::new();
         for chunk in ids.chunks(100) {
-            if let Ok(v) = self.post::<Value>("/users/status/ids", json!(chunk)) {
-                out.extend(v.as_array().into_iter().flatten().filter_map(|s| Some((s["user_id"].as_str()?.to_string(), s["status"].as_str()?.chars().take(16).collect::<String>(), s["dnd_end_time"].as_i64()))));
+            match self.post::<Value>("/users/status/ids", json!(chunk)) {
+                Ok(v) => out.extend(v.as_array().into_iter().flatten().filter_map(|s| Some((s["user_id"].as_str()?.to_string(), s["status"].as_str()?.chars().take(16).collect::<String>(), s["dnd_end_time"].as_i64())))),
+                Err(e) if e.is::<RateLimited>() => break, // do not keep hammering: the next poll asks again
+                Err(_) => {}
             }
         }
         out
@@ -561,9 +495,7 @@ impl Client {
         if !["online", "away", "dnd", "offline"].contains(&status) {
             return Err("unknown status".into());
         }
-        let r = self.agent.put(format!("{}/api/v4/users/{}/status", self.base, safe_id(my_id)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).send_json(json!({"user_id": my_id, "status": status}))?;
-        Self::explain(r)?;
-        Ok(())
+        self.call("PUT", &format!("/users/{}/status", safe_id(my_id)?), Some(json!({"user_id": my_id, "status": status}))).map(drop)
     }
 
     /// Do Not Disturb until `end` (unix seconds), or until I change it.
@@ -609,35 +541,72 @@ impl Client {
         self.call("POST", "/commands/execute", Some(body))
     }
 
-    /// Tell the server I am typing in a channel (best effort; the caller ignores failure).
-    pub fn typing(&self, channel: &str) -> R<()> {
-        let _: Value = self.post("/users/me/typing", json!({"channel_id": channel, "parent_id": ""}))?;
+    /// Press a card's button or choose in its menu. The answer carries the `trigger_id` a form would use.
+    pub fn post_action(&self, c: &crate::interact::Click) -> R<Value> {
+        if !crate::interact::valid_action_id(&c.action) {
+            return Err("unexpected action id".into());
+        }
+        let mut body = json!({});
+        if !c.cookie.is_empty() {
+            body["cookie"] = json!(c.cookie);
+        }
+        if let Some(s) = &c.selected {
+            body["selected_option"] = json!(s);
+        }
+        self.call("POST", &format!("/posts/{}/actions/{}", safe_id(&c.post)?, c.action), Some(body))
+    }
+
+    /// Send an integration's form (or that it was cancelled). The server answers an object; anything else did not get there.
+    pub fn submit_dialog(&self, body: Value) -> R<Value> {
+        listing(self.call("POST", "/actions/dialogs/submit", Some(body))?)
+    }
+
+    /// The choices a menu searches for: the integration's own, people of a team, or its channels.
+    pub fn dialog_lookup(&self, what: Lookup) -> R<Vec<Choice>> {
+        Ok(match what {
+            Lookup::Form(body) => forms::options(&listing(self.call("POST", "/actions/dialogs/lookup", Some(body))?)?["items"]),
+            Lookup::People { team, term } => self.search_people(&team, &term)?.into_iter().map(|u| (clean_to(format!("{}  {} {}", u.username, u.first_name, u.last_name).trim(), 60), u.id)).collect(),
+            Lookup::Channels { team, term } => self.autocomplete_channels(&team, &term)?.into_iter().map(|c| (clean_to(&c.display_name, 60), c.id)).collect(),
+        })
+    }
+
+    /// Press a button in a form; the answer is the trigger id of the form it opens.
+    pub fn execute_dialog(&self, body: Value) -> R<String> {
+        Ok(listing(self.call("POST", "/actions/dialogs/execute", Some(body))?)?["trigger_id"].as_str().unwrap_or("").to_string())
+    }
+
+    /// Tell the server I am typing in a channel, or (`root` not empty) in a thread of it (best effort; the caller ignores failure).
+    pub fn typing(&self, channel: &str, root: &str) -> R<()> {
+        let _: Value = self.post("/users/me/typing", json!({"channel_id": channel, "parent_id": root}))?;
         Ok(())
     }
 
     /// Mark a channel read. The answer carries the time I had last viewed it BEFORE this call (`last_viewed_at_times`), which is where
     /// the "New messages" line goes (spec 028); None if the server did not say.
     pub fn mark_read(&self, channel: &str) -> R<Option<i64>> {
-        let v: Value = self.post("/channels/members/me/view", json!({"channel_id": channel}))?;
+        let v: Value = self.post("/channels/members/me/view", json!({"channel_id": channel, "collapsed_threads_supported": self.crt()}))?;
         Ok(v["last_viewed_at_times"][channel].as_i64())
     }
 
     /// Make this post and all newer ones in its channel unread for me (`POST /users/{me}/posts/{post}/set_unread`).
     pub fn set_unread(&self, me: &str, post: &str) -> R<UnreadAt> {
-        let v = self.call("POST", &format!("/users/{}/posts/{}/set_unread", safe_id(me)?, safe_id(post)?), Some(json!({})))?;
+        let mut v = self.call("POST", &format!("/users/{}/posts/{}/set_unread", safe_id(me)?, safe_id(post)?), Some(json!({"collapsed_threads_supported": self.crt()})))?;
+        if self.crt() {
+            rooted(&mut v);
+        }
         Ok(serde_json::from_value(v)?)
     }
 
     /// One page (from 0) of posts matching `terms`, newest first, at most `PER_PAGE`, and whether the page was full. With a team: its
     /// channels I am in; with none: all my teams (and archived channels when `include_deleted`). The server understands `from:`, `in:`,
     /// `on:`, `before:`, `after:`, quotes, `-` and `*` itself.
-    pub fn search_posts(&self, team: Option<&str>, terms: &str, page: u32, include_deleted: bool) -> R<(Vec<Post>, bool)> {
+    pub fn search_posts(&self, team: Option<&str>, terms: &str, page: u32, include_deleted: bool, tz_offset: i32) -> R<(Vec<Post>, bool)> {
         // no team: the search across all my teams (newer servers); an older one answers with an error, which the window shows
         let path = match team {
             Some(t) => format!("/teams/{}/posts/search", safe_id(t)?),
             None => "/posts/search".to_string(),
         };
-        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, chrono::Local::now().offset().local_minus_utc()))?;
+        let l: PostList = self.post(&path, crate::searchq::request_body(terms, page, include_deleted, tz_offset))?;
         let full = l.order.len() >= crate::searchq::PER_PAGE as usize;
         Ok((newest_first(l), full))
     }
@@ -656,13 +625,21 @@ impl Client {
 
     /// The ids of the posts I have saved (flagged), from my preferences; unusable ids are dropped and the list is capped at `FLAGS_MAX`.
     pub fn flagged_ids(&self) -> R<Vec<String>> {
-        let prefs: Vec<Value> = self.get("/users/me/preferences/flagged_post")?;
+        let prefs = self.preferences_of("flagged_post")?;
         Ok(prefs.iter().filter(|p| p["value"] == "true").filter_map(|p| p["name"].as_str()).filter(|n| safe_id(n).is_ok()).take(FLAGS_MAX).map(String::from).collect())
+    }
+
+    /// My preferences of one category; the server answers 404 when there are none.
+    fn preferences_of(&self, category: &str) -> R<Vec<Value>> {
+        match self.get(&format!("/users/me/preferences/{category}")) {
+            Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => Ok(vec![]),
+            r => r,
+        }
     }
 
     /// The ids of my favorite channels (`favorite_channel` preferences); unusable ids are dropped, capped at `FLAGS_MAX`.
     pub fn favorite_ids(&self) -> R<Vec<String>> {
-        let prefs: Vec<Value> = self.get("/users/me/preferences/favorite_channel")?;
+        let prefs = self.preferences_of("favorite_channel")?;
         Ok(prefs.iter().filter(|p| p["value"] == "true").filter_map(|p| p["name"].as_str()).filter(|n| safe_id(n).is_ok()).take(FLAGS_MAX).map(String::from).collect())
     }
 
@@ -698,7 +675,7 @@ impl Client {
 
     /// My recently used emoji (most used first is decided by the caller): the `recent_emojis` preference, see `recent.rs`.
     pub fn recent_emojis(&self) -> R<Vec<(String, u32)>> {
-        let prefs: Vec<Value> = self.get("/users/me/preferences/recent_emojis")?;
+        let prefs = self.preferences_of("recent_emojis")?;
         Ok(prefs.iter().filter_map(|p| p["value"].as_str()).map(crate::recent::from_json).find(|l| !l.is_empty()).unwrap_or_default())
     }
 
@@ -721,8 +698,8 @@ impl Client {
     }
 
     /// One page of the threads I follow, as the server sent it (`threads.rs` reads it leniently).
-    pub fn threads_page(&self, team: &str, before: &str) -> R<Value> {
-        self.call("GET", &threads_url(team, before)?, None)
+    pub fn threads_page(&self, team: &str, before: &str, unread: bool) -> R<Value> {
+        self.call("GET", &threads_url(team, before, unread)?, None)
     }
 
     /// Whether I follow one thread: the server's raw answer (a 404 means not following).
@@ -742,6 +719,12 @@ impl Client {
         Ok(())
     }
 
+    /// Mark `post` and the replies after it unread in its thread.
+    pub fn thread_unread(&self, team: &str, thread: &str, post: &str) -> R<()> {
+        self.call("POST", &thread_path(team, thread, &format!("/set_unread/{}", safe_id(post)?))?, Some(json!({})))?;
+        Ok(())
+    }
+
     /// Mark every thread of the team read.
     pub fn threads_read_all(&self, team: &str) -> R<()> {
         self.call("PUT", &format!("/users/me/teams/{}/threads/read", safe_id(team)?), Some(json!({})))?;
@@ -757,20 +740,15 @@ impl Client {
         self.post("/users/search", json!({"term": term}))
     }
 
-    /// People for the Direct Messages window: active accounts of `team` matching `term`, at most 50 (the server's own `limit`).
+    /// People for the Direct Messages window: active accounts of `team` matching `term`, at most 50. The server cuts the list off before
+    /// the app sees it, so deactivated ones asked for as well would push active ones out: `dm.rs` adds those I have a conversation with.
     pub fn search_people(&self, team: &str, term: &str) -> R<Vec<Me>> {
-        self.post("/users/search", json!({"term": term, "team_id": safe_id(team)?, "allow_inactive": false, "limit": 50}))
+        self.post("/users/search", json!({"term": term, "team_id": safe_id(team)?, "limit": 50}))
     }
 
     /// Opens (creating if needed) my direct channel with `other`.
     pub fn direct(&self, other: &str) -> R<Channel> {
-        self.post("/channels/direct", json!([self.me()?.id, other]))
-    }
-
-    /// Does the server say it has no image proxy? Then its own web app loads link pictures straight from the sites, and so do we.
-    /// Any trouble reading the answer counts as "has one" (the safe side: nothing is loaded directly).
-    pub fn no_image_proxy(&self) -> bool {
-        self.get::<Value>("/config/client?format=old").is_ok_and(|v| v["HasImageProxy"].as_str() == Some("false"))
+        self.channel_of(self.post("/channels/direct", json!([self.me()?.id, other]))?)
     }
 
     pub fn me(&self) -> R<Me> {
@@ -780,6 +758,23 @@ impl Client {
     /// A GET or POST answered as raw JSON, for the Admin console (which reads only the fields it needs and skips the rest).
     pub fn get_value(&self, path: &str) -> R<Value> {
         self.call("GET", path, None)
+    }
+
+    /// The `roles` of `/users/me` or of my team membership, asked once per sign-in (a failure is not kept).
+    /// shortcut: a role changed meanwhile shows after the next start or sign-in (it only decides which menu items are drawn; the server
+    /// still decides); drop the entry on `user_role_updated` / `memberrole_updated` if that matters.
+    pub fn roles_kept(&self, path: &str) -> R<Value> {
+        if let Some(v) = self.kept.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
+            return Ok(v.clone());
+        }
+        let v = json!({"roles": self.get_value(path)?["roles"]});
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_string(), v.clone());
+        Ok(v)
+    }
+
+    /// Like `get_value`, but a body that is not JSON is an error instead of `null`: for answers where `null` means something.
+    pub fn get_json(&self, path: &str) -> R<Value> {
+        self.get(path)
     }
 
     pub fn post_value(&self, path: &str, body: Value) -> R<Value> {
@@ -797,14 +792,27 @@ impl Client {
         Ok(teams)
     }
 
+    /// Whether the server refuses everything (but `/users/me`) because it requires multi-factor authentication and my account has none
+    /// (`MFARequired` in its `app/authentication.go`, a 403). Asks for the teams again, because that error had no words.
+    pub fn wants_mfa(&self) -> bool {
+        self.request("GET", "/users/me/teams", None, Duration::from_secs(SIGN_IN_SECS)).is_err_and(|e| matches!(e.downcast_ref(), Some(Refusal { id, .. }) if id == "api.context.mfa_required.app_error"))
+    }
+
     /// My `teams_order` preference (comma-separated ids; "" when unset). Read only.
     pub fn teams_order(&self) -> R<String> {
-        Ok(crate::teams::order_value(&self.call("GET", "/users/me/preferences/teams_order", None)?))
+        Ok(crate::teams::order_value(&Value::Array(self.preferences_of("teams_order")?)))
     }
 
     /// Unread and mention counts of every team I am in (the server's raw list, read by `teams.rs`).
     pub fn team_unread(&self) -> R<Value> {
         self.call("GET", "/users/me/teams/unread?include_collapsed_threads=true", None)
+    }
+
+    /// `team_unread` with direct and group messages too: they have no team, and the server leaves out only the team named in
+    /// `exclude_team` (unnamed: the empty one, theirs).
+    /// An answer that is no list (a hotel's sign-in page) is an error, not "nothing unread".
+    pub fn server_unread(&self, crt: bool) -> R<Vec<Value>> {
+        self.get(&format!("/users/me/teams/unread?exclude_team=none&include_collapsed_threads={crt}"))
     }
 
     /// The pages of `GET /teams` (the teams I could join), at most `MAX_TEAMS` teams.
@@ -826,17 +834,30 @@ impl Client {
         Ok(())
     }
 
+    /// Join the team an invite is for (already a member: the server answers with my membership all the same); the team's id.
+    pub fn join_invite(&self, code: &crate::teams::InviteCode) -> R<String> {
+        let m = self.call("POST", &crate::teams::invite_path(code), None)?;
+        Ok(safe_id(m["team_id"].as_str().unwrap_or(""))?.to_string())
+    }
+
     pub fn leave_team(&self, team: &str, user: &str) -> R<()> {
         self.call("DELETE", &crate::teams::member_path(team, user)?, None)?;
         Ok(())
     }
 
     pub fn channels(&self, team: &str) -> R<Vec<Channel>> {
-        self.get(&format!("/users/me/teams/{}/channels", safe_id(team)?))
+        self.get_rooted(&format!("/users/me/teams/{}/channels", safe_id(team)?))
     }
 
     pub fn posts(&self, channel: &str) -> R<Vec<Post>> {
-        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}", safe_id(channel)?))
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}{}", safe_id(channel)?, self.roots_only()))
+    }
+
+    /// The posts of a channel, replies too, deleted after `since`: (id, its thread's root or "").
+    /// shortcut: the server answers with at most 1000 changed posts, so after more changes than that some deletes are missed until the
+    /// channel is reopened; so are posts erased from its database, which no answer lists.
+    pub fn deleted_since(&self, channel: &str, since: i64) -> R<Vec<(String, String)>> {
+        Ok(deleted_in(&self.get(&format!("/channels/{}/posts?since={since}", safe_id(channel)?))?))
     }
 
     /// One post by id (the server refuses with its own reason when I may not read its channel).
@@ -844,26 +865,227 @@ impl Client {
         Ok(serde_json::from_value(self.call("GET", &format!("/posts/{}", safe_id(id)?), None)?)?)
     }
 
+    /// Where a link points: a message's channel and team (`/posts/{id}/info`, which also answers for channels I have not joined),
+    /// a channel of `team` by its name, or a person by username.
+    pub fn locate(&self, team: &str, link: &crate::permalink::Link) -> R<crate::permalink::Place> {
+        use crate::permalink::{Link, Place};
+        match link {
+            Link::Post(id) => {
+                let info = self.call("GET", &format!("/posts/{}/info", safe_id(id)?), None).or_else(|e| {
+                    // an old server without that address: a message I may read says its channel, and the channel its team
+                    let channel = self.post_by_id(id).map_err(|_| e)?.channel_id;
+                    let c = self.call("GET", &format!("/channels/{}", safe_id(&channel)?), None)?;
+                    R::Ok(json!({"team_id": c["team_id"], "channel_id": c["id"], "channel_type": c["type"], "channel_display_name": c["display_name"], "has_joined_team": true, "has_joined_channel": c["type"] != "O"}))
+                })?;
+                Place::from_info(&info).ok_or_else(|| "unexpected answer".into())
+            }
+            Link::Person(name) => {
+                if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) || name.starts_with('.') {
+                    return Err("not a username".into());
+                }
+                let u = self.call("GET", &format!("/users/username/{name}"), None)?;
+                Ok(Place { team: String::new(), channel: safe_id(u["id"].as_str().unwrap_or(""))?.into(), name: String::new(), open: false, in_team: true, in_channel: false })
+            }
+            Link::Channel { name, .. } => {
+                let team = safe_id(team)?;
+                let c: Channel = serde_json::from_value(self.call("GET", &format!("/teams/{team}/channels/name/{}", safe_id(name)?), None)?)?;
+                safe_id(&c.id)?;
+                // only asked for a channel that is not in my list; the server shows a direct or group message only to its members
+                let direct = matches!(c.kind.as_str(), "D" | "G");
+                Ok(Place { team: if direct { String::new() } else { team.into() }, channel: c.id, name: crate::clean_to(&c.display_name, 64), open: c.kind == "O", in_team: true, in_channel: direct })
+            }
+        }
+    }
+
     /// The page of posts just before the post with id `before`.
     pub fn posts_before(&self, channel: &str, before: &str) -> R<Vec<Post>> {
-        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&before={}", safe_id(channel)?, safe_id(before)?))
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&before={}{}", safe_id(channel)?, safe_id(before)?, self.roots_only()))
+    }
+
+    /// The page of posts just after the post with id `after`.
+    pub fn posts_after(&self, channel: &str, after: &str) -> R<Vec<Post>> {
+        self.fetch_posts(&format!("/channels/{}/posts?per_page={PAGE}&after={}{}", safe_id(channel)?, safe_id(after)?, self.roots_only()))
+    }
+
+    /// The post `id` with the page before it and the page after it, and whether there are older ones. The server compares times: asked for
+    /// what follows the last post before it, it answers with the post itself and all that share its millisecond.
+    pub fn posts_around(&self, channel: &str, id: &str) -> R<(Vec<Post>, bool)> {
+        let mut posts = self.posts_before(channel, id)?;
+        let more = !posts.is_empty(); // (a short page is not the beginning: an old server hides burn-on-read messages after counting)
+        let from = match posts.last().map(|p| p.id.clone()) {
+            Some(last) => last,
+            None => {
+                posts.push(self.post_by_id(id)?); // the channel's first message
+                id.to_string()
+            }
+        };
+        posts.extend(self.posts_after(channel, &from)?);
+        Ok((posts, more))
+    }
+
+    /// With collapsed reply threads a page of a channel is root posts only (their `reply_count` comes with them).
+    fn roots_only(&self) -> &'static str {
+        if self.crt() { "&collapsedThreads=true" } else { "" }
     }
 
     fn fetch_posts(&self, path: &str) -> R<Vec<Post>> {
-        let mut r = self.agent.get(format!("{}/api/v4{path}", self.base)).header("Authorization", format!("Bearer {}", self.token)).call()?;
-        oldest_first(&r.body_mut().read_to_string()?)
+        oldest_first(&self.fetch(path, USUAL)?.body_mut().read_to_string()?)
     }
 
     /// `root` is the thread's root post id, or "" for a new top-level post. `file_ids` are files already uploaded to this channel.
-    pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts) -> R<Post> {
-        let mut body = json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids});
+    /// `pending_id` is `{my id}:{when it was first tried, ms}:{n}`. When an answer is lost, the message may have arrived: the channel is asked
+    /// first, and only then is it sent again, under the same id, for which the server makes one post in 30 s (`deduplicateCreatePost`). A
+    /// later retry by the user starts with the question too. Without an answer to it nothing is sent, nor once `ended` says that the user
+    /// signed out.
+    /// shortcut: servers in a cluster do not share the ids they remember, so one that is still working on the first try when another gets the
+    /// second makes two posts; only the server could prevent that.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_unless(&self, ended: &dyn Fn() -> bool, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts, pending_id: &str) -> R<Post> {
+        let mut body = json!({"channel_id": channel, "root_id": root, "message": message, "file_ids": file_ids, "pending_post_id": pending_id});
         opts.add_to(&mut body);
-        Ok(serde_json::from_value(self.call("POST", "/posts", Some(body))?)?)
+        let tried = pending_id.split(':').nth(1).and_then(|ms| ms.parse::<i64>().ok());
+        let mut look = tried.is_some_and(|t| jiff::Timestamp::now().as_millisecond() - t > SEND_LATE_MS);
+        let end = Instant::now() + SEND_WINDOW;
+        let left = || end.saturating_duration_since(Instant::now());
+        let (mut wait, mut lost) = (Duration::from_secs(1), false);
+        loop {
+            let there = if let (true, Some(t)) = (look, tried) { self.arrived(&body, t, &left) } else { Ok(None) };
+            let post = || if ended() { Err("signed out".into()) } else { self.send_once(&body, left().min(SEND_TRY)) };
+            let e = match there.and_then(|p| p.map_or_else(post, Ok)) {
+                Ok(p) => {
+                    self.sent.lock().unwrap_or_else(PoisonError::into_inner).insert(p.id.clone());
+                    return Ok(p);
+                }
+                Err(e) => e,
+            };
+            lost |= answer_lost(e.as_ref(), lost);
+            if tried.is_none() || !answer_lost(e.as_ref(), lost) || left() <= wait || !pause(wait, ended) {
+                return Err(e);
+            }
+            (wait, look) = (wait * 2, true);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn send(&self, channel: &str, root: &str, message: &str, file_ids: &[String], opts: &crate::priority::SendOpts, pending_id: &str) -> R<Post> {
+        self.send_unless(&|| false, channel, root, message, file_ids, opts, pending_id)
+    }
+
+    fn send_once(&self, body: &Value, limit: Duration) -> R<Post> {
+        Ok(self.request("POST", "/posts", Some(body.clone()), limit)?.body_mut().read_json()?)
+    }
+
+    /// The post an earlier try of this message (first made at `tried`, by this computer's clock) left on the server. The server does not keep
+    /// pending ids, so it is one of mine from then on with the same text, files and thread that no other send was answered with.
+    /// shortcut: not found when a plugin changed the text, or among more than 1000 posts changed since (the server's limit).
+    fn arrived(&self, body: &Value, tried: i64, left: &dyn Fn() -> Duration) -> R<Option<Post>> {
+        let ping = self.fetch("/system/ping", left().min(SEND_LOOK))?;
+        // `tried` by the server's clock, which stamps the posts
+        let now = clock(&ping);
+        let since = (now.map_or(tried, |n| n - (jiff::Timestamp::now().as_millisecond() - tried)) - SEND_SLACK_MS).max(1);
+        let channel = safe_id(body["channel_id"].as_str().unwrap_or_default())?;
+        let mut v: Value = self.fetch(&format!("/channels/{channel}/posts?since={}", since - 1), left().min(SEND_LOOK))?.body_mut().read_json()?;
+        let me = body["pending_post_id"].as_str().and_then(|p| p.split(':').next()).unwrap_or_default();
+        let sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = |p: &Value| p["file_ids"].as_array().cloned().unwrap_or_default();
+        let text = |p: &Value| unproxied(p["message"].as_str().unwrap_or_default().trim());
+        let same = |p: &&mut Value| {
+            p["user_id"] == me && p["create_at"].as_i64().is_some_and(|at| at >= since) && p["original_id"].as_str().unwrap_or_default().is_empty()
+                && p["root_id"].as_str().unwrap_or_default() == body["root_id"] && text(p) == text(body) && files(p) == files(body)
+                && !p["id"].as_str().is_some_and(|id| sent.contains(id))
+        };
+        let found = v["posts"].as_object_mut().into_iter().flat_map(|m| m.values_mut()).find(same).map(Value::take);
+        let mut found: Option<Post> = found.map(serde_json::from_value).transpose()?;
+        if let Some(p) = &mut found {
+            p.pending_post_id = body["pending_post_id"].as_str().unwrap_or_default().into(); // it is known as mine by that
+        }
+        Ok(found)
     }
 
     /// What the server offers: message priority, acknowledgements, persistent notifications and burn-on-read (all off when unreadable).
     pub fn caps(&self) -> crate::priority::Caps {
-        self.get::<Value>("/config/client?format=old").map(|v| crate::priority::Caps::parse(&v)).unwrap_or_default()
+        let Ok(v) = self.get::<Value>("/config/client?format=old") else { return Default::default() };
+        let mut caps = crate::priority::Caps::parse(&v);
+        let server = v["CollapsedThreads"].as_str().unwrap_or("");
+        caps.crt = self.crt_for(server).unwrap_or_else(|_| crate::threads::crt_on(server, None));
+        caps.crt_default = server.starts_with("default_").then(|| server == "default_on");
+        caps
+    }
+
+    /// Whether burn-on-read is offered now, and its seconds (`None` when unreadable).
+    pub fn burn_offered(&self) -> Option<(bool, u32)> {
+        let caps = crate::priority::Caps::parse(&self.get::<Value>("/config/client?format=old").ok()?);
+        Some((caps.burn, caps.burn_secs))
+    }
+
+    /// Whether collapsed reply threads are on for me, for the server's `CollapsedThreads` setting.
+    fn crt_for(&self, server: &str) -> R<bool> {
+        // my own choice only matters where the server leaves it to me. The whole category is read: one preference that is unset is a 400,
+        // the same as a database that fails; a category with nothing in it is a 404
+        let mine: Vec<Value> = if server.starts_with("default_") {
+            match self.get("/users/me/preferences/display_settings") {
+                Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => vec![],
+                r => r?,
+            }
+        } else {
+            vec![]
+        };
+        Ok(crate::threads::crt_on(server, mine.iter().find(|p| p["name"] == "collapsed_reply_threads").and_then(|p| p["value"].as_str())))
+    }
+
+    /// `caps().crt`, but not being able to tell is an error.
+    pub fn my_crt(&self) -> R<bool> {
+        self.crt_for(self.get::<Value>("/config/client?format=old")?["CollapsedThreads"].as_str().unwrap_or(""))
+    }
+
+    /// My presence ("dnd", ...; "" when the server has statuses switched off, a 404) and when Do Not Disturb ends (unix seconds). Unlike
+    /// `statuses`, a failure is an error.
+    pub fn my_status(&self, me: &str) -> R<(String, Option<i64>)> {
+        let v: Value = match self.get(&format!("/users/{}/status", safe_id(me)?)) {
+            Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => return Ok(Default::default()),
+            r => r?,
+        };
+        Ok((v["status"].as_str().ok_or("no status in the answer")?.to_string(), v["dnd_end_time"].as_i64()))
+    }
+
+    /// Whether Mattermost itself says that my session is over; None when it could not be asked. Asked of my status and not of `/users/me`,
+    /// which counts as activity: an unattended app would never reach the server's idle timeout. Statuses switched off is a 404.
+    pub fn session_refused(&self) -> Option<bool> {
+        let ask = || -> R<bool> {
+            let mut r = self.agent.get(format!("{}/api/v4/users/me/status", self.base)).config().http_status_as_error(false).timeout_global(Some(Duration::from_secs(5))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+            Ok(own_401(&r) && r.body_mut().read_json::<Value>().unwrap_or_default()["id"] == "api.context.session_expired.app_error")
+        };
+        ask().ok()
+    }
+
+    /// My drafts in a team (and in direct and group messages). Entries that do not check out are left out.
+    pub fn drafts(&self, team: &str) -> R<Vec<ServerDraft>> {
+        let v: Value = self.get(&format!("/users/me/teams/{}/drafts", safe_id(team)?))?; // `null` when there are none
+        Ok(v.as_array().into_iter().flatten().take(crate::draftsync::MAX_LIST).filter_map(ServerDraft::parse).collect())
+    }
+
+    /// Write one draft, or (`None`) delete it. Returns the server's time of the stored version (0: none given).
+    pub fn save_draft(&self, channel: &str, root: &str, draft: Option<&Remote>) -> R<i64> {
+        let (channel, conn) = (safe_id(channel)?, self.conn.lock().map(|c| c.clone()).unwrap_or_default());
+        let auth = format!("Bearer {}", self.token);
+        let r = match draft {
+            Some(d) => {
+                let mut body = json!({"channel_id": channel, "root_id": root, "message": d.text, "file_ids": d.files});
+                if d.prio.is_set() {
+                    let mut meta = json!({});
+                    crate::priority::SendOpts { prio: d.prio, ..Default::default() }.add_to(&mut meta);
+                    body["priority"] = meta["metadata"]["priority"].take();
+                }
+                self.agent.post(format!("{}/api/v4/drafts", self.base)).config().http_status_as_error(false).build().header("Authorization", auth).header("Connection-Id", conn).send_json(body)?
+            }
+            None => {
+                let thread = if root.is_empty() { String::new() } else { format!("/{}", safe_id(root)?) };
+                self.agent.delete(format!("{}/api/v4/users/me/channels/{channel}/drafts{thread}", self.base)).config().http_status_as_error(false).build().header("Authorization", auth).header("Connection-Id", conn).call()?
+            }
+        };
+        // (it is stored whatever the answer's body says)
+        let v: Value = Self::explain(r)?.body_mut().read_json().unwrap_or_default();
+        Ok(crate::priority::clamp_ms(v["update_at"].as_i64().unwrap_or(0)))
     }
 
     /// Acknowledge (or take back the acknowledgement of) a post.
@@ -872,12 +1094,41 @@ impl Client {
         self.call(if add { "POST" } else { "DELETE" }, &path, add.then(|| json!({}))).map(drop)
     }
 
+    /// My scheduled messages of a team and of direct and group messages.
+    pub fn scheduled(&self, team: &str) -> R<Value> {
+        listing(self.call("GET", &format!("/posts/scheduled/team/{}?includeDirectChannels=true", safe_id(team)?), None)?)
+    }
+
+    /// Returns what the server says it stored.
+    pub fn schedule(&self, body: Value) -> R<Value> {
+        self.call("POST", "/posts/schedule", Some(body))
+    }
+
+    /// The same.
+    pub fn reschedule(&self, id: &str, body: Value) -> R<Value> {
+        self.call("PUT", &format!("/posts/schedule/{}", safe_id(id)?), Some(body))
+    }
+
+    pub fn unschedule(&self, id: &str) -> R<()> {
+        self.call("DELETE", &format!("/posts/schedule/{}", safe_id(id)?), None).map(drop)
+    }
+
+    /// `POST /posts` with a ready body; returns the post as the server made it.
+    pub fn post_raw(&self, body: Value) -> R<Value> {
+        self.call("POST", "/posts", Some(body))
+    }
+
+    /// Ask the server to remind `me` of a post at `at` (unix seconds).
+    pub fn remind(&self, me: &str, post: &str, at: i64) -> R<()> {
+        let path = format!("/users/{}/posts/{}/reminder", safe_id(me)?, safe_id(post)?);
+        self.call("POST", &path, Some(json!({"target_time": at}))).map(drop)
+    }
+
     /// Open a burn-on-read post: the post (with its text and `expire_at`) and the server's own clock from the answer's `Date` header
     /// (milliseconds), so the time left never depends on this computer's clock.
     pub fn reveal(&self, post: &str) -> R<(Post, Option<i64>)> {
-        let r = self.agent.get(format!("{}/api/v4/posts/{}/reveal", self.base, safe_id(post)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
-        let mut r = Self::explain(r)?;
-        let now = r.headers().get("date").and_then(|d| d.to_str().ok()).and_then(crate::priority::parse_http_date);
+        let mut r = self.request("GET", &format!("/posts/{}/reveal", safe_id(post)?), None, USUAL)?;
+        let now = clock(&r);
         Ok((r.body_mut().read_json()?, now))
     }
 
@@ -886,134 +1137,31 @@ impl Client {
         self.call("DELETE", &format!("/posts/{}/burn", safe_id(post)?), None).map(drop)
     }
 
-    /// Upload one file to a channel (the raw-body form of `POST /files`) and return its id. The caller has checked the size.
-    pub fn upload(&self, channel: &str, name: &str, bytes: Vec<u8>) -> R<String> {
-        let url = url::Url::parse_with_params(&format!("{}/api/v4/files", self.base), [("channel_id", safe_id(channel)?), ("filename", name)])?;
-        let r = self
-            .agent
-            .post(url.as_str())
-            .config()
-            .timeout_global(Some(Duration::from_secs(600)))
-            .http_status_as_error(false)
-            .build()
-            .header("Authorization", format!("Bearer {}", self.token))
-            .header("Content-Type", "application/octet-stream")
-            .send(&bytes[..])?;
-        let v: Value = Self::explain(r)?.body_mut().read_json()?;
-        v["file_infos"][0]["id"].as_str().filter(|id| safe_id(id).is_ok()).map(str::to_string).ok_or_else(|| "the server did not accept the file".into())
-    }
-
     /// The root post and its replies, oldest first, read `THREAD_PAGE` at a time (see `page_thread`).
     pub fn thread(&self, root: &str, cap: usize) -> R<ThreadFetch> {
-        let root = safe_id(root)?;
-        page_thread(cap, THREAD_MAX_PAGES, |from| {
-            let mut path = format!("{}/api/v4/posts/{root}/thread?perPage={THREAD_PAGE}&direction=down", self.base);
-            if let Some((id, at)) = from {
-                path += &format!("&fromPost={}&fromCreateAt={at}", safe_id(id)?);
-            }
-            let mut r = self.agent.get(path).header("Authorization", format!("Bearer {}", self.token)).call()?;
-            oldest_first(&r.body_mut().read_to_string()?)
-        })
+        page_thread(cap, THREAD_MAX_PAGES, |from| self.thread_page(root, from))
     }
 
-    /// A user's profile picture, as the server stores it (at most `MAX_AVATAR_BYTES`); the caller decodes it with strict limits.
-    pub fn avatar(&self, user: &str) -> R<Vec<u8>> {
-        let mut r = self.agent.get(format!("{}/api/v4/users/{}/image", self.base, safe_id(user)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
-        Ok(r.body_mut().with_config().limit(crate::media::AVATAR.max_bytes).read_to_vec()?)
-    }
-
-    /// A team's icon, as the server stores it (at most `MAX_AVATAR_BYTES`); decoded with the avatar limits.
-    pub fn team_icon(&self, team: &str) -> R<Vec<u8>> {
-        let mut r = self.agent.get(format!("{}/api/v4/teams/{}/image", self.base, safe_id(team)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
-        Ok(r.body_mut().with_config().limit(crate::media::AVATAR.max_bytes).read_to_vec()?)
-    }
-
-    /// The server's custom emoji (names and ids): pages of `PER_PAGE` sorted by name, at most `MAX_PAGES`. A page that fails after the first
-    /// only ends the list early.
-    pub fn custom_emojis(&self) -> R<Vec<crate::custom_emoji::Emoji>> {
-        use crate::custom_emoji::{MAX_PAGES, PER_PAGE, parse};
-        let mut all = vec![];
-        for page in 0..MAX_PAGES {
-            let v = match self.call("GET", &format!("/emoji?page={page}&per_page={PER_PAGE}&sort=name"), None) {
-                Ok(v) => v,
-                // custom emoji switched off on the server (501) or no such endpoint: an empty list, not an error
-                Err(e) if page == 0 && (e.to_string().starts_with("501") || e.to_string().starts_with("404")) => return Ok(vec![]),
-                Err(e) if page == 0 => return Err(e),
-                Err(_) => break,
-            };
-            all.extend(parse(&v));
-            if v.as_array().map_or(0, Vec::len) < PER_PAGE {
-                break;
-            }
+    /// One page of a thread, after the post `from` (id and time).
+    pub fn thread_page(&self, root: &str, from: Option<(&str, i64)>) -> R<Vec<Post>> {
+        let mut path = format!("/posts/{}/thread?perPage={THREAD_PAGE}&direction=down", safe_id(root)?);
+        if let Some((id, at)) = from {
+            path += &format!("&fromPost={}&fromCreateAt={at}", safe_id(id)?);
         }
-        let mut seen = std::collections::HashSet::new();
-        all.retain(|e| seen.insert(e.name.clone()));
-        Ok(all)
+        self.fetch_posts(&path)
     }
 
-    /// The picture of a custom emoji (at most `media::EMOJI.max_bytes`); the caller decodes it with strict limits.
-    pub fn emoji_image(&self, id: &str) -> R<Vec<u8>> {
-        let mut r = self.agent.get(format!("{}/api/v4/emoji/{}/image", self.base, safe_id(id)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
-        Ok(r.body_mut().with_config().limit(crate::media::EMOJI.max_bytes).read_to_vec()?)
+    /// `get_value` for an answer that may be larger than ureq's 10 MB default; one over `max` bytes is an error that says so.
+    /// With a `body` it is a POST, and the server may take a while (a search through its log stops after 20 s on each node).
+    pub fn large(&self, path: &str, body: Option<Value>, max: u64) -> R<Value> {
+        let method = if body.is_some() { "POST" } else { "GET" };
+        self.request(method, path, body, Duration::from_secs(60))?.body_mut().with_config().limit(max).read_json().map_err(|e| format!("could not read the answer (the most read is {} MB): {e}", max >> 20).into())
     }
 
-    /// The server-made preview (a JPEG, at most 1920 px wide) of an attached image; the caller decodes it with strict limits.
-    pub fn file_preview(&self, file: &str) -> R<Vec<u8>> {
-        let mut r = self.agent.get(format!("{}/api/v4/files/{}/preview", self.base, safe_id(file)?)).header("Authorization", format!("Bearer {}", self.token)).call()?;
-        Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
-    }
-
-    /// A picture from a link, fetched BY THE SERVER through its image proxy (the other site never sees us); at most `PICTURE.max_bytes`.
-    /// A server with the proxy switched off answers with a redirect: reported as an error, never followed, so the token never leaves this server.
-    pub fn proxied_image(&self, url: &str) -> R<Vec<u8>> {
-        let variants = crate::embeds::proxy_urls(&self.base, url);
-        if variants.is_empty() {
-            return Err("not a web address".into());
-        }
-        let mut last: Option<Box<dyn Error>> = None;
-        for u in variants {
-            match self.proxied_image_at(&u) {
-                Ok(b) => return Ok(b),
-                // only this exact complaint is worth another way of writing the same request
-                Err(e) if e.to_string().contains("cannot be parsed") => {
-                    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-                        eprintln!("matterless: image proxy could not parse the request: trying another way to write it"); // (no address: it comes from message text)
-                    }
-                    last = Some(e);
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Err(last.unwrap_or_else(|| "the image proxy refused every form of the request".into()))
-    }
-
-    fn proxied_image_at(&self, u: &str) -> R<Vec<u8>> {
-        // A server whose image proxy is switched off answers with a redirect to the original address: never followed (it would send the
-        // sign-in token there, and the other site would see us), reported as its own error so the card can offer a direct load.
-        let mut r = self.agent.get(u.to_string()).config().http_status_as_error(false).max_redirects_will_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
-        let status = r.status();
-        if status.is_redirection() {
-            return Err("the server's image proxy is switched off (it answered with a redirect)".into());
-        }
-        if !status.is_success() {
-            // the server's own words, if it gave any (a JSON {"message": ...} or a short text)
-            let body = r.body_mut().with_config().limit(4096).read_to_string().unwrap_or_default();
-            let said = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["message"].as_str().map(String::from)).unwrap_or_else(|| body.trim().chars().take(160).collect());
-            return Err(crate::clean_to(&format!("the server's image proxy answered {status}{}", if said.is_empty() { String::new() } else { format!(": {said}") }), ERR_MAX).into());
-        }
-        Ok(r.body_mut().with_config().limit(crate::media::PICTURE.max_bytes).read_to_vec()?)
-    }
-
-    /// The whole file, at most `max` bytes (a longer one is an error, never a truncated success).
-    pub fn file_bytes(&self, file: &str, max: u64) -> R<Vec<u8>> {
-        // a big file on a slow link needs more than the usual 30 s
-        let mut r = self.agent.get(format!("{}/api/v4/files/{}", self.base, safe_id(file)?)).config().timeout_global(Some(Duration::from_secs(120))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
-        Ok(r.body_mut().with_config().limit(max).read_to_vec()?)
-    }
-
-    /// Stream a whole file into `w`, at most `max` bytes (a longer one is an error, never a truncated success); returns the bytes written.
-    pub fn download_to(&self, file: &str, max: u64, w: &mut impl std::io::Write) -> R<u64> {
-        let mut r = self.agent.get(format!("{}/api/v4/files/{}", self.base, safe_id(file)?)).config().timeout_global(Some(Duration::from_secs(600))).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
+    /// Stream an admin download (`/logs/download`, `/system/support_packet`) into `w`, at most `max` bytes, with the server's reason on refusal.
+    pub fn download_admin(&self, path: &str, max: u64, w: &mut impl std::io::Write) -> R<u64> {
+        // the server builds a support packet before it answers: give it time
+        let mut r = self.request("GET", path, None, Duration::from_secs(900))?;
         Ok(std::io::copy(&mut r.body_mut().with_config().limit(max).reader(), w)?)
     }
 
@@ -1028,20 +1176,21 @@ impl Client {
         if r.status().is_success() {
             return Ok(r);
         }
+        if r.status().as_u16() == 429 {
+            return Err(RateLimited(retry_after(r.headers())).into()); // the body is just "limit exceeded"
+        }
         let v: Value = r.body_mut().read_json().unwrap_or_default();
-        Err(crate::clean_to(&format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")), ERR_MAX).into()) // the server's words: one clean line
+        let text = crate::clean_to(&format!("{}: {}", r.status(), v["message"].as_str().unwrap_or("the server refused the request")), ERR_MAX); // the server's words: one clean line
+        Err(Refusal { id: crate::clean_to(v["id"].as_str().unwrap_or(""), 200), text }.into())
     }
 
     /// Change the text of one of my posts.
     pub fn edit_post(&self, id: &str, message: &str) -> R<Post> {
-        let r = self.agent.put(format!("{}/api/v4/posts/{}/patch", self.base, safe_id(id)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).send_json(json!({"message": message}))?;
-        Ok(Self::explain(r)?.body_mut().read_json()?)
+        Ok(self.request("PUT", &format!("/posts/{}/patch", safe_id(id)?), Some(json!({"message": message})), USUAL)?.body_mut().read_json()?)
     }
 
     pub fn delete_post(&self, id: &str) -> R<()> {
-        let r = self.agent.delete(format!("{}/api/v4/posts/{}", self.base, safe_id(id)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
-        Self::explain(r)?;
-        Ok(())
+        self.call("DELETE", &format!("/posts/{}", safe_id(id)?), None).map(drop)
     }
 
     /// Add my reaction `emoji` to a post.
@@ -1049,62 +1198,57 @@ impl Client {
         if !valid_emoji_name(emoji) {
             return Err(format!("unsupported emoji name {emoji:?}").into());
         }
-        let r = self.agent.post(format!("{}/api/v4/reactions", self.base)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).send_json(json!({"user_id": safe_id(user)?, "post_id": safe_id(post)?, "emoji_name": emoji}))?;
-        Self::explain(r)?;
-        Ok(())
+        self.call("POST", "/reactions", Some(json!({"user_id": safe_id(user)?, "post_id": safe_id(post)?, "emoji_name": emoji}))).map(drop)
     }
 
     pub fn remove_reaction(&self, user: &str, post: &str, emoji: &str) -> R<()> {
-        if !valid_emoji_name(emoji) {
-            return Err(format!("unsupported emoji name {emoji:?}").into());
-        }
-        let r = self.agent.delete(format!("{}/api/v4{}", self.base, reaction_path(user, post, emoji)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
-        Self::explain(r)?;
-        Ok(())
+        self.call("DELETE", &reaction_path(user, post, emoji)?, None).map(drop)
     }
 
-    /// Send a request that has (`Some`) or has no JSON body and return the JSON answer; a refusal carries the server's own reason.
+    /// Send a request that has (`Some`) or has no JSON body and return the JSON answer (`null` when it is none); a refusal carries the
+    /// server's own reason.
     fn call(&self, method: &str, path: &str, body: Option<Value>) -> R<Value> {
-        let url = format!("{}/api/v4{path}", self.base);
-        let auth = format!("Bearer {}", self.token);
-        let a = &self.agent;
-        let r = match verb(method) {
-            "POST" => a.post(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
-            "PUT" => a.put(url).config().http_status_as_error(false).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
-            "DELETE" => a.delete(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
-            _ => a.get(url).config().http_status_as_error(false).build().header("Authorization", auth).call()?,
-        };
-        Ok(Self::explain(r)?.body_mut().read_json().unwrap_or_default())
+        Ok(self.request(method, path, body, USUAL)?.body_mut().read_json().unwrap_or_default())
     }
 
-    /// Public channels of a team (the first `BROWSE_MAX` when `term` is empty, else the server's search for `term`), joined or not.
-    pub fn browse_channels(&self, team: &str, term: &str) -> R<Vec<Channel>> {
+    /// `call` with its own time limit, and the answer as it came.
+    fn request(&self, method: &str, path: &str, body: Option<Value>, limit: Duration) -> R<ureq::http::Response<ureq::Body>> {
+        let (url, auth, limit) = (format!("{}/api/v4{path}", self.base), format!("Bearer {}", self.token), Some(limit));
+        let a = &self.agent;
+        Self::explain(match verb(method) {
+            "POST" => a.post(url).config().http_status_as_error(false).timeout_global(limit).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
+            "PUT" => a.put(url).config().http_status_as_error(false).timeout_global(limit).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
+            "PATCH" => a.patch(url).config().http_status_as_error(false).timeout_global(limit).build().header("Authorization", auth).send_json(body.unwrap_or_else(|| json!({})))?,
+            "DELETE" => a.delete(url).config().http_status_as_error(false).timeout_global(limit).build().header("Authorization", auth).call()?,
+            _ => a.get(url).config().http_status_as_error(false).timeout_global(limit).build().header("Authorization", auth).call()?,
+        })
+    }
+
+    /// One page (`BROWSE_PAGE` channels, by display name, from page 0) of the public channels of a team, joined or not; or, for a
+    /// non-empty `term`, the server's search (it has no paging: the caller caps what it keeps).
+    pub fn browse_channels(&self, team: &str, term: &str, page: u32) -> R<Vec<Channel>> {
         let team = safe_id(team)?;
-        if !term.is_empty() {
-            return Ok(serde_json::from_value(self.call("POST", &format!("/teams/{}/channels/search", safe_id(team)?), Some(json!({"term": term})))?)?);
-        }
-        let mut all: Vec<Channel> = vec![];
-        for page in 0..BROWSE_MAX / 200 {
-            let got: Vec<Channel> = serde_json::from_value(self.call("GET", &format!("/teams/{}/channels?page={page}&per_page=200", safe_id(team)?), None)?)?;
-            let full = got.len() >= 200;
-            all.extend(got);
-            if !full {
-                break;
-            }
-        }
-        Ok(all)
+        let v = if term.is_empty() { self.call("GET", &format!("/teams/{team}/channels?page={page}&per_page={BROWSE_PAGE}"), None)? } else { self.call("POST", &format!("/teams/{team}/channels/search"), Some(json!({"term": term})))? };
+        Ok(serde_json::from_value(v)?)
+    }
+
+    /// Member counts of many channels in one request (`POST /channels/stats/member_count`).
+    pub fn channel_counts(&self, ids: &[String]) -> R<Vec<(String, i64)>> {
+        let ids = ids.iter().map(|i| safe_id(i)).collect::<R<Vec<_>>>()?;
+        let v = self.call("POST", "/channels/stats/member_count", Some(json!(ids)))?;
+        Ok(v.as_object().into_iter().flatten().filter_map(|(k, n)| Some((k.clone(), n.as_i64()?.clamp(0, 1_000_000)))).collect())
     }
 
     pub fn join_channel(&self, channel: &str) -> R<Channel> {
         let channel = safe_id(channel)?;
         let me = self.me()?;
         self.call("POST", &format!("/channels/{channel}/members"), Some(json!({"user_id": safe_id(&me.id)?})))?;
-        Ok(serde_json::from_value(self.call("GET", &format!("/channels/{}", safe_id(channel)?), None)?)?)
+        self.channel(channel)
     }
 
     pub fn create_channel(&self, team: &str, name: &str, display_name: &str, purpose: &str, private: bool) -> R<Channel> {
         let body = json!({"team_id": safe_id(team)?, "name": name, "display_name": display_name, "purpose": purpose, "type": if private { "P" } else { "O" }});
-        Ok(serde_json::from_value(self.call("POST", "/channels", Some(body))?)?)
+        self.channel_of(self.call("POST", "/channels", Some(body))?)
     }
 
     pub fn leave_channel(&self, channel: &str) -> R<()> {
@@ -1131,7 +1275,7 @@ impl Client {
         if !(3..=8).contains(&ids.len()) {
             return Err("A group message needs 2 to 7 other people.".into());
         }
-        Ok(serde_json::from_value(self.call("POST", "/channels/group", Some(json!(ids)))?)?)
+        self.channel_of(self.call("POST", "/channels/group", Some(json!(ids)))?)
     }
 
     /// All my preferences (the list also holds saved posts and favorites); the caller keeps only what it knows.
@@ -1147,6 +1291,16 @@ impl Client {
         Ok(())
     }
 
+    /// When they were last active (milliseconds; 0 when the server does not say, or when they chose not to show it: the server tells it
+    /// all the same and leaves it to the app).
+    pub fn last_activity(&self, id: &str) -> R<i64> {
+        let id = safe_id(id)?;
+        if !shows_last_active(&self.get_value(&format!("/users/{id}"))?) {
+            return Ok(0);
+        }
+        Ok(self.call("GET", &format!("/users/{id}/status"), None)?["last_activity_at"].as_i64().unwrap_or(0))
+    }
+
     /// One user's full profile (what the server's privacy settings allow me to see).
     pub fn user(&self, id: &str) -> R<Me> {
         Ok(serde_json::from_value(self.call("GET", &format!("/users/{}", safe_id(id)?), None)?)?)
@@ -1159,45 +1313,46 @@ impl Client {
 
     /// One channel, as the server has it now.
     pub fn channel(&self, id: &str) -> R<Channel> {
-        Ok(serde_json::from_value(self.call("GET", &format!("/channels/{}", safe_id(id)?), None)?)?)
+        self.channel_of(self.call("GET", &format!("/channels/{}", safe_id(id)?), None)?)
     }
 
-    /// The user ids of a channel's members (the first `per_page`), and how many members it has in all (0 when the server does not say).
-    pub fn channel_members(&self, id: &str, per_page: usize) -> R<(Vec<String>, i64)> {
+    /// One page of a channel's members (user id, channel admin, guest), and on the first page how many it has in all (else 0, or when the server does not say).
+    pub fn channel_members(&self, id: &str, page: usize, per_page: usize) -> R<(Vec<ChannelRole>, i64)> {
         let id = safe_id(id)?;
-        let v = self.call("GET", &format!("/channels/{}/members?page=0&per_page={per_page}", safe_id(id)?), None)?;
-        let ids = v.as_array().into_iter().flatten().filter_map(|m| m["user_id"].as_str().map(String::from)).collect();
-        let count = self.call("GET", &format!("/channels/{}/stats", safe_id(id)?), None).ok().and_then(|s| s["member_count"].as_i64()).unwrap_or(0);
+        let v = self.call("GET", &format!("/channels/{id}/members?page={page}&per_page={per_page}"), None)?;
+        let ids = v.as_array().into_iter().flatten().filter_map(|m| m["user_id"].as_str().map(|u| (u.to_string(), m["scheme_admin"] == true, m["scheme_guest"] == true))).collect();
+        let stats = (page == 0).then(|| self.call("GET", &format!("/channels/{id}/stats"), None).ok()).flatten();
+        let count = stats.and_then(|s| s["member_count"].as_i64()).unwrap_or(0);
         Ok((ids, count))
     }
 
     /// A channel's member count (0 when the server does not say) and the server's clock from the answer's `Date` header (milliseconds).
     pub fn member_count(&self, id: &str) -> R<(i64, Option<i64>)> {
-        let r = self.agent.get(format!("{}/api/v4/channels/{}/stats", self.base, safe_id(id)?)).config().http_status_as_error(false).build().header("Authorization", format!("Bearer {}", self.token)).call()?;
-        let mut r = Self::explain(r)?;
-        let now = r.headers().get("date").and_then(|d| d.to_str().ok()).and_then(crate::priority::parse_http_date);
+        let mut r = self.request("GET", &format!("/channels/{}/stats", safe_id(id)?), None, USUAL)?;
+        let now = clock(&r);
         let v: Value = r.body_mut().read_json()?;
         Ok((v["member_count"].as_i64().unwrap_or(0).clamp(0, 1_000_000), now))
     }
 
     /// Change a channel's header and/or purpose (`body` comes from `details::patch_body`).
     pub fn patch_channel(&self, id: &str, body: Value) -> R<Channel> {
-        Ok(serde_json::from_value(self.call("PUT", &format!("/channels/{}/patch", safe_id(id)?), Some(body))?)?)
+        self.channel_of(self.call("PUT", &format!("/channels/{}/patch", safe_id(id)?), Some(body))?)
     }
 
     /// Make a channel private (`true`) or public (`false`); the server answers with the changed channel.
     pub fn convert_channel(&self, id: &str, private: bool) -> R<Channel> {
         let body = json!({"privacy": if private { "P" } else { "O" }});
-        Ok(serde_json::from_value(self.call("PUT", &format!("/channels/{}/privacy", safe_id(id)?), Some(body))?)?)
+        self.channel_of(self.call("PUT", &format!("/channels/{}/privacy", safe_id(id)?), Some(body))?)
     }
 
-    /// Archived channels of a team that the server shows this user (the first 200).
-    pub fn archived_channels(&self, team: &str) -> R<Vec<Channel>> {
-        Ok(serde_json::from_value(self.call("GET", &format!("/teams/{}/channels/deleted?page=0&per_page=200", safe_id(team)?), None)?)?)
+    /// Archived channels of a team that the server shows this user, and why some may be missing (see `all_pages`).
+    pub fn archived_channels(&self, team: &str) -> R<(Vec<Channel>, Option<String>)> {
+        let team = safe_id(team)?;
+        all_pages(|page| self.get(&format!("/teams/{team}/channels/deleted?page={page}&per_page={BROWSE_PAGE}")))
     }
 
     pub fn restore_channel(&self, id: &str) -> R<Channel> {
-        Ok(serde_json::from_value(self.call("POST", &format!("/channels/{}/restore", safe_id(id)?), None)?)?)
+        self.channel_of(self.call("POST", &format!("/channels/{}/restore", safe_id(id)?), None)?)
     }
 
     pub fn add_channel_member(&self, channel: &str, user: &str) -> R<()> {
@@ -1210,323 +1365,28 @@ impl Client {
         Ok(())
     }
 
+    pub fn set_channel_admin(&self, channel: &str, user: &str, admin: bool) -> R<()> {
+        let path = format!("/channels/{}/members/{}/schemeRoles", safe_id(channel)?, safe_id(user)?);
+        self.call("PUT", &path, Some(json!({"scheme_admin": admin, "scheme_user": true})))?;
+        Ok(())
+    }
+
+    /// The teams every member of a group message belongs to (where it can become a channel). Guests are refused (403).
+    pub fn common_teams(&self, channel: &str) -> R<Value> {
+        // not `call`: it takes an unreadable answer for an empty one, which would say that no team has everyone in it
+        Ok(self.request("GET", &format!("/channels/{}/common_teams", safe_id(channel)?), None, USUAL)?.body_mut().read_json()?)
+    }
+
+    /// Turn a group message into a private channel of `team`.
+    pub fn convert_group(&self, id: &str, team: &str, name: &str, display: &str) -> R<Channel> {
+        let id = safe_id(id)?;
+        let body = json!({"channel_id": id, "team_id": safe_id(team)?, "name": name, "display_name": display});
+        self.channel_of(self.call("POST", &format!("/channels/{id}/convert_to_channel"), Some(body))?)
+    }
+
     pub fn users_by_ids(&self, ids: &[String]) -> R<Vec<Me>> {
         self.post("/users/ids", json!(ids))
     }
-}
-
-pub enum WsEvent {
-    /// A new post, with the channel type ("D", "G", "O", "P") the server reports, which is known even for channels we have not loaded.
-    Post(Box<Post>, String),
-    /// A post was edited (by anyone).
-    PostEdited(Box<Post>),
-    /// A post was deleted: (its id, the id of the thread root it belonged to, "" if none).
-    PostDeleted(String, String),
-    /// Someone added (`true`) or removed (`false`) a reaction.
-    Reaction(bool, Reaction),
-    /// Someone acknowledged (`true`) or took back the acknowledgement of a post.
-    Ack(bool, crate::priority::Ack),
-    /// Burn-on-read, to the author: someone opened my post (post id, the new reader), or everyone did (post id, when it is deleted for everyone).
-    BurnRead(String, Vec<String>),
-    BurnAllRead(String, i64),
-    /// Someone's presence changed: (user id, status text).
-    Status(String, String, Option<i64>),
-    /// A user object with `props` arrived (`user_updated`): the user's id and custom status.
-    UserProps(String, Option<crate::custom_status::CustomStatus>),
-    /// Someone is typing in a channel: (channel id, user id). Typing in a thread (reply box) is ignored.
-    Typing(String, String),
-    /// My read mark of a channel moved back ("mark as unread", here or on another device): the channel and where it stands now.
-    Unread(String, UnreadAt),
-    /// My preferences changed (here or on another device): the ones the app knows, at most `PREFS_LIVE_MAX`; `true` when they were deleted.
-    Prefs(Vec<Value>, bool),
-    /// The server wants to show a dialog (a slash command or an app asked for one); dialogs are not supported.
-    Dialog,
-    /// My sidebar categories changed (here or elsewhere) in this team: refetch them.
-    Categories(String),
-    /// A followed thread changed (new reply, read, follow or unfollow, here or on another device): the thread list is out of date.
-    Threads,
-    /// A channel was renamed, edited, converted or restored (`channel_updated`, `channel_converted`, `channel_restored`): refetch the list.
-    ChannelChanged,
-    /// A team event (`added_to_team`, `leave_team`, `update_team`, `delete_team`, `restore_team`).
-    Team(crate::teams::TeamEvent),
-    /// The socket dropped and came back (or came up late): anything sent in between was missed, so refetch.
-    Reconnected,
-    /// The server rejected the token; retrying would never work.
-    AuthFailed,
-    /// The connection is up and answering.
-    Connected,
-    /// The connection failed, dropped or went silent; we will retry. The number of attempts in a row that failed so far (1 for a link
-    /// that just dropped, then +1 for each reconnect that did not come up).
-    Retry(u32),
-}
-
-#[derive(Debug)]
-struct AuthFailed;
-
-impl std::fmt::Display for AuthFailed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the server rejected the session on the live connection")
-    }
-}
-
-impl Error for AuthFailed {}
-
-/// What to do about missed posts when a connection comes up.
-#[derive(Debug, PartialEq)]
-enum Refetch {
-    No,
-    Now,
-    /// The previous connection was very short-lived (a flapping server): wait until this one has lasted a while.
-    Later,
-}
-
-const STABLE: Duration = Duration::from_secs(10);
-
-fn refetch_policy(later: bool, previous_uptime: Duration) -> Refetch {
-    match (later, previous_uptime >= STABLE) {
-        (false, _) => Refetch::No,
-        (true, true) => Refetch::Now,
-        (true, false) => Refetch::Later,
-    }
-}
-
-/// State kept across connections by `ws_loop`.
-struct Link {
-    /// How long the last *working* connection lasted (failed connect attempts do not count). Starts as STABLE so that a first
-    /// attempt that failed is followed by an immediate refetch.
-    previous_uptime: Duration,
-    /// Set by `ws_once` when the current connection was announced as working.
-    announced: bool,
-    owed_refetch: bool,
-}
-
-/// Failed attempts in a row after one more failure. A link that worked for at least `STABLE` and then dropped starts the count again at 1;
-/// one that came up and fell over at once (a flapping server) keeps counting.
-fn next_fails(prev: u32, announced: bool, uptime: Duration) -> u32 {
-    if announced && uptime >= STABLE { 1 } else { prev.saturating_add(1) }
-}
-
-/// Runs until `stop` is set or the server rejects the token. Reconnects every 3s.
-pub fn ws_loop(c: Client, stop: Arc<AtomicBool>, mut on: impl FnMut(WsEvent)) {
-    let url = format!("{}/api/v4/websocket", c.base.replacen("http", "ws", 1));
-    let mut attempts = 0u32;
-    let mut link = Link { previous_uptime: STABLE, announced: false, owed_refetch: false };
-    let mut fails = 0u32;
-    while !stop.load(Ordering::Relaxed) {
-        // Every connection after the first attempt may have missed posts.
-        let later = attempts > 0;
-        attempts += 1;
-        let started = std::time::Instant::now();
-        link.announced = false;
-        let r = ws_once(&c, &url, &stop, later, &mut link, &mut on);
-        if link.announced {
-            link.previous_uptime = started.elapsed();
-        }
-        match r {
-            Err(e) if e.is::<AuthFailed>() => {
-                if !stop.load(Ordering::Relaxed) {
-                    on(WsEvent::AuthFailed);
-                }
-                return;
-            }
-            _ => {
-                fails = next_fails(fails, link.announced, started.elapsed());
-                if !stop.load(Ordering::Relaxed) {
-                    on(WsEvent::Retry(fails));
-                }
-                std::thread::sleep(Duration::from_secs(3));
-            }
-        }
-    }
-}
-
-/// Most preferences one live event may carry into the app.
-const PREFS_LIVE_MAX: usize = 100;
-
-/// `preferences_changed` and `preferences_deleted` carry a JSON list in `data.preferences`, `preference_changed` one object in `data.preference`
-/// (both as strings). Only the sidebar's preferences are kept; anything else (or an unreadable value) is ignored.
-fn prefs_event(v: &Value) -> Option<WsEvent> {
-    let one = v["event"] == "preference_changed";
-    let text = v["data"][if one { "preference" } else { "preferences" }].as_str()?;
-    let parsed: Value = serde_json::from_str(text).ok()?;
-    let items = if one { vec![parsed] } else { parsed.as_array()?.iter().take(PREFS_LIVE_MAX).cloned().collect() };
-    let keep: Vec<Value> = items.into_iter().filter(|p| matches!(p["category"].as_str(), Some("direct_channel_show" | "group_channel_show" | "sidebar_settings"))).collect();
-    (!keep.is_empty()).then(|| WsEvent::Prefs(keep, v["event"] == "preferences_deleted"))
-}
-
-/// `post_edited` / `post_deleted` events: `data.post` is the whole post as a JSON string. Anything else (or an unreadable post) is ignored.
-fn post_change_event(v: &Value) -> Option<WsEvent> {
-    if matches!(v["event"].as_str(), Some("channel_updated" | "channel_converted" | "channel_restored")) {
-        return Some(WsEvent::ChannelChanged);
-    }
-    if v["event"] == "reaction_added" || v["event"] == "reaction_removed" {
-        let r: Reaction = serde_json::from_str(v["data"]["reaction"].as_str()?).ok()?;
-        return (!r.post_id.is_empty() && valid_emoji_name(&r.emoji_name)).then_some(WsEvent::Reaction(v["event"] == "reaction_added", r));
-    }
-    if matches!(v["event"].as_str(), Some("post_acknowledgement_added" | "post_acknowledgement_removed")) {
-        let a: crate::priority::Ack = serde_json::from_str(v["data"]["acknowledgement"].as_str()?).ok()?;
-        return (safe_id(&a.post_id).is_ok() && safe_id(&a.user_id).is_ok()).then_some(WsEvent::Ack(v["event"] == "post_acknowledgement_added", a));
-    }
-    // a post burned for me (my own burn from another device, or its time ran out): gone from the screen like a deleted one
-    if v["event"] == "post_burned" {
-        let id = v["data"]["post_id"].as_str().filter(|id| safe_id(id).is_ok())?;
-        return Some(WsEvent::PostDeleted(id.to_string(), String::new()));
-    }
-    // to the author only; the same event also goes to a reader's other devices (with the text, and no `recipients`: ignored here)
-    if v["event"] == "post_revealed" {
-        let post: Value = serde_json::from_str(v["data"]["post"].as_str()?).ok()?;
-        let id = post["id"].as_str().filter(|id| safe_id(id).is_ok())?;
-        let who = crate::priority::recipients(&v["data"]["recipients"]);
-        return (!who.is_empty()).then(|| WsEvent::BurnRead(id.to_string(), who));
-    }
-    if v["event"] == "burn_on_read_all_revealed" {
-        let id = v["data"]["post_id"].as_str().filter(|id| safe_id(id).is_ok())?;
-        return Some(WsEvent::BurnAllRead(id.to_string(), crate::priority::clamp_ms(v["data"]["sender_expire_at"].as_i64()?)));
-    }
-    if v["event"] == "status_change" {
-        let (user, status) = (v["data"]["user_id"].as_str()?, v["data"]["status"].as_str()?);
-        return safe_id(user).is_ok().then(|| WsEvent::Status(user.to_string(), status.chars().take(16).collect(), v["data"]["dnd_end_time"].as_i64()));
-    }
-    if v["event"] == "user_updated" {
-        // only a user object that carries `props` says anything about the custom status (a trimmed one must not clear it)
-        let u = v["data"]["user"].as_object()?;
-        let (id, props) = (u.get("id")?.as_str()?, u.get("props")?);
-        return (safe_id(id).is_ok() && props.is_object()).then(|| WsEvent::UserProps(id.to_string(), crate::custom_status::from_props(props)));
-    }
-    if v["event"] == "typing" {
-        let (user, channel) = (v["data"]["user_id"].as_str()?, v["broadcast"]["channel_id"].as_str()?);
-        let in_thread = v["data"]["parent_id"].as_str().is_some_and(|p| !p.is_empty());
-        return (!in_thread && safe_id(user).is_ok() && safe_id(channel).is_ok()).then(|| WsEvent::Typing(channel.to_string(), user.to_string()));
-    }
-    if v["event"] == "open_dialog" {
-        return Some(WsEvent::Dialog);
-    }
-    if matches!(v["event"].as_str(), Some("preferences_changed" | "preference_changed" | "preferences_deleted")) {
-        return prefs_event(v);
-    }
-    if v["event"] == "post_unread" {
-        let channel = v["broadcast"]["channel_id"].as_str()?;
-        let at: UnreadAt = serde_json::from_value(v["data"].clone()).ok()?;
-        return safe_id(channel).is_ok().then(|| WsEvent::Unread(channel.to_string(), at));
-    }
-    if matches!(v["event"].as_str(), Some("sidebar_category_created" | "sidebar_category_updated" | "sidebar_category_deleted" | "sidebar_category_order_updated")) {
-        let team = v["broadcast"]["team_id"].as_str().unwrap_or("");
-        return (team.is_empty() || safe_id(team).is_ok()).then(|| WsEvent::Categories(team.to_string())); // no team id: it concerns every team I am in
-    }
-    if matches!(v["event"].as_str(), Some("thread_updated" | "thread_follow_changed" | "thread_read_changed")) {
-        return Some(WsEvent::Threads);
-    }
-    if let Some(e) = crate::teams::event(v) {
-        return Some(WsEvent::Team(e));
-    }
-    let edited = v["event"] == "post_edited";
-    if !edited && v["event"] != "post_deleted" {
-        return None;
-    }
-    let p: Post = serde_json::from_str(v["data"]["post"].as_str()?).ok()?;
-    Some(if edited { WsEvent::PostEdited(Box::new(p)) } else { WsEvent::PostDeleted(p.id, p.root_id) })
-}
-
-/// A message from the server is at most 4 MiB, a frame 1 MiB: a hostile or broken server cannot make the app buffer more.
-fn ws_config() -> tungstenite::protocol::WebSocketConfig {
-    tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(4 << 20)).max_frame_size(Some(1 << 20))
-}
-
-/// Connect with timeouts at every stage (TCP connect to each resolved address, TLS and HTTP upgrade, then reads).
-/// shortcut: DNS lookup itself is not bounded (std has no timeout for it); a stuck lookup only delays this background thread.
-fn ws_connect(url: &str) -> R<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>> {
-    let u = url::Url::parse(url)?;
-    let host = u.host_str().ok_or("no host")?.trim_matches(['[', ']']).to_string();
-    let port = u.port_or_known_default().ok_or("no port")?;
-    let mut last: Option<io::Error> = None;
-    let mut stream = None;
-    for addr in std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))? {
-        match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
-            Ok(s) => {
-                stream = Some(s);
-                break;
-            }
-            Err(e) => last = Some(e),
-        }
-    }
-    let stream = stream.ok_or_else(|| last.map_or_else(|| "could not resolve the server".to_string(), |e| e.to_string()))?;
-    // 30s read timeout: also covers the handshake, and lets the read loop notice silence and the stop flag.
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    // Only wss:// needs a TLS verifier; building it for plain ws:// (localhost) could fail on a machine with no system certificates for no reason.
-    let connector = if url.starts_with("wss:") { Some(tungstenite::Connector::Rustls(ws_tls()?)) } else { None };
-    let (ws, _) = tungstenite::client_tls_with_config(url, stream, Some(ws_config()), connector).map_err(|e| -> Box<dyn Error> {
-        // A proxy or newer server may refuse the upgrade itself with 401; that is as final as a FAIL reply.
-        if let tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) = &e
-            && r.status().as_u16() == 401
-        {
-            return Box::new(AuthFailed);
-        }
-        format!("websocket handshake failed: {e}").into()
-    })?;
-    Ok(ws)
-}
-
-fn ws_once(c: &Client, url: &str, stop: &AtomicBool, later: bool, link: &mut Link, on: &mut impl FnMut(WsEvent)) -> R<()> {
-    let mut ws = ws_connect(url)?;
-    if stop.load(Ordering::Relaxed) {
-        return Ok(()); // signed out while connecting
-    }
-    ws.send(Message::text(json!({"seq": 1, "action": "authentication_challenge", "data": {"token": c.token}}).to_string()))?;
-    // A dead connection (sleep, Wi-Fi change) never errors on its own: after 3 silent 30s periods (~90s) give up and reconnect.
-    let (mut silent, mut announced) = (0, false);
-    let up_since = std::time::Instant::now();
-    while !stop.load(Ordering::Relaxed) {
-        let frame = ws.read();
-        if stop.load(Ordering::Relaxed) {
-            break; // signed out while blocked in the read: emit nothing for a dead session
-        }
-        if link.owed_refetch && up_since.elapsed() >= STABLE {
-            link.owed_refetch = false;
-            on(WsEvent::Reconnected);
-        }
-        match frame {
-            Ok(Message::Text(t)) => {
-                silent = 0;
-                let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
-                if v["status"] == "FAIL" {
-                    // Only a 401 means the session is over; anything else (server hiccup) is retried.
-                    return Err(if v["error"]["status_code"] == 401 { Box::new(AuthFailed) } else { "websocket authentication failed".into() });
-                }
-                // The first frame after authenticating proves the connection works; only then ask the UI to refetch.
-                // (A server that accepts and immediately closes never gets here, so it cannot cause a refetch storm.)
-                if !announced {
-                    announced = true;
-                    link.announced = true;
-                    on(WsEvent::Connected);
-                    match refetch_policy(later, link.previous_uptime) {
-                        Refetch::Now => on(WsEvent::Reconnected),
-                        Refetch::Later => link.owed_refetch = true,
-                        Refetch::No => {}
-                    }
-                }
-                if let Some(e) = post_change_event(&v) {
-                    on(e);
-                }
-                if v["event"] == "posted"
-                    && let Some(s) = v["data"]["post"].as_str()
-                    && let Ok(p) = serde_json::from_str::<Post>(s)
-                {
-                    on(WsEvent::Post(Box::new(p), v["data"]["channel_type"].as_str().unwrap_or("").to_string()));
-                }
-            }
-            Ok(_) => silent = 0,
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                silent += 1;
-                if silent >= 3 {
-                    return Err("connection went quiet".into());
-                }
-                ws.send(Message::Ping(Default::default()))?;
-            }
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok(())
 }
 
 /// The people of one list of the server's `@` answer: at most 20, entries that do not parse and deactivated accounts are left out.
@@ -1540,474 +1400,13 @@ fn parse_completable_channels(v: &Value) -> Vec<Channel> {
     v.as_array().map(|a| a.iter().filter_map(|c| serde_json::from_value::<Channel>(c.clone()).ok()).filter(|c| matches!(c.kind.as_str(), "O" | "P") && c.delete_at == 0).take(20).collect()).unwrap_or_default()
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_post_or_put_without_a_body_is_still_a_post_or_put() {
-        for (method, want) in [("POST", "POST"), ("PUT", "PUT"), ("DELETE", "DELETE"), ("GET", "GET"), ("PATCH", "GET")] {
-            assert_eq!(super::verb(method), want);
-        }
-    }
-
-    fn post(i: usize) -> super::Post {
-        serde_json::from_value(serde_json::json!({"id": format!("p{i}"), "create_at": i, "user_id": "u", "channel_id": "c", "message": ""})).unwrap()
-    }
-
-    /// A thread of `n` posts (0 is the root) as a well-behaved server pages it; `repeat_cursor` makes each page start with the cursor post.
-    fn fake(n: usize, repeat_cursor: bool) -> impl FnMut(Option<(&str, i64)>) -> super::R<Vec<super::Post>> {
-        move |from| {
-            let start = from.map_or(0, |(_, at)| at as usize + usize::from(!repeat_cursor));
-            Ok((start..n.min(start + super::THREAD_PAGE)).map(post).collect())
-        }
-    }
-
-    fn ids(f: &super::ThreadFetch) -> Vec<&str> {
-        f.posts.iter().map(|p| p.id.as_str()).collect()
-    }
-
-    #[test]
-    fn a_long_thread_keeps_its_root_and_the_newest_replies() {
-        let mut v: Vec<_> = (0..10).map(post).collect();
-        assert!(!super::keep_newest(&mut v, 10), "exactly at the cap: nothing dropped");
-        assert!(super::keep_newest(&mut v, 4));
-        assert_eq!(v.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p0", "p7", "p8", "p9"]);
-    }
-
-    #[test]
-    fn a_short_thread_is_read_whole() {
-        for repeat in [false, true] {
-            let f = super::page_thread(1000, 50, fake(450, repeat)).unwrap();
-            assert_eq!((f.posts.len(), f.cut, f.newest_missing), (450, false, false), "repeat_cursor {repeat}");
-        }
-    }
-
-    #[test]
-    fn a_server_that_ignores_the_paging_parameters_gives_the_thread_once() {
-        let mut calls = 0;
-        let f = super::page_thread(1000, 50, |_| {
-            calls += 1;
-            Ok((0..450).map(post).collect())
-        })
-        .unwrap();
-        assert_eq!((f.posts.len(), calls, f.cut, f.newest_missing), (450, 2, false, false), "the second page adds nothing new and ends it");
-    }
-
-    #[test]
-    fn a_page_of_only_known_posts_ends_the_read_even_when_full() {
-        let f = super::page_thread(1000, 50, |_| Ok((0..super::THREAD_PAGE).map(post).collect())).unwrap();
-        assert_eq!((f.posts.len(), f.newest_missing), (super::THREAD_PAGE, false));
-    }
-
-    #[test]
-    fn a_thread_over_the_cap_drops_the_oldest_replies() {
-        let f = super::page_thread(300, 50, fake(1000, false)).unwrap();
-        assert!(f.cut && !f.newest_missing);
-        assert_eq!(f.posts.len(), 300);
-        assert_eq!((f.posts[0].id.as_str(), f.posts[1].id.as_str(), f.posts[299].id.as_str()), ("p0", "p701", "p999"));
-    }
-
-    #[test]
-    fn a_huge_thread_stops_at_the_page_limit_and_says_the_newest_are_missing() {
-        let f = super::page_thread(1000, 50, fake(12_000, true)).unwrap();
-        assert!(f.newest_missing && f.cut);
-        assert_eq!(f.posts.len(), 1000);
-        assert_eq!(ids(&f)[0], "p0");
-        let last = f.posts.last().unwrap().create_at as usize;
-        assert!((9_900..12_000).contains(&last), "{last}");
-    }
-
-    #[test]
-    fn completion_answers_drop_archived_channels_deactivated_people_and_other_kinds() {
-        let v = serde_json::json!([
-            {"id": "a", "display_name": "A", "name": "a", "type": "O"},
-            {"id": "b", "display_name": "B", "name": "b", "type": "P"},
-            {"id": "c", "display_name": "C", "name": "c", "type": "O", "delete_at": 5},
-            {"id": "d", "display_name": "D", "name": "d", "type": "D"},
-            {"id": "e", "display_name": "E", "name": "e", "type": "G"},
-            "junk"
-        ]);
-        let names: Vec<String> = super::parse_completable_channels(&v).into_iter().map(|c| c.name).collect();
-        assert_eq!(names, ["a", "b"]);
-        let people = serde_json::json!({"users": [{"id": "1", "username": "al"}, {"id": "2", "username": "gone", "delete_at": 9}], "out_of_channel": [{"id": "3", "username": "bo", "delete_at": 0}]});
-        assert_eq!(super::parse_people(&people, "users").len(), 1);
-        assert_eq!(super::parse_people(&people, "out_of_channel").len(), 1);
-        assert!(super::parse_people(&people, "missing").is_empty());
-    }
-
-    #[test]
-    fn the_websocket_refuses_big_messages_and_frames() {
-        let c = super::ws_config();
-        assert_eq!((c.max_message_size, c.max_frame_size), (Some(4 << 20), Some(1 << 20)));
-    }
-
-    #[test]
-    fn the_failure_count_restarts_only_after_a_stable_link() {
-        use std::time::Duration;
-        assert_eq!(super::next_fails(0, false, Duration::ZERO), 1);
-        assert_eq!(super::next_fails(2, false, Duration::from_secs(99)), 3);
-        assert_eq!(super::next_fails(5, true, Duration::from_secs(60)), 1);
-        assert_eq!(super::next_fails(5, true, Duration::from_secs(1)), 6); // flapping: keeps counting
-        assert_eq!(super::next_fails(u32::MAX, false, Duration::ZERO), u32::MAX);
-    }
-
-    #[test]
-    fn thread_urls_check_their_ids() {
-        assert_eq!(super::threads_url("t1", "").unwrap(), "/users/me/teams/t1/threads?per_page=25&extended=true&unread=false");
-        assert!(super::threads_url("t1", "p9").unwrap().ends_with("&before=p9"));
-        assert!(super::threads_url("../x", "").is_err() && super::threads_url("t1", "a&b").is_err());
-        assert_eq!(super::thread_path("t1", "r1", "/following").unwrap(), "/users/me/teams/t1/threads/r1/following");
-        assert!(super::thread_path("t1", "r/1", "").is_err());
-    }
-
-    #[test]
-    fn channel_events_ask_for_a_refetch() {
-        for e in ["channel_updated", "channel_converted", "channel_restored"] {
-            let v = serde_json::from_str::<super::Value>(&format!(r#"{{"event":"{e}","data":{{}}}}"#)).unwrap();
-            assert!(matches!(super::post_change_event(&v), Some(super::WsEvent::ChannelChanged)), "{e}");
-        }
-    }
-
-    #[test]
-    fn a_user_reads_leniently() {
-        let u: super::Me = serde_json::from_str(r#"{"id":"a","username":"b"}"#).unwrap();
-        assert_eq!((u.first_name.as_str(), u.email.as_str()), ("", ""));
-        let u: super::Me = serde_json::from_str(r#"{"id":"a","username":"b","first_name":null,"position":7,"nickname":"Nick","email":"x@y.z","roles":"system_user"}"#).unwrap();
-        assert_eq!((u.first_name.as_str(), u.position.as_str(), u.nickname.as_str(), u.email.as_str()), ("", "", "Nick", "x@y.z"));
-        let long = format!(r#"{{"id":"a","username":"b","position":"{}"}}"#, "p".repeat(5000));
-        assert_eq!(serde_json::from_str::<super::Me>(&long).unwrap().position.chars().count(), 300);
-    }
-
-    #[test]
-    fn both_connections_can_build_their_certificate_verifier() {
-        let _ = super::agent();
-        assert!(super::ws_tls().is_ok());
-    }
-
-    /// Needs the internet. Run with `cargo test -- --ignored`.
-    /// A good certificate is accepted; self-signed, expired, wrong-host and untrusted-root ones are refused *because of the certificate*
-    /// (not because the host was unreachable), over both HTTP (ureq) and the WebSocket's rustls config.
-    #[test]
-    #[ignore]
-    fn certificates_are_verified_against_the_os_store() {
-        use std::io::{Read, Write};
-        let handshake = |host: &str| -> Result<(), String> {
-            let cfg = super::ws_tls().map_err(|e| e.to_string())?;
-            let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
-            let mut conn = rustls::ClientConnection::new(cfg, name).map_err(|e| e.to_string())?;
-            let mut tcp = std::net::TcpStream::connect((host, 443)).map_err(|e| format!("connect: {e}"))?;
-            tcp.set_read_timeout(Some(std::time::Duration::from_secs(15))).ok();
-            let mut tls = rustls::Stream::new(&mut conn, &mut tcp);
-            tls.write_all(format!("HEAD / HTTP/1.0\r\nHost: {host}\r\n\r\n").as_bytes()).map_err(|e| e.to_string())?;
-            let mut buf = [0u8; 16];
-            tls.read(&mut buf).map_err(|e| e.to_string())?;
-            Ok(())
-        };
-        assert_eq!(handshake("github.com"), Ok(()), "the network must work for this test to mean anything");
-        for bad in ["self-signed.badssl.com", "expired.badssl.com", "wrong.host.badssl.com", "untrusted-root.badssl.com"] {
-            let e = handshake(bad).expect_err(bad);
-            assert!(e.contains("invalid peer certificate"), "{bad}: expected a certificate error, got: {e}");
-            let e = super::agent().get(format!("https://{bad}")).call().expect_err(bad).to_string();
-            assert!(e.contains("invalid peer certificate"), "{bad} over ureq: expected a certificate error, got: {e}");
-        }
-        assert!(super::agent().get("https://github.com").call().is_ok());
-    }
-
-    #[test]
-    fn ids_are_checked_before_they_reach_a_url() {
-        assert!(super::safe_id("4sx8n3kqbfgx7dhz9yk8wm5eyr").is_ok());
-        for bad in ["", "a/b", "a?b=1", "a b", "../x", "a#b"] {
-            assert!(super::safe_id(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn empty_and_unordered_post_lists_parse() {
-        assert!(super::oldest_first(r#"{"order":[],"posts":{}}"#).unwrap().is_empty()); // start of history
-        let body = r#"{"order":[],"posts":{"b":{"id":"b","user_id":"u","channel_id":"c","message":"2","create_at":2},"a":{"id":"a","user_id":"u","channel_id":"c","message":"1","create_at":1}}}"#;
-        let ids: Vec<String> = super::oldest_first(body).unwrap().into_iter().map(|p| p.id).collect();
-        assert_eq!(ids, ["a", "b"]);
-    }
-
-    #[test]
-    fn broken_attachment_metadata_never_fails_the_page() {
-        let body = r#"{"order":["a"],"posts":{"a":{"id":"a","user_id":"u","channel_id":"c","message":"m","create_at":1,
-            "metadata":{"files":[{"id":"f1","name":"x.png","size":5,"mime_type":"image/png","width":10,"height":20,"has_preview_image":true},
-                                 {"id":7,"name":null}, "nonsense", {"id":"f2","width":"wide"}]}}}}"#;
-        let p = super::oldest_first(body).unwrap();
-        assert_eq!(p[0].metadata.files.len(), 1); // only the well-formed entry survives
-        assert_eq!(p[0].metadata.files[0].id, "f1");
-        for weird in [r#""metadata":null"#, r#""metadata":"x""#, r#""metadata":{"files":"no"}"#, r#""metadata":{"files":null}"#] {
-            let body = format!(r#"{{"order":["a"],"posts":{{"a":{{"id":"a","user_id":"u","channel_id":"c","message":"m",{weird}}}}}}}"#);
-            assert!(super::oldest_first(&body).unwrap()[0].metadata.files.is_empty(), "{weird}");
-        }
-    }
-
-    #[test]
-    fn acknowledgement_and_burn_events_are_read_and_junk_is_ignored() {
-        let ev = |name: &str, data: &str| serde_json::from_str::<serde_json::Value>(&format!(r#"{{"event":"{name}","data":{data}}}"#)).unwrap();
-        let id = "abcdefghijklmnopqrstuvwxyz";
-        let data = format!(r#"{{"acknowledgement":"{{\"user_id\":\"{id}\",\"post_id\":\"{id}\",\"acknowledged_at\":5}}"}}"#);
-        assert!(matches!(super::post_change_event(&ev("post_acknowledgement_added", &data)), Some(super::WsEvent::Ack(true, _))));
-        assert!(matches!(super::post_change_event(&ev("post_acknowledgement_removed", &data)), Some(super::WsEvent::Ack(false, _))));
-        assert!(super::post_change_event(&ev("post_acknowledgement_added", r#"{"acknowledgement":"{\"user_id\":\"../x\",\"post_id\":\"p\"}"}"#)).is_none());
-        assert!(matches!(super::post_change_event(&ev("post_burned", &format!(r#"{{"post_id":"{id}"}}"#))), Some(super::WsEvent::PostDeleted(p, r)) if p == id && r.is_empty()));
-        assert!(super::post_change_event(&ev("post_burned", r#"{"post_id":"../x"}"#)).is_none());
-        // the author hears who opened the post; the reader's own copy of the event (no recipients) and odd values are ignored
-        let post = format!(r#"{{"post":"{{\"id\":\"{id}\"}}","recipients":["{id}","../x",7]}}"#);
-        assert!(matches!(super::post_change_event(&ev("post_revealed", &post)), Some(super::WsEvent::BurnRead(p, who)) if p == id && who == [id.to_string()]));
-        assert!(super::post_change_event(&ev("post_revealed", &format!(r#"{{"post":"{{\"id\":\"{id}\"}}"}}"#))).is_none());
-        assert!(matches!(super::post_change_event(&ev("burn_on_read_all_revealed", &format!(r#"{{"post_id":"{id}","sender_expire_at":9223372036854775807}}"#))), Some(super::WsEvent::BurnAllRead(p, at)) if p == id && at == 4_102_444_800_000));
-        assert!(super::post_change_event(&ev("burn_on_read_all_revealed", &format!(r#"{{"post_id":"{id}"}}"#))).is_none());
-    }
-
-    #[test]
-    fn live_preference_events_keep_only_the_sidebar_ones_and_are_bounded() {
-        let ev = |name: &str, key: &str, text: String| serde_json::json!({"event": name, "data": {key: text}});
-        let list = r#"[{"category":"direct_channel_show","name":"u1","value":"false"},{"category":"theme","name":"","value":"x"}]"#;
-        match super::post_change_event(&ev("preferences_changed", "preferences", list.into())) {
-            Some(super::WsEvent::Prefs(l, false)) => assert_eq!(l.len(), 1),
-            _ => panic!("changed"),
-        }
-        assert!(matches!(super::post_change_event(&ev("preferences_deleted", "preferences", list.into())), Some(super::WsEvent::Prefs(_, true))));
-        let one = r#"{"category":"sidebar_settings","name":"limit_visible_dms_gms","value":"40"}"#;
-        assert!(matches!(super::post_change_event(&ev("preference_changed", "preference", one.into())), Some(super::WsEvent::Prefs(l, false)) if l.len() == 1));
-        assert!(super::post_change_event(&ev("preferences_changed", "preferences", r#"[{"category":"theme"}]"#.into())).is_none());
-        assert!(super::post_change_event(&ev("preferences_changed", "preferences", "not json".into())).is_none());
-        let many = format!("[{}]", vec![r#"{"category":"sidebar_settings","name":"a","value":"1"}"#; 500].join(","));
-        assert!(matches!(super::post_change_event(&ev("preferences_changed", "preferences", many)), Some(super::WsEvent::Prefs(l, _)) if l.len() == super::PREFS_LIVE_MAX));
-    }
-
-    #[test]
-    fn post_change_events_are_parsed_and_junk_is_ignored() {
-        let post = r#"{\"id\":\"p1\",\"user_id\":\"u\",\"channel_id\":\"c\",\"message\":\"hi\",\"root_id\":\"r1\",\"edit_at\":5}"#;
-        let ev = |name: &str, data: &str| serde_json::from_str::<super::Value>(&format!(r#"{{"event":"{name}","data":{data}}}"#)).unwrap();
-        match super::post_change_event(&ev("post_deleted", &format!(r#"{{"post":"{post}"}}"#))) {
-            Some(super::WsEvent::PostDeleted(id, root)) => assert_eq!((id.as_str(), root.as_str()), ("p1", "r1")),
-            _ => panic!("expected PostDeleted"),
-        }
-        match super::post_change_event(&ev("post_edited", &format!(r#"{{"post":"{post}"}}"#))) {
-            Some(super::WsEvent::PostEdited(p)) => assert_eq!((p.message.as_str(), p.edit_at), ("hi", 5)),
-            _ => panic!("expected PostEdited"),
-        }
-        match super::post_change_event(&ev("reaction_added", r#"{"reaction":"{\"user_id\":\"u\",\"post_id\":\"p1\",\"emoji_name\":\"+1\"}"}"#)) {
-            Some(super::WsEvent::Reaction(true, r)) => assert_eq!((r.post_id.as_str(), r.emoji_name.as_str()), ("p1", "+1")),
-            _ => panic!("expected Reaction"),
-        }
-        assert!(matches!(super::post_change_event(&ev("reaction_removed", r#"{"reaction":"{\"user_id\":\"u\",\"post_id\":\"p1\",\"emoji_name\":\"x\"}"}"#)), Some(super::WsEvent::Reaction(false, _))));
-        assert!(super::post_change_event(&ev("reaction_added", r#"{"reaction":"{}"}"#)).is_none()); // no post or emoji: ignored
-        match super::post_change_event(&serde_json::from_str(r#"{"event":"typing","data":{"user_id":"u1","parent_id":""},"broadcast":{"channel_id":"c1"}}"#).unwrap()) {
-            Some(super::WsEvent::Typing(c, u)) => assert_eq!((c.as_str(), u.as_str()), ("c1", "u1")),
-            _ => panic!("expected Typing"),
-        }
-        match super::post_change_event(&serde_json::from_str(r#"{"event":"status_change","data":{"user_id":"u1","status":"dnd"}}"#).unwrap()) {
-            Some(super::WsEvent::Status(u, s, e)) => assert_eq!((u.as_str(), s.as_str(), e), ("u1", "dnd", None)),
-            _ => panic!("expected Status"),
-        }
-        assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"status_change","data":{"user_id":"../","status":"away"}}"#).unwrap()).is_none());
-        match super::post_change_event(&serde_json::from_str(r#"{"event":"post_unread","data":{"last_viewed_at":99,"msg_count":4,"mention_count":1},"broadcast":{"channel_id":"c1"}}"#).unwrap()) {
-            Some(super::WsEvent::Unread(c, at)) => assert_eq!((c.as_str(), at.last_viewed_at, at.msg_count, at.mention_count), ("c1", 99, 4, 1)),
-            _ => panic!("no unread event"),
-        }
-        assert!(matches!(super::post_change_event(&serde_json::from_str(r#"{"event":"open_dialog","data":{"dialog":"{}"}}"#).unwrap()), Some(super::WsEvent::Dialog)));
-        assert!(super::post_change_event(&serde_json::from_str(r#"{"event":"post_unread","data":{},"broadcast":{"channel_id":"../x"}}"#).unwrap()).is_none());
-        for not_typing in [r#"{"event":"typing","data":{"user_id":"u1","parent_id":"root"},"broadcast":{"channel_id":"c1"}}"#, r#"{"event":"typing","data":{"user_id":"u1"},"broadcast":{}}"#, r#"{"event":"typing","data":{"user_id":"../x"},"broadcast":{"channel_id":"c1"}}"#] {
-            assert!(super::post_change_event(&serde_json::from_str(not_typing).unwrap()).is_none(), "{not_typing}");
-        }
-        for e in ["thread_updated", "thread_follow_changed", "thread_read_changed"] {
-            assert!(matches!(super::post_change_event(&ev(e, r#"{}"#)), Some(super::WsEvent::Threads)), "{e}");
-        }
-        for e in ["sidebar_category_created", "sidebar_category_updated", "sidebar_category_deleted", "sidebar_category_order_updated"] {
-            let live: serde_json::Value = serde_json::from_str(&format!(r#"{{"event":"{e}","data":{{}},"broadcast":{{"team_id":"t1"}}}}"#)).unwrap();
-            assert!(matches!(super::post_change_event(&live), Some(super::WsEvent::Categories(t)) if t == "t1"), "{e}");
-            let bad: serde_json::Value = serde_json::from_str(&format!(r#"{{"event":"{e}","data":{{}},"broadcast":{{"team_id":"../x"}}}}"#)).unwrap();
-            assert!(super::post_change_event(&bad).is_none(), "{e}");
-            assert!(matches!(super::post_change_event(&ev(e, "{}")), Some(super::WsEvent::Categories(t)) if t.is_empty()), "{e}"); // no team: every team
-        }
-        for junk in [ev("post_edited", r#"{}"#), ev("post_edited", r#"{"post":"not json"}"#), ev("post_edited", r#"{"post":5}"#), ev("typing", r#"{}"#), ev("post_deleted", r#"{"post":"{}"}"#)] {
-            assert!(super::post_change_event(&junk).is_none());
-        }
-    }
-
-    #[test]
-    fn emoji_names_are_checked_before_they_reach_a_url() {
-        for ok in ["+1", "-1", "smile", "tada", "thumbsup", "flag-us", "a_b", "100"] {
-            assert!(super::valid_emoji_name(ok), "{ok}");
-        }
-        assert!(super::valid_emoji_name("PartyParrot")); // custom emoji may use capitals
-        assert_eq!(super::reaction_path("u1", "p1", "+1").unwrap(), "/users/u1/posts/p1/reactions/+1");
-        assert!(super::reaction_path("u1", "p/1", "x").is_err() && super::reaction_path("u1", "p1", "a b").is_err());
-        for bad in ["", "a b", "a/b", "../x", "a?b", "a#b", "😄", "a%2Fb", &"x".repeat(65)] {
-            assert!(!super::valid_emoji_name(bad), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn malformed_reactions_are_skipped_not_fatal() {
-        let body = r#"{"order":["a"],"posts":{"a":{"id":"a","user_id":"u","channel_id":"c","message":"m","create_at":1,
-            "metadata":{"reactions":[{"user_id":"u1","post_id":"a","emoji_name":"+1"},{"emoji_name":5},"junk",
-              {"user_id":"u2","post_id":"a","emoji_name":"bad name\n"},{"user_id":"u3","post_id":"a","emoji_name":"PartyParrot"}]}}}}"#;
-        let p = super::oldest_first(body).unwrap();
-        let names: Vec<&str> = p[0].metadata.reactions.iter().map(|r| r.emoji_name.as_str()).collect();
-        assert_eq!(names, ["+1", "PartyParrot"]);
-    }
-
-    #[test]
-    fn refetch_policy_waits_out_a_flapping_server() {
-        use super::{Refetch, refetch_policy};
-        use std::time::Duration;
-        assert_eq!(refetch_policy(false, Duration::ZERO), Refetch::No); // first connection: nothing was missed
-        assert_eq!(refetch_policy(true, Duration::from_secs(60)), Refetch::Now);
-        assert_eq!(refetch_policy(true, Duration::from_secs(1)), Refetch::Later);
-    }
-
-    #[test]
-    fn normalize_accepts_https_and_rejects_the_rest() {
-        let n = super::normalize;
-        assert_eq!(n("chat.example.com").unwrap(), "https://chat.example.com");
-        assert_eq!(n("  https://Chat.Example.com/ ").unwrap(), "https://chat.example.com");
-        assert_eq!(n("https://example.com:8065/mm/").unwrap(), "https://example.com:8065/mm");
-        assert_eq!(n("http://localhost:8065").unwrap(), "http://localhost:8065");
-        assert!(n("http://chat.example.com").is_err()); // would send the password in the clear
-        assert!(n("ftp://chat.example.com").is_err());
-        assert!(n("https://user:pw@chat.example.com").is_err());
-        assert!(n("https://chat.example.com/?x=1").is_err());
-        assert!(n("https://chat.example.com/#f").is_err());
-        assert!(n("").is_err());
-    }
-
-    #[test]
-    fn pinned_and_saved_lists_are_newest_first_once_and_capped_and_flag_bodies_use_safe_ids() {
-        let p = |id: &str, at: i64| format!(r#""{id}":{{"id":"{id}","channel_id":"c","user_id":"u","message":"m","create_at":{at},"is_pinned":true}}"#);
-        let body = format!(r#"{{"order":["a","gone","b","a"],"posts":{{{},{}}}}}"#, p("a", 1), p("b", 5));
-        let l: super::PostList = serde_json::from_str(&body).unwrap();
-        let got = super::newest_of(l, 10);
-        assert_eq!(got.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
-        assert!(got.iter().all(|x| x.is_pinned));
-        let l: super::PostList = serde_json::from_str(&body).unwrap();
-        assert_eq!(super::newest_of(l, 1).len(), 1);
-        let v = super::flag_body("me1", "post1").unwrap();
-        assert_eq!(v, serde_json::json!([{"user_id": "me1", "category": "flagged_post", "name": "post1", "value": "true"}]));
-        assert!(super::flag_body("", "post1").is_err());
-        assert!(super::flag_body("me1", "../x").is_err());
-    }
-
-    #[test]
-    fn search_results_keep_the_servers_order_skip_unsent_posts_and_are_capped() {
-        let p = |id: &str| format!(r#""{id}":{{"id":"{id}","channel_id":"c","user_id":"u","message":"m","create_at":1}}"#);
-        let body = format!(r#"{{"order":["b","gone","a"],"posts":{{{},{}}}}}"#, p("a"), p("b"));
-        let l: super::PostList = serde_json::from_str(&body).unwrap();
-        assert_eq!(super::newest_first(l).iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
-        let ids: Vec<String> = (0..80).map(|i| format!("p{i}")).collect();
-        let body = format!(r#"{{"order":{},"posts":{{{}}}}}"#, serde_json::to_string(&ids).unwrap(), ids.iter().map(|i| p(i)).collect::<Vec<_>>().join(","));
-        assert_eq!(super::newest_first(serde_json::from_str(&body).unwrap()).len(), 50);
-        assert!(super::newest_first(serde_json::from_str(r#"{"order":[],"posts":{}}"#).unwrap()).is_empty());
-    }
-
-    #[test]
-    fn user_updated_carries_a_custom_status_only_with_props() {
-        let ev = |j: &str| super::post_change_event(&serde_json::from_str(j).unwrap());
-        match ev(r#"{"event":"user_updated","data":{"user":{"id":"u1","props":{"customStatus":"{\"emoji\":\"calendar\",\"text\":\"Busy\"}"}}}}"#) {
-            Some(super::WsEvent::UserProps(u, Some(c))) => assert_eq!((u.as_str(), c.text.as_str()), ("u1", "Busy")),
-            _ => panic!("expected UserProps"),
-        }
-        assert!(matches!(ev(r#"{"event":"user_updated","data":{"user":{"id":"u1","props":{}}}}"#), Some(super::WsEvent::UserProps(_, None))), "props without a status clears it");
-        assert!(ev(r#"{"event":"user_updated","data":{"user":{"id":"u1"}}}"#).is_none(), "a trimmed user says nothing");
-        assert!(ev(r#"{"event":"user_updated","data":{"user":{"id":"../","props":{}}}}"#).is_none());
-        let me: super::Me = serde_json::from_str(r#"{"id":"u1","username":"a","props":{"customStatus":"{\"text\":\"x\"}"}}"#).unwrap();
-        assert_eq!(me.custom_status.unwrap().text, "x");
-        let odd: super::Me = serde_json::from_str(r#"{"id":"u1","username":"a","props":"junk"}"#).unwrap();
-        assert!(odd.custom_status.is_none());
-    }
-
-    #[test]
-    fn only_the_four_known_statuses_can_be_sent() {
-        let c = super::Client::from_token("https://localhost:1", "t").unwrap();
-        for bad in ["", "Online", "busy", "online\n", "dnd; drop"] {
-            assert_eq!(c.set_status("abc123", bad).unwrap_err().to_string(), "unknown status", "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn posts_come_out_oldest_first() {
-        let body = r#"{"order":["b","a"],"posts":{
-            "a":{"id":"a","user_id":"u","channel_id":"c","message":"first","create_at":1},
-            "b":{"id":"b","user_id":"u","channel_id":"c","message":"second"}}}"#;
-        let p = super::oldest_first(body).unwrap();
-        assert_eq!(p.iter().map(|p| p.message.as_str()).collect::<Vec<_>>(), ["first", "second"]);
-    }
-
-    #[test]
-    fn favorite_and_mute_bodies_and_member_parsing() {
-        let v = super::favorite_body("me1", "ch1").unwrap();
-        assert_eq!(v, serde_json::json!([{"user_id": "me1", "category": "favorite_channel", "name": "ch1", "value": "true"}]));
-        assert!(super::favorite_body("me1", "../x").is_err());
-        assert!(super::favorite_body("", "ch1").is_err());
-        assert_eq!(super::mute_props(true), serde_json::json!({"mark_unread": "mention"}));
-        assert_eq!(super::mute_props(false), serde_json::json!({"mark_unread": "all"}));
-        let m = |j: &str| serde_json::from_str::<super::Member>(j).unwrap().muted();
-        assert!(m(r#"{"channel_id":"c","msg_count":1,"mention_count":0,"notify_props":{"mark_unread":"mention","desktop":"default"}}"#));
-        assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0,"notify_props":{"mark_unread":"all"}}"#));
-        assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0,"notify_props":null}"#));
-        assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0}"#));
-        assert!(!m(r#"{"channel_id":"c","msg_count":1,"mention_count":0,"notify_props":{"mark_unread":5}}"#));
-    }
-
-    /// A one-shot local server: reads the request, writes `reply`, closes.
-    fn serve(reply: Vec<u8>) -> String {
-        use std::io::{Read, Write};
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", l.local_addr().unwrap());
-        std::thread::spawn(move || {
-            if let Ok((mut c, _)) = l.accept() {
-                let mut buf = [0u8; 4096];
-                let mut got = Vec::new();
-                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match c.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => got.extend_from_slice(&buf[..n]),
-                    }
-                }
-                let _ = c.write_all(&reply);
-            }
-        });
-        url
-    }
-
-    #[test]
-    fn server_error_text_is_one_short_clean_line() {
-        let hostile = format!("500: a\u{202e}b\nc\u{200b}d{}", "x".repeat(10_000));
-        let shown = crate::clean_to(&hostile, crate::ERR_MAX);
-        assert!(shown.chars().count() <= crate::ERR_MAX + 1 && shown.starts_with("500: abcd") && !shown.contains(['\n', '\u{202e}', '\u{200b}']));
-    }
-
-    fn saved_names(dir: &std::path::Path) -> Vec<String> {
-        std::fs::read_dir(dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
-    }
-
-    #[test]
-    fn a_download_over_the_limit_or_cut_short_is_an_error_and_leaves_nothing() {
-        let dir = std::env::temp_dir().join(format!("matterless-dl-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let run = |reply: Vec<u8>, max: u64| {
-            let c = super::Client::from_token(&serve(reply), "t").unwrap();
-            crate::files::save_file(&dir, true, "big.bin", |f| c.download_to("abc", max, f).map(|_| ()).map_err(|e| std::io::Error::other(e.to_string())))
-        };
-        // no Content-Length, closes after more than the limit
-        let mut big = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
-        big.extend(std::iter::repeat_n(b'x', 5000));
-        assert!(run(big, 100).is_err());
-        // Content-Length says 1000 but the connection ends after 5 bytes
-        assert!(run(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nhello".to_vec(), 100).is_err());
-        // Content-Length above the limit
-        let mut huge = b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n".to_vec();
-        huge.extend(std::iter::repeat_n(b'x', 5000));
-        assert!(run(huge, 100).is_err());
-        // a refusal
-        assert!(run(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(), 100).is_err());
-        assert_eq!(saved_names(&dir), Vec::<String>::new(), "nothing, not even a temp file, stays");
-        // and an honest one works
-        let ok = run(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_vec(), 100).unwrap();
-        assert_eq!(std::fs::read(&ok).unwrap(), b"hello");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
+/// The scheduled list is an object; anything else is a cut-off or foreign answer (`call` makes it `Null`), not "nothing scheduled".
+fn listing(v: Value) -> R<Value> {
+    if v.is_object() { Ok(v) } else { Err("unexpected answer".into()) }
 }
+
+#[cfg(test)]
+mod tls_test;
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -9,6 +9,9 @@ impl App {
     /// What the rows of the lists asked for: open a thread or a picture, edit, delete, react, pin, save, and so on.
     pub(crate) fn apply_post_actions(&mut self, fa: &mut FrameActs) {
         for a in std::mem::take(&mut fa.actions) {
+            if let Some(c) = a.card {
+                self.card_click(c);
+            }
             if a.thread.is_some() {
                 fa.open_thread = a.thread;
             }
@@ -21,17 +24,32 @@ impl App {
             if let Some((id, name, open)) = a.file {
                 self.file_action(&id, &name, open);
             }
+            if let Some((id, name)) = a.save_as {
+                self.save_as(&id, &name);
+            }
+            if let Some(id) = a.link {
+                self.copy_public_link(&id);
+            }
             if let Some((id, text)) = a.edit_start {
                 self.begin_edit(id, text);
             }
             if a.edit_cancel {
-                *self.editing.borrow_mut() = None;
+                *self.edit.open.borrow_mut() = None;
             }
             if let Some((id, text)) = a.edit_save {
-                self.finish_edit(id, text);
+                let me = self.my_id().to_string();
+                let theirs = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id && p.user_id != me && !text.trim().is_empty() && p.message != text);
+                if theirs {
+                    self.edit.confirm = Some((id, Some(text))); // the editor stays open until the answer
+                } else {
+                    self.finish_edit(id, text);
+                }
             }
             if let Some(id) = a.delete {
-                self.confirm_delete = Some(id);
+                self.edit.confirm = Some((id, None));
+            }
+            if let Some(id) = a.history {
+                self.open_history(id);
             }
             if let Some((post, emoji)) = a.react {
                 self.toggle_reaction(post, emoji);
@@ -58,6 +76,12 @@ impl App {
             if let Some(post) = a.unread {
                 self.mark_unread(post);
             }
+            if let Some(id) = a.forward {
+                self.open_forward(id);
+            }
+            if let Some((id, at)) = a.remind {
+                self.remind(id, at);
+            }
             if let Some(id) = a.profile {
                 self.open_profile(id);
             }
@@ -67,12 +91,18 @@ impl App {
     /// Older messages, the thread and its reply box, the send of a reply, name lookups and the presence of my direct-message partners.
     pub(crate) fn apply_requests(&mut self, ui: &mut egui::Ui, fa: &mut FrameActs) {
         if fa.load_older
-            && self.loading_older.is_none()
+            && self.list.loading_older.is_none()
             && let (Some(channel), Some(before)) = (self.current.clone(), oldest_id(&self.posts).map(String::from))
         {
-            self.loading_older = Some(before.clone());
-            self.post_cap = usize::MAX; // live posts must not trim the oldest one while we wait: the answer is matched to it
+            self.list.loading_older = Some(before.clone());
+            self.list.cap = usize::MAX; // live posts must not trim the oldest one while we wait: the answer is matched to it
             self.cmd(Cmd::Older { channel, before });
+        }
+        if fa.load_newer {
+            self.load_newer();
+        }
+        if fa.to_latest {
+            self.show_latest();
         }
         if let Some(root) = fa.open_thread.take() {
             self.open_thread(root);
@@ -86,7 +116,7 @@ impl App {
         if let Some(id) = fa.th_id.take() {
             if let Some(n) = fa.th_accept.take() {
                 self.comp_accept(ui.ctx(), id, n, true);
-            } else if fa.th_focus || self.comp.as_ref().is_some_and(|c| c.thread) {
+            } else if fa.th_focus || self.comp.open.as_ref().is_some_and(|c| c.thread) {
                 self.comp_refresh(ui.ctx(), fa.th_word.take(), true);
             }
         }
@@ -94,28 +124,33 @@ impl App {
             self.status = n.into();
         }
         if let Some((root, channel)) = fa.thread_pick.take() {
-            self.pickers += 1;
-            attach::pick(ui.ctx(), &self.attach_tx, Dest::Thread(root, channel), self.attach_gen);
+            self.attach.pickers += 1;
+            attach::pick(ui.ctx(), &self.attach_tx, Dest::Thread(root, channel));
         }
-        if let Some((root, cap)) = fa.earlier_replies.take() {
-            self.cmd(Cmd::Thread(root, cap));
+        if std::mem::take(&mut fa.earlier_replies) {
+            self.fetch_thread();
             ui.ctx().request_repaint();
         }
+        if let Some((channel, root)) = fa.thread_typing.take() {
+            self.say_typing(channel, root);
+        }
+        if let Some((key, act)) = fa.draft_note.take() {
+            self.note_act(&key, act);
+        }
         if let Some((channel, root, msg, files)) = fa.reply.take() {
-            self.status.clear();
-            if files.is_empty() && self.try_command(&channel, &root, &msg) {
-                // sent as a command, not as a post
-            } else {
-                self.cmd(Cmd::Send { channel, root, msg, files, opts: Default::default(), send_id: 0 });
-            }
+            self.send_post(channel, root, msg, files, Default::default()); // (priority and burn-on-read are the channel box's only)
+        }
+        if let Some(act) = fa.unsent.take() {
+            self.apply_unsent(act);
+            ui.ctx().request_repaint();
         }
         for id in std::mem::take(&mut fa.ask) {
             self.lookup(&id);
         }
         self.lookup_dm_names();
         // presence of my direct-message partners: ask now and then (live changes arrive as events after the first answer)
-        if self.now - self.presence_asked > 60.0 && !self.channels.is_empty() {
-            self.presence_asked = self.now;
+        if self.now - self.who.presence_asked > 60.0 && !self.channels.is_empty() {
+            self.who.presence_asked = self.now;
             let me = self.my_id().to_string();
             let ids: Vec<String> = std::iter::once(me.as_str()).chain(self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| dm_other(&c.name, &me))).map(String::from).take(500).collect(); // me and 499 partners
             if !ids.is_empty() {
@@ -132,48 +167,63 @@ impl App {
         self.flush_lookups();
         // Ask once for each picture that is not known yet.
         // at most NEW_AVATARS a frame: the rest are asked again by the next frame (their rows still lack the picture)
-        for id in std::mem::take(&mut *self.want_avatars.borrow_mut()).into_iter().take(NEW_AVATARS) {
-            if let std::collections::hash_map::Entry::Vacant(e) = self.avatars.entry(id.clone()) {
+        for id in std::mem::take(&mut *self.pics.want_avatars.borrow_mut()).into_iter().take(NEW_AVATARS) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.pics.avatars.entry(id.clone()) {
                 e.insert(PicState::Loading);
                 self.cmd(Cmd::Media(Key::Avatar(id)));
             }
         }
         self.evict_avatars();
         self.ask_team_icons();
-        for (id, want) in std::mem::take(&mut *self.want_files.borrow_mut()) {
-            if let std::collections::hash_map::Entry::Vacant(e) = self.files.entry(id.clone()) {
+        for (id, want) in std::mem::take(&mut *self.pics.want_files.borrow_mut()) {
+            if self.burn.gone_files.contains(&id) {
+                continue; // whatever still lists it: its message burned
+            }
+            if let std::collections::hash_map::Entry::Vacant(e) = self.pics.files.entry(id.clone()) {
                 e.insert(PicState::Loading);
-                self.file_last_drawn.insert(id.clone(), self.frame);
+                self.pics.files_drawn.insert(id.clone(), self.frame);
                 self.cmd(Cmd::Media(match want {
                     Want::Video => Key::Video(id),
-                    Want::Gif => Key::Gif(id),
-                    Want::Picture => Key::Picture(id),
+                    Want::Gif if !self.pics.still_only.contains(&id) => Key::Gif(id),
+                    Want::Gif | Want::Picture => Key::Picture(id),
                 }));
             }
         }
-        for id in std::mem::take(&mut *self.seen_files.borrow_mut()) {
-            self.file_last_drawn.insert(id, self.frame);
+        for id in std::mem::take(&mut *self.pics.seen_files.borrow_mut()) {
+            self.pics.files_drawn.insert(id, self.frame);
         }
         self.evict_pictures();
+        if self.custom.reread_due(self.now) {
+            self.cmd(Cmd::CustomEmoji);
+        }
         for id in self.custom.tick(self.frame) {
             self.cmd(Cmd::Media(Key::Emoji(id)));
         }
         if let Some(f) = fa.view_image.take() {
-            if !self.files.contains_key(&f.id) {
-                self.want_files.borrow_mut().push((f.id.clone(), Want::Picture));
-            }
-            self.viewer = Some(f);
-        }
-        if let Some(f) = fa.play_video.take() {
-            self.viewer = None;
             ui.ctx().memory_mut(|m| {
                 if let Some(id) = m.focused() {
-                    m.surrender_focus(id); // the message box must not take the space bar meant for the player
+                    m.surrender_focus(id); // the arrow keys belong to the viewer, not the message box
                 }
             });
-            self.player = Some(player::Player::new(&f));
-            self.cmd(Cmd::PlayVideo(f.id));
+            self.media.viewer = Some(f);
+            ui.ctx().request_repaint(); // the viewer asks for what it shows when it is drawn
         }
+        if let Some(f) = fa.play_video.take() {
+            self.play_media(ui.ctx(), &f);
+        }
+    }
+
+    /// Open the player on a video or a sound file.
+    pub(crate) fn play_media(&mut self, ctx: &egui::Context, f: &FileInfo) {
+        self.media.viewer = None;
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id); // the message box must not take the space bar meant for the player
+            }
+        });
+        let p = player::Player::new(f);
+        self.cmd(Cmd::PlayVideo { id: f.id.clone(), size: f.size.max(0) as u64, burn: self.is_burn_file(&f.id), closed: p.closed() });
+        self.media.player = Some(p);
     }
 
     /// What the panels asked for, applied in the order of `main_ui`. False after a sign-out: nothing else is drawn this frame.
@@ -189,6 +239,9 @@ impl App {
         }
         if fa.open_details {
             self.open_details();
+        }
+        if let Some(id) = fa.open_profile.take() {
+            self.open_profile(id);
         }
         if fa.open_files {
             self.open_files();
@@ -244,9 +297,13 @@ impl App {
         if let Some(i) = fa.ask_role.take() {
             self.team_role_ask(i);
         }
+        if let Some((id, slot)) = fa.move_team.take() {
+            self.move_team(&id, slot);
+        }
         if let Some((i, a)) = fa.team_menu_act.take() {
             self.team_act(i, a);
         }
+        self.apply_entries(fa);
         if let Some(id) = fa.pick_channel.take() {
             self.open_channel(id);
         }

@@ -6,7 +6,7 @@
 
 use crate::api::Post;
 use crate::icons::{self, Icon};
-use crate::settings::pal;
+use crate::settings::{PRESETS, Theme, pal};
 use eframe::egui::{self, Color32, FontId, Sense, vec2};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -52,7 +52,7 @@ impl Level {
             Level::Urgent => "urgent",
         }
     }
-    fn color(self) -> Color32 {
+    pub(crate) fn color(self) -> Color32 {
         if self == Level::Urgent { pal().error } else { pal().accent }
     }
 }
@@ -94,7 +94,7 @@ impl Prio {
     }
 }
 
-/// What the server offers (from `GET /config/client?format=old`; every switch is a string "true"/"false" there). Off when unreadable.
+/// What the server offers and asks for (from `GET /config/client?format=old`; every switch is a string "true"/"false" there). Off when unreadable.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Caps {
     pub priority: bool,
@@ -103,6 +103,65 @@ pub struct Caps {
     pub interval_min: u32,
     pub burn: bool,
     pub burn_secs: u32,
+    /// Webhooks may replace the name / picture of their posts.
+    pub override_name: bool,
+    pub override_icon: bool,
+    /// Ask before @all, @channel or @here in a big channel.
+    pub confirm_mentions: bool,
+    /// Public file links are switched on.
+    pub public_link: bool,
+    /// Scheduled messages: the server only says so when it is licensed and the setting is on.
+    pub scheduled: bool,
+    /// Scheduled messages may repeat every week.
+    pub weekly: bool,
+    /// Collapsed reply threads are on for me (from the server's config and my preference, see `threads::crt_on`; not set by `parse`).
+    pub crt: bool,
+    /// The server leaves collapsed reply threads to each user: its default (`None`: fixed for everyone).
+    pub crt_default: Option<bool>,
+    /// The server keeps drafts for all of my devices.
+    pub sync_drafts: bool,
+    /// The server says it has no image proxy: link pictures load straight from their sites, like in its own web app. Anything else
+    /// (also an unreadable answer) counts as "has one": nothing is loaded directly.
+    pub no_image_proxy: bool,
+    /// LaTeX is drawn as formulas: in `latex` code blocks, and (only with the first) also between `$` signs in text.
+    pub latex: bool,
+    pub inline_latex: bool,
+    /// The server says its own (custom) emoji are switched off: it refuses uploads.
+    pub no_custom_emoji: bool,
+    /// The server says it sends no push notifications / no email notifications to anyone.
+    pub no_push: bool,
+    pub no_email: bool,
+    /// The server shows nobody when people were last active.
+    pub last_active: bool,
+    /// The theme of an account that has set none (None: Mattermost's own default).
+    pub default_theme: Option<Theme>,
+    /// For an account whose theme follows the system (newer servers).
+    pub theme_rules: ThemeRules,
+}
+
+/// What a server lets an account choose whose theme follows the system. A server that says nothing has no such accounts.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ThemeRules {
+    pub no_choice: bool,
+    /// The default dark and light theme.
+    pub defaults: [Option<Theme>; 2],
+    /// The presets that may be used, light ones first; empty: all.
+    pub allowed: Vec<Theme>,
+    /// Themes with colours of their own may be used.
+    pub custom: bool,
+}
+
+impl ThemeRules {
+    fn parse(v: &Value) -> ThemeRules {
+        let text = |k: &str| v[k].as_str().unwrap_or("");
+        let preset = |k: &str| Theme::preset(text(k).trim());
+        let names = || text("AllowedThemes").split(',').map(str::trim).filter(|n| !n.is_empty());
+        let mut allowed: Vec<Theme> = PRESETS.into_iter().filter(|t| names().any(|n| Theme::preset(n) == Some(*t))).collect();
+        if allowed.is_empty() && names().next().is_some() {
+            allowed.push(preset("DefaultTheme").unwrap_or(Theme::Denim)); // only names that nobody knows
+        }
+        ThemeRules { no_choice: text("EnableThemeSelection") == "false", defaults: [preset("DefaultDarkTheme"), preset("DefaultLightTheme")], allowed, custom: text("AllowCustomThemes") == "true" }
+    }
 }
 
 impl Caps {
@@ -120,6 +179,24 @@ impl Caps {
             interval_min: num("PersistentNotificationIntervalMinutes").clamp(1, 1440),
             burn: on("EnableBurnOnRead") && on("FeatureFlagBurnOnRead"),
             burn_secs: num("BurnOnReadDurationSeconds"),
+            override_name: on("EnablePostUsernameOverride"),
+            override_icon: on("EnablePostIconOverride"),
+            confirm_mentions: on("EnableConfirmNotificationsToChannel"),
+            public_link: on("EnablePublicLink"),
+            scheduled: on("ScheduledPosts"),
+            weekly: on("FeatureFlagRecurringScheduledPosts"),
+            last_active: on("EnableLastActiveTime"),
+            default_theme: v["DefaultTheme"].as_str().and_then(Theme::preset),
+            theme_rules: ThemeRules::parse(v),
+            crt: false,
+            crt_default: None,
+            sync_drafts: on("AllowSyncedDrafts"),
+            no_image_proxy: v["HasImageProxy"].as_str() == Some("false"),
+            latex: on("EnableLatex"),
+            inline_latex: on("EnableLatex") && on("EnableInlineLatex"),
+            no_custom_emoji: v["EnableCustomEmoji"].as_str() == Some("false"),
+            no_push: v["SendPushNotifications"].as_str() == Some("false"),
+            no_email: v["SendEmailNotifications"].as_str() == Some("false"),
         }
     }
 }
@@ -134,8 +211,8 @@ pub fn short_span(secs: u32) -> String {
     }
 }
 
-/// What the channel box will send beyond the text: priority and burn-on-read, for one channel (a switch to another channel resets it,
-/// so an "urgent" is never carried into the wrong place).
+/// What the channel box will send beyond the text: priority and burn-on-read, for one channel. It stays with that channel's draft (see
+/// `SendState::switch_box`), so an "urgent" is never carried into the wrong place and burn-on-read text never turns into a plain message.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SendOpts {
     pub channel: String,
@@ -144,13 +221,6 @@ pub struct SendOpts {
 }
 
 impl SendOpts {
-    /// Forget everything when the box moved to another channel.
-    pub fn for_channel(&mut self, channel: &str) {
-        if self.channel != channel {
-            *self = SendOpts { channel: channel.to_string(), ..Default::default() };
-        }
-    }
-
     pub fn is_set(&self) -> bool {
         self.prio.is_set() || self.burn
     }
@@ -212,16 +282,38 @@ pub fn add_recipients(list: &mut Vec<String>, new: &[String]) {
 }
 
 /// `props.expire_at` (when an unopened burn-on-read post is deleted for everyone) and `props.read_duration` (how long a reader has, per
-/// post), both milliseconds, 0 when absent or odd.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct BurnProps {
+/// post), both milliseconds, 0 when absent or odd. `about`: the people a join/leave notice concerns (well-formed usernames only).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PostProps {
     pub expire_at: i64,
     pub read_ms: i64,
+    pub about: Vec<String>,
+    /// The server leaves this post out of the unread counts and tells nobody (`silent_notification`, unless `force_notification`).
+    pub silent: bool,
+    /// The old and new value of a header or purpose change.
+    pub old: String,
+    pub new: String,
+    /// The bot and webhook marks of the same `props` object.
+    pub bot: crate::botpost::BotProps,
+    /// Bot cards (`props.attachments`).
+    pub cards: Vec<crate::cards::Card>,
+    /// The channels its text names with `~` that the server says I may know of (`props.channel_mentions`): (URL name, its team's).
+    pub channels: Vec<(String, String)>,
 }
 
-impl BurnProps {
-    pub fn from_json(props: &Value) -> BurnProps {
-        BurnProps { expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS) }
+/// Most channels taken from `props.channel_mentions` of one post.
+const MAX_CHANNELS: usize = 50;
+
+impl PostProps {
+    pub fn from_json(props: &Value) -> PostProps {
+        let username = |s: &&str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        let about = ["username", "addedUsername", "removedUsername"].iter().filter_map(|k| props[*k].as_str()).filter(username).map(String::from).collect();
+        let text = |a: &str, b: &str| props[a].as_str().or_else(|| props[b].as_str()).unwrap_or("").chars().take(600).collect();
+        let (old, new) = (text("old_header", "old_purpose"), text("new_header", "new_purpose"));
+        let channels = props["channel_mentions"].as_object().into_iter().flatten().filter_map(|(name, c)| Some((name.clone(), c["team_name"].as_str()?.to_string()))).take(MAX_CHANNELS).collect();
+        let force = &props["force_notification"];
+        let silent = props["silent_notification"] == true && force != &Value::Bool(true) && force.as_str().is_none_or(str::is_empty);
+        PostProps { silent, channels, old, new, expire_at: clamp_ms(props["expire_at"].as_i64().unwrap_or(0)), read_ms: props["read_duration"].as_i64().unwrap_or(0).clamp(0, MAX_READ_MS), about, bot: crate::botpost::BotProps::from_json(props), cards: crate::cards::parse(&props["attachments"]) }
     }
 }
 
@@ -264,7 +356,7 @@ impl AuthorView {
         let of = members.filter(|m| *m >= 2).map(|m| usize::try_from(m - 1).unwrap_or(0).max(read));
         let left = skew.and_then(|k| {
             let now = wall_ms.saturating_add(k);
-            let (all, at) = if p.metadata.expire_at > 0 { (true, p.metadata.expire_at) } else { (false, p.burn.expire_at) };
+            let (all, at) = if p.metadata.expire_at > 0 { (true, p.metadata.expire_at) } else { (false, p.props.expire_at) };
             let ms = clamp_ms(at) - now;
             (at > 0 && ms > 0).then_some(if all { Left::Everyone(ms) } else { Left::Unread(ms) })
         });
@@ -324,16 +416,34 @@ pub fn is_burn(p: &Post) -> bool {
     p.kind == "burn_on_read"
 }
 
+/// What is kept of a burn-on-read message to clean up after it: its ids, and the ids of its files and the addresses of its previews. None of its text.
+pub fn burn_note(p: &Post) -> Post {
+    use crate::embeds::Embed;
+    let files = p.metadata.files.iter().map(|f| crate::api::FileInfo { id: f.id.clone(), ..Default::default() }).collect();
+    let bare = |e: &Embed| match e {
+        Embed::Card { url, image, .. } => Some(Embed::Card { site: String::new(), title: String::new(), text: String::new(), url: url.clone(), image: image.clone() }),
+        Embed::Image { .. } => Some(e.clone()),
+        Embed::Quote { .. } => None,
+    };
+    let metadata = crate::api::Metadata { files, embeds: p.metadata.embeds.iter().filter_map(bare).collect(), ..Default::default() };
+    Post { message: String::new(), props: Default::default(), metadata, ..p.clone() }
+}
+
 /// What the server answered differently from what a send asked for (burn-on-read, priority level): a warning for the status line, or
 /// `None` when it matches. A server that ignores the burn type would otherwise leave a "burning" secret in the channel for good.
 pub fn unapplied(o: &SendOpts, p: &Post) -> Option<String> {
-    if o.burn && !is_burn(p) {
+    unapplied_to(o, is_burn(p), p.metadata.priority.unwrap_or_default())
+}
+
+/// `unapplied` for an answer that is not a `Post` (a stored scheduled message).
+pub fn unapplied_to(o: &SendOpts, burns: bool, got: Prio) -> Option<String> {
+    if o.burn && !burns {
         return Some("The server did not apply burn-on-read: this message was sent as a normal message".into());
     }
-    if !o.prio.is_set() {
+    // a burn-on-read post is answered without its priority
+    if !o.prio.is_set() || (burns && got == Prio::default()) {
         return None;
     }
-    let got = p.metadata.priority.unwrap_or_default();
     let want = Prio { persistent: o.prio.persistent && o.prio.level == Level::Urgent, ..o.prio }; // what `add_to` sends
     if want.level != got.level {
         Some(format!("The server did not apply the {} priority: this message was sent as a normal message", want.level.label().to_lowercase()))
@@ -342,6 +452,12 @@ pub fn unapplied(o: &SendOpts, p: &Post) -> Option<String> {
     } else {
         (want.persistent != got.persistent).then(|| "The server did not apply persistent notifications on this message".into())
     }
+}
+
+/// The answer to a create, read once more when it lacks what was asked for: the server answers a second try of the same message with the
+/// post it already made, without its priority (seen on 12.2.1).
+pub fn confirmed<P>(posted: P, lost: impl Fn(&P) -> bool, read: impl FnOnce(&P) -> Option<P>) -> P {
+    if lost(&posted) { read(&posted).unwrap_or(posted) } else { posted }
 }
 
 /// `left_ms`: what is left of the time I have to read it, from the local monotonic deadline made when I opened it here (never from
@@ -396,9 +512,9 @@ impl Deadline {
 /// The time of an HTTP `Date` header in milliseconds: the three forms HTTP allows (IMF-fixdate, RFC 850, asctime); `None` for anything else.
 pub fn parse_http_date(d: &str) -> Option<i64> {
     let d = d.trim();
-    chrono::DateTime::parse_from_rfc2822(d).ok().map(|t| t.timestamp_millis()).or_else(|| {
-        ["%A, %d-%b-%y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"].iter().find_map(|f| chrono::NaiveDateTime::parse_from_str(d, f).ok()).map(|t| t.and_utc().timestamp_millis())
-    })
+    let utc = |f| jiff::civil::DateTime::strptime(f, d).and_then(|t| jiff::tz::TimeZone::UTC.to_timestamp(t));
+    let at = jiff::fmt::rfc2822::parse(d).map(|t| t.timestamp()).or_else(|_| utc("%A, %d-%b-%y %H:%M:%S GMT")).or_else(|_| utc("%a %b %e %H:%M:%S %Y"));
+    at.ok().map(|t| t.as_millisecond())
 }
 
 /// Take the text and files out of a burn-on-read post written by someone else unless I have it open here (a live deadline): the one place
@@ -411,6 +527,7 @@ pub fn seal_if_burn(p: &mut Post, me: &str, burns: &std::collections::HashMap<St
         p.metadata.priority = None;
         p.metadata.acks.clear();
         p.metadata.expire_at = 0;
+        p.props.cards.clear();
     }
 }
 
@@ -451,6 +568,7 @@ fn tag_tip(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32, close: boo
     let w = 8.0 + 12.0 + 4.0 + galley.size().x + 8.0 + if close { 16.0 } else { 0.0 };
     let (rect, r) = ui.allocate_exact_size(vec2(w, 20.0), if close { Sense::click() } else { Sense::hover() });
     r.widget_info(|| egui::WidgetInfo::labeled(if close { egui::Role::Button } else { egui::Role::Label }, true, if close { format!("{text}, press to remove") } else { text.to_string() }));
+    crate::kit::focus_ring(ui, &r);
     let p = ui.painter();
     p.rect_filled(rect, 10, color.gamma_multiply(0.16));
     icons::paint(p, egui::Rect::from_center_size(egui::pos2(rect.left() + 14.0, rect.center().y), vec2(12.0, 12.0)), icon, color);
@@ -487,6 +605,9 @@ pub fn buttons(ui: &mut egui::Ui, caps: &Caps, o: &mut SendOpts, box_top: f32) {
     if caps.priority {
         let r = icons::toggle(ui, Icon::Alert, "Message priority", "Message priority", o.prio.is_set(), egui::Role::Button);
         // the demo's screenshot scene asks for the popover to be open (once)
+        #[cfg(not(any(test, feature = "demo")))]
+        let force = None;
+        #[cfg(any(test, feature = "demo"))]
         let force = ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::NULL.with("demo_open_priority"))).map(|_| egui::SetOpenCommand::Bool(true));
         egui::Popup::menu(&r).open_memory(force.or(r.clicked().then_some(egui::SetOpenCommand::Toggle))).gap((r.rect.top() - box_top).max(0.0) + 6.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| popover(ui, caps, &mut o.prio));
     }
@@ -505,19 +626,21 @@ fn popover(ui: &mut egui::Ui, caps: &Caps, p: &mut Prio) {
     ui.add_space(4.0);
     for l in [Level::Standard, Level::Important, Level::Urgent] {
         let text = egui::RichText::new(l.label()).color(if l == Level::Standard { pal().text } else { l.color() });
-        if ui.add(egui::Button::selectable(p.level == l, text).min_size(vec2(ui.available_width(), 26.0))).clicked() {
+        let r = ui.add(egui::Button::selectable(p.level == l, text).min_size(vec2(ui.available_width(), 26.0)));
+        crate::kit::focus_ring(ui, &r);
+        if r.clicked() {
             p.level = l;
             p.persistent &= l == Level::Urgent;
         }
     }
     ui.separator();
     if caps.ack {
-        ui.checkbox(&mut p.ack, "Request acknowledgement");
+        crate::kit::outlined(ui, |ui| ui.checkbox(&mut p.ack, "Request acknowledgement"));
         ui.label(egui::RichText::new("An acknowledgement button will appear with your message").size(11.5).color(pal().muted));
     }
     if p.level == Level::Urgent && caps.persistent {
         ui.add_space(4.0);
-        ui.checkbox(&mut p.persistent, "Send persistent notifications");
+        crate::kit::outlined(ui, |ui| ui.checkbox(&mut p.persistent, "Send persistent notifications"));
         ui.label(egui::RichText::new(format!("Recipients will be notified every {} minutes until they acknowledge or reply", caps.interval_min)).size(11.5).color(pal().muted));
     }
 }
@@ -552,17 +675,39 @@ pub fn post_labels(ui: &mut egui::Ui, p: &Post, burn: &Burn, me: &str, st: &Burn
     });
 }
 
-/// What the channel box is about to send and the sends still out. Reset with the session, except `next_id` (a send number is never reused).
+/// What the channel box is about to send and the sends still out. It ends with the session (`App::start_over`).
 #[derive(Default)]
 pub struct SendState {
-    /// What the channel box will send with its text, and what the last send carried (put back when the send fails, so a burn-on-read
-    /// message is never quietly sent as a plain one).
+    /// What the channel box will send with its text.
     pub opts: SendOpts,
-    /// Sends not yet answered: the channel and the settings of each, by send number (so each failure restores exactly its own).
-    pub in_flight: std::collections::HashMap<u64, (String, SendOpts, std::time::Instant)>,
-    /// Settings of sends that failed, per channel: they come back when that channel's box is shown again.
-    pub parked: std::collections::HashMap<String, SendOpts>,
+    /// The settings of the drafts of the other channels, by channel id (memory only).
+    pub kept: std::collections::HashMap<String, SendOpts>,
+    /// The settings of sends not yet answered, by send number: the answer is checked against them.
+    pub in_flight: std::collections::HashMap<u64, SendOpts>,
+    /// The live event of a send still on its way showed it without its priority: the warning, for when its answer never comes.
+    pub echo_warn: std::collections::HashMap<u64, String>,
+    /// Messages the server has not confirmed (see `outbox`).
+    pub unsent: Vec<crate::outbox::Unsent>,
     pub next_id: u64,
+}
+
+impl SendState {
+    /// The box moved to `channel`: the settings of the draft left behind are kept, those of this channel's draft come back.
+    pub fn switch_box(&mut self, channel: &str) {
+        if self.opts.channel == channel {
+            return;
+        }
+        let new = self.kept.remove(channel).unwrap_or_else(|| SendOpts { channel: channel.to_string(), ..Default::default() });
+        let old = std::mem::replace(&mut self.opts, new);
+        if old.is_set() {
+            self.kept.insert(old.channel.clone(), old);
+        }
+    }
+
+    /// The channels whose draft has burn-on-read on: that text is never saved.
+    pub fn burn_channels(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.opts).chain(self.kept.values()).filter(|o| o.burn).map(|o| o.channel.as_str())
+    }
 }
 
 /// Burn-on-read this session. Reset with the session.
@@ -570,6 +715,10 @@ pub struct SendState {
 pub struct BurnState {
     /// Messages I opened here: when each burns for me (a local monotonic deadline).
     pub burns: std::collections::HashMap<String, Deadline>,
+    /// The same messages, and my own that were loaded, without their content (`burn_note`): what to forget when one burns, also while another channel is open.
+    pub opened: std::cell::RefCell<std::collections::HashMap<String, Post>>,
+    /// Files of burned messages: not asked for or listed again, until about 5,000 have burned (then the list starts over).
+    pub gone_files: std::collections::HashSet<String>,
     /// Messages burned or timed out this session: a refetch must not show them again.
     pub burned: std::collections::HashSet<String>,
     /// The posts whose acknowledge / reveal / burn request is still out (a second click is ignored).
@@ -581,18 +730,28 @@ pub struct BurnState {
     pub skew: Option<i64>,
     /// The reading time the server is configured with (seconds), for a post that does not carry its own.
     pub secs: u32,
+    /// A post that was sent as burn-on-read but came back as a normal one: the banner above the box offers to delete it.
+    pub unburned: Option<(String, String)>,
+    /// Ids of files that belong to a burn-on-read post I have seen (recorded before the post is sealed, so a Files-window row for one is
+    /// still view only). At most `BURN_FILES_MAX`; cleared at sign-out. shortcut: at the cap new ids are not added, which is only a risk after 5,000 such files.
+    pub files: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
 /// Channels whose size is remembered for the author's view.
 const MEMBERS_MAX: usize = 200;
-/// A channel's size is asked again after this long.
+/// A channel's size is asked again after this long, and one that never came (the request failed) after `MEMBERS_RETRY`.
 const MEMBERS_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+const MEMBERS_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl BurnState {
-    /// True when the member count of `channel` should be asked now (once per `MEMBERS_TTL`); marks it asked.
+    /// True when the member count of `channel` should be asked now (see `MEMBERS_TTL`); marks it asked.
     pub fn ask_members(&mut self, channel: &str) -> bool {
-        let now = std::time::Instant::now();
-        if self.asked.get(channel).is_some_and(|t| now.duration_since(*t) < MEMBERS_TTL) {
+        self.ask_members_at(channel, std::time::Instant::now())
+    }
+
+    fn ask_members_at(&mut self, channel: &str, now: std::time::Instant) -> bool {
+        let wait = if self.members.contains_key(channel) { MEMBERS_TTL } else { MEMBERS_RETRY };
+        if self.asked.get(channel).is_some_and(|t| now.duration_since(*t) < wait) {
             return false;
         }
         if self.asked.len() >= MEMBERS_MAX {
@@ -624,11 +783,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_answer_without_its_priority_is_read_once_more_before_it_counts_as_lost() {
+        let lost = |p: &&str| p.is_empty();
+        assert_eq!(confirmed("urgent", lost, |_| panic!("complete: no second request")), "urgent");
+        assert_eq!(confirmed("", lost, |_| Some("urgent")), "urgent");
+        assert_eq!(confirmed("", lost, |_| None), "", "still lost when it cannot be read");
+    }
+
+    #[test]
     fn server_capabilities_are_read_from_the_string_switches() {
         let v = json!({"PostPriority": "true", "PostAcknowledgements": "true", "AllowPersistentNotifications": "false", "PersistentNotificationIntervalMinutes": "5",
             "EnableBurnOnRead": "true", "FeatureFlagBurnOnRead": "true", "BurnOnReadDurationSeconds": "600"});
-        assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600 });
+        assert_eq!(Caps::parse(&v), Caps { priority: true, ack: true, persistent: false, interval_min: 5, burn: true, burn_secs: 600, ..Default::default() });
         assert_eq!(Caps::parse(&json!({})), Caps { interval_min: 1, ..Default::default() }); // nothing offered
+        assert!(Caps::parse(&json!({"EnableCustomEmoji": "false"})).no_custom_emoji && !Caps::parse(&json!({"EnableCustomEmoji": "true"})).no_custom_emoji && !Caps::parse(&json!({})).no_custom_emoji);
+        assert_eq!(Caps::parse(&json!({"DefaultTheme": "onyx"})).default_theme, Some(crate::settings::Theme::Onyx));
+        let mail = Caps::parse(&json!({"SendPushNotifications": "true", "SendEmailNotifications": "false"}));
+        assert!(!mail.no_push && mail.no_email);
+        let seen = |v: &str| Caps::parse(&json!({"EnableLastActiveTime": v})).last_active;
+        assert!(seen("true") && !seen("false") && !seen("") && !Caps::default().last_active, "hidden unless the server says otherwise");
+        let latex = |a: &str, b: &str| { let c = Caps::parse(&json!({"EnableLatex": a, "EnableInlineLatex": b})); (c.latex, c.inline_latex) };
+        assert_eq!([latex("true", "true"), latex("true", "false"), latex("false", "true")], [(true, true), (true, false), (false, false)]); // inline needs both
+        assert!(Caps::parse(&json!({"HasImageProxy": "false"})).no_image_proxy && !Caps::parse(&json!({"HasImageProxy": "true"})).no_image_proxy);
         let off = Caps::parse(&json!({"PostPriority": "false", "PostAcknowledgements": "true", "EnableBurnOnRead": "true"}));
         assert!(!off.priority && !off.ack && !off.burn, "acknowledgements need priority; burn-on-read needs its flag too");
         assert_eq!(Caps::parse(&json!({"PersistentNotificationIntervalMinutes": "999999999"})).interval_min, 1440);
@@ -670,6 +846,9 @@ mod tests {
         assert!(unapplied(&ack, &acked).unwrap().contains("persistent"));
         let full = post(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "metadata": {"priority": {"priority": "urgent", "requested_ack": true, "persistent_notifications": true}}}));
         assert!(unapplied(&ack, &full).is_none());
+        let both = SendOpts { burn: true, ..urgent.clone() };
+        assert!(unapplied_to(&both, true, Prio::default()).is_none(), "a burn reply has no priority");
+        assert!(unapplied_to(&both, true, Prio { level: Level::Important, ..Default::default() }).is_some());
     }
 
     #[test]
@@ -750,10 +929,10 @@ mod tests {
     #[test]
     fn sealing_keeps_only_posts_open_here() {
         let mut burns = std::collections::HashMap::new();
-        let mk = |u: &str| -> Post { serde_json::from_value(json!({"id": "p", "user_id": u, "channel_id": "c", "message": "secret", "type": "burn_on_read", "metadata": {"files": [{"id": "f"}], "expire_at": 9, "priority": {"priority": "urgent", "requested_ack": true}, "acknowledgements": [{"user_id": "abcdefghijklmnopqrstuvwxyz"}]}})).unwrap() };
+        let mk = |u: &str| -> Post { serde_json::from_value(json!({"id": "p", "user_id": u, "channel_id": "c", "message": "secret", "type": "burn_on_read", "props": {"attachments": [{"text": "secret"}]}, "metadata": {"files": [{"id": "f"}], "expire_at": 9, "priority": {"priority": "urgent", "requested_ack": true}, "acknowledgements": [{"user_id": "abcdefghijklmnopqrstuvwxyz"}]}})).unwrap() };
         let mut p = mk("you");
         seal_if_burn(&mut p, "me", &burns);
-        assert!(p.message.is_empty() && p.metadata.files.is_empty() && p.metadata.expire_at == 0 && p.metadata.priority.is_none() && p.metadata.acks.is_empty() && p.metadata.embeds.is_empty());
+        assert!(p.message.is_empty() && p.metadata.files.is_empty() && p.metadata.expire_at == 0 && p.metadata.priority.is_none() && p.metadata.acks.is_empty() && p.metadata.embeds.is_empty() && p.props.cards.is_empty());
         let mut mine = mk("me");
         seal_if_burn(&mut mine, "me", &burns);
         assert_eq!(mine.message, "secret", "the author's own copy stays");
@@ -779,10 +958,14 @@ mod tests {
     }
 
     #[test]
-    fn switching_channel_forgets_the_settings() {
-        let mut o = SendOpts { channel: "a".into(), burn: true, prio: Prio { level: Level::Urgent, ..Default::default() } };
-        o.for_channel("a");
-        assert!(o.is_set());
+    fn settings_stay_with_their_channel_and_are_never_downgraded() {
+        let o = SendOpts { channel: "a".into(), burn: true, prio: Prio { level: Level::Urgent, ..Default::default() } };
+        let mut s = SendState { opts: o.clone(), ..Default::default() };
+        s.switch_box("a");
+        s.switch_box("b");
+        assert!(!s.opts.is_set() && s.burn_channels().eq(["a"]), "not carried over, still known to be burn");
+        s.switch_box("a");
+        assert!(s.opts == o && s.kept.is_empty());
         assert!(o.missing(&Caps { burn: true, priority: true, ..Default::default() }).is_none());
         assert!(o.missing(&Caps { priority: true, ..Default::default() }).unwrap().contains("Burn-on-read"), "caps lost: refused, never sent plain");
         let urgent = SendOpts { prio: Prio { level: Level::Urgent, ..Default::default() }, ..Default::default() };
@@ -793,8 +976,6 @@ mod tests {
         assert!(ack.missing(&all).is_none() && ack.missing(&Caps { ack: false, ..all.clone() }).unwrap().contains("Acknowledgement"));
         let persistent = SendOpts { prio: Prio { level: Level::Urgent, persistent: true, ..Default::default() }, ..Default::default() };
         assert!(persistent.missing(&all).is_none() && persistent.missing(&Caps { persistent: false, ..all }).unwrap().contains("Persistent"));
-        o.for_channel("b");
-        assert!(!o.is_set() && o.channel == "b");
     }
 
     fn author_post(extra: serde_json::Value) -> Post {
@@ -821,13 +1002,13 @@ mod tests {
 
     #[test]
     fn props_numbers_are_clamped() {
-        let b = BurnProps::from_json(&json!({"expire_at": i64::MAX, "read_duration": -5}));
-        assert_eq!(b, BurnProps { expire_at: MAX_TIME_MS, read_ms: 0 });
-        assert_eq!(BurnProps::from_json(&json!({"expire_at": -9, "read_duration": i64::MAX})), BurnProps { expire_at: 0, read_ms: MAX_READ_MS });
-        assert_eq!(BurnProps::from_json(&json!({"expire_at": "soon", "read_duration": 1.5})), BurnProps::default());
-        assert_eq!(BurnProps::from_json(&json!(7)), BurnProps::default());
+        let b = PostProps::from_json(&json!({"expire_at": i64::MAX, "read_duration": -5}));
+        assert_eq!(b, PostProps { expire_at: MAX_TIME_MS, read_ms: 0, ..Default::default() });
+        assert_eq!(PostProps::from_json(&json!({"expire_at": -9, "read_duration": i64::MAX})), PostProps { expire_at: 0, read_ms: MAX_READ_MS, ..Default::default() });
+        assert_eq!(PostProps::from_json(&json!({"expire_at": "soon", "read_duration": 1.5})), PostProps::default());
+        assert_eq!(PostProps::from_json(&json!(7)), PostProps::default());
         let p = author_post(json!({"props": {"expire_at": 5000, "read_duration": 60000}, "metadata": {"recipients": ["a", 3, "b"]}}));
-        assert_eq!((p.burn, p.metadata.recipients), (BurnProps { expire_at: 5000, read_ms: 60000 }, vec!["a".to_string(), "b".into()]));
+        assert_eq!((p.props, p.metadata.recipients), (PostProps { expire_at: 5000, read_ms: 60000, ..Default::default() }, vec!["a".to_string(), "b".into()]));
     }
 
     #[test]
@@ -887,6 +1068,18 @@ mod tests {
             st.ask_members(&format!("c{i}"));
         }
         assert!(st.asked.len() <= MEMBERS_MAX);
+    }
+
+    #[test]
+    fn a_member_count_that_failed_is_asked_again_sooner_than_one_that_came() {
+        let (mut st, start) = (BurnState::default(), std::time::Instant::now());
+        assert!(st.ask_members_at("c", start));
+        st.set_info("c".into(), 0, None); // failed
+        assert!(!st.ask_members_at("c", start + MEMBERS_RETRY / 2));
+        assert!(st.ask_members_at("c", start + MEMBERS_RETRY));
+        st.set_info("c".into(), 7, None);
+        assert!(!st.ask_members_at("c", start + MEMBERS_RETRY * 3));
+        assert!(st.ask_members_at("c", start + MEMBERS_RETRY + MEMBERS_TTL));
     }
 
     #[test]

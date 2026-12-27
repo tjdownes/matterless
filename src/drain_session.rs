@@ -7,17 +7,20 @@
 use super::*;
 
 impl App {
-    pub(crate) fn on_session(&mut self, server: String, token: String) {
-        let mut problems = vec![];
-        let old = Config::load().server;
-        if !old.is_empty() && old != server {
-            problems.extend(store::token_clear(&old).err()); // do not leave the previous server's token behind
+    /// `set` is `store::token_set`.
+    pub(crate) fn on_session(&mut self, server: String, token: String, set: impl FnOnce(&str, &str, bool) -> Result<(), String> + Send + 'static) {
+        self.settle_server(Config::load(), &server);
+        if self.demo.is_none() {
+            self.servers.watch(&self.events);
         }
-        problems.extend(self.config(&server).save().err());
-        let r = if self.stay { store::token_set(&server, &token, self.token_login) } else { store::token_clear(&server) };
-        problems.extend(r.err());
-        if !problems.is_empty() {
-            self.status = problems.join("; ");
+        if let Err(e) = self.config(&server).save() {
+            self.add_status(e);
+        }
+        if self.login.stay {
+            let (pat, to, old) = (self.token_login, server.clone(), store::Forget::waiting(&server));
+            self.change_store(true, move || set(&to, &token, pat).and_then(|()| old.done()));
+        } else {
+            self.forget_saved(&server);
         }
         self.server = server;
         self.claim_recent_searches();
@@ -30,13 +33,14 @@ impl App {
         }
         match r {
             Ok(Some((token, pat))) => {
-                self.busy = true;
+                self.login.busy = true;
                 self.status = "signing in…".into();
-                self.use_token = pat;
+                self.login.use_token = pat;
                 self.token_login = pat;
                 let attempt = self.next_gen();
+                self.servers.saved = true;
                 self.boot.resume_sent();
-                self.cmd(Cmd::Resume { url: self.url.clone(), token, pat, attempt });
+                self.cmd(Cmd::Resume { url: self.login.url.clone(), token, pat, attempt });
             }
             Ok(None) => self.boot.stored(false),
             Err(e) => {
@@ -47,14 +51,15 @@ impl App {
     }
 
     pub(crate) fn on_resume_failed(&mut self, url: String, error: String, expired: bool, pat: bool, unreachable: bool) {
-        self.busy = false;
+        self.login.busy = false;
         self.boot.failed();
         if expired && pat {
             // A personal access token does not expire: 401 means revoked, tokens switched off, or a proxy hiccup.
             // Keep it (Mattermost shows a token only once); entering a new one replaces it.
             self.status = "Your personal access token was rejected: it may have been revoked, or your administrator turned tokens off. Enter a new one to sign in.".into();
         } else if expired {
-            self.status = store::token_clear(&url).err().unwrap_or_else(|| "Your session expired. Please log in again.".into());
+            self.status = "Your session expired. Please log in again.".into();
+            self.forget_saved(&url);
         } else {
             // the saved sign-in is kept
             let what = if unreachable { "reach" } else { "sign in to" };
@@ -62,97 +67,136 @@ impl App {
         }
     }
 
-    pub(crate) fn on_send_failed(&mut self, channel: String, root: String, msg: String, files: Vec<Att>, error: String, send_id: u64) {
-        if let Some((_, o, _)) = self.send.in_flight.remove(&send_id) {
-            if self.current.as_deref() == Some(&channel) && !self.send.opts.is_set() {
-                self.send.opts = o;
-            } else {
-                if self.send.parked.len() > 64 {
-                    self.send.parked.clear();
-                }
-                self.send.parked.insert(channel.clone(), o); // comes back when that channel's box is shown
+    /// A message keeps its text in its pending row; a command (`send_id` 0) puts it back in the box.
+    pub(crate) fn on_send_failed(&mut self, channel: String, root: String, msg: String, error: String, send_id: u64) {
+        if send_id != 0 {
+            self.send.in_flight.remove(&send_id);
+            // not found: the live event showed that it arrived after all, or it belongs to an earlier sign-in
+            if let Some(u) = self.send.unsent.iter_mut().find(|u| u.send_id == send_id) {
+                self.status = format!("Message not sent: {error}");
+                u.error = Some(error);
             }
-        }
-        // Files that were going with it come back too (a root-less send is a channel message; for another channel they wait with its draft).
-        let mut skipped = 0;
-        if !files.is_empty() {
-            let list = if !root.is_empty() {
-                match self.thread.as_mut() {
-                    Some(th) if th.root == root => &mut th.attachments,
-                    _ => self.thread_attach.entry(root.clone()).or_default(), // the thread was closed: they wait for it
-                }
-            } else if self.current.as_deref() == Some(&channel) {
-                &mut self.attachments
-            } else {
-                self.attach_stash.entry(channel.clone()).or_default()
-            };
-            // they are on the server already (their ids are kept): sending again posts them without a new upload
-            for f in files {
-                if list.len() >= MAX_ATTACH || list.iter().any(|x| x.uid == f.uid || x.path == f.path) {
-                    skipped += 1;
-                    attach::forget(&f.path);
-                } else {
-                    list.push(f);
-                }
+            if let Some(warn) = self.send.echo_warn.remove(&send_id) {
+                self.status = warn;
             }
+            return;
         }
         // Put the text back where it was written; if something new was typed there already, keep both.
         let draft = match self.thread.as_mut() {
             Some(th) if !root.is_empty() && th.root == root => Some(&mut th.draft),
             _ if !root.is_empty() => None, // the thread was closed meanwhile
             _ if self.current.as_deref() == Some(&channel) => Some(&mut self.draft),
-            _ => Some(self.drafts.entry(channel).or_default()),
+            _ => Some(self.drafts.others.get_or_default(channel)),
         };
         match draft {
             Some(d) => {
                 *d = if d.is_empty() { msg } else { format!("{msg}\n{d}") };
                 self.status = format!("Message not sent: {error}");
-                if skipped > 0 {
-                    self.status.push_str(&format!(" ({skipped} file(s) could not be put back.)"));
-                }
             }
             None => self.status = format!("Reply not sent: {error}. Your text was: {msg}"),
         }
     }
 
+    /// The live connection came up (0) or failed `fails` times in a row.
+    pub(crate) fn on_retry(&mut self, fails: u32) {
+        self.ws_fails = fails;
+        if fails > 0 {
+            self.note_drop();
+        }
+        self.dels.drops = self.dels.drops.wrapping_add(u32::from(fails > 0));
+    }
+
     pub(crate) fn on_resync(&mut self) {
+        self.drafts_stale();
+        self.missed_starts();
+        self.cmd(Cmd::MyProps); // first: the summary is made by these settings
+        self.ask_status();
+        self.threads.back();
         self.threads_stale();
+        self.sched.stale = true;
+        self.details_resync();
+        self.bookmarks_resync();
         self.cmd(Cmd::TeamsRefresh);
-        self.team_unread_asked = -1000.0;
+        self.team_state.unread_asked = -1000.0;
+        self.team_state.muted.clear();
         self.cats_request();
-        self.presence_asked = -1000.0; // events may have been missed: ask again now
+        self.retry_commands();
+        self.custom.reconnected();
+        self.flags_resync();
+        self.load_prefs();
+        self.ask_away();
+        self.who.presence_asked = -1000.0; // events may have been missed: ask again now
+        let partners = self.channels.iter().filter(|c| c.kind == "D").filter_map(|c| crate::dm_other(&c.name, self.my_id()));
+        let ask = self.cstat.reread(partners);
+        if !ask.is_empty() {
+            self.cmd(Cmd::CustomStatuses(ask));
+        }
         if let Some(t) = self.team_id().map(String::from) {
             self.cmd(Cmd::Channels(t));
         }
         if let Some(ch) = self.current.clone() {
-            self.auto_read(&ch);
+            self.auto_read(&ch); // after `Channels`, so the member list still counts what arrived meanwhile
+            // before the page, whose reply counts are without the deleted replies already (0: the channel had no posts, so everything
+            // held came since; the server takes a `since` of 0 for none)
+            if self.list.known {
+                self.cmd(Cmd::Deleted { channel: ch.clone(), since: self.dels.known.max(1), drops: self.dels.drops });
+            } else {
+                self.dels.healed = self.dels.drops; // nothing to ask
+            }
             self.cmd(Cmd::Posts(ch));
+        } else {
+            self.dels.healed = self.dels.drops;
         }
-        if let Some(th) = &self.thread {
-            self.cmd(Cmd::Thread(th.root.clone(), th.cap));
+        self.fetch_thread();
+    }
+
+    pub(crate) fn on_open_channel(&mut self, user: String, channel: String, root: String) {
+        // A click on a notification of an earlier sign-in (another account) must do nothing.
+        if click_applies(&user, self.my_id()) && (self.channels.iter().any(|c| c.id == channel) || self.away_link(&channel).is_some()) {
+            let same = self.current.as_deref() == Some(&channel);
+            self.notif.then_thread = None;
+            // the window comes up first: it is no longer hidden, so opening a channel reads it
+            self.show_window(&self.ctx.clone());
+            if self.chat_hidden() {
+                // the Admin console leaves (or asks first); with a window over it, the usual refusal
+                if self.over_admin() {
+                    self.status = "A notification was clicked: close this window first to open that channel.".into();
+                } else if self.leave_admin(same) && !same {
+                    self.go_to_channel(channel.clone());
+                }
+            } else if !same {
+                // a window with edits in it (details, delete, forward, bookmark, forms, pickers, files, notification settings, settings) is not thrown away by a click elsewhere
+                if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.security_modal() || self.admin_modal() || self.edit.confirm.is_some() || self.picker.is_some() || self.attach.pickers > 0 || self.post_dlg.is_some() || self.bm.modal() || self.emoji_mgr.is_some() {
+                    self.status = "A notification was clicked: close this window first to open that channel.".into();
+                } else {
+                    self.go_to_channel(channel.clone());
+                }
+            }
+            // the message is among the latest ones, which a window on the past does not show
+            if same && !self.chat_hidden() && !(self.caps.crt && !root.is_empty()) {
+                self.show_latest();
+            }
+            // collapsed reply threads: the reply is only in its thread (which shows beside such a window too: not `on_screen`)
+            if self.caps.crt && !root.is_empty() && !self.chat_hidden() && self.current.as_deref() == Some(&channel) && self.thread.as_ref().is_none_or(|t| t.root != root) {
+                self.open_thread(root);
+                self.panel.jump = true;
+            } else if self.caps.crt && !root.is_empty() && self.current.as_deref() != Some(&channel) {
+                self.notif.then_thread = Some((channel, root)); // its team is on the way (`resume_link`)
+            }
         }
     }
 
-    pub(crate) fn on_open_channel(&mut self, user: String, channel: String) {
-        // A click on a notification of an earlier sign-in (another account) must do nothing.
-        if click_applies(&user, self.my_id()) && self.channels.iter().any(|c| c.id == channel) {
-            if self.current.as_deref() != Some(&channel) {
-                // a window with edits in it (details, delete, picker, files, notification settings, settings) is not thrown away by a click elsewhere
-                if self.chan_modal() || self.files_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal() || self.confirm_delete.is_some() || self.picker.is_some() {
-                    self.status = "A notification was clicked: close this window first to open that channel.".into();
-                } else {
-                    self.open_channel(channel);
-                }
-            }
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        }
+    /// Shown on the sign-in screen: the sign-out happened here, but not (for certain) on the server.
+    pub(crate) fn on_logout_failed(&mut self, why: &str) {
+        let note = format!("Signed out here, but the server did not confirm it ({}). That session may stay signed in: end it in Mattermost under Profile > Security > View and Log Out of Active Sessions.", clean_to(why, 120));
+        // what sign-out itself had to say (unsent text left on the disk) stays
+        self.status = if self.status.is_empty() { note } else { format!("{note} ({})", self.status) };
     }
 
     pub(crate) fn on_session_ended(&mut self) {
         let pat = self.token_login;
-        let kept = pat && self.stay && store::storage() != store::Storage::Off; // is there a saved token that we are keeping?
-        self.sign_out_keeping(pat);
+        let kept = pat && (self.keeps_session() || self.servers.saving()); // is there a saved token that we are keeping? (if saving it fails, that is added)
+        self.sign_out_keeping(pat, Cmd::Abandon);
         let note = if kept {
             "The server rejected your personal access token. It is still saved; enter a new one to replace it."
         } else if pat {
@@ -163,8 +207,17 @@ impl App {
         self.status = if self.status.is_empty() { note.into() } else { format!("{note} ({})", self.status) };
     }
 
+    /// Open a channel of the open team, or of another one by its link (which switches the team).
+    fn go_to_channel(&mut self, channel: String) {
+        if self.channels.iter().any(|c| c.id == channel) {
+            self.open_channel(channel);
+        } else if let Some(l) = self.away_link(&channel) {
+            self.open_link(l);
+        }
+    }
+
     pub(crate) fn on_me(&mut self, m: Me) {
-        self.asked.insert(m.id.clone());
+        self.lookups.asked.insert(m.id.clone());
         self.names.insert(m.id.clone(), m.username.clone());
         self.notif.prefs = notify::Prefs::of(&m);
         self.me = Some(m);
@@ -173,12 +226,14 @@ impl App {
 
     pub(crate) fn on_teams(&mut self, t: Vec<Team>) {
         self.ws_fails = 0; // a new session starts connected; a stale count from before must not stick
-        self.busy = false;
+        self.login.busy = false;
         self.logged_in = true;
+        self.team_state.order_pending = 0;
         self.status.clear();
         self.teams = t;
         self.boot.teams(!self.teams.is_empty());
         self.load_flags();
+        self.ask_away();
         self.load_favs();
         self.load_prefs();
         self.load_admin_access();
@@ -188,14 +243,17 @@ impl App {
             self.cmd(Cmd::CustomEmoji);
         }
         if !self.teams.is_empty() {
-            let first = pick_team(&self.last_team, &self.teams);
+            let first = pick_team(&self.last.team, &self.teams);
             self.select_team(first);
         }
     }
 
     pub(crate) fn on_err(&mut self, e: String) {
-        self.busy = false;
-        self.loading_older = None; // the request may have failed before reaching the server
+        self.login.busy = false;
+        self.list.loading_older = None; // the request may have failed before reaching the server
+        if let Some(w) = &mut self.list.window {
+            w.asked = None;
+        }
         self.status = e; // (cleaned and cut with every other status text at the start of `logic`)
     }
 }

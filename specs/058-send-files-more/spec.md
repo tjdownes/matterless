@@ -22,7 +22,7 @@
 3. One file send at a time across channel and thread (`uploading`); a command cannot carry files.
 
 ## Requirements
-- **FR-001**: The picker is `rfd::FileDialog::pick_files` on a spawned thread; the answer comes back over a channel (`attach::Done`) tagged with the destination (channel id or thread root) and the sign-in epoch.
+- **FR-001**: The picker is `rfd::FileDialog::pick_files` on a spawned thread; the answer comes back over a channel (`attach::Done`) tagged with the destination (channel id or thread root); that channel ends with the session, so a late answer reaches nobody.
 - **FR-002**: The pasted image arrives as egui's `Event::PasteImage` (egui-winit reads the clipboard; no direct clipboard dependency). Pixel count is checked before anything is converted; conversion and PNG encoding run on their own thread.
 - **FR-003**: Dropping, picking and pasting share `attach::add`; only files in the paste folder are ever deleted by the app.
 - **FR-004**: New dependency: `rfd` 0.18 (MIT) and, on macOS, `objc2-uniform-type-identifiers` 0.3 (MIT OR Apache-2.0 OR Zlib). No `unsafe` in the app crate.

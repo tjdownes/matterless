@@ -2,14 +2,18 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The update check (spec 072, phase 2a): fetch the signed manifest, verify it, say whether a newer version exists. It CHECKS and
-//! NOTIFIES only: nothing is written to disk, nothing is installed, nothing is run. The rules (signature, parse, version, allow-lists)
+//! NOTIFIES only: nothing is written to disk, nothing is installed, nothing is run (that is `update_download` and `update_install`). The rules (signature, parse, version, allow-lists)
 //! are in the `update-core` crate, shared with `update-tool`; this file is the network, the schedule and the key guard.
 //!
 //! The request carries no identity: no cookies (ureq's cookie jar is not compiled in), no token, no server address, no account; the only
 //! header that is ours is `User-Agent: matterless/<version>`. It does not depend on a sign-in, so it also runs on the login screen.
 
+use crate::update_install::Staged;
+use jiff::{SignedDuration, Timestamp};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-use update_core::{MANIFEST_MAX, Offer, SIG_MAX, redirect_ok};
+use update_core::{Answer, Client, MANIFEST_MAX, Offer, SIG_MAX, redirect_ok};
 
 const RELEASES: &str = "https://github.com/tjdownes/matterless/releases";
 /// `releases/latest/download/<asset>` is GitHub's own address for an asset of the newest published release (it redirects to that tag).
@@ -41,20 +45,37 @@ pub struct State {
     pub last_check: i64,
     /// The version the user chose to skip. Kept in the config file.
     pub skipped: String,
+    /// `published_at` of the newest manifest that was believed, also one that offered nothing: an older one is a replay. Kept in the config file.
+    pub seen: String,
     /// The one line a manual check ends with (shown in About).
     pub line: String,
+    /// Where "Install update" is.
+    pub install: Install,
+}
+
+#[derive(Default)]
+pub enum Install {
+    #[default]
+    Idle,
+    /// Downloading and checking; setting the flag cancels.
+    Busy(Arc<AtomicBool>),
+    /// Checked and waiting for "Restart to update".
+    Ready(Box<Staged>),
+    /// This version's `.deb` is in the Downloads folder as `file`, and the system's installer was asked to open it.
+    Opened { version: String, file: String },
+    Failed(String),
 }
 
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Whether this build has a real update key. With the placeholder every check is off (the log says so once).
+/// Whether this build has a real update key. With the placeholder every check is off (`MATTERLESS_DEBUG` says so once).
 pub fn enabled() -> bool {
     let on = !update_core::is_placeholder(crate::update_key::UPDATE_PUBLIC_KEY);
     static SAID: std::sync::Once = std::sync::Once::new();
     if !on {
-        SAID.call_once(|| eprintln!("matterless: update check is off: src/update_key.rs still holds the placeholder key"));
+        SAID.call_once(|| crate::store::debug(|| "update check is off: src/update_key.rs still holds the placeholder key".into()));
     }
     on
 }
@@ -97,13 +118,13 @@ pub fn system() -> (&'static str, &'static str) {
 
 /// What one request ends in.
 #[derive(Debug, PartialEq)]
-enum Step {
-    Body(Vec<u8>),
+pub(crate) enum Step<T> {
+    Body(T),
     Redirect(String),
 }
 
 /// Follow `start` by hand: every address (the first one and each redirect) must pass `redirect_ok`, at most `MAX_HOPS` redirects.
-fn follow(start: &str, mut get: impl FnMut(&str) -> Result<Step, String>) -> Result<Vec<u8>, String> {
+pub(crate) fn follow<T>(start: &str, mut get: impl FnMut(&str) -> Result<Step<T>, String>) -> Result<T, String> {
     let mut url = start.to_string();
     for _ in 0..=MAX_HOPS {
         if !redirect_ok(&url) {
@@ -117,10 +138,10 @@ fn follow(start: &str, mut get: impl FnMut(&str) -> Result<Step, String>) -> Res
     Err("the update server redirected too many times".into())
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
+        .timeout_global(Some(timeout))
         .max_redirects(0)
         .max_redirects_will_error(false)
         .http_status_as_error(false)
@@ -131,32 +152,53 @@ fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
-fn request(agent: &ureq::Agent, url: &str, max: usize) -> Result<Step, String> {
-    let mut r = agent.get(url).call().map_err(|e| crate::clean_to(&e.to_string(), crate::api::ERR_MAX))?;
+/// One GET without following redirects.
+pub(crate) fn open(agent: &ureq::Agent, url: &str) -> Result<Step<ureq::Body>, String> {
+    let r = agent.get(url).call().map_err(|e| crate::clean_to(&e.to_string(), crate::api::ERR_MAX))?;
     let status = r.status();
     if status.is_redirection() {
         let to = r.headers().get("location").and_then(|v| v.to_str().ok()).ok_or("the update server redirected without saying where")?;
         return Ok(Step::Redirect(to.to_string()));
     }
     if !status.is_success() {
-        return Err(format!("the update server answered {status}"));
+        return Err(refusal(status.as_u16(), &status.to_string()));
     }
-    r.body_mut().with_config().limit(max as u64).read_to_vec().map(Step::Body).map_err(|_| "the update information is too large or was cut off".into())
+    Ok(Step::Body(r.into_body()))
+}
+
+/// What a refused request is called. 404 is the ordinary answer while the newest release carries no update information (0.5.0 and
+/// earlier never did), so it says that instead of a bare number.
+fn refusal(code: u16, status: &str) -> String {
+    if code == 404 { "the newest release has no update information yet".into() } else { format!("the update server answered {status}") }
 }
 
 fn fetch(url: &str, max: usize) -> Result<Vec<u8>, String> {
-    let agent = agent();
-    follow(url, |u| request(&agent, u, max))
+    if cfg!(test) {
+        return Err("a test run does not ask for updates".into());
+    }
+    let agent = agent(TIMEOUT);
+    let mut body = follow(url, |u| open(&agent, u))?;
+    body.with_config().limit(max as u64).read_to_vec().map_err(|_| "the update information is too large or was cut off".into())
 }
 
-/// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses). `Ok(None)`: up to date.
+/// The latest date a manifest may carry: a day ahead of this computer's clock (its clock or the signing machine's may be off).
+fn latest(now: Timestamp) -> String {
+    (now + SignedDuration::from_hours(24)).strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses).
+/// `seen` is `State::seen`.
 /// shortcut: the two files are two requests, so a release published between them fails the signature check (closed: nothing is offered,
 /// the next check works).
-pub fn check() -> Result<Option<Offer>, String> {
+pub fn check(seen: &str) -> Result<Answer, String> {
+    check_with(fetch, crate::update_key::UPDATE_PUBLIC_KEY, seen)
+}
+
+fn check_with(fetch: impl Fn(&str, usize) -> Result<Vec<u8>, String>, key: &str, seen: &str) -> Result<Answer, String> {
     let manifest = fetch(MANIFEST_URL, MANIFEST_MAX)?;
     let sig = fetch(SIG_URL, SIG_MAX)?;
     let (os, arch) = system();
-    update_core::evaluate(crate::update_key::UPDATE_PUBLIC_KEY, &manifest, &sig, env!("CARGO_PKG_VERSION"), os, arch)
+    update_core::evaluate(key, &manifest, &sig, &Client { version: env!("CARGO_PKG_VERSION"), os, arch, kind: crate::update_install::kind(), seen, latest: &latest(Timestamp::now()) })
 }
 
 /// The one line a manual check shows when it fails.
@@ -167,6 +209,13 @@ pub fn failure_line(why: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_manifest_is_named_and_other_refusals_keep_their_status() {
+        assert_eq!(refusal(404, "404 Not Found"), "the newest release has no update information yet");
+        assert_eq!(refusal(503, "503 Service Unavailable"), "the update server answered 503 Service Unavailable");
+        assert_eq!(failure_line(&refusal(404, "404 Not Found")), "Could not check for updates: the newest release has no update information yet");
+    }
 
     fn offer(version: &str) -> Offer {
         let (os, arch) = system();
@@ -185,6 +234,30 @@ mod tests {
     fn the_check_urls_pass_their_own_allow_list() {
         assert!(redirect_ok(MANIFEST_URL) && redirect_ok(SIG_URL));
         assert!(url::Url::parse(RELEASES).is_ok_and(|u| u.host_str() == Some("github.com") && u.path() == "/tjdownes/matterless/releases"));
+    }
+
+    #[test]
+    fn a_manifest_may_be_a_day_ahead_of_this_clock() {
+        let now = Timestamp::from_second(1_798_761_599).unwrap();
+        assert_eq!((now.to_string().as_str(), latest(now).as_str()), ("2026-12-31T23:59:59Z", "2027-01-01T23:59:59Z"));
+    }
+
+    /// The whole check with a key of its own: what the app remembers, its clock and its key all reach the rules.
+    #[test]
+    fn the_check_refuses_a_replayed_a_future_and_a_foreign_manifest() {
+        let (private, public) = update_core::keypair([7; 32]);
+        let day = |days: i64| (Timestamp::now() + SignedDuration::from_hours(24 * days)).strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let check = |published_at: &str, key: &str, seen: &str| {
+            let m = update_core::Manifest { schema: 1, version: "99.0.0".into(), published_at: published_at.into(), release_notes: String::new(), assets: vec![offer("99.0.0").asset] };
+            let m = serde_json::to_vec(&m).unwrap();
+            let sig = update_core::sign(&private, &m).unwrap().into_bytes();
+            check_with(|url, _| Ok(if url == SIG_URL { sig.clone() } else { m.clone() }), key, seen)
+        };
+        let (old, new) = (day(-2), day(-1));
+        assert!(check(&old, &public, "").is_ok() && check(&new, &public, &old).is_ok() && check(&new, &public, &new).is_ok());
+        assert_eq!(check(&old, &public, &new).err().as_deref(), Some(update_core::OLDER));
+        assert!(check(&day(3), &public, "").is_err_and(|e| e.contains("future")));
+        assert!(check(&new, &update_core::keypair([8; 32]).1, "").is_err_and(|e| e.contains("signature")));
     }
 
     #[test]
@@ -249,7 +322,7 @@ mod tests {
         let (r, seen) = chain(vec![cdn; 10]);
         assert!(r.is_err() && seen.len() == MAX_HOPS + 1);
         // an error from the request is passed on
-        assert_eq!(follow(MANIFEST_URL, |_| Err("down".into())), Err("down".into()));
+        assert_eq!(follow(MANIFEST_URL, |_| Err::<Step<Vec<u8>>, _>("down".into())), Err("down".into()));
     }
 
     #[test]

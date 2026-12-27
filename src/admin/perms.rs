@@ -16,13 +16,14 @@ const PERMS_MAX: usize = 1000;
 pub struct Access {
     /// The system administrator: every page, read and write.
     all: bool,
-    /// Only `sysconsole_*` names and the two channel-creation names are kept; nothing else is needed here.
+    /// Only `sysconsole_*` names and those in `CREATE` and `OTHER` are kept; nothing else is needed here.
     perms: HashSet<String>,
     /// The roles asked about included my team roles (otherwise a missing channel permission proves nothing).
     team_roles: bool,
 }
 
 const CREATE: [&str; 2] = ["create_public_channel", "create_private_channel"];
+const OTHER: [&str; 10] = ["manage_team", "edit_other_users", "manage_roles", "add_user_to_team", "remove_user_from_team", "manage_team_roles", "create_emojis", "delete_emojis", "delete_others_emojis", "edit_brand"];
 
 fn clean_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 100 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -42,12 +43,27 @@ impl Access {
                 if a.perms.len() >= PERMS_MAX {
                     break;
                 }
-                if let Some(p) = p.as_str().filter(|p| (p.starts_with("sysconsole_") || CREATE.contains(p)) && clean_name(p)) {
+                if let Some(p) = p.as_str().filter(|p| (p.starts_with("sysconsole_") || CREATE.contains(p) || OTHER.contains(p)) && clean_name(p)) {
                     a.perms.insert(p.to_string());
                 }
             }
         }
         a
+    }
+
+    /// I am a system administrator.
+    pub fn is_admin(&self) -> bool {
+        self.all
+    }
+
+    /// I may give users roles and take them away.
+    pub fn may_give_roles(&self) -> bool {
+        self.may("manage_roles") && pages::find("users").is_some_and(|p| self.can_write(p))
+    }
+
+    /// I hold this permission (one of `OTHER`).
+    pub fn may(&self, permission: &str) -> bool {
+        self.all || self.perms.contains(permission)
     }
 
     /// The answer covered my team roles too.
@@ -60,6 +76,11 @@ impl Access {
     /// shortcut: the roles of all my teams are pooled, so a team where I may not create may still show the option; the server refuses there.
     pub fn can_create_channel(&self, private: bool) -> bool {
         self.all || !self.team_roles || self.perms.contains(CREATE[private as usize])
+    }
+
+    /// I may restore archived channels. Unknown counts as yes, like `can_create_channel` (and with the same pooling of teams).
+    pub fn can_restore_channel(&self) -> bool {
+        self.all || !self.team_roles || self.perms.contains("manage_team")
     }
 
     /// The page may be shown: the user may read it (or write it, which includes reading).
@@ -164,5 +185,7 @@ mod tests {
         assert!(a.can_create_channel(false) && !a.can_create_channel(true));
         assert!(roles(&["system_admin"], &[]).with_team_roles().can_create_channel(true), "an administrator may");
         assert!(!roles(&["system_user"], &["sysconsole_read_about"]).with_team_roles().can_create_channel(false));
+        assert!(!roles(&["system_user"], &[]).with_team_roles().can_restore_channel());
+        assert!(roles(&["team_admin"], &["manage_team"]).with_team_roles().can_restore_channel());
     }
 }

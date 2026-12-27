@@ -3,9 +3,9 @@ Type=Application
 Name=matterless
 GenericName=Team chat
 Comment=A native desktop client for Mattermost
-# No %u and no MimeType: the app does not read a link from its command line yet, so it must not claim the mattermost:// scheme
-# (bead mtl-ff4v.13). Add `Exec=matterless %u` and `MimeType=x-scheme-handler/mattermost;` together with that work.
-Exec=matterless
+# %u and the MimeType make matterless the handler for mattermost:// links (the official Mattermost client claims the same scheme).
+Exec=matterless %u
+MimeType=x-scheme-handler/mattermost;
 Icon=matterless
 Terminal=false
 Categories=Network;InstantMessaging;

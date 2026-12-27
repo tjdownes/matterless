@@ -212,6 +212,7 @@ pub fn code_block<'t>(
         // prevent trailing lines
         .desired_rows(1)
         .show(ui);
+    ui.ctx().accesskit_node_builder(output.response.id, |n| n.set_label("Code"));
 
     if let Some(range) = scroll_to_active_match
         && let Some(rect) = highlight_rect_for_byte_range(&output.galley, output.galley_pos, range)
@@ -221,32 +222,60 @@ pub fn code_block<'t>(
 
     // Background color + frame (This is lost when TextEdit it not editable)
     let frame_rect = output.response.rect;
+    // matterless: the frame shows the keyboard focus (there is no cursor in a text that cannot be edited)
+    let edge = if output.response.has_focus() { egui::Stroke::new(2.0, ui.visuals().hyperlink_color) } else { ui.visuals().widgets.noninteractive.bg_stroke };
     ui.painter().set(
         where_to_put_background,
         epaint::RectShape::new(
             frame_rect,
             ui.style().noninteractive().corner_radius,
             ui.visuals().extreme_bg_color,
-            ui.visuals().widgets.noninteractive.bg_stroke,
+            edge,
             egui::StrokeKind::Outside,
         ),
     );
 
+    if copy_button(ui, frame_rect, output.response.id) {
+        use egui::TextBuffer as _;
+        let copy_text = if let Some(cursor) = output.cursor_range {
+            let selected_chars = cursor.as_sorted_char_range();
+            let selected_text = text.char_range(selected_chars);
+            if selected_text.is_empty() {
+                text.to_owned()
+            } else {
+                selected_text.to_owned()
+            }
+        } else {
+            text.to_owned()
+        };
+        ui.copy_text(copy_text);
+    }
+
+    (output.galley_pos, output.galley)
+}
+
+/// matterless: the copy button in the corner of `frame_rect` (code blocks, and the app's drawn formulas); true when clicked.
+pub fn copy_button(ui: &mut Ui, frame_rect: egui::Rect, id: egui::Id) -> bool {
     // Copy icon area
     let button_area = frame_rect.shrink2(ui.style().spacing.button_padding);
 
     // Check if we should show ✔ instead of 🗐 if the text was copied and the mouse is hovered
-    let persistent_id = ui.make_persistent_id(output.response.id);
+    let persistent_id = ui.make_persistent_id(id);
     let copied_icon = ui.memory(|m| m.data.get_temp::<bool>(persistent_id)).unwrap_or(false);
 
     // matterless: the stock button draws U+1F5D0, which no bundled font has (a missing-glyph box): draw the icon instead.
-    let copy_button = ui.put(egui::Rect::from_min_size(egui::pos2(button_area.right() - 28.0, button_area.top() - 2.0), egui::vec2(28.0, 28.0)), |ui: &mut Ui| {
+    // (in the middle of a block of one line, which is lower than the button)
+    let top = (button_area.top() - 2.0).min(frame_rect.center().y - 14.0);
+    let copy_button = ui.put(egui::Rect::from_min_size(egui::pos2(button_area.right() - 28.0, top), egui::vec2(28.0, 28.0)), |ui: &mut Ui| {
         let (rect, r) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if copied_icon { "Copied" } else { "Copy code" });
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Copy code"));
         let c = if r.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
         let st = egui::Stroke::new(1.4, c);
         let m = rect.center();
+        if r.has_focus() {
+            ui.painter().rect_stroke(rect.shrink(1.0), 6.0, egui::Stroke::new(2.0, ui.visuals().hyperlink_color), egui::StrokeKind::Inside);
+        }
         if copied_icon {
             ui.painter().line(vec![m + egui::vec2(-4.5, 0.5), m + egui::vec2(-1.5, 3.5), m + egui::vec2(4.5, -3.5)], st);
         } else {
@@ -265,24 +294,7 @@ pub fn code_block<'t>(
     if !copied_icon && copy_button.clicked() {
         ui.memory_mut(|m| *m.data.get_temp_mut_or_default(persistent_id) = true);
     }
-
-    if copy_button.clicked() {
-        use egui::TextBuffer as _;
-        let copy_text = if let Some(cursor) = output.cursor_range {
-            let selected_chars = cursor.as_sorted_char_range();
-            let selected_text = text.char_range(selected_chars);
-            if selected_text.is_empty() {
-                text.to_owned()
-            } else {
-                selected_text.to_owned()
-            }
-        } else {
-            text.to_owned()
-        };
-        ui.copy_text(copy_text);
-    }
-
-    (output.galley_pos, output.galley)
+    copy_button.clicked()
 }
 
 // Stripped down version of egui's Checkbox. The only difference is that this
@@ -308,7 +320,9 @@ impl egui::Widget for ImmutableCheckbox<'_> {
         let mut desired_size = egui::vec2(icon_width, 0.0);
         desired_size = desired_size.at_least(Vec2::splat(spacing.interact_size.y));
         desired_size.y = desired_size.y.max(icon_width);
-        let (rect, response) = ui.allocate_exact_size(desired_size, Sense::click());
+        // matterless: it only shows a state, so it is no Tab stop, and a screen reader says the state
+        let (rect, response) = ui.allocate_exact_size(desired_size, Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, if *checked { "done:" } else { "to do:" }));
 
         if ui.is_rect_visible(rect) {
             let visuals = ui.style().visuals.noninteractive();

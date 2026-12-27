@@ -137,10 +137,6 @@ impl Boot {
         }
     }
 
-    pub fn sign_out(&mut self) {
-        self.go(Phase::Login);
-    }
-
     /// Call once per frame with the app's clock; ends a wait that took too long. `Some` when a restore gave up (show the form, say why).
     pub fn tick(&mut self, now: f64) -> Option<GaveUp> {
         let since = *self.since.get_or_insert(now);
@@ -318,8 +314,7 @@ mod tests {
         let mut b = restoring();
         b.teams(false); // a member of no team: nothing to wait for
         assert_eq!(b.phase(), Phase::Ready);
-        b.sign_out();
-        assert_eq!(b.phase(), Phase::Login);
+        let mut b = Boot::new(false);
         b.channels();
         assert_eq!(b.phase(), Phase::Login);
     }

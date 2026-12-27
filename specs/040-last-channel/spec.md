@@ -17,4 +17,4 @@
 
 ## Out of scope
 
-Remembering scroll position, the open thread or unsent drafts across launches, remembering per server (the settings file holds one server).
+Remembering scroll position, the open thread or unsent drafts across launches. (Remembering per server came with spec 077.)

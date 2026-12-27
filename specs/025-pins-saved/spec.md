@@ -34,4 +34,4 @@ Hovering a message shows **Save** / **Unsave**; saved messages show a "Saved" ma
 
 ## Out of scope
 
-Unsave from inside the saved window, saved messages of other teams, live updates of the saved ids when another device changes them (the `preferences_changed` event), the Pin/Save buttons in a very narrow thread panel (they are the first to be dropped when there is no room).
+Unsave from inside the saved window, saved messages of other teams, the Pin/Save buttons in a very narrow thread panel (they are the first to be dropped when there is no room).

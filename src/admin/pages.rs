@@ -25,14 +25,20 @@ const fn p(id: &'static str, title: &'static str, area: &'static str, plan: &'st
 }
 
 pub static CATEGORIES: [Category; 9] = [
-    Category { name: "About", pages: &[p("edition", "Edition and License", "about_edition_and_license", "The server's edition and license (view only).", "mtl-b37.2")] },
+    Category {
+        name: "About",
+        pages: &[
+            p("edition", "Edition and License", "about_edition_and_license", "The server's edition and license (view only).", "mtl-b37.2"),
+            p("all_settings", "All Settings", "about_edition_and_license", "Every setting the server sends you (view only).", "mtl-b37.3"),
+        ],
+    },
     Category {
         name: "Reporting",
         pages: &[
             p("site_stats", "Site Statistics", "reporting_site_statistics", "Counts of users, teams, channels, posts and sessions.", "mtl-b37.2"),
             p("team_stats", "Team Statistics", "reporting_team_statistics", "The same counts for one team.", "mtl-b37.2"),
-            p("workspace", "Workspace Optimization", "reporting_site_statistics", "Checks of the configuration, with suggestions.", "mtl-b37.2"),
-            p("logs", "Server Logs", "reporting_server_logs", "The server log, with a level filter and download.", "mtl-b37.22"),
+            p("workspace", "Workspace Optimization", "reporting_site_statistics", "Checks of the configuration, with suggestions.", "mtl-b37.23"),
+            p("logs", "Server Logs", "reporting_server_logs", "The server log, with search and download.", "mtl-b37.22"),
         ],
     },
     Category {
@@ -42,7 +48,7 @@ pub static CATEGORIES: [Category; 9] = [
             p("teams", "Teams", "user_management_teams", "Teams, including archived and private ones: settings, access and members.", "mtl-b37.6"),
             p("channels", "Channels", "user_management_channels", "Channels, including archived and private ones: privacy, archive and members.", "mtl-b37.7"),
             p("permissions", "Permissions", "user_management_permissions", "The permission schemes, role by role.", "mtl-b37.8"),
-            p("system_roles", "System Roles", "user_management_system_roles", "Who holds the system administrator roles.", "mtl-b37.5"),
+            p("system_roles", "System Roles", "user_management_system_roles", "Who holds the system administrator roles.", "mtl-b37.5, mtl-b37.25"),
         ],
     },
     Category {
@@ -88,7 +94,11 @@ pub static CATEGORIES: [Category; 9] = [
     Category {
         name: "Integrations",
         pages: &[
-            p("integrations", "Integration Management", "integrations_integration_management", "Webhooks, slash commands and OAuth apps.", "mtl-b37.16, mtl-b37.17, mtl-b37.18"),
+            p("integrations", "Integration Management", "integrations_integration_management", "Integration settings.", "mtl-b37.18"),
+            p("incoming_hooks", "Incoming Webhooks", "integrations_integration_management", "A team's incoming webhooks.", "mtl-b37.16"),
+            p("outgoing_hooks", "Outgoing Webhooks", "integrations_integration_management", "A team's outgoing webhooks.", "mtl-b37.16"),
+            p("commands", "Slash Commands", "integrations_integration_management", "A team's custom slash commands.", "mtl-b37.17"),
+            p("oauth_apps", "OAuth 2.0 Applications", "integrations_integration_management", "The apps that may ask for access to accounts.", "mtl-b37.18"),
             p("bots", "Bot Accounts", "integrations_bot_accounts", "Bot accounts and their tokens.", "mtl-b37.19"),
             p("gif", "GIF", "integrations_gif", "GIF picker settings.", "mtl-b37.19"),
             p("cors", "CORS", "integrations_cors", "Cross-origin settings.", "mtl-b37.19"),

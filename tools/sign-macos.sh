@@ -5,10 +5,10 @@
 # Build the macOS release: target/release-macos/matterless-<version>-arm64.dmg and SHA256SUMS (spec 072, phase 1a).
 #   1. tools/bundle-macos.sh builds the app with the FFmpeg libraries inside it (ad hoc signed). SKIP_BUNDLE=1 reuses target/bundle.
 #   2. If the Developer ID identity is in the keychain search list, the app is re-signed with the hardened runtime and a secure
-#      timestamp: the FFmpeg libraries first, then video-helper, then matterless, then the app (never only `--deep`).
+#      timestamp: the FFmpeg libraries first, then video-helper, matterless-latex and matterless-pdf, then matterless, then the app (never only `--deep`).
 #   3. A .dmg (volume "matterless <version>", an /Applications link, and a Licenses folder with the source offer and notices, checked) is made and, when signed, signed too.
 #   4. If NOTARY_KEY_PATH (a .p8 file), NOTARY_KEY_ID and NOTARY_ISSUER_ID are set, the dmg is notarized with notarytool and stapled.
-#   5. Everything is verified (codesign, spctl, stapler) and a smoke test starts the signed helper (library validation).
+#   5. Everything is verified (codesign, spctl, stapler) and a smoke test starts the signed helpers (library validation).
 # Without the identity or the notary variables it still finishes, with an ad hoc dmg, and says what it skipped.
 # REQUIRE_SIGNING=1 (CI) turns every skip into an error, so a release can never be quietly ad hoc.
 # Variables: SIGN_IDENTITY (default below), NOTARY_KEY_PATH, NOTARY_KEY_ID, NOTARY_ISSUER_ID, REQUIRE_SIGNING, SKIP_BUNDLE,
@@ -48,6 +48,8 @@ if security find-identity -v -p codesigning | grep -qF "\"$IDENTITY\""; then
   else
     sign "$APP/Contents/MacOS/video-helper"
   fi
+  sign "$APP/Contents/MacOS/matterless-latex"
+  sign "$APP/Contents/MacOS/matterless-pdf"
   sign "$APP/Contents/MacOS/matterless"
   sign "$APP"
   codesign --verify --deep --strict --verbose=2 "$APP"
@@ -57,6 +59,8 @@ if security find-identity -v -p codesigning | grep -qF "\"$IDENTITY\""; then
 else
   skip "no code signing identity \"$IDENTITY\" in the keychain: the app stays ad hoc signed (set SIGN_IDENTITY)"
 fi
+# As the app starts them, in the sandbox (also when only signed ad hoc).
+tools/check-helpers.sh "$APP/Contents/MacOS"
 
 mkdir "$TMP/dmg" "$TMP/dmg/Licenses"
 # The licences and the written source offer sit next to the app in the dmg (GPL-3.0 section 6); the release page gets SOURCE-OFFER.md too.

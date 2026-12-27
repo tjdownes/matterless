@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The team menu's windows (spec 069 rows `.10` `.11` `.12`, mtl-wbm): Create a team, Invite people, Team settings (Info and Access) and Manage
-//! members. One dialog at a time (`App::team_dlg`), one request type (`TeamReq`) and one answer event; every answer carries the dialog's number
+//! members. One dialog at a time (`teams::State::dlg`), one request type (`TeamReq`) and one answer event; every answer carries the dialog's number
 //! (`seq`) and team, so a late one for a dialog that was closed or replaced is dropped. The pure rules (slugs, addresses, request bodies,
 //! permissions) are at the top, with tests.
 
@@ -22,18 +22,9 @@ const MEMBERS_PAGE: usize = 50;
 /// Words the server keeps for its own addresses (a team of that name would never open).
 const RESERVED: [&str; 18] = ["admin", "api", "channel", "channels", "claim", "error", "files", "help", "landing", "login", "mfa", "oauth", "plugins", "post", "signup", "select_team", "static", "www"];
 
-/// "My Team!" to `my-team`: lowercase ASCII letters and digits, single hyphens, none at the ends, at most `NAME_MAX`.
+/// "My Team!" to `my-team`: the channel rule (`channels::slug`), but the server allows no `_` in a team's name. "" when nothing usable is left.
 pub fn slugify(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    out.truncate(NAME_MAX);
-    out.trim_end_matches('-').to_string()
+    crate::channels::slug(&s.replace('_', " ")).unwrap_or_default()
 }
 
 /// Why a URL name cannot be used, if it cannot.
@@ -268,8 +259,16 @@ pub enum TeamReq {
     /// The team itself (name, description, access, invite id).
     Info,
     Invite(Vec<String>),
+    /// May I add people to the team (`teamadd::load_may`).
+    MayAdd,
+    /// People of the server who are not in the team.
+    FindPeople { term: String },
+    AddPeople(Vec<String>),
     Patch(Value),
     Regenerate,
+    /// Upload this file as the team's icon (read and checked on the worker thread).
+    SetIcon(std::path::PathBuf),
+    RemoveIcon,
     /// A page of members, or, with a term, the people matching it.
     Members { page: u32, term: String },
     SetAdmin { user: String, admin: bool },
@@ -286,11 +285,18 @@ pub fn http(team: &str, req: &TeamReq) -> Result<(&'static str, String, Option<V
     Ok(match req {
         TeamReq::Info => ("GET", format!("/teams/{t}"), None),
         TeamReq::Invite(e) => ("POST", format!("/teams/{t}/invite/email"), Some(json!(e))),
+        TeamReq::FindPeople { term } => ("POST", "/users/search".into(), Some(json!({"term": term, "not_in_team_id": t, "allow_inactive": false, "limit": crate::teamadd::FOUND_MAX}))),
+        // graceful: one person the server refuses does not stop the others, and the answer says who
+        TeamReq::AddPeople(ids) => {
+            let members = ids.iter().map(|u| Ok(json!({"team_id": t, "user_id": user(u)?}))).collect::<Result<Vec<_>, String>>()?;
+            ("POST", format!("/teams/{t}/members/batch?graceful=true"), Some(json!(members)))
+        }
         TeamReq::Patch(b) => ("PUT", format!("/teams/{t}/patch"), Some(b.clone())),
         TeamReq::Regenerate => ("POST", format!("/teams/{t}/regenerate_invite_id"), None),
+        TeamReq::RemoveIcon => ("DELETE", format!("/teams/{t}/image"), None),
         TeamReq::SetAdmin { user: u, admin } => ("PUT", format!("/teams/{t}/members/{}/schemeRoles", user(u)?), Some(json!({"scheme_admin": admin, "scheme_user": true}))),
         TeamReq::Remove { user: u } => ("DELETE", crate::teams::member_path(t, &user(u)?)?, None),
-        TeamReq::MyRole { .. } | TeamReq::Members { .. } | TeamReq::Create(_) => return Err("not a single call".into()),
+        TeamReq::MyRole { .. } | TeamReq::MayAdd | TeamReq::Members { .. } | TeamReq::SetIcon(_) | TeamReq::Create(_) => return Err("not a single call".into()),
     })
 }
 
@@ -304,6 +310,8 @@ pub fn run(c: &Client, team: &str, req: &TeamReq) -> Result<Value, String> {
             let member = call("GET", &format!("/teams/{t}/members/{}", safe_id(me).map_err(|e| e.to_string())?), None);
             role_answer(member, &user).map(|admin| json!({"admin": admin}))
         }
+        TeamReq::MayAdd => crate::teamadd::load_may(c, team),
+        TeamReq::SetIcon(path) => c.set_team_icon(team, &crate::profile::read_picture(path)?).map(|()| Value::Null).map_err(|e| e.to_string()),
         TeamReq::Members { page, term } => {
             let t = safe_id(team).map_err(|e| e.to_string())?;
             let ids = |v: &Value, key: &str| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|m| m[key].as_str()).filter(|i| safe_id(i).is_ok()).take(MEMBERS_PAGE).map(String::from).collect() };
@@ -343,8 +351,17 @@ pub struct Create {
     error: String,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum InvTab {
+    #[default]
+    People,
+    Email,
+}
+
 #[derive(Default)]
 pub struct Invite {
+    tab: InvTab,
+    add: crate::teamadd::Add,
     text: String,
     /// The team's invite id (secret-equivalent: copied, never shown).
     link: String,
@@ -362,6 +379,9 @@ pub struct Settings {
     loaded: bool,
     busy: bool,
     regen: bool,
+    /// "Remove the icon?" is asked.
+    /// A change of the icon waiting for a yes: `SetIcon` or `RemoveIcon`.
+    ask_icon: Option<TeamReq>,
     error: String,
     note: String,
 }
@@ -425,40 +445,50 @@ fn create_ui(ui: &egui::Ui, d: &mut Create) -> Out1 {
             if r.changed() && !*touched {
                 *slug = slugify(name);
             }
+            let mut enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let problem = if slug.is_empty() { "" } else { slug_error(slug).unwrap_or("") };
             let r = Field::new("URL name", slug).max(NAME_MAX).error(problem).help("2 to 64 lowercase letters, digits or hyphens. It is part of the team's web address.").show(ui);
             if r.changed() {
                 slug.make_ascii_lowercase();
                 *touched = !slug.is_empty();
             }
+            enter |= kit::entered_keep(ui, &r);
+            go |= enter && ready;
             kit::switch_row(ui, "Public team", "Anyone with an account on this server can find and join it. Off: only people you invite can join.", open);
             if !err_msg.is_empty() {
                 kit::banner(ui, Tone::Error, &err_msg);
             }
         });
         dlg.footer(ui, |ui| {
-            go = kit::primary(ui, "Create team", ready);
+            go |= kit::primary(ui, "Create team", ready);
             cancel = kit::secondary(ui, "Cancel", true);
         });
     });
     Out1 { close: close.close || cancel, go, rect: close.rect }
 }
 
-/// The result of the invite window: nothing yet, closed, or the addresses to send.
+/// The result of the invite window: nothing yet, closed, the addresses to send, or what "Add people" asks.
 enum Inv {
     None,
     Close,
     Send(Vec<String>),
+    People(crate::teamadd::Ask),
 }
 
 fn invite_ui(ui: &egui::Ui, d: &mut Invite, team: &str, server: &str, copy: &mut Option<String>) -> (Inv, egui::Rect) {
-    let (mut send, mut cancel, mut copy_link) = (false, false, false);
+    let (mut send, mut cancel, mut copy_link, mut people) = (false, false, false, None);
     let can_link = invite_link(server, &d.link).is_some();
     let parsed = parse_emails(&d.text);
-    let close = Dialog::new("invite_team", &format!("Invite people to {team}")).keep_on_backdrop().dirty(!d.text.trim().is_empty()).actions().show(ui, |ui, dlg| {
+    let close = Dialog::new("invite_team", &format!("Invite people to {team}")).size(Size::Medium).height(480.0).keep_on_backdrop().dirty(!d.text.trim().is_empty() || d.add.dirty()).actions().show(ui, |ui, dlg| {
         dlg.body(ui, |ui, _| {
-            let r = Field::new("To", &mut d.text).rows(4).hint("Enter email addresses (names are not supported yet)").help("Separate addresses with a comma, a space or a new line. Up to 20.").enabled(!d.busy).show(ui);
-            kit::focus_open(ui, &r, dlg.first_frame);
+            let switched = kit::tabs(ui, &mut d.tab, &[(InvTab::People, "Add people"), (InvTab::Email, "Invite by email")]);
+            if d.tab == InvTab::People {
+                people = d.add.ui(ui, dlg.first_frame || switched);
+                return;
+            }
+            egui::ScrollArea::vertical().id_salt("invite_email").max_height(kit::list_height(ui, 0.0)).auto_shrink([false, false]).show(ui, |ui| {
+            let r = Field::new("To", &mut d.text).rows(4).hint("Enter email addresses").help("Separate addresses with a comma, a space or a new line. Up to 20.").enabled(!d.busy).show(ui);
+            kit::focus_open(ui, &r, dlg.first_frame || switched);
             if r.changed() {
                 (d.note, d.error) = Default::default();
             }
@@ -474,12 +504,23 @@ fn invite_ui(ui: &egui::Ui, d: &mut Invite, team: &str, server: &str, copy: &mut
             if !d.error.is_empty() {
                 kit::banner(ui, Tone::Error, &d.error);
             }
+            crate::a11y::reveal(ui);
+            });
         });
         dlg.footer(ui, |ui| {
-            send = kit::primary(ui, "Send invitations", !d.busy && !d.text.trim().is_empty());
+            if d.tab == InvTab::People {
+                if kit::primary(ui, if d.add.busy { "Adding…" } else { "Add to team…" }, d.add.can_send()) {
+                    d.add.ask_confirm();
+                }
+            } else {
+                send = kit::primary(ui, "Send invitations", !d.busy && !d.text.trim().is_empty());
+            }
             cancel = kit::secondary(ui, "Close", true);
         });
     });
+    if let Some(ask) = people.or_else(|| d.add.confirm_ui(ui, team)) {
+        return (Inv::People(ask), close.rect);
+    }
     if copy_link {
         *copy = invite_link(server, &d.link);
         d.note = "Link copied.".into();
@@ -497,19 +538,13 @@ fn invite_ui(ui: &egui::Ui, d: &mut Invite, team: &str, server: &str, copy: &mut
         }
     }
     if d.confirm {
-        let (mut yes, mut no) = (false, false);
         let n = parsed.ok.len();
-        let o = Dialog::new("confirm_invite", &format!("Send {n} invitations to {team}?")).actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| drop(ui.label(kit::muted("Each address gets an email with a link to join. You cannot call them back."))));
-            dlg.footer(ui, |ui| {
-                yes = kit::primary(ui, &format!("Send {n} invitations"), true);
-                no = kit::secondary(ui, "Cancel", true);
-            });
+        let answer = kit::confirm(ui, Dialog::new("confirm_invite", &format!("Send {n} invitations to {team}?")).no_default(), &format!("Send {n} invitations"), false, |ui| {
+            ui.label(kit::muted("Each address gets an email with a link to join. You cannot call them back."));
+            true
         });
-        if yes || no || o.close {
-            d.confirm = false;
-        }
-        if yes {
+        d.confirm = answer.is_none();
+        if answer == Some(true) {
             return (Inv::Send(parsed.ok), close.rect);
         }
     }
@@ -522,10 +557,13 @@ struct SetOut {
     close: bool,
     save: bool,
     regen: bool,
+    pick_icon: bool,
+    icon: Option<TeamReq>,
 }
 
-fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, icon: Option<&egui::TextureHandle>) -> SetOut {
-    let (mut save, mut cancel, mut ask_regen) = (false, false, false);
+/// `has_icon`: the team has a picture on the server; `icon`: it, once it is loaded.
+fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, has_icon: bool, icon: Option<&egui::TextureHandle>) -> SetOut {
+    let (mut save, mut cancel, mut ask_regen, mut pick_icon) = (false, false, false, false);
     let dirty = d.cur != d.orig;
     let ready = d.loaded && !d.busy && dirty;
     let off = !d.loaded || d.busy;
@@ -550,10 +588,17 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, icon: Option<&egui::
                             }
                         }
                         ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, pal().border), egui::StrokeKind::Inside);
-                        ui.label(kit::caption(if icon.is_some() { "The team's icon. Changing it is not available yet." } else { "The icon shows the team's initials. Uploading a picture is not available yet." }));
+                        pick_icon = kit::secondary_tip(ui, if has_icon { "Change icon…" } else { "Upload icon…" }, !off, "A PNG or JPEG of at most 10 MB");
+                        if has_icon && kit::secondary(ui, "Remove icon…", !off) {
+                            d.ask_icon = Some(TeamReq::RemoveIcon);
+                        }
+                        ui.add(egui::Label::new(kit::caption("Changed at once, for everyone in the team.")).wrap());
                     });
                     #[cfg(test)]
                     crate::icons::SEEN.with(|v| v.borrow_mut().push(("group icon row".into(), row.response.rect)));
+                    if !d.note.is_empty() {
+                        ui.label(kit::caption(&d.note));
+                    }
                 }
                 Tab::Access => {
                     ui.add_enabled_ui(!off, |ui| kit::switch_row(ui, "Public team", "Anyone with an account on this server can find and join it. Making a public team private makes the server regenerate its invite link.", &mut d.cur.open));
@@ -579,29 +624,41 @@ fn settings_ui(ui: &egui::Ui, d: &mut Settings, team: &str, icon: Option<&egui::
             if !d.error.is_empty() {
                 kit::banner(ui, Tone::Error, &d.error);
             }
+            crate::a11y::reveal(ui);
         }); });
         dlg.footer(ui, |ui| {
             save = kit::primary(ui, "Save", ready);
             cancel = kit::secondary(ui, "Cancel", true);
         });
     });
-    let mut out = SetOut { rect: o.rect, close: o.close || cancel, save, regen: false };
+    let mut out = SetOut { rect: o.rect, close: o.close || cancel, save, regen: false, pick_icon, icon: None };
     if ask_regen {
         d.regen = true;
     }
     if d.regen {
+        let answer = kit::confirm(ui, Dialog::new("confirm_regen", &format!("Regenerate the invite link for {team}?")), "Regenerate", true, |ui| {
+            ui.label(kit::muted("The current invite link stops working at once. Anyone who has only that link can no longer join. Share the new link with the people you still want."));
+            true
+        });
+        d.regen = answer.is_none();
+        out.regen = answer == Some(true);
+    }
+    if let Some(ask) = &d.ask_icon {
         let (mut yes, mut no) = (false, false);
-        let c = Dialog::new("confirm_regen", &format!("Regenerate the invite link for {team}?")).actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| drop(ui.label(kit::muted("The current invite link stops working at once. Anyone who has only that link can no longer join. Share the new link with the people you still want."))));
+        let (title, text, button) = match ask {
+            TeamReq::SetIcon(path) => (format!("Replace the team icon for everyone in {team}?"), format!("{} is uploaded and takes the place of the picture on the server.", clean_to(&upload_name(path), 120)), "Replace icon"),
+            _ => (format!("Remove the icon of {team}?"), "Everyone in the team sees its initials instead. The picture is deleted from the server.".into(), "Remove icon"),
+        };
+        let c = Dialog::new("confirm_icon", &title).actions().show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| drop(ui.label(kit::muted(&text))));
             dlg.footer(ui, |ui| {
-                yes = kit::danger(ui, "Regenerate", true);
+                yes = kit::danger(ui, button, true);
                 no = kit::secondary(ui, "Cancel", true);
             });
         });
         if yes || no || c.close {
-            d.regen = false;
+            out.icon = d.ask_icon.take().filter(|_| yes);
         }
-        out.regen = yes;
     }
     out
 }
@@ -646,7 +703,7 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
                         }
                         continue;
                     };
-                    kit::list_row(ui, &r.user, 44.0, false, |ui, row| {
+                    ui.push_id(&r.id, |ui| kit::list_row(ui, &r.user, 44.0, false, false, |ui, row| {
                         row.actions(ui, |ui| {
                             let mine = r.id == me;
                             if kit::secondary(ui, "Remove", can && !mine) {
@@ -674,8 +731,9 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
                                 }
                             });
                         });
-                    });
+                    })); // (its own id: the focus stays on it as the list moves)
                 }
+                crate::a11y::reveal(ui);
             });
             if !d.error.is_empty() {
                 kit::banner(ui, Tone::Error, &d.error);
@@ -687,7 +745,6 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
     out.rect = o.rect;
     d.confirm = ask.or(d.confirm.take());
     if let Some((act, row)) = d.confirm.clone() {
-        let (mut yes, mut no) = (false, false);
         let who = &row.user;
         let (title, body, label) = match act {
             MemAct::Remove => (format!("Remove {who} from {team}?"), "They lose access to the team's channels and leave every channel in it. Their messages stay. They can come back only if the team is open or someone invites them again.", "Remove from team"),
@@ -695,25 +752,19 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
             MemAct::DropAdmin => (format!("Remove {who} as admin of {team}?"), "They stay in the team as an ordinary member and can no longer manage it.", "Remove admin"),
         };
         let guard = last_admin(&d.rows, &row, act, !d.more && d.want.1.is_empty());
-        let c = Dialog::new("confirm_member", &title).actions().show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, _| {
-                ui.label(kit::muted(body));
-                match guard {
-                    Guard::Refuse => kit::banner(ui, Tone::Error, "This is the team's only admin. Make someone else an admin first."),
-                    Guard::Warn => kit::banner(ui, Tone::Warn, "Only part of the member list is loaded, so this may be the team's last admin. The team would be left with no admin."),
-                    Guard::Ok => {}
-                }
-            });
-            dlg.footer(ui, |ui| {
-                let on = !d.busy && guard != Guard::Refuse && !me.is_empty();
-                yes = if act == MemAct::Remove { kit::danger(ui, label, on) } else { kit::primary(ui, label, on) };
-                no = kit::secondary(ui, "Cancel", true);
-            });
+        let answer = kit::confirm(ui, Dialog::new("confirm_member", &title).no_default(), label, act == MemAct::Remove, |ui| {
+            ui.label(kit::muted(body));
+            match guard {
+                Guard::Refuse => kit::banner(ui, Tone::Error, "This is the team's only admin. Make someone else an admin first."),
+                Guard::Warn => kit::banner(ui, Tone::Warn, "Only part of the member list is loaded, so this may be the team's last admin. The team would be left with no admin."),
+                Guard::Ok => {}
+            }
+            !d.busy && guard != Guard::Refuse && !me.is_empty()
         });
-        if yes {
+        if answer == Some(true) {
             out.act = Some((act, row));
         }
-        if yes || no || c.close {
+        if answer.is_some() {
             d.confirm = None;
         }
     }
@@ -722,9 +773,9 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
 
 impl App {
     fn open_team_dlg(&mut self, team: String, name: String, kind: Kind, req: Option<TeamReq>) {
-        self.team_seq += 1;
-        let seq = self.team_seq;
-        self.team_dlg = Some(TeamDlg { seq, team: team.clone(), name, kind });
+        self.team_state.seq += 1;
+        let seq = self.team_state.seq;
+        self.team_state.dlg = Some(TeamDlg { seq, team: team.clone(), name, kind });
         if let Some(r) = req {
             self.cmd(Cmd::TeamReq { seq, team, req: r });
         }
@@ -747,9 +798,12 @@ impl App {
         match act {
             A::Create | A::Join => {}
             A::Leave => self.ask_leave_team(i),
-            A::Invite => self.open_team_dlg(id.clone(), name, Kind::Invite(Invite::default()), Some(TeamReq::Info)),
+            A::Invite => {
+                self.open_team_dlg(id.clone(), name, Kind::Invite(Invite::default()), Some(TeamReq::Info));
+                self.cmd(Cmd::TeamReq { seq: self.team_state.seq, team: id, req: TeamReq::MayAdd });
+            }
             A::Settings => {
-                let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, error: String::new(), note: String::new() };
+                let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, ask_icon: None, error: String::new(), note: String::new() };
                 self.open_team_dlg(id, name, Kind::Settings(s), Some(TeamReq::Info));
             }
             A::Members => self.open_team_dlg(id, name, Kind::Members(Members::default()), Some(TeamReq::Members { page: 0, term: String::new() })),
@@ -761,39 +815,58 @@ impl App {
         if let Some(t) = self.teams.get(i) {
             let (team, me) = (t.id.clone(), self.my_id().to_string());
             if !me.is_empty() {
-                self.cmd(Cmd::TeamReq { seq: self.team_epoch, team, req: TeamReq::MyRole { me } });
+                self.cmd(Cmd::TeamReq { seq: 0, team, req: TeamReq::MyRole { me } });
             }
         }
     }
 
     /// A team the open window is about is gone from my list: close the window.
     pub fn team_dlg_check(&mut self) {
-        if self.team_dlg.as_ref().is_some_and(|d| !d.team.is_empty() && !self.teams.iter().any(|t| t.id == d.team)) {
-            self.team_dlg = None;
+        if self.team_state.dlg.as_ref().is_some_and(|d| !d.team.is_empty() && !self.teams.iter().any(|t| t.id == d.team)) {
+            self.team_state.dlg = None;
+        }
+    }
+
+    /// An answer that came after its window was closed: what changed the team for others is told in the status line.
+    fn team_ans_late(&mut self, team: &str, req: &TeamReq, result: Result<Value, String>) {
+        let name = self.teams.iter().find(|t| t.id == team).map_or_else(|| "the team".into(), |t| clean_to(&t.display_name, NAME_MAX));
+        match (req, result) {
+            (TeamReq::AddPeople(ids), Ok(v)) => {
+                let people: Vec<_> = ids.iter().map(|id| (id.clone(), self.names.get(id).map_or_else(|| id.clone(), |n| clean_name(n).to_string()))).collect();
+                let (_, note, error) = crate::teamadd::outcome(&people, &v);
+                let text = clean_to(&format!("{name}: {}", format!("{error} {note}").trim()), 600); // who was refused comes first: the line may be cut
+                if error.is_empty() { self.notice(text) } else { self.status = text }
+            }
+            (TeamReq::AddPeople(_), Err(e)) => self.status = clean_to(&format!("Could not add people to {name}: {e}"), 240),
+            (TeamReq::SetIcon(_) | TeamReq::RemoveIcon, Ok(_)) => self.cmd(Cmd::TeamsRefresh),
+            (TeamReq::SetIcon(_) | TeamReq::RemoveIcon, Err(e)) => self.status = clean_to(&format!("Could not change the icon of {name}: {e}"), 240),
+            _ => {}
         }
     }
 
     pub fn on_team_ans(&mut self, seq: u64, team: String, req: TeamReq, result: Result<Value, String>) {
         if matches!(req, TeamReq::MyRole { .. }) {
-            // `seq` is the sign-in's number: an answer from an earlier session says nothing about this one. A failed read hides the entries.
-            if seq == self.team_epoch && self.teams.iter().any(|t| t.id == team) {
+            // no window asked, so `seq` says nothing. A failed read hides the entries.
+            if self.teams.iter().any(|t| t.id == team) {
                 match result {
-                    Ok(v) => drop(self.team_admin.insert(team, v["admin"] == true)),
-                    Err(_) => drop(self.team_admin.remove(&team)),
+                    Ok(v) => drop(self.team_state.admin.insert(team, v["admin"] == true)),
+                    Err(_) => drop(self.team_state.admin.remove(&team)),
                 }
             }
             return;
         }
         if let (TeamReq::Create(_), Ok(v)) = (&req, &result)
-            && !self.team_dlg.as_ref().is_some_and(|t| t.seq == seq)
+            && !self.team_state.dlg.as_ref().is_some_and(|t| t.seq == seq)
             && v["id"].as_str().is_some_and(|i| safe_id(i).is_ok())
         {
             // the window was closed while the request ran: the team exists all the same
-            self.status = format!("Team {} was created.", clean_to(v["display_name"].as_str().unwrap_or(""), NAME_MAX));
+            self.notice(format!("Team {} was created.", clean_to(v["display_name"].as_str().unwrap_or(""), NAME_MAX)));
             self.cmd(Cmd::TeamsRefresh);
             return;
         }
-        let Some(t) = self.team_dlg.as_mut().filter(|t| t.seq == seq && t.team == team) else { return };
+        let Some(t) = self.team_state.dlg.as_mut().filter(|t| t.seq == seq && t.team == team) else {
+            return self.team_ans_late(&team, &req, result);
+        };
         let result = result.map_err(|e| clean_to(&e, 240));
         let (mut refresh, mut open_new, mut close, mut follow) = (false, None, false, None);
         match (&mut t.kind, req, result) {
@@ -805,9 +878,13 @@ impl App {
             (Kind::Invite(d), TeamReq::Info, r) => {
                 d.loaded = true;
                 if let Ok(v) = r {
+                    d.add.on_team(&v);
                     d.link = v["invite_id"].as_str().filter(|i| safe_id(i).is_ok()).unwrap_or_default().to_string();
                 }
             }
+            (Kind::Invite(d), TeamReq::MayAdd, Ok(v)) => d.add.on_may(&v),
+            (Kind::Invite(d), TeamReq::FindPeople { term }, r) => d.add.on_found(&term, r),
+            (Kind::Invite(d), TeamReq::AddPeople(ids), r) => d.add.on_added(&ids, r),
             (Kind::Invite(d), TeamReq::Invite(list), r) => {
                 d.busy = false;
                 match r {
@@ -836,6 +913,13 @@ impl App {
                 match r {
                     Ok(_) => (d.error, d.note) = (String::new(), "The invite link was regenerated. The old link no longer works.".into()),
                     Err(e) => d.error = format!("Could not regenerate the invite link: {e}"),
+                }
+            }
+            (Kind::Settings(d), TeamReq::SetIcon(_) | TeamReq::RemoveIcon, r) => {
+                d.busy = false;
+                match r {
+                    Ok(_) => (refresh, d.error, d.note) = (true, String::new(), "The icon was changed.".into()),
+                    Err(e) => (d.error, d.note) = (format!("Could not change the icon: {e}"), String::new()),
                 }
             }
             (Kind::Members(d), TeamReq::Members { page, term }, r) if d.want.0 == page && d.want.1 == term => {
@@ -881,13 +965,13 @@ impl App {
             _ => {}
         }
         if let Some(id) = open_new {
-            self.team_admin.insert(id.clone(), true); // the server makes the creator its admin
-            self.open_team_after = Some((id, self.now + crate::teams::OPEN_AFTER_SECS));
+            self.team_state.admin.insert(id.clone(), true); // the server makes the creator its admin
+            self.team_state.open_after = Some((id, self.now + crate::teams::OPEN_AFTER_SECS));
             close = true;
             refresh = true;
         }
         if close {
-            self.team_dlg = None;
+            self.team_state.dlg = None;
         }
         if let Some(req) = follow {
             self.cmd(Cmd::TeamReq { seq, team, req });
@@ -897,9 +981,25 @@ impl App {
         }
     }
 
+    /// The file picker's answer, if that team's settings are still open: a first icon is uploaded, another one asks first.
+    pub(crate) fn team_icon_picked(&mut self, team: &str, path: std::path::PathBuf) {
+        let has_icon = self.teams.iter().any(|t| t.id == team && t.last_team_icon_update > 0);
+        let Some(TeamDlg { seq, kind: Kind::Settings(d), .. }) = self.team_state.dlg.as_mut().filter(|t| t.team == team) else { return };
+        if d.busy {
+            return;
+        }
+        if has_icon {
+            d.ask_icon = Some(TeamReq::SetIcon(path));
+        } else {
+            (d.busy, d.error, d.note) = (true, String::new(), "Uploading the icon…".into());
+            let seq = *seq;
+            self.cmd(Cmd::TeamReq { seq, team: team.into(), req: TeamReq::SetIcon(path) });
+        }
+    }
+
     /// Draws the open team window and sends what it asks for.
     pub fn team_dlg_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(mut t) = self.team_dlg.take() else { return };
+        let Some(mut t) = self.team_state.dlg.take() else { return };
         let (mut send, mut close) = (None, false);
         let name = t.name.clone();
         match &mut t.kind {
@@ -918,6 +1018,13 @@ impl App {
                 match invite_ui(ui, d, &name, &self.server, &mut copy).0 {
                     Inv::Close => close = true,
                     Inv::Send(list) => (d.busy, d.error, d.note, send) = (true, String::new(), String::new(), Some(TeamReq::Invite(list))),
+                    Inv::People(crate::teamadd::Ask::Find(term)) => send = Some(TeamReq::FindPeople { term }),
+                    Inv::People(crate::teamadd::Ask::Add(ids)) => {
+                        for (id, user) in d.add.picked_names() {
+                            self.names.entry(id).or_insert(user);
+                        }
+                        send = Some(TeamReq::AddPeople(ids));
+                    }
                     Inv::None => {}
                 }
                 if let Some(link) = copy {
@@ -925,11 +1032,19 @@ impl App {
                 }
             }
             Kind::Settings(d) => {
-                let icon = match self.team_icons.get(&t.team) {
+                let icon = match self.pics.team_icons.get(&t.team) {
                     Some((_, PicState::Ready(tex))) => Some(tex),
                     _ => None,
                 };
-                let o = settings_ui(ui, d, &name, icon);
+                let has_icon = self.teams.iter().any(|x| x.id == t.team && x.last_team_icon_update > 0);
+                let o = settings_ui(ui, d, &name, has_icon, icon);
+                if o.pick_icon && self.attach.pickers == 0 {
+                    self.attach.pickers += 1;
+                    attach::pick(ui.ctx(), &self.attach_tx, attach::Dest::TeamIcon(t.team.clone()));
+                }
+                if let Some(req) = o.icon.filter(|_| !d.busy) {
+                    (d.busy, d.error, d.note, send) = (true, String::new(), "Changing the icon…".into(), Some(req));
+                }
                 close = o.close;
                 if o.save {
                     match patch_body(&d.orig, &d.cur) {
@@ -968,11 +1083,12 @@ impl App {
             self.cmd(Cmd::TeamReq { seq: t.seq, team: t.team.clone(), req });
         }
         if !close {
-            self.team_dlg = Some(t);
+            self.team_state.dlg = Some(t);
         }
     }
 
     /// The team window scenes of the screenshot harness: stage 0 opens (Create filled in), stage 1 answers with fixtures.
+    #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_team(&mut self, scene: &str, answer: bool) {
         use serde_json::json;
         let team = self.teams.get(self.team).map(|t| t.id.clone()).unwrap_or_default();
@@ -980,13 +1096,18 @@ impl App {
             match scene {
                 "createteam" => {
                     self.open_create_team();
-                    if let Some(TeamDlg { kind: Kind::Create(d), .. }) = self.team_dlg.as_mut() {
+                    if let Some(TeamDlg { kind: Kind::Create(d), .. }) = self.team_state.dlg.as_mut() {
                         (d.name, d.slug, d.open) = ("Research Lab".into(), "research-lab".into(), true);
                     }
                 }
-                "inviteteam" => {
+                "inviteteam" | "addpeople" => {
                     self.team_act(self.team, crate::teams::MenuAct::Invite);
-                    if let Some(TeamDlg { kind: Kind::Invite(d), .. }) = self.team_dlg.as_mut() {
+                    if let Some(TeamDlg { kind: Kind::Invite(d), .. }) = self.team_state.dlg.as_mut() {
+                        if scene == "addpeople" {
+                            d.add = crate::teamadd::Add::demo();
+                            return;
+                        }
+                        d.tab = InvTab::Email;
                         d.text = "ann@example.com, bob@example.com\ncy@example.org".into();
                     }
                 }
@@ -995,12 +1116,12 @@ impl App {
             }
             return;
         }
-        let seq = self.team_seq;
+        let seq = self.team_state.seq;
         let info = json!({"display_name": "Team America", "description": "Everything we build", "allow_open_invite": true, "allowed_domains": "example.com, example.org", "invite_id": "demoinvite"});
         match scene {
-            "inviteteam" | "teamsettings" | "teamaccess" => {
+            "inviteteam" | "addpeople" | "teamsettings" | "teamaccess" => {
                 self.on_team_ans(seq, team, TeamReq::Info, Ok(info));
-                if let Some(TeamDlg { kind: Kind::Settings(d), .. }) = self.team_dlg.as_mut().filter(|_| scene == "teamaccess") {
+                if let Some(TeamDlg { kind: Kind::Settings(d), .. }) = self.team_state.dlg.as_mut().filter(|_| scene == "teamaccess") {
                     d.tab = Tab::Access;
                 }
             }
@@ -1015,7 +1136,7 @@ impl App {
 
     /// Whether a team window is open (keys and clicks belong to it).
     pub fn team_modal(&self) -> bool {
-        self.team_dlg.is_some()
+        self.team_state.dlg.is_some()
     }
 }
 
@@ -1024,10 +1145,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_team_window_counts_as_another_window() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        assert!(!app.any_modal());
+        app.open_team_dlg(String::new(), String::new(), Kind::Create(Create::default()), None);
+        assert!(app.any_modal() && app.other_windows(), "or another window could open over it");
+    }
+
+    #[test]
     fn slugs_are_lowercase_ascii_with_single_hyphens() {
         assert_eq!(slugify("My Team!"), "my-team");
         assert_eq!(slugify("  --Rock & Roll--  "), "rock-roll");
-        assert_eq!(slugify("Équipe 42"), "quipe-42");
+        assert_eq!(slugify("Équipe_42"), "equipe-42");
         assert_eq!(slugify("日本"), "");
         assert_eq!(slugify(&"a".repeat(100)).len(), 64);
     }
@@ -1147,7 +1276,12 @@ mod tests {
         let (m, p, b) = http("t1", &TeamReq::SetAdmin { user: "u1".into(), admin: true }).unwrap();
         assert_eq!((m, p.as_str(), b), ("PUT", "/teams/t1/members/u1/schemeRoles", Some(json!({"scheme_admin": true, "scheme_user": true}))));
         assert_eq!(http("t1", &TeamReq::Remove { user: "u1".into() }).unwrap(), ("DELETE", "/teams/t1/members/u1".into(), None));
+        let (m, p, b) = http("t1", &TeamReq::AddPeople(vec!["u1".into(), "u2".into()])).unwrap();
+        assert_eq!((m, p.as_str(), b), ("POST", "/teams/t1/members/batch?graceful=true", Some(json!([{"team_id": "t1", "user_id": "u1"}, {"team_id": "t1", "user_id": "u2"}]))));
+        assert!(http("t1", &TeamReq::AddPeople(vec!["../u".into()])).is_err());
+        assert_eq!(http("t1", &TeamReq::FindPeople { term: "ann".into() }).unwrap().2.unwrap()["not_in_team_id"], "t1");
         assert_eq!(http("", &TeamReq::Create(json!({"name": "x"}))).unwrap().1, "/teams");
+        assert_eq!(http("t1", &TeamReq::RemoveIcon).unwrap(), ("DELETE", "/teams/t1/image".into(), None));
         assert!(http("../x", &TeamReq::Info).is_err());
         assert!(http("t1", &TeamReq::Remove { user: "u/../1".into() }).is_err());
         assert!(http("t1", &TeamReq::SetAdmin { user: "".into(), admin: false }).is_err());
@@ -1208,7 +1342,7 @@ mod tests {
     }
 
     fn members(a: &App) -> &Members {
-        match &a.team_dlg.as_ref().expect("window").kind {
+        match &a.team_state.dlg.as_ref().expect("window").kind {
             Kind::Members(m) => m,
             _ => panic!("not the members window"),
         }
@@ -1222,7 +1356,7 @@ mod tests {
     fn answers_for_another_window_team_or_page_are_dropped() {
         let mut a = app();
         members_dlg(&mut a, vec![row("u1", false)]);
-        let seq = a.team_seq;
+        let seq = a.team_state.seq;
         let ask = |p, t: &str| TeamReq::Members { page: p, term: t.into() };
         a.on_team_ans(seq + 1, "t1".into(), ask(0, ""), Ok(page(&["x"])));
         a.on_team_ans(seq, "t2".into(), ask(0, ""), Ok(page(&["x"])));
@@ -1231,7 +1365,7 @@ mod tests {
         assert_eq!(members(&a).rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["u1"], "none of the four stale answers changed the list");
         a.on_team_ans(seq, "t1".into(), ask(0, ""), Ok(page(&["x", "y"])));
         assert_eq!(members(&a).rows.len(), 2);
-        a.team_dlg = None;
+        a.team_state.dlg = None;
         a.on_team_ans(seq, "t1".into(), ask(0, ""), Ok(page(&["x"]))); // no window: nothing to do, no panic
     }
 
@@ -1239,7 +1373,7 @@ mod tests {
     fn removing_a_member_drops_the_row_and_reads_the_first_page_again() {
         let mut a = app();
         members_dlg(&mut a, vec![row("u1", false), row("u2", false)]);
-        let seq = a.team_seq;
+        let seq = a.team_state.seq;
         a.on_team_ans(seq, "t1".into(), TeamReq::Remove { user: "u1".into() }, Ok(Value::Null));
         let m = members(&a);
         assert_eq!(m.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["u2"]);
@@ -1252,8 +1386,8 @@ mod tests {
     fn a_search_asked_while_busy_is_sent_when_the_answer_arrives() {
         let mut a = app();
         members_dlg(&mut a, vec![]);
-        let seq = a.team_seq;
-        if let Some(TeamDlg { kind: Kind::Members(m), .. }) = a.team_dlg.as_mut() {
+        let seq = a.team_state.seq;
+        if let Some(TeamDlg { kind: Kind::Members(m), .. }) = a.team_state.dlg.as_mut() {
             (m.busy, m.queued) = (true, Some((0, "ann".into())));
         }
         a.on_team_ans(seq, "t1".into(), TeamReq::Members { page: 0, term: String::new() }, Ok(page(&["x"])));
@@ -1265,8 +1399,8 @@ mod tests {
     fn the_member_list_is_capped() {
         let mut a = app();
         members_dlg(&mut a, (0..MEMBERS_MAX - 10).map(|i| row(&format!("r{i}"), false)).collect());
-        let seq = a.team_seq;
-        if let Some(TeamDlg { kind: Kind::Members(m), .. }) = a.team_dlg.as_mut() {
+        let seq = a.team_state.seq;
+        if let Some(TeamDlg { kind: Kind::Members(m), .. }) = a.team_state.dlg.as_mut() {
             m.want = (5, String::new());
         }
         let ids: Vec<String> = (0..50).map(|i| format!("u{i}")).collect();
@@ -1276,17 +1410,15 @@ mod tests {
     }
 
     #[test]
-    fn role_answers_belong_to_the_sign_in_and_a_failure_hides_the_entries() {
+    fn a_role_answer_counts_for_my_teams_and_a_failure_hides_the_entries() {
         let mut a = app();
         let role = |me: &str| TeamReq::MyRole { me: me.into() };
-        a.on_team_ans(a.team_epoch, "t1".into(), role("m"), Ok(json!({"admin": true})));
-        assert_eq!(a.team_admin.get("t1"), Some(&true));
-        a.on_team_ans(a.team_epoch + 1, "t1".into(), role("m"), Ok(json!({"admin": false})));
-        assert_eq!(a.team_admin.get("t1"), Some(&true), "an answer from another sign-in is ignored");
-        a.on_team_ans(a.team_epoch, "gone".into(), role("m"), Ok(json!({"admin": true})));
-        assert!(!a.team_admin.contains_key("gone"), "only my teams are remembered");
-        a.on_team_ans(a.team_epoch, "t1".into(), role("m"), Err("500".into()));
-        assert!(!a.team_admin.contains_key("t1"), "a failed read clears a stale yes");
+        a.on_team_ans(0, "t1".into(), role("m"), Ok(json!({"admin": true})));
+        assert_eq!(a.team_state.admin.get("t1"), Some(&true));
+        a.on_team_ans(0, "gone".into(), role("m"), Ok(json!({"admin": true})));
+        assert!(!a.team_state.admin.contains_key("gone"), "only my teams are remembered");
+        a.on_team_ans(0, "t1".into(), role("m"), Err("500".into()));
+        assert!(!a.team_state.admin.contains_key("t1"), "a failed read clears a stale yes");
     }
 
     #[test]
@@ -1302,14 +1434,78 @@ mod tests {
     #[test]
     fn settings_text_from_the_server_is_cleaned_on_load() {
         let mut a = app();
-        let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, error: String::new(), note: String::new() };
+        let s = Settings { tab: Tab::Info, orig: Fields::default(), cur: Fields::default(), loaded: false, busy: false, regen: false, ask_icon: None, error: String::new(), note: String::new() };
         a.open_team_dlg("t1".into(), "One".into(), Kind::Settings(s), None);
-        let seq = a.team_seq;
+        let seq = a.team_state.seq;
         a.on_team_ans(seq, "t1".into(), TeamReq::Info, Ok(json!({"display_name": "L\u{202e}ab", "description": "d\u{202e}x\n".to_string() + &"y".repeat(100), "allowed_domains": "A.com, evil\u{202e}.com,<b>", "allow_open_invite": true})));
-        let Kind::Settings(d) = &a.team_dlg.as_ref().unwrap().kind else { panic!() };
+        let Kind::Settings(d) = &a.team_state.dlg.as_ref().unwrap().kind else { panic!() };
         assert!(!d.cur.name.contains('\u{202e}') && !d.cur.desc.contains('\u{202e}') && d.cur.desc.chars().count() == DESC_MAX);
         assert_eq!(d.cur.domains, "", "a list with a bad entry is not shown (and so not rewritten)");
         assert!(d.cur.open && d.loaded);
+    }
+
+    #[test]
+    fn a_picked_icon_goes_to_its_team_once_and_a_refusal_is_shown() {
+        let mut a = app();
+        a.open_team_dlg("t1".into(), "One".into(), Kind::Settings(Settings { loaded: true, ..access_settings() }), None);
+        let (seq, busy) = (a.team_state.seq, |a: &App| matches!(&a.team_state.dlg.as_ref().unwrap().kind, Kind::Settings(d) if d.busy));
+        a.team_icon_picked("t2", "x.png".into());
+        assert!(!busy(&a), "picked for another team");
+        a.team_icon_picked("t1", "x.png".into());
+        assert!(busy(&a));
+        a.on_team_ans(seq, "t1".into(), TeamReq::SetIcon("x.png".into()), Err("403 no".into()));
+        let Kind::Settings(d) = &a.team_state.dlg.as_ref().unwrap().kind else { panic!() };
+        assert!(!d.busy && d.note.is_empty() && d.error == "Could not change the icon: 403 no");
+    }
+
+    #[test]
+    fn another_icon_asks_first_and_none_is_taken_while_one_is_on_its_way() {
+        let mut a = app();
+        a.teams[0].last_team_icon_update = 5;
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.tx = tx;
+        a.open_team_dlg("t1".into(), "One".into(), Kind::Settings(Settings { loaded: true, ..access_settings() }), None);
+        let asks = |a: &App| match &a.team_state.dlg.as_ref().unwrap().kind {
+            Kind::Settings(d) => d.ask_icon.is_some(),
+            _ => panic!(),
+        };
+        a.team_icon_picked("t1", "x.png".into());
+        assert!(asks(&a) && rx.try_iter().count() == 0, "nothing is sent before the yes");
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let frame = |a: &mut App, events: Vec<egui::Event>| ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| a.team_dlg_ui(ui)).textures_delta.clear();
+        for _ in 0..3 {
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear()); // the last frame's places: the window finds its size first
+            frame(&mut a, vec![]);
+        }
+        let at = seen("button Replace icon").expect("the question").center();
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut a, vec![egui::Event::PointerMoved(at), press(true)]);
+        frame(&mut a, vec![press(false)]);
+        let sent = |c: Cmd| matches!(c, Cmd::TeamReq { req: TeamReq::SetIcon(p), .. } if p == std::path::Path::new("x.png"));
+        assert_eq!((rx.try_iter().map(sent).collect::<Vec<_>>(), asks(&a)), (vec![true], false));
+        a.team_icon_picked("t1", "y.png".into());
+        assert!(!asks(&a) && rx.try_iter().count() == 0, "a second pick while the first is on its way");
+    }
+
+    #[test]
+    fn answers_after_the_window_was_closed_are_told() {
+        let mut a = app();
+        a.names.extend([("u1".to_string(), "ann".to_string()), ("u2".to_string(), "fay".to_string())]);
+        let ids = || TeamReq::AddPeople(vec!["u1".into(), "u2".into()]);
+        a.on_team_ans(7, "t1".into(), ids(), Ok(json!([{"user_id": "u1", "error": null}, {"user_id": "u2", "error": {"message": "too many"}}])));
+        assert_eq!(a.status, "One: Not added: @fay: too many Added @ann.");
+        a.on_team_ans(7, "t1".into(), ids(), Ok(json!([{"user_id": "u1"}, {"user_id": "u2"}])));
+        assert_eq!(a.status, "One: Added @ann, @fay.");
+        for req in [TeamReq::SetIcon("x.png".into()), TeamReq::RemoveIcon] {
+            a.status.clear();
+            a.on_team_ans(7, "t1".into(), req, Err("403 no".into()));
+            assert_eq!(a.status, "Could not change the icon of One: 403 no");
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.tx = tx;
+        a.on_team_ans(7, "t1".into(), TeamReq::RemoveIcon, Ok(Value::Null));
+        assert!(matches!(rx.try_iter().next(), Some(Cmd::TeamsRefresh)), "the rail shows the change");
     }
 
     // ---- real window geometry ----
@@ -1336,9 +1532,12 @@ mod tests {
             let fits = |r: egui::Rect, what: &str| assert!(r.width() <= screen.x && r.height() <= screen.y && r.min.x >= -0.5 && r.min.y >= -0.5, "{what} fits {screen:?}: {r:?}");
             let mut c = Create { name: "Research Lab".into(), slug: "research-lab".into(), error: "Could not create the team: the name is taken. ".repeat(3), ..Default::default() };
             fits(draw(screen, |ui| create_ui_rect(ui, &mut c)), "create");
-            let mut i = Invite { text: "a@b.co\n".repeat(8), error: "This server cannot send email (it is not set up for it).".into(), loaded: true, link: "abc".into(), ..Default::default() };
-            fits(draw(screen, |ui| invite_ui_rect(ui, &mut i)), "invite");
-            let mut s = Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, error: "Could not save: refused".into(), note: String::new() };
+            let mut i = Invite { tab: InvTab::Email, text: "a@b.co\n".repeat(8), error: "This server cannot send email (it is not set up for it).".into(), loaded: true, link: "abc".into(), ..Default::default() };
+            let email = draw(screen, |ui| invite_ui_rect(ui, &mut i));
+            fits(email, "invite");
+            let mut a = Invite { add: crate::teamadd::Add::demo(), ..Default::default() };
+            assert_eq!(draw(screen, |ui| invite_ui_rect(ui, &mut a)).size(), email.size(), "both tabs of the invite window");
+            let mut s = Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, ask_icon: None, error: "Could not save: refused".into(), note: String::new() };
             fits(draw(screen, |ui| settings_ui_rect(ui, &mut s)), "settings");
             let mut m = Members { rows: dummy_rows(120), more: true, loaded: true, error: "Could not list members: refused".into(), ..Default::default() };
             let one = draw(screen, |ui| members_ui_rect(ui, &mut m));
@@ -1375,10 +1574,12 @@ mod tests {
                 let at = format!("{screen:?} light={light}");
                 let mut c = Create { name: "Research Lab".into(), slug: "research-lab".into(), error: "Could not create the team: the name is taken. ".repeat(3), ..Default::default() };
                 assert_eq!(over_footer(screen, light, |ui| create_ui_rect(ui, &mut c)), vec![], "create {at}");
-                let mut i = Invite { text: "a@b.co\n".repeat(8), error: "This server cannot send email (it is not set up for it).".into(), loaded: true, link: "abc".into(), note: "Copied".into(), ..Default::default() };
+                let mut i = Invite { tab: InvTab::Email, text: "a@b.co\n".repeat(8), error: "This server cannot send email (it is not set up for it).".into(), loaded: true, link: "abc".into(), note: "Copied".into(), ..Default::default() };
                 assert_eq!(over_footer(screen, light, |ui| invite_ui_rect(ui, &mut i)), vec![], "invite {at}");
+                let mut a = Invite { add: crate::teamadd::Add::demo(), ..Default::default() };
+                assert_eq!(over_footer(screen, light, |ui| invite_ui_rect(ui, &mut a)), vec![], "add people {at}");
                 for tab in [Tab::Info, Tab::Access] {
-                    let mut s = Settings { tab, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, error: "Could not save: refused".into(), note: "The invite link was regenerated.".into() };
+                    let mut s = Settings { tab, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, ask_icon: None, error: "Could not save: refused".into(), note: "The invite link was regenerated.".into() };
                     assert_eq!(over_footer(screen, light, |ui| settings_ui_rect(ui, &mut s)), vec![], "settings {tab:?} {at}");
                 }
                 let mut m = Members { rows: dummy_rows(120), more: true, loaded: true, error: "Could not list members: refused".into(), ..Default::default() };
@@ -1389,7 +1590,7 @@ mod tests {
     }
 
     fn access_settings() -> Settings {
-        Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, error: String::new(), note: "The invite link was regenerated.".into() }
+        Settings { tab: Tab::Access, orig: Fields::default(), cur: Fields { name: "Lab".into(), desc: "d".into(), open: true, domains: "a.com, b.org".into() }, loaded: true, busy: false, regen: false, ask_icon: None, error: String::new(), note: "The invite link was regenerated.".into() }
     }
 
     fn seen(name: &str) -> Option<egui::Rect> {
@@ -1455,7 +1656,7 @@ mod tests {
         invite_ui(ui, d, "Team", "https://x.example", &mut None).1
     }
     fn settings_ui_rect(ui: &egui::Ui, d: &mut Settings) -> egui::Rect {
-        settings_ui(ui, d, "Team", None).rect
+        settings_ui(ui, d, "Team", true, None).rect
     }
     fn members_ui_rect(ui: &egui::Ui, d: &mut Members) -> egui::Rect {
         members_ui(ui, d, "Team", "me").rect

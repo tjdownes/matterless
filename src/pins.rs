@@ -8,9 +8,9 @@ use super::*;
 use crate::{posts::thread_root, view_of};
 use crate::savedlist::{self, Age, Filters, KEEP_MAX, PAGE, QUERY_CHARS, Sort};
 
-/// The first line of a message for a list: at most 400 characters read, whitespace collapsed, cleaned, 160 characters shown. Never markdown.
+/// The first line of a message for a list: at most 160 characters. Never markdown.
 pub fn one_line(message: &str) -> String {
-    clean_to(&message.chars().take(400).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "), 160)
+    crate::text::one_line(message, 160)
 }
 
 /// Set the pinned flag of one post. Returns whether the post is in the list.
@@ -56,6 +56,8 @@ pub struct ListDlg {
     /// The next page to ask for, whether a request is in flight, whether the server has more, and the last paging problem.
     next_page: u32,
     asking: bool,
+    /// A message was saved elsewhere while a request was in flight: the first page is read again after it.
+    stale: bool,
     more: bool,
     note: String,
     f: Filters,
@@ -81,7 +83,7 @@ pub struct ListDlg {
 
 impl ListDlg {
     fn new(key: String, title: String, saved: bool, salt: u64) -> Self {
-        ListDlg { key, title, saved, posts: vec![], load: Load::Loading, next_page: 0, asking: true, more: false, note: String::new(), f: Filters::default(), rev: 0, cache: None, sel: None, scroll_to: false, heights: HashMap::new(), width: 0.0, offset: 0.0, view_h: 0.0, focus_search: true, undo: None, list_focus: false, salt, reset_scroll: false }
+        ListDlg { key, title, saved, posts: vec![], load: Load::Loading, next_page: 0, asking: true, stale: false, more: false, note: String::new(), f: Filters::default(), rev: 0, cache: None, sel: None, scroll_to: false, heights: HashMap::new(), width: 0.0, offset: 0.0, view_h: 0.0, focus_search: true, undo: None, list_focus: false, salt, reset_scroll: false }
     }
 }
 
@@ -112,7 +114,7 @@ const EST_ROW: f32 = 130.0;
 pub struct PinState {
     /// Ids of the posts I saved (at most `FLAGS_MAX`).
     pub flags: HashSet<String>,
-    /// Posts I saved or unsaved myself this session: a late copy of the server's list must not undo them.
+    /// Posts saved or unsaved (here or elsewhere) since the ids were last asked for: a late copy of the server's list must not undo them.
     touched: HashSet<String>,
     flags_asked: bool,
     flags_loaded: bool,
@@ -152,14 +154,77 @@ impl PinState {
         }
     }
 
-    pub fn live_delete(&mut self, id: &str) {
+    pub fn live_delete(&mut self, ids: &HashSet<String>) {
         for d in [self.pinned.as_mut(), self.saved.as_mut()].into_iter().flatten() {
-            d.heights.remove(id);
-            if apply_delete(&mut d.posts, id) {
+            for id in ids {
+                d.heights.remove(id);
+            }
+            if apply_delete(&mut d.posts, ids) {
                 d.rev += 1;
             }
         }
     }
+}
+
+/// The keys of the list: Up and Down choose, Enter jumps, Delete takes a message out of Saved.
+fn list_keys(ui: &mut egui::Ui, d: &mut ListDlg, rows: &[usize], nothing_focused: bool, out: &mut Out) {
+    let (dn, up, go, del) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), nothing_focused && d.list_focus && i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)));
+    let pos = d.sel.as_ref().and_then(|s| rows.iter().position(|&i| d.posts[i].id == *s));
+    let step = dn as i32 - up as i32;
+    if step != 0 {
+        let to = pos.map_or(0, |p| (p as i32 + step).clamp(0, rows.len() as i32 - 1) as usize);
+        if pos != Some(to) {
+            d.sel = Some(d.posts[rows[to]].id.clone());
+            d.scroll_to = true;
+            d.list_focus = true;
+        }
+    }
+    if let Some(id) = pos.map(|p| d.posts[rows[p]].id.clone()) {
+        if go {
+            out.act = Some(Act::Jump(id));
+        } else if del && d.saved {
+            out.act = Some(Act::Unsave(id));
+        }
+    }
+}
+
+/// The filters of a window: channel, person, what the message holds, age, and the order.
+fn filters(ui: &mut egui::Ui, d: &mut ListDlg, cache: &Cache) {
+    ui.horizontal_wrapped(|ui| {
+        let pick = |ui: &mut egui::Ui, name: &str, any: &str, cur: &mut String, opts: &[(String, String)]| {
+            let shown = opts.iter().find(|o| o.0 == *cur).map_or(any, |o| o.1.as_str());
+            let r = egui::ComboBox::from_id_salt(name).selected_text(format!("{name}: {}", clean_to(shown, 24))).show_ui(ui, |ui| {
+                ui.selectable_value(cur, String::new(), any);
+                for (id, label) in opts {
+                    ui.selectable_value(cur, id.clone(), clean_to(label, 40));
+                }
+            });
+            crate::a11y::name(&r.response, name);
+        };
+        if d.saved {
+            pick(ui, "Channel", "Any channel", &mut d.f.channel, &cache.channels);
+        }
+        pick(ui, "From", "Anyone", &mut d.f.author, &cache.people);
+        for (name, flag) in [("Files", &mut d.f.file), ("Pictures", &mut d.f.image), ("Videos", &mut d.f.video), ("Links", &mut d.f.link)] {
+            if ui.selectable_label(*flag, name).on_hover_text(format!("Only messages with {}", name.to_lowercase())).clicked() {
+                *flag = !*flag;
+            }
+        }
+        let date = egui::ComboBox::from_id_salt("Date").selected_text(Age::ALL.iter().find(|a| a.0 == d.f.age).map_or("", |a| a.1)).show_ui(ui, |ui| {
+            for (age, name) in Age::ALL {
+                ui.selectable_value(&mut d.f.age, age, name);
+            }
+        });
+        crate::a11y::name(&date.response, "Date");
+        let sort = egui::ComboBox::from_id_salt("Sort").selected_text(if d.f.sort == Sort::Newest { "Newest first" } else { "Oldest first" }).show_ui(ui, |ui| {
+            ui.selectable_value(&mut d.f.sort, Sort::Newest, "Newest first");
+            ui.selectable_value(&mut d.f.sort, Sort::Oldest, "Oldest first");
+        });
+        crate::a11y::name(&sort.response, "Order");
+        if d.f.active() && ui.button("Clear filters").clicked() {
+            d.f.clear();
+        }
+    });
 }
 
 impl App {
@@ -175,11 +240,51 @@ impl App {
         }
     }
 
+    /// The connection was down: read the saved ids again. The answer replaces them, except what changes from now on.
+    pub fn flags_resync(&mut self) {
+        let pins = &mut self.pins;
+        if !pins.flags_asked {
+            pins.touched.retain(|id| pins.busy.contains(&format!("save:{id}")));
+            pins.flags_loaded = false;
+            self.load_flags();
+        }
+    }
+
+    /// A post was saved (`on`) or unsaved on another device; a click of mine that is still on its way has the last word. Returns whether the
+    /// open Saved window lacks the post.
+    pub fn on_flag_live(&mut self, id: &str, on: bool) -> bool {
+        if safe_id(id).is_err() || self.pins.busy.contains(&format!("save:{id}")) {
+            return false;
+        }
+        // capped both ways: a server that keeps inventing posts cannot grow these without end
+        if self.pins.touched.len() < FLAGS_MAX {
+            self.pins.touched.insert(id.to_string()); // a late copy of the list must not undo it
+        }
+        let changed = if on { self.pins.flags.len() < FLAGS_MAX && self.pins.flags.insert(id.to_string()) } else { self.pins.flags.remove(id) };
+        if changed {
+            self.list.heights.remove(id);
+            self.pins.rev += 1;
+        }
+        changed && on && self.pins.saved.as_ref().is_some_and(|d| d.posts.iter().all(|p| p.id != id))
+    }
+
+    /// Read the first page of the open Saved window again and add what is new, one request at a time.
+    /// shortcut: with more than one page, an old message saved elsewhere shows when the window is opened again.
+    pub(crate) fn refresh_saved(&mut self) {
+        let Some(d) = self.pins.saved.as_mut() else { return };
+        d.stale = d.asking;
+        if !d.asking && d.next_page > 0 {
+            d.asking = true;
+            let team = d.key.clone();
+            self.cmd(Cmd::SavedList { team, page: 0 });
+        }
+    }
+
     fn set_pinned_everywhere(&mut self, id: &str, pinned: bool) {
         let in_channel = apply_pinned(&mut self.posts, id, pinned);
         let in_thread = self.thread.as_mut().is_some_and(|t| apply_pinned(&mut t.posts, id, pinned));
         if in_channel || in_thread {
-            self.row_heights.remove(id);
+            self.list.heights.remove(id);
         }
     }
 
@@ -230,7 +335,7 @@ impl App {
         } else {
             self.pins.flags.remove(&id);
         }
-        self.row_heights.remove(&id);
+        self.list.heights.remove(&id);
         self.pins.rev += 1;
         self.cmd(Cmd::Flag { me, id, on });
         true
@@ -240,7 +345,7 @@ impl App {
         if !self.pins.busy.remove(&format!("save:{id}")) {
             return;
         }
-        self.row_heights.remove(&id);
+        self.list.heights.remove(&id);
         self.pins.rev += 1;
         if let Some(e) = error {
             if on {
@@ -258,9 +363,13 @@ impl App {
         }
         if let Ok(ids) = result {
             self.pins.flags_loaded = true;
-            merge_flags(&mut self.pins.flags, &self.pins.touched, ids);
-            self.pins.rev += 1;
-            self.row_heights.clear(); // markers may have appeared
+            let mut flags: HashSet<String> = self.pins.flags.intersection(&self.pins.touched).cloned().collect();
+            merge_flags(&mut flags, &self.pins.touched, ids);
+            if flags != self.pins.flags {
+                self.pins.flags = flags;
+                self.pins.rev += 1;
+                self.list.heights.clear(); // markers may have changed
+            }
         }
     }
 
@@ -309,21 +418,28 @@ impl App {
     }
 
     pub fn on_saved_list(&mut self, team: String, page: u32, result: Result<Vec<Post>, String>) {
-        let Some(d) = self.pins.saved.as_mut().filter(|d| d.key == team && d.asking && d.next_page == page) else { return };
+        let Some(d) = self.pins.saved.as_mut().filter(|d| d.key == team && d.asking && (d.next_page == page || page == 0)) else { return };
         d.asking = false;
+        let again = page < d.next_page; // `refresh_saved`: paging stays where it is
         match result {
+            Err(_) if again => {}
             Ok(posts) => {
                 let (full, before) = (posts.len() >= PAGE, d.posts.len());
                 let added = savedlist::append(&mut d.posts, posts);
                 // so the markers agree with this list
                 merge_flags(&mut self.pins.flags, &self.pins.touched, d.posts[before..].iter().map(|p| p.id.clone()));
-                d.next_page += 1;
-                d.more = full && added > 0 && d.posts.len() < KEEP_MAX;
+                if !again {
+                    d.next_page += 1;
+                    d.more = full && added > 0 && d.posts.len() < KEEP_MAX;
+                }
                 d.load = Load::Ready;
                 d.rev += 1;
             }
             Err(e) if page == 0 => d.load = Load::Failed(clean_to(&e, 200)),
             Err(e) => d.note = format!("Could not load more: {}", clean_to(&e, 200)),
+        }
+        if d.stale {
+            self.refresh_saved();
         }
     }
 
@@ -339,7 +455,7 @@ impl App {
         let channel = |p: &Post| chans.get(p.channel_id.as_str()).cloned().unwrap_or_default();
         let (saved, flags) = (d.saved, &self.pins.flags);
         let keep = |p: &Post| !saved || flags.contains(&p.id);
-        let rows = savedlist::select(&d.posts, &d.f, Local::now().timestamp_millis(), |p| (author(p), channel(p)), keep);
+        let rows = savedlist::select(&d.posts, &d.f, jiff::Timestamp::now().as_millisecond(), |p| (author(p), channel(p)), keep);
         let mut channels = std::collections::BTreeMap::new();
         let mut people = std::collections::BTreeMap::new();
         let mut total = 0;
@@ -365,7 +481,7 @@ impl App {
     pub fn pins_ui(&mut self, ui: &mut egui::Ui) -> (Option<FileInfo>, Option<FileInfo>) {
         let mut media = (None, None);
         // the keys belong to this window only while nothing that is drawn above it is open
-        let top = !(self.pickers > 0 || self.link_ask.is_some() || self.picker.is_some() || self.viewer.is_some() || self.confirm_delete.is_some() || self.chan_modal() || self.player.is_some() || self.yt.is_some() || self.files_modal() || self.threads_modal() || self.profile_modal() || self.notif_modal() || self.settings_modal() || self.admin_modal() || self.switcher.is_some() || self.search.is_some());
+        let top = !(self.windows_over_lists() || self.media.yt.is_some() || self.switcher.is_some() || self.find.open.is_some());
         let both = self.pins.pinned.is_some() && self.pins.saved.is_some();
         for saved in [false, true] {
             let Some(mut d) = (if saved { self.pins.saved.take() } else { self.pins.pinned.take() }) else { continue };
@@ -380,7 +496,7 @@ impl App {
                 self.lookup(&id);
             }
             if let Some(s) = out.status {
-                self.status = s.into();
+                self.notice(s);
             }
             let mut keep_open = !closed;
             let act = out.act.take();
@@ -390,6 +506,12 @@ impl App {
                 }
                 if let Some((id, name, open)) = a.file {
                     self.file_action(&id, &name, open);
+                }
+                if let Some((id, name)) = a.save_as {
+                    self.save_as(&id, &name);
+                }
+                if let Some(id) = a.link {
+                    self.copy_public_link(&id);
                 }
                 if let Some(id) = a.save {
                     let was = self.pins.flags.contains(&id);
@@ -453,26 +575,8 @@ impl App {
         let Some(cache) = d.cache.take() else { return };
         let rows = cache.rows.clone();
         let ready = matches!(d.load, Load::Ready);
-        // keys: Up and Down choose, Enter jumps, Delete takes a message out of Saved
         if ready && keys_free && !rows.is_empty() {
-            let (dn, up, go, del) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), nothing_focused && d.list_focus && i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)));
-            let pos = d.sel.as_ref().and_then(|s| rows.iter().position(|&i| d.posts[i].id == *s));
-            let step = dn as i32 - up as i32;
-            if step != 0 {
-                let to = pos.map_or(0, |p| (p as i32 + step).clamp(0, rows.len() as i32 - 1) as usize);
-                if pos != Some(to) {
-                    d.sel = Some(d.posts[rows[to]].id.clone());
-                    d.scroll_to = true;
-                    d.list_focus = true;
-                }
-            }
-            if let Some(id) = pos.map(|p| d.posts[rows[p]].id.clone()) {
-                if go {
-                    out.act = Some(Act::Jump(id));
-                } else if del && d.saved {
-                    out.act = Some(Act::Unsave(id));
-                }
-            }
+            list_keys(ui, d, &rows, nothing_focused, out);
         }
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
@@ -480,6 +584,7 @@ impl App {
                 let count = format!("{} of {}{more}", rows.len(), cache.total);
                 let w = (ui.available_width() - 110.0).max(120.0);
                 let r = ui.add(egui::TextEdit::singleline(&mut d.f.query).id(search_id).hint_text("Search text, people, channels, file names").char_limit(QUERY_CHARS).desired_width(w));
+                crate::a11y::name(&r, "Search text, people, channels, file names");
                 if std::mem::take(&mut d.focus_search) || cmd_f {
                     r.request_focus();
                 }
@@ -488,38 +593,7 @@ impl App {
                 }
                 ui.label(RichText::new(count).color(pal().faint));
             });
-            ui.horizontal_wrapped(|ui| {
-                let pick = |ui: &mut egui::Ui, name: &str, any: &str, cur: &mut String, opts: &[(String, String)]| {
-                    let shown = opts.iter().find(|o| o.0 == *cur).map_or(any, |o| o.1.as_str());
-                    egui::ComboBox::from_id_salt(name).selected_text(format!("{name}: {}", clean_to(shown, 24))).show_ui(ui, |ui| {
-                        ui.selectable_value(cur, String::new(), any);
-                        for (id, label) in opts {
-                            ui.selectable_value(cur, id.clone(), clean_to(label, 40));
-                        }
-                    });
-                };
-                if d.saved {
-                    pick(ui, "Channel", "Any channel", &mut d.f.channel, &cache.channels);
-                }
-                pick(ui, "From", "Anyone", &mut d.f.author, &cache.people);
-                for (name, flag) in [("Files", &mut d.f.file), ("Pictures", &mut d.f.image), ("Videos", &mut d.f.video), ("Links", &mut d.f.link)] {
-                    if ui.selectable_label(*flag, name).on_hover_text(format!("Only messages with {}", name.to_lowercase())).clicked() {
-                        *flag = !*flag;
-                    }
-                }
-                egui::ComboBox::from_id_salt("Date").selected_text(Age::ALL.iter().find(|a| a.0 == d.f.age).map_or("", |a| a.1)).show_ui(ui, |ui| {
-                    for (age, name) in Age::ALL {
-                        ui.selectable_value(&mut d.f.age, age, name);
-                    }
-                });
-                egui::ComboBox::from_id_salt("Sort").selected_text(if d.f.sort == Sort::Newest { "Newest first" } else { "Oldest first" }).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut d.f.sort, Sort::Newest, "Newest first");
-                    ui.selectable_value(&mut d.f.sort, Sort::Oldest, "Oldest first");
-                });
-                if d.f.active() && ui.button("Clear filters").clicked() {
-                    d.f.clear();
-                }
-            });
+            filters(ui, d, &cache);
             ui.separator();
             let list_h = (ui.available_height() - 26.0).max(60.0);
             match &d.load {
@@ -625,6 +699,7 @@ impl App {
                     }
                 }
             }
+            crate::a11y::reveal(ui);
             ui.add_space((tops[rows.len()] - tops[end]).max(0.0));
         });
         d.offset = res.state.clamped_offset().y;
@@ -648,7 +723,12 @@ impl App {
             }
             out.actions.push(a);
             ui.horizontal(|ui| {
-                let link = |ui: &mut egui::Ui, text: &str, tip: &str| ui.add(egui::Button::new(RichText::new(text).size(12.0).color(pal().accent)).frame(false)).on_hover_text(tip).clicked();
+                let link = |ui: &mut egui::Ui, text: &str, tip: &str| {
+                    let r = ui.add(egui::Button::new(RichText::new(text).size(12.0).color(pal().accent)).frame(false)).on_hover_text(tip);
+                    crate::a11y::name_with(&r, || format!("{text}, {chan}, {time}")); // (every row has the same words)
+                    crate::kit::focus_ring(ui, &r);
+                    r.clicked()
+                };
                 if link(ui, "Jump to message", "Show it in its channel") {
                     out.act = Some(Act::Jump(p.id.clone()));
                 }
@@ -710,6 +790,64 @@ mod tests {
         let mut many = HashSet::new();
         merge_flags(&mut many, &HashSet::new(), (0..FLAGS_MAX + 50).map(|i| format!("p{i}")));
         assert_eq!(many.len(), FLAGS_MAX);
+    }
+
+    #[test]
+    fn a_save_on_another_device_shows_here_and_my_own_click_wins() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        app.teams = crate::demo::teams();
+        app.me = Some(serde_json::from_value(serde_json::json!({"id": "me", "username": "me"})).unwrap());
+        app.pins = PinState::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let pref = |id: &str, v: &str| vec![serde_json::json!({"category": "flagged_post", "name": id, "value": v})];
+        app.load_flags();
+        app.on_prefs_live(pref("a", "true"), false);
+        app.on_prefs_live(pref("../x", "true"), false);
+        app.on_prefs_live(pref("b", "true"), true);
+        app.on_flags(Ok(vec!["b".into(), "c".into()])); // asked before the two events
+        let has = |app: &App, ids: &[&str]| app.pins.flags == ids.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        assert!(has(&app, &["a", "c"]));
+        app.toggle_save("c".into());
+        app.on_prefs_live(pref("c", "true"), false); // an older echo: my unsave is still on its way
+        assert!(has(&app, &["a"]));
+        app.on_flag_result("c".into(), false, None);
+        // after a dropped connection the server's list replaces mine, also what I changed before the drop
+        app.flags_resync();
+        app.on_prefs_live(pref("d", "true"), false);
+        app.on_flags(Ok(vec!["c".into()]));
+        assert!(has(&app, &["c", "d"]));
+        for i in 0..FLAGS_MAX + 9 {
+            app.on_flag_live(&format!("p{i}"), true);
+        }
+        assert!(app.pins.flags.len() == FLAGS_MAX && app.pins.touched.len() == FLAGS_MAX);
+        drop(rx);
+    }
+
+    #[test]
+    fn the_open_saved_window_gets_a_message_saved_elsewhere() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        app.teams = crate::demo::teams();
+        app.pins = PinState::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        app.open_saved();
+        let team = app.team_id().unwrap().to_string();
+        let asked = || rx.try_iter().filter(|c| matches!(c, Cmd::SavedList { page: 0, .. })).count();
+        assert_eq!(asked(), 1);
+        let pref = |id: &str| vec![serde_json::json!({"category": "flagged_post", "name": id, "value": "true"})];
+        app.on_prefs_live(pref("b"), false);
+        assert_eq!(asked(), 0, "one request at a time");
+        app.on_saved_list(team.clone(), 0, Ok(vec![post("a")]));
+        assert_eq!(asked(), 1);
+        app.on_saved_list(team.clone(), 0, Ok(vec![post("b"), post("a")]));
+        app.on_prefs_live(pref("a"), false);
+        assert_eq!(asked(), 0, "already there");
+        app.on_prefs_live(pref("c"), false);
+        assert_eq!(asked(), 1);
+        app.on_saved_list(team, 0, Err("offline".into()));
+        let d = app.pins.saved.as_ref().unwrap();
+        assert!(d.posts.len() == 2 && d.next_page == 1 && !d.asking && matches!(d.load, Load::Ready), "a failed refresh changes nothing");
     }
 
     #[test]

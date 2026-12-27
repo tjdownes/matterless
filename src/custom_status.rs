@@ -6,7 +6,8 @@
 //! The dialog and the handlers are `impl App` blocks at the end (this module is a child of the crate root, so it can reach `App`'s fields).
 
 use super::*;
-use chrono::{DateTime, Datelike, Duration as Span, NaiveTime, SecondsFormat, TimeZone, Utc};
+use jiff::civil::Weekday;
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use serde_json::Value;
 
 /// Longest custom status text (characters), the server's own limit.
@@ -15,6 +16,10 @@ pub const TEXT_MAX: usize = 100;
 const DEFAULT_EMOJI: &str = "speech_balloon";
 /// Longest `props.customStatus` string that is parsed at all.
 const RAW_MAX: usize = 4096;
+/// Longest list of recent statuses that is parsed at all.
+const RECENT_RAW_MAX: usize = RAW_MAX * RECENT_MAX;
+/// How many people's statuses are asked for again after a reconnect: one request.
+const REREAD_MAX: usize = 100;
 /// How many recent statuses are offered, and how many other people's statuses are remembered.
 const RECENT_MAX: usize = 5;
 const OTHERS_MAX: usize = 500;
@@ -38,7 +43,7 @@ impl CustomStatus {
     }
 }
 
-/// "Clear after" choices of a custom status (a date and time of one's own is not offered).
+/// "Clear after" choices of a custom status.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Clear {
     Never,
@@ -47,6 +52,8 @@ pub enum Clear {
     Hours4,
     Today,
     ThisWeek,
+    /// A time of one's own (unix seconds; 0: what is typed is not a time ahead).
+    At(i64),
 }
 
 impl Clear {
@@ -60,39 +67,41 @@ impl Clear {
             Clear::Hours4 => "4 hours",
             Clear::Today => "Today",
             Clear::ThisWeek => "This week",
+            Clear::At(_) => "Date and time…",
         }
     }
 
     /// The server's name for it.
     fn api(self) -> &'static str {
         match self {
-            Clear::Never => "dont_clear",
+            Clear::Never => "", // (any other name is refused without an end time)
             Clear::Minutes30 => "thirty_minutes",
             Clear::Hour1 => "one_hour",
             Clear::Hours4 => "four_hours",
             Clear::Today => "today",
             Clear::ThisWeek => "this_week",
+            Clear::At(_) => "date_and_time",
         }
     }
 
     /// When it ends, counted from `now`: "today" is the end of today's date, "this week" the end of the coming Sunday (both local time).
-    pub fn ends<Tz: TimeZone>(self, now: &DateTime<Tz>) -> Option<DateTime<Tz>> {
+    pub fn ends(self, now: &ZonedDateTime) -> Option<ZonedDateTime> {
         match self {
             Clear::Never => None,
-            Clear::Minutes30 => Some(now.clone() + Span::minutes(30)),
-            Clear::Hour1 => Some(now.clone() + Span::hours(1)),
-            Clear::Hours4 => Some(now.clone() + Span::hours(4)),
+            Clear::Minutes30 => Some(now + 30.minutes()),
+            Clear::Hour1 => Some(now + 1.hour()),
+            Clear::Hours4 => Some(now + 4.hours()),
             Clear::Today => Some(end_of_day(now, 0)),
-            Clear::ThisWeek => Some(end_of_day(now, i64::from(6 - now.weekday().num_days_from_monday()))),
+            Clear::ThisWeek => Some(end_of_day(now, now.weekday().until(Weekday::Sunday).into())),
+            Clear::At(t) => Timestamp::from_second(t).ok().map(|t| t.to_zoned_datetime(now.time_zone().clone())),
         }
     }
 }
 
 /// 23:59:59 local, `days` days after today's date (a time that does not exist that day, in a clock change, moves to the next one that does).
-fn end_of_day<Tz: TimeZone>(now: &DateTime<Tz>, days: i64) -> DateTime<Tz> {
-    let day = now.date_naive() + Span::days(days);
-    let at = day.and_time(NaiveTime::from_hms_opt(23, 59, 59).unwrap_or_default());
-    now.timezone().from_local_datetime(&at).latest().unwrap_or_else(|| now.clone() + Span::days(days.max(1)))
+fn end_of_day(now: &ZonedDateTime, days: i64) -> ZonedDateTime {
+    let at = (now.date() + days.days()).at(23, 59, 59, 0);
+    crate::dates::latest(now, at).unwrap_or_else(|| now + (24 * days.max(1)).hours())
 }
 
 /// The base name of an emoji name as the web client stores it: `name` or `name::skin-tone-N` (N 2 to 6); None when it is neither.
@@ -120,7 +129,7 @@ pub fn parse(raw: &Value) -> Option<CustomStatus> {
     let emoji = v["emoji"].as_str().filter(|e| base_emoji(e).is_some()).unwrap_or_default().to_string();
     let text = crate::clean_to(v["text"].as_str().unwrap_or_default(), usize::MAX).trim().chars().take(TEXT_MAX).collect::<String>();
     // Go's zero time ("0001-01-01…", what a status that never expires carries) and anything unreadable count as "no time"
-    let expires = v["expires_at"].as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|d| d.timestamp()).filter(|t| *t > 0);
+    let expires = v["expires_at"].as_str().and_then(|s| s.parse::<Timestamp>().ok()).map(|d| d.as_second()).filter(|t| *t > 0);
     let timed = !matches!(v["duration"].as_str().unwrap_or_default(), "" | "dont_clear");
     let c = CustomStatus { emoji, text, expires, timed };
     (!c.emoji.is_empty() || !c.text.is_empty()).then_some(c)
@@ -132,7 +141,7 @@ pub fn from_props(props: &Value) -> Option<CustomStatus> {
 }
 
 /// The body of `PUT /users/me/status/custom`; None when there is neither emoji nor text, or the emoji name is not valid.
-pub fn set_body<Tz: TimeZone>(emoji: &str, text: &str, clear: Clear, now: &DateTime<Tz>) -> Option<Value> {
+pub fn set_body(emoji: &str, text: &str, clear: Clear, now: &ZonedDateTime) -> Option<Value> {
     let text: String = crate::clean_to(text, usize::MAX).trim().chars().take(TEXT_MAX).collect();
     let emoji = emoji.trim();
     if text.is_empty() && emoji.is_empty() || !emoji.is_empty() && base_emoji(emoji).is_none() {
@@ -140,7 +149,7 @@ pub fn set_body<Tz: TimeZone>(emoji: &str, text: &str, clear: Clear, now: &DateT
     }
     let mut body = serde_json::json!({"emoji": if emoji.is_empty() { DEFAULT_EMOJI } else { emoji }, "text": text, "duration": clear.api()});
     if let Some(end) = clear.ends(now) {
-        body["expires_at"] = Value::String(end.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Secs, true));
+        body["expires_at"] = Value::String(format!("{:.0}", end.timestamp()));
     }
     Some(body)
 }
@@ -169,18 +178,15 @@ impl DndFor {
     }
 
     /// The end as unix seconds; "tomorrow" is 9:00 the next morning, local time (as in the official client).
-    pub fn end<Tz: TimeZone>(self, now: &DateTime<Tz>) -> Option<i64> {
+    pub fn end(self, now: &ZonedDateTime) -> Option<i64> {
         let d = match self {
             DndFor::DontClear => return None,
-            DndFor::Minutes30 => now.clone() + Span::minutes(30),
-            DndFor::Hour1 => now.clone() + Span::hours(1),
-            DndFor::Hours2 => now.clone() + Span::hours(2),
-            DndFor::Tomorrow => {
-                let at = (now.date_naive() + Span::days(1)).and_time(NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default());
-                now.timezone().from_local_datetime(&at).latest().unwrap_or_else(|| now.clone() + Span::hours(24))
-            }
+            DndFor::Minutes30 => now + 30.minutes(),
+            DndFor::Hour1 => now + 1.hour(),
+            DndFor::Hours2 => now + 2.hours(),
+            DndFor::Tomorrow => crate::dates::latest(now, (now.date() + 1.day()).at(9, 0, 0, 0)).unwrap_or_else(|| now + 24.hours()),
         };
-        Some(d.timestamp())
+        Some(d.timestamp().as_second())
     }
 }
 
@@ -197,6 +203,11 @@ pub fn dnd_body(me: &str, end: Option<i64>) -> Value {
 /// unless it is Do Not Disturb with a real time. An unknown end means no expiry, and the presence itself keeps silencing popups.
 pub fn dnd_end_after(status: &str, end: Option<i64>) -> Option<i64> {
     if status == "dnd" { end.filter(|e| *e > 0) } else { None }
+}
+
+/// Whether this status of mine silences notifications: Do Not Disturb, and out of office, as in the web app.
+pub fn silences(status: &str) -> bool {
+    matches!(status, "dnd" | "ooo")
 }
 
 /// The custom status I have after a set (`set` is its body) or clear (`None`) finished: the server's own answer when the re-read worked,
@@ -223,13 +234,10 @@ pub fn dnd_active(server_says_dnd: bool, end: Option<i64>, now: i64) -> bool {
 }
 
 /// "14:30" (or "2:30 PM") when `end` is today, else with the weekday ("Fri 09:00"), in the time zone of `now`.
-pub fn until_label<Tz: TimeZone>(end: i64, now: &DateTime<Tz>, twelve: bool) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    let Some(e) = DateTime::from_timestamp(end, 0).map(|d| d.with_timezone(&now.timezone())) else { return String::new() };
+pub fn until_label(end: i64, now: &ZonedDateTime, twelve: bool) -> String {
+    let Ok(e) = Timestamp::from_second(end).map(|t| t.to_zoned_datetime(now.time_zone().clone())) else { return String::new() };
     let clock = if twelve { "%-I:%M %p" } else { "%H:%M" };
-    e.format(&if e.date_naive() == now.date_naive() { clock.to_string() } else { format!("%a {clock}") }).to_string()
+    e.strftime(&if e.date() == now.date() { clock.to_string() } else { format!("%a {clock}") }).to_string()
 }
 
 /// What lives for one session.
@@ -240,7 +248,9 @@ pub struct State {
     others: HashMap<String, Option<CustomStatus>>,
     /// When my Do Not Disturb ends, if I set it here with an end.
     pub dnd_until: Option<i64>,
-    /// Statuses I set in this session (not stored anywhere), newest first.
+    /// The server says I am out of office.
+    pub away_office: bool,
+    /// The statuses I set lately, newest first: my account's (`recent_custom_statuses`, kept by the server), and what was set here since.
     recent: Vec<(String, String)>,
 }
 
@@ -248,6 +258,8 @@ struct Dialog {
     emoji: String,
     text: String,
     clear: Clear,
+    /// The text of `Clear::At`.
+    when: String,
     saving: bool,
     error: String,
 }
@@ -264,6 +276,31 @@ impl State {
         self.others.insert(id.to_string(), c);
     }
 
+    /// Someone's status, as far as we know (expired ones do not show).
+    pub fn of(&self, id: &str) -> Option<&CustomStatus> {
+        self.others.get(id)?.as_ref().filter(|c| c.active(now_unix()))
+    }
+
+    /// My account's recent statuses, from the preferences at sign-in or live. A value that cannot be read changes nothing.
+    pub fn note_recent(&mut self, p: &Value, deleted: bool) {
+        if p["category"] != "custom_status" || p["name"] != "recent_custom_statuses" {
+            return;
+        }
+        if deleted {
+            self.recent.clear();
+        } else if let Some(l) = p["value"].as_str().filter(|s| s.len() <= RECENT_RAW_MAX).and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok()) {
+            self.recent = l.iter().filter_map(parse).take(RECENT_MAX).map(|c| (c.emoji, c.text)).collect();
+        }
+    }
+
+    /// Whose status to ask for after a reconnect: everyone known to have one, then the people of my direct messages.
+    /// shortcut: someone else's first status set meanwhile shows with their next change; ask for everyone on screen if that is missed.
+    pub fn reread<'a>(&'a self, partners: impl Iterator<Item = &'a str>) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let known = self.others.iter().filter(|o| o.1.is_some()).map(|o| o.0.as_str());
+        known.chain(partners).filter(|id| crate::safe_id(id).is_ok() && seen.insert(*id)).take(REREAD_MAX).map(String::from).collect()
+    }
+
     fn remember(&mut self, emoji: &str, text: &str) {
         self.recent.retain(|r| (r.0.as_str(), r.1.as_str()) != (emoji, text));
         self.recent.insert(0, (emoji.to_string(), text.to_string()));
@@ -271,22 +308,59 @@ impl State {
     }
 }
 
-/// The emoji as a character, or nothing when the name is not a standard emoji (a custom one has no picture here).
+/// The emoji as a character, or nothing when the name is not a standard emoji (a custom one is a `picture`).
 pub fn glyph(name: &str) -> &'static str {
     base_emoji(name).and_then(emoji::lookup).map_or("", |e| e.glyph.as_str())
 }
 
-/// "😀 In a meeting" (the emoji only when it is a standard one).
-pub fn line(c: &CustomStatus) -> String {
-    let e = match glyph(&c.emoji) {
-        "" if !c.emoji.is_empty() => format!(":{}:", c.emoji), // a custom emoji has no picture here
-        g => g.to_string(),
-    };
-    [e.as_str(), c.text.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ")
+/// The server's picture for an emoji that is no standard one, at most `size` points high, once it is loaded (it is asked for the first time).
+pub fn picture(ui: &egui::Ui, name: &str, size: f32, custom: &custom_emoji::State) -> Option<egui::load::SizedTexture> {
+    let name = base_emoji(name).filter(|n| emoji::lookup(n).is_none())?;
+    let t = custom.texture_at(name, ui.input(|i| i.time), ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(size, size))))?;
+    let [w, h] = t.resolution();
+    let (w, h) = crate::media::fit_size(w as i64, h as i64, size * 1.5, size);
+    Some(egui::load::SizedTexture::new(t.id(), vec2(w, h)))
 }
 
-fn now_unix() -> i64 {
-    Utc::now().timestamp()
+/// The emoji as text: a character, or the name of a custom one.
+fn emoji_text(name: &str) -> String {
+    match glyph(name) {
+        "" if !name.is_empty() => format!(":{name}:"),
+        g => g.to_string(),
+    }
+}
+
+/// "😀 In a meeting", or ":party_parrot: In a meeting" for a custom emoji: where only text fits (menus, names for screen readers).
+pub fn line(c: &CustomStatus) -> String {
+    in_words(&c.emoji, &c.text)
+}
+
+fn in_words(emoji: &str, text: &str) -> String {
+    [emoji_text(emoji).as_str(), text].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ")
+}
+
+/// A status in a row: the picture of a custom emoji once it is there, and the text; everything else as `line`.
+pub fn show_line(ui: &mut egui::Ui, emoji: &str, text: &str, font: f32, custom: &custom_emoji::State) {
+    let label = |ui: &mut egui::Ui, t: &str| drop(ui.add(egui::Label::new(RichText::new(t).size(font).color(pal().body)).truncate()));
+    match picture(ui, emoji, font * 1.3, custom) {
+        Some(t) => drop(ui.horizontal(|ui| {
+            ui.add(egui::Image::new(t).alt_text(emoji));
+            label(ui, text);
+        })),
+        None => label(ui, &in_words(emoji, text)),
+    }
+    if custom.has_wants() {
+        ui.ctx().request_repaint(); // the picture is fetched at the start of a frame
+    }
+}
+
+pub fn now_unix() -> i64 {
+    Timestamp::now().as_second()
+}
+
+/// `App::my_custom` for a caller that may only borrow `me`.
+pub fn shown_of(me: Option<&Me>) -> Option<&CustomStatus> {
+    me?.custom_status.as_ref().filter(|c| c.active(now_unix()))
 }
 
 impl App {
@@ -296,22 +370,22 @@ impl App {
 
     /// My status as shown now (expired ones do not show).
     pub fn my_custom(&self) -> Option<&CustomStatus> {
-        self.me.as_ref()?.custom_status.as_ref().filter(|c| c.active(now_unix()))
+        shown_of(self.me.as_ref())
     }
 
     /// Someone else's, as far as we know (expired ones do not show).
     pub fn custom_of(&self, id: &str) -> Option<&CustomStatus> {
-        self.cstat.others.get(id)?.as_ref().filter(|c| c.active(now_unix()))
+        self.cstat.of(id)
     }
 
     pub fn dnd_now(&self) -> bool {
-        dnd_active(self.presence.get(self.my_id()).copied() == Some(Presence::Dnd), self.cstat.dnd_until, now_unix())
+        self.cstat.away_office || dnd_active(self.who.presence.get(self.my_id()).copied() == Some(Presence::Dnd), self.cstat.dnd_until, now_unix())
     }
 
     /// When my Do Not Disturb ends ("until 14:30"), if it is on and the end is known.
     pub fn dnd_label(&self) -> Option<String> {
         let end = self.cstat.dnd_until.filter(|_| self.dnd_now())?;
-        Some(until_label(end, &chrono::Local::now(), self.settings.is_12h(&self.lang)))
+        Some(until_label(end, &Timestamp::now().to_zoned_datetime(crate::dates::here()), self.settings.is_12h(&self.lang)))
     }
 
     pub fn open_cstat_dialog(&mut self) {
@@ -320,7 +394,7 @@ impl App {
         }
         let (emoji, text) = self.my_custom().map(|c| (c.emoji.clone(), c.text.clone())).unwrap_or_default();
         let clear = default_clear(self.my_custom());
-        self.cstat.dialog = Some(Dialog { emoji, text, clear, saving: false, error: String::new() });
+        self.cstat.dialog = Some(Dialog { emoji, text, clear, when: String::new(), saving: false, error: String::new() });
     }
 
     /// The emoji picker chose a name for the open dialog.
@@ -335,16 +409,18 @@ impl App {
     /// Choose Do Not Disturb for `d`: shown at once, sent on its own thread (a refusal comes back as `StatusFailed`).
     pub fn set_dnd(&mut self, d: DndFor) {
         let me = self.my_id().to_string();
-        let end = d.end(&chrono::Local::now());
-        self.my_status_set = Some(std::time::Instant::now());
-        self.presence.insert(me.clone(), Presence::Dnd);
+        let end = d.end(&crate::dates::now());
+        self.who.my_status_set = Some(std::time::Instant::now());
+        self.who.presence.insert(me.clone(), Presence::Dnd);
         self.cstat.dnd_until = end;
+        self.cstat.away_office = false;
         self.cmd(Cmd::SetDnd(me, end));
     }
 
     /// I chose another presence: a Do Not Disturb end time no longer applies.
     pub fn dnd_cleared(&mut self) {
         self.cstat.dnd_until = None;
+        self.cstat.away_office = false;
     }
 
     pub fn clear_custom(&mut self) {
@@ -380,7 +456,7 @@ impl App {
         }
     }
 
-    /// A live `user_updated`: my own status replaces mine, another person's is remembered. Only a user object that carries `props` counts.
+    /// A live `user_updated`: my own status replaces mine, another person's is remembered. A trimmed user object without `props` does not get here.
     pub fn on_user_props(&mut self, id: String, c: Option<CustomStatus>) {
         if id == self.my_id() {
             if let Some(m) = self.me.as_mut() {
@@ -402,27 +478,41 @@ impl App {
             dlg.body(ui, |ui, _| {
                 ui.label(crate::kit::caption("Status"));
                 ui.horizontal(|ui| {
-                    let g = glyph(&d.emoji);
-                    let label = if g.is_empty() { if d.emoji.is_empty() { "🙂".to_string() } else { format!(":{}:", d.emoji) } } else { g.to_string() };
-                    if ui.add_enabled(!d.saving, egui::Button::new(RichText::new(label).size(18.0)).min_size(vec2(32.0, 32.0))).on_hover_text("Choose an emoji").clicked() {
+                    let button = match picture(ui, &d.emoji, 20.0, &self.custom) {
+                        Some(t) => egui::Button::image(t),
+                        None => egui::Button::new(RichText::new(if d.emoji.is_empty() { "🙂".to_string() } else { emoji_text(&d.emoji) }).size(18.0)),
+                    };
+                    let r = ui.add_enabled(!d.saving, button.min_size(vec2(32.0, 32.0))).on_hover_text("Choose an emoji");
+                    crate::a11y::name(&r, if d.emoji.is_empty() { "Choose an emoji".to_string() } else { format!("Choose an emoji, now {}", d.emoji) }.as_str());
+                    if r.clicked() {
                         pick = true;
                     }
                     let r = crate::kit::Field::new("", &mut d.text).hint("What's your status?").max(TEXT_MAX).enabled(!d.saving).show(ui);
+                    crate::a11y::name(&r, "Status");
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !d.saving {
                         save = true;
                     }
                 });
                 ui.label(crate::kit::caption("Clear after"));
-                egui::ComboBox::from_id_salt("custom-status-clear").selected_text(d.clear.label()).show_ui(ui, |ui| {
+                let clear = egui::ComboBox::from_id_salt("custom-status-clear").selected_text(d.clear.label()).show_ui(ui, |ui| {
                     for c in Clear::ALL {
                         ui.selectable_value(&mut d.clear, c, c.label());
                     }
+                    let own = matches!(d.clear, Clear::At(_));
+                    if ui.selectable_label(own, Clear::At(0).label()).clicked() && !own {
+                        (d.clear, d.when) = (Clear::At(0), crate::forward::tomorrow_morning());
+                    }
                 });
+                crate::a11y::name(&clear.response, "Clear after");
+                if let Clear::At(at) = &mut d.clear {
+                    let t = crate::forward::reminder_time(&d.when, &crate::dates::now());
+                    *at = t.unwrap_or(0);
+                    save |= crate::forward::when_field(ui, &mut d.when, false, t) && !d.saving;
+                }
                 if !recent.is_empty() {
                     crate::kit::section_header(ui, "Recent");
                     for (e, t) in &recent {
-                        let l = [glyph(e), t.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
-                        if crate::kit::list_row(ui, &l, 36.0, false, |ui, row| row.text(ui, |ui| drop(ui.add(egui::Label::new(l.as_str()).truncate())))).clicked() && !d.saving {
+                        if crate::kit::list_row(ui, &in_words(e, t), 36.0, false, true, |ui, row| row.text(ui, |ui| show_line(ui, e, t, 14.0, &self.custom))).clicked() && !d.saving {
                             d.emoji = e.clone();
                             d.text = t.clone();
                         }
@@ -433,7 +523,7 @@ impl App {
                 }
             });
             dlg.footer(ui, |ui| {
-                let ok = !d.saving && (!d.text.trim().is_empty() || !d.emoji.is_empty());
+                let ok = !d.saving && d.clear != Clear::At(0) && (!d.text.trim().is_empty() || !d.emoji.is_empty());
                 if crate::kit::primary(ui, if d.saving { "Saving…" } else { "Set status" }, ok) {
                     save = true;
                 }
@@ -445,8 +535,8 @@ impl App {
         if pick {
             self.picker = Some((PickFor::Status, String::new(), true));
         }
-        if save && !d.saving && (!d.text.trim().is_empty() || !d.emoji.is_empty()) {
-            match set_body(&d.emoji, &d.text, d.clear, &chrono::Local::now()) {
+        if save && !d.saving && d.clear != Clear::At(0) && (!d.text.trim().is_empty() || !d.emoji.is_empty()) {
+            match set_body(&d.emoji, &d.text, d.clear, &crate::dates::now()) {
                 Some(body) => {
                     d.saving = true;
                     d.error.clear();
@@ -465,11 +555,10 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::FixedOffset;
     use serde_json::json;
 
-    fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<FixedOffset> {
-        FixedOffset::east_opt(2 * 3600).unwrap().with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap()
+    fn at(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> ZonedDateTime {
+        jiff::civil::date(y, mo, d).at(h, mi, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::fixed(jiff::tz::offset(2))).unwrap()
     }
 
     fn raw(s: &str) -> Value {
@@ -517,8 +606,9 @@ mod tests {
 
     #[test]
     fn clear_after_choices_become_end_times() {
+        let rfc = |t: &ZonedDateTime| t.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
         let now = at(2026, 12, 19, 10, 15); // a Saturday, +02:00
-        let end = |c: Clear| c.ends(&now).map(|d| d.to_rfc3339());
+        let end = |c: Clear| c.ends(&now).map(|d| rfc(&d));
         assert_eq!(end(Clear::Never), None);
         assert_eq!(end(Clear::Minutes30).as_deref(), Some("2026-12-19T10:45:00+02:00"));
         assert_eq!(end(Clear::Hour1).as_deref(), Some("2026-12-19T11:15:00+02:00"));
@@ -526,18 +616,21 @@ mod tests {
         assert_eq!(end(Clear::Today).as_deref(), Some("2026-12-19T23:59:59+02:00"));
         assert_eq!(end(Clear::ThisWeek).as_deref(), Some("2026-12-20T23:59:59+02:00"), "the coming Sunday");
         let sunday = at(2026, 12, 20, 8, 0);
-        assert_eq!(Clear::ThisWeek.ends(&sunday).unwrap().to_rfc3339(), "2026-12-20T23:59:59+02:00");
+        assert_eq!(Clear::ThisWeek.ends(&sunday).map(|d| rfc(&d)).unwrap(), "2026-12-20T23:59:59+02:00");
         let monday = at(2026, 12, 21, 8, 0);
-        assert_eq!(Clear::ThisWeek.ends(&monday).unwrap().to_rfc3339(), "2026-12-27T23:59:59+02:00");
+        assert_eq!(Clear::ThisWeek.ends(&monday).map(|d| rfc(&d)).unwrap(), "2026-12-27T23:59:59+02:00");
+        let own = Clear::At(1_798_000_000);
+        assert_eq!(own.ends(&now).map(|d| d.timestamp().as_second()), Some(1_798_000_000));
+        assert_eq!(set_body("x", "y", own, &now).unwrap()["duration"], "date_and_time");
         let new_year = at(2026, 12, 31, 23, 0);
-        assert_eq!(Clear::Today.ends(&new_year).unwrap().to_rfc3339(), "2026-12-31T23:59:59+02:00");
+        assert_eq!(Clear::Today.ends(&new_year).map(|d| rfc(&d)).unwrap(), "2026-12-31T23:59:59+02:00");
     }
 
     #[test]
     fn the_set_body_is_what_the_server_expects() {
         let now = at(2026, 12, 19, 10, 15);
         assert_eq!(set_body("calendar", "  In a meeting ", Clear::Hour1, &now).unwrap(), json!({"emoji": "calendar", "text": "In a meeting", "duration": "one_hour", "expires_at": "2026-12-19T09:15:00Z"}));
-        assert_eq!(set_body("", "Out", Clear::Never, &now).unwrap(), json!({"emoji": "speech_balloon", "text": "Out", "duration": "dont_clear"}));
+        assert_eq!(set_body("", "Out", Clear::Never, &now).unwrap(), json!({"emoji": "speech_balloon", "text": "Out", "duration": ""}));
         assert_eq!(set_body("palm_tree", "", Clear::Today, &now).unwrap()["text"], "");
         assert!(set_body("", "   ", Clear::Today, &now).is_none());
         assert!(set_body("a/b", "x", Clear::Today, &now).is_none(), "an emoji name that is not a path-safe name is refused");
@@ -548,16 +641,16 @@ mod tests {
     #[test]
     fn dnd_end_times() {
         let now = at(2026, 12, 19, 10, 15);
-        let t = now.timestamp();
+        let t = now.timestamp().as_second();
         assert_eq!(DndFor::DontClear.end(&now), None);
         assert_eq!(DndFor::Minutes30.end(&now), Some(t + 1800));
         assert_eq!(DndFor::Hour1.end(&now), Some(t + 3600));
         assert_eq!(DndFor::Hours2.end(&now), Some(t + 7200));
-        assert_eq!(DndFor::Tomorrow.end(&now), Some(at(2026, 12, 20, 9, 0).timestamp()));
+        assert_eq!(DndFor::Tomorrow.end(&now), Some(at(2026, 12, 20, 9, 0).timestamp().as_second()));
         let late = at(2026, 12, 31, 23, 50);
-        assert_eq!(DndFor::Tomorrow.end(&late), Some(at(2027, 1, 1, 9, 0).timestamp()), "across a year end");
+        assert_eq!(DndFor::Tomorrow.end(&late), Some(at(2027, 1, 1, 9, 0).timestamp().as_second()), "across a year end");
         let early = at(2026, 12, 19, 0, 5);
-        assert_eq!(DndFor::Tomorrow.end(&early), Some(at(2026, 12, 20, 9, 0).timestamp()), "always the next date, never later today");
+        assert_eq!(DndFor::Tomorrow.end(&early), Some(at(2026, 12, 20, 9, 0).timestamp().as_second()), "always the next date, never later today");
     }
 
     #[test]
@@ -574,9 +667,9 @@ mod tests {
     #[test]
     fn the_end_time_reads_naturally() {
         let now = at(2026, 12, 19, 10, 15);
-        assert_eq!(until_label(at(2026, 12, 19, 14, 30).timestamp(), &now, false), "14:30");
-        assert_eq!(until_label(at(2026, 12, 19, 14, 30).timestamp(), &now, true), "2:30 PM");
-        assert_eq!(until_label(at(2026, 12, 20, 9, 0).timestamp(), &now, false), "Sun 09:00");
+        assert_eq!(until_label(at(2026, 12, 19, 14, 30).timestamp().as_second(), &now, false), "14:30");
+        assert_eq!(until_label(at(2026, 12, 19, 14, 30).timestamp().as_second(), &now, true), "2:30 PM");
+        assert_eq!(until_label(at(2026, 12, 20, 9, 0).timestamp().as_second(), &now, false), "Sun 09:00");
         assert_eq!(until_label(i64::MAX, &now, false), "");
     }
 
@@ -605,6 +698,70 @@ mod tests {
     }
 
     #[test]
+    fn my_accounts_recent_statuses_are_offered() {
+        let mut s = State::default();
+        let pref = |v: &str| json!({"category": "custom_status", "name": "recent_custom_statuses", "value": v});
+        let list: Vec<Value> = (0..9).map(|i| json!({"emoji": "calendar", "text": format!("s{i}\u{202E}"), "duration": "", "expires_at": "0001-01-01T00:00:00Z"})).collect();
+        s.note_recent(&pref(&json!(list).to_string()), false);
+        assert_eq!((s.recent.len(), s.recent[0].clone()), (RECENT_MAX, ("calendar".into(), "s0".into())), "cleaned and capped");
+        for bad in ["", "{}", "[", &format!("[{}]", " ".repeat(RECENT_RAW_MAX))] {
+            s.note_recent(&pref(bad), false);
+            assert_eq!(s.recent.len(), RECENT_MAX);
+        }
+        s.note_recent(&json!({"category": "custom_status", "name": "other", "value": "[]"}), false);
+        assert_eq!(s.recent.len(), RECENT_MAX);
+        s.note_recent(&pref(""), true);
+        assert!(s.recent.is_empty());
+    }
+
+    #[test]
+    fn after_a_reconnect_the_known_statuses_and_my_partners_are_asked_for() {
+        let mut s = State::default();
+        s.note("has", parse(&json!({"text": "x"})));
+        s.note("none", None);
+        assert_eq!(s.reread(["has", "dm", "a/b"].into_iter()), ["has", "dm"]);
+        let many: Vec<String> = (0..500).map(|i| format!("u{i}")).collect();
+        assert_eq!(s.reread(many.iter().map(String::as_str)).len(), REREAD_MAX);
+    }
+
+    /// The server's own emoji is drawn as its picture wherever a status is shown, and asked for once.
+    #[test]
+    fn a_custom_emoji_is_a_picture_once_it_is_loaded() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        (0..8).for_each(|_| demo::frame(&mut app, vec![])); // signed in
+        let set = |emoji: &str| parse(&json!({"emoji": emoji, "text": "Away"}));
+        app.me.as_mut().unwrap().custom_status = set("office_dog");
+        let friend = app.channels.iter().find_map(|c| (c.kind == "D").then(|| dm_other(&c.name, app.my_id())).flatten()).unwrap().to_string();
+        app.cstat.note(&friend, set("office_dog"));
+        app.custom.set_list(Ok(vec![custom_emoji::Emoji { id: "dog1".into(), name: "office_dog".into(), creator_id: String::new() }]));
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let pictures = |app: &mut App, of: egui::TextureId| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = app.ctx.clone().run_ui(input, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            fn count(s: &egui::Shape, of: egui::TextureId) -> usize {
+                match s {
+                    egui::Shape::Vec(v) => v.iter().map(|s| count(s, of)).sum(),
+                    s => usize::from(s.texture_id() == of),
+                }
+            }
+            out.shapes.iter().map(|s| count(&s.shape, of)).sum::<usize>()
+        };
+        (0..3).for_each(|_| demo::frame(&mut app, vec![]));
+        assert_eq!(rx.try_iter().filter(|c| matches!(c, Cmd::Media(Key::Emoji(id)) if id == "dog1")).count(), 1);
+        let t = ctx.load_texture("dog", egui::ColorImage::filled([8, 8], Color32::RED), Default::default());
+        app.custom.on_picture("dog1".into(), Some(t.clone()));
+        let main = pictures(&mut app, t.id());
+        assert!(main >= 2, "my name at the bottom and the friend's row: {main}");
+        app.open_cstat_dialog();
+        app.cstat.remember("office_dog", "Walking");
+        (0..3).for_each(|_| demo::frame(&mut app, vec![]));
+        assert_eq!(pictures(&mut app, t.id()), main + 2, "the button and the recent one");
+    }
+
+    #[test]
     fn a_line_shows_the_emoji_when_it_is_a_standard_one() {
         let c = parse(&json!({"emoji": "calendar", "text": "Busy"})).unwrap();
         assert!(line(&c).ends_with(" Busy") && line(&c).chars().count() > 5);
@@ -622,13 +779,14 @@ mod tests {
             assert_eq!(dnd_end_after(s, Some(500)), None, "{s}");
         }
         // an unknown end keeps silencing popups; a known one stops at its time
+        assert!(silences("dnd") && silences("ooo") && !silences("away"));
         assert!(dnd_active(true, dnd_end_after("dnd", None), 1_000_000));
         assert!(!dnd_active(true, dnd_end_after("dnd", Some(500)), 1_000_000));
     }
 
     #[test]
     fn a_finished_set_or_clear_settles_what_i_have() {
-        let body = json!({"emoji": "calendar", "text": "Busy", "duration": "dont_clear"});
+        let body = json!({"emoji": "calendar", "text": "Busy", "duration": ""});
         let mut u = Me { id: "me".into(), ..Default::default() };
         u.custom_status = parse(&json!({"text": "from the server"}));
         assert_eq!(settled("me", Ok(Some(&u)), Some(&body)).unwrap().unwrap().text, "from the server");

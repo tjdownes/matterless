@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! `mattermost://` links that arrive from outside the app (macOS "open URL" Apple event, spec 056). The text comes from any other
+//! `mattermost://` links that arrive from outside the app (macOS "open URL" Apple event, spec 056; the command line and the single-instance hand-over on Windows and Linux, `instance.rs`). The text comes from any other
 //! program, so it is checked here before anything looks at it; `permalink::parse` then decides whether it is for the signed-in server.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,7 +12,6 @@ pub type Inbox = Arc<Mutex<Option<String>>>;
 
 /// Called for every event, before anything else: drops what is over `MAX_LEN` (the string is already in memory, but it is not kept) and
 /// otherwise replaces the waiting link, so only the newest is kept. Returns whether it was kept.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only the macOS Apple-event handler calls it so far (Windows and Linux: mtl-ff4v.2)
 pub fn offer(slot: &Inbox, raw: String) -> bool {
     let keep = raw.len() <= MAX_LEN;
     if keep {
@@ -40,6 +39,15 @@ pub fn accept(raw: &str) -> Option<String> {
 /// How long a link may wait for a sign-in before it is forgotten (a link opened long ago must not jump the app later).
 pub const TTL: Duration = Duration::from_secs(300);
 
+/// Links from outside the app.
+#[derive(Default)]
+pub struct State {
+    /// `mattermost://` links from outside the app (macOS Apple event), and the latest one that waits for a signed-in app.
+    pub inbox: Inbox,
+    pub pending: Pending,
+    pub focus: Option<std::time::Instant>,
+}
+
 /// The one latest link that waits until the app can open it (signed in, channels loaded), for at most `TTL`. A newer link replaces an
 /// older one. The clock is a parameter so tests need no sleeping.
 #[derive(Default)]
@@ -57,16 +65,19 @@ impl Pending {
         }
     }
 
-    /// The waiting link, if `ready` and not older than `TTL`; it is forgotten once taken (or once expired).
-    pub fn take(&mut self, ready: bool, now: Instant) -> Option<String> {
-        if self.0.as_ref().is_some_and(|(_, t)| now.saturating_duration_since(*t) > TTL) {
+    /// Forget a link older than `TTL`; true if there was one, so the user can be told.
+    pub fn expired(&mut self, now: Instant) -> bool {
+        let old = self.0.as_ref().is_some_and(|(_, t)| now.saturating_duration_since(*t) > TTL);
+        if old {
             self.0 = None;
         }
-        if ready { self.0.take().map(|(u, _)| u) } else { None }
+        old
     }
 
-    pub fn clear(&mut self) {
-        self.0 = None;
+    /// The waiting link, if `ready` and not older than `TTL`; it is forgotten once taken (or once expired).
+    pub fn take(&mut self, ready: bool, now: Instant) -> Option<String> {
+        self.expired(now);
+        if ready { self.0.take().map(|(u, _)| u) } else { None }
     }
 }
 
@@ -113,9 +124,6 @@ mod tests {
         assert_eq!(p.take(false, t0), None);
         assert_eq!(p.take(true, t0).as_deref(), Some("mattermost://h/t/channels/b"));
         assert_eq!(p.take(true, t0), None);
-        p.push("mattermost://h/t/channels/c", t0);
-        p.clear();
-        assert_eq!(p.take(true, t0), None);
     }
 
     #[test]
@@ -128,6 +136,9 @@ mod tests {
         p.push("mattermost://h/t/channels/b", t0);
         assert!(p.take(true, t0 + TTL).is_some()); // exactly at the limit still counts
         p.push("mattermost://h/t/channels/c", t0);
-        assert_eq!(p.take(true, t0 + TTL + Duration::from_secs(1)), None);
+        assert!(!p.expired(t0 + TTL));
+        assert!(p.expired(t0 + TTL + Duration::from_secs(1)));
+        assert!(!p.expired(t0 + TTL + Duration::from_secs(1)), "told once");
+        assert_eq!(p.take(true, t0), None);
     }
 }

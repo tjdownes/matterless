@@ -2,11 +2,13 @@
 // Copyright (C) 2026 TJ Downes
 
 //! Link previews (spec 036): the server fetches OpenGraph data for links in a message and puts it in `post.metadata.embeds`. Everything in
-//! it came from a third party, so it is parsed leniently, cleaned to plain text, capped, and only drawn as text. A preview image is never
-//! loaded by itself and never from the third party: on a click it is fetched through the signed-in server's own image proxy
-//! (`/api/v4/image?url=`), so the other site sees the server, not you. The pure rules are at the top, with tests; the drawing is below
+//! it came from a third party, so it is parsed leniently, cleaned to plain text, capped, and only drawn as text. A preview image is
+//! fetched on a click through the signed-in server's own image proxy (`/api/v4/image?url=`), so the other site sees the server, not you.
+//! Without a click: from the hosts listed in the settings, YouTube thumbnails, and link pictures when the server has no image proxy and the
+//! setting allows it. Straight from the site only without a proxy or after it failed (`plan`, `plan_no_proxy`). The pure rules are at the top, with tests; the drawing is below
 //! (this module is a child of the crate root, so it can reach `PostView` and the palette).
 
+use crate::botpost::BotProps;
 use super::*;
 use serde_json::Value;
 
@@ -18,24 +20,34 @@ pub const KEY_PREFIX: &str = "preview:";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Embed {
-    /// An OpenGraph card. `image` is the address of the preview picture (never fetched by us directly), with the size the server saw.
+    /// An OpenGraph card. `image` is the address of the preview picture, with the size the server saw.
     Card { site: String, title: String, text: String, url: Option<String>, image: Option<(String, i64, i64)> },
-    /// A linked picture.
-    Image { url: String, width: i64, height: i64 },
+    /// A linked picture. `readable`: the server did not say that it is in a format this app cannot read (SVG, BMP, TIFF…).
+    Image { url: String, width: i64, height: i64, readable: bool },
     /// A message linked by its permalink: who wrote it (user id), in which channel, and its first line.
-    Quote { user: String, channel: String, text: String },
+    Quote { user: String, channel: String, text: String, bot: BotProps },
 }
 
 /// Plain text from a third party: one line, no control or invisible characters, at most `max` characters.
-fn plain(t: &str, max: usize) -> String {
-    let bounded: String = t.chars().take(max * 4).map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
-    let squeezed = bounded.split_whitespace().collect::<Vec<_>>().join(" ");
-    let t = clean_to(&squeezed, max);
+pub(crate) fn plain(t: &str, max: usize) -> String {
+    let t = crate::text::one_line(t, max);
     if t.chars().any(char::is_alphanumeric) { t } else { String::new() } // only marks, spaces or invisible filler: nothing to show
 }
 
+/// Most characters of a host shown.
+const HOST_MAX: usize = 60;
+
+/// The host of `url` for the user to judge ("" when there is none). A long one loses its start, never its end: the end says whose it is.
+pub(crate) fn host_of(url: &str) -> String {
+    let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, usize::MAX))).unwrap_or_default();
+    match host.chars().rev().nth(HOST_MAX) {
+        Some(_) => format!("…{}", host.chars().skip(host.chars().count() - HOST_MAX).collect::<String>()),
+        None => host,
+    }
+}
+
 /// A web address worth keeping, in its normalised form (the parser also drops tabs and newlines hidden inside it).
-fn web(u: &str) -> Option<String> {
+pub(crate) fn web(u: &str) -> Option<String> {
     if u.len() > MAX_URL || !markdown::safe_url(u) {
         return None;
     }
@@ -78,21 +90,23 @@ fn one(e: &Value, images: Option<&Value>) -> Option<Embed> {
             let raw = s(e, "url");
             let url = web(raw)?;
             let dims = images.and_then(|m| m.get(raw)).unwrap_or(&Value::Null);
-            Some(Embed::Image { url, width: int(dims, "width"), height: int(dims, "height") })
+            Some(Embed::Image { url, width: int(dims, "width"), height: int(dims, "height"), readable: matches!(s(dims, "format"), "" | "png" | "jpeg" | "gif" | "webp") })
         }
         "permalink" => {
             let post = data.get("post")?;
             if s(post, "type") == "burn_on_read" {
                 return None; // never quote a burn-on-read message
             }
-            let text = plain(s(post, "message").lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(""), 200);
+            let cards = crate::cards::parse(&post["props"]["attachments"]);
+            let said = s(post, "message").lines().map(str::trim).find(|l| !l.is_empty()).or_else(|| crate::cards::summary(&cards)).unwrap_or("");
+            let text = plain(said, 200);
             let user = s(post, "user_id").to_string();
             if text.is_empty() || api::safe_id(&user).is_err() {
                 return None;
             }
-            Some(Embed::Quote { user, channel: plain(s(data, "channel_display_name"), 60), text })
+            Some(Embed::Quote { user, channel: plain(s(data, "channel_display_name"), 60), text, bot: BotProps::from_json(&post["props"]) })
         }
-        _ => None, // "link" (nothing to show) and "message_attachment" (not carried in metadata) are not drawn
+        _ => None, // "link" (nothing to show); "message_attachment" is drawn from the post's props (see `cards`)
     }
 }
 
@@ -121,7 +135,20 @@ pub fn proxy_urls(base: &str, target: &str) -> Vec<String> {
 
 /// The address behind a picture-map key made by `key`.
 pub fn target_of(key: &str) -> Option<&str> {
-    key.strip_prefix(KEY_PREFIX)
+    key.strip_prefix(KEY_PREFIX).or_else(|| key.strip_prefix(ICON_PREFIX))
+}
+
+/// Keys of webhook pictures: apart from link pictures of the same address, as they are decoded small.
+const ICON_PREFIX: &str = "icon:";
+const DIRECT_ICON_PREFIX: &str = "direct-icon:";
+
+pub(crate) fn is_icon_key(key: &str) -> bool {
+    key.starts_with(ICON_PREFIX) || key.starts_with(DIRECT_ICON_PREFIX)
+}
+
+/// Decode what a link or webhook picture's address answered, at the size its key is for.
+pub fn decode_for(key: &str, bytes: &[u8]) -> Result<crate::media::Rgba, String> {
+    crate::media::decode(bytes, if is_icon_key(key) { &crate::media::ICON } else { &crate::media::PICTURE })
 }
 
 fn key(url: &str) -> String {
@@ -130,17 +157,34 @@ fn key(url: &str) -> String {
 
 // ---- drawing ----
 
-/// At most this many pictures may be marked "load" in one session (a click each; this only stops a runaway).
+/// At most this many clicks on "Load" are remembered; then the older ones are forgotten (a picture already loaded stays).
 const MAX_ALLOWED: usize = 256;
 
-pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
+/// The previews of a message. An unknown author of a quoted message is pushed to `ask`.
+pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>) {
     // YouTube videos get their own card (spec 039); the server's plain preview of the same link is not drawn twice
-    let videos = if crate::settings::hide_link_previews() { Vec::new() } else { youtube::find(&p.message, &p.metadata.embeds) };
+    // a burn-on-read post loads no picture from elsewhere (the sender picks the address)
+    let burn = crate::priority::is_burn(p);
+    let videos = if burn || crate::settings::hide_link_previews() { Vec::new() } else {
+        // (the text is compared: a plain or emoji-only edit leaves the old entry behind; plain and very long texts have none)
+        let in_text = v.prepared.borrow().get(&p.id).filter(|c| c.text == p.message).map_or_else(|| youtube::in_text(&p.message), |c| c.videos.clone());
+        youtube::with_previews(in_text, &p.metadata.embeds)
+    };
     youtube::draw(ui, &p.id, &videos, &p.metadata.embeds, v);
+    crate::social::draw(ui, p, v);
+    // images written in the message: nothing is fetched before a click, whatever the settings say about link pictures
+    if !burn && !crate::settings::hide_inline_images() {
+        for u in v.prepared.borrow().get(&p.id).filter(|c| c.text == p.message).map_or(&[][..], |c| &c.images) {
+            // (one the server also made a preview of is drawn below)
+            if !p.metadata.embeds.iter().any(|e| matches!(e, Embed::Image { url, .. } if url == u)) {
+                picture(ui, v, u, 0, 0, true);
+            }
+        }
+    }
     for e in &p.metadata.embeds {
         match e {
             Embed::Card { .. } if crate::settings::hide_link_previews() => continue,
-            Embed::Image { .. } if crate::settings::hide_inline_images() => continue,
+            Embed::Image { .. } if burn || crate::settings::hide_inline_images() => continue,
             _ => {}
         }
         if let Embed::Card { url: Some(u), .. } = e
@@ -154,7 +198,7 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                 frame().show(ui, |ui| {
                     ui.set_max_width(width - 20.0);
                     // the site name is the third party's own claim: the real host (from the address) is always shown with it
-                    let host = url.as_deref().and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
+                    let host = url.as_deref().map(host_of).unwrap_or_default();
                     let head = match (site.is_empty(), host.is_empty()) {
                         (false, false) => format!("{site} ({host})"),
                         (false, true) => site.clone(),
@@ -164,17 +208,7 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                         ui.label(RichText::new(head).size(11.0).color(pal().faint));
                     }
                     match (title.is_empty(), url) {
-                        (false, Some(u)) => {
-                            // the title is the third party's words: a title that names another site than the link goes to is asked about, like a message link
-                            if markdown::disguises(title, u) {
-                                let mut g = v.guard.borrow_mut();
-                                if g.len() > 4000 {
-                                    g.clear(); // as in `post_view`: the next frame fills it again; a full guard must never let a link through
-                                }
-                                g.insert(u.clone(), title.clone());
-                            }
-                            ui.hyperlink_to(RichText::new(title).strong(), u);
-                        }
+                        (false, Some(u)) => guarded_link(ui, v, RichText::new(title).strong(), title, u),
                         (false, None) => {
                             ui.label(RichText::new(title).strong().color(pal().body));
                         }
@@ -183,26 +217,56 @@ pub fn draw(ui: &mut egui::Ui, p: &Post, v: &PostView) {
                     if !text.is_empty() {
                         ui.label(RichText::new(text).size(12.5).color(pal().muted));
                     }
-                    if let Some((u, w, h)) = image {
-                        picture(ui, v, u, *w, *h);
+                    if let Some((u, w, h)) = image.as_ref().filter(|_| !burn) {
+                        picture(ui, v, u, *w, *h, false);
                     }
                 });
             }
-            Embed::Image { url, width: w, height: h } => {
+            Embed::Image { url, width: w, height: h, readable } => {
                 ui.label(RichText::new(clean_to(url, 90)).size(11.5).color(pal().faint));
-                picture(ui, v, url, *w, *h);
+                if *readable {
+                    picture(ui, v, url, *w, *h, false);
+                } else {
+                    ui.label(RichText::new("A picture in a format this app cannot show: open the link to see it.").size(11.0).color(pal().faint));
+                }
             }
-            Embed::Quote { user, channel, text } => {
+            Embed::Quote { user, channel, text, bot } => {
+                if !v.names.contains_key(user) {
+                    ask.push(user.clone());
+                }
                 frame().show(ui, |ui| {
                     ui.set_max_width(width - 20.0);
-                    let who = v.names.get(user).map_or_else(|| "Someone".to_string(), |n| clean_name(n));
+                    let who = bot.name(v.caps).map_or_else(|| v.names.get(user).map_or_else(|| "Someone".to_string(), |n| clean_name(n)), str::to_string);
                     let place = if channel.is_empty() { String::new() } else { format!(" in {channel}") };
-                    ui.label(RichText::new(format!("{who}{place}")).size(11.0).color(pal().faint));
+                    ui.horizontal_wrapped(|ui| {
+                        if bot.bot {
+                            crate::botpost::tag(ui);
+                        }
+                        ui.label(RichText::new(format!("{who}{place}")).size(11.0).color(pal().faint));
+                    });
                     ui.label(RichText::new(text).size(12.5).color(pal().body));
                 });
             }
         }
     }
+}
+
+/// A link whose words are a third party's: words that name another site than the link goes to are asked about, like a message link.
+pub fn guarded_link(ui: &mut egui::Ui, v: &PostView, words: RichText, title: &str, url: &str) {
+    watch(&mut v.guard.borrow_mut(), &mut v.prepared.borrow_mut(), title, url);
+    ui.hyperlink_to(words, url);
+}
+
+fn watch<T>(guard: &mut HashMap<String, String>, prepared: &mut HashMap<String, T>, title: &str, url: &str) {
+    if !markdown::disguises(title, url) {
+        return;
+    }
+    if guard.len() > 4000 {
+        // bounded, as in `post_view`: prepared messages go too, so they are prepared again and their links watched again
+        guard.clear();
+        prepared.clear();
+    }
+    guard.insert(url.to_string(), title.to_string());
 }
 
 pub fn frame() -> egui::Frame {
@@ -214,7 +278,7 @@ pub const DIRECT_PREFIX: &str = "direct:";
 
 /// The address behind a picture-map key made by `direct_key`.
 pub fn direct_target(key: &str) -> Option<&str> {
-    key.strip_prefix(DIRECT_PREFIX)
+    key.strip_prefix(DIRECT_PREFIX).or_else(|| key.strip_prefix(DIRECT_ICON_PREFIX))
 }
 
 fn direct_key(url: &str) -> String {
@@ -335,6 +399,11 @@ pub fn plan_no_proxy(url: &str, direct: Option<Pic>, direct_click: bool, auto_di
     }
 }
 
+/// A server without an image proxy, and an address this computer will not load by itself: there is nothing a click could do.
+fn unloadable(url: &str, no_proxy: bool) -> bool {
+    no_proxy && direct_ok(url).is_none()
+}
+
 fn pic_of(s: Option<&PicState>) -> Option<Pic> {
     s.map(|s| match s {
         PicState::Loading => Pic::Loading,
@@ -343,13 +412,16 @@ fn pic_of(s: Option<&PicState>) -> Option<Pic> {
     })
 }
 
-fn plan_for(v: &PostView, url: &str, auto: bool) -> Plan {
+/// `click_only`: never start a direct load by itself, even when the server has no image proxy and the setting allows it for link pictures.
+/// A picture of a host I listed in the settings counts as clicked (never as clicked to go around the server's proxy).
+fn plan_for(v: &PostView, url: &str, auto: bool, click_only: bool) -> Plan {
     let clicks = v.previews.borrow();
-    if NO_PROXY.load(std::sync::atomic::Ordering::Relaxed) {
+    let listed = crate::settings::picture_host(url);
+    if v.caps.no_image_proxy {
         // nothing to ask the proxy: go directly (a failed direct load stays failed until "Try again")
-        return plan_no_proxy(url, pic_of(v.files.get(&direct_key(url))), clicks.contains(&direct_key(url)), DIRECT_AUTO.load(std::sync::atomic::Ordering::Relaxed), auto);
+        return plan_no_proxy(url, pic_of(v.files.get(&direct_key(url))), listed || clicks.contains(&direct_key(url)), !click_only && DIRECT_AUTO.load(std::sync::atomic::Ordering::Relaxed), auto);
     }
-    plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), clicks.contains(url), clicks.contains(&direct_key(url)), auto)
+    plan(url, pic_of(v.files.get(&key(url))), pic_of(v.files.get(&direct_key(url))), listed || clicks.contains(url), clicks.contains(&direct_key(url)), auto)
 }
 
 /// "Try again" clicks leave the address here for the app (it owns the picture map and the consent set).
@@ -363,16 +435,11 @@ pub fn take_retries(ctx: &egui::Context) -> Vec<String> {
 
 /// Forget what happened to one link picture (state of both loads, and the direct-load choice), so it can be tried again.
 pub fn forget(url: &str, files: &mut HashMap<String, PicState>, clicks: &mut HashSet<String>) {
-    REASONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(k, _)| *k != key(url) && *k != direct_key(url)); // an old reason must not outlive the retry
+    REASONS.with_borrow_mut(|r| r.retain(|(k, _)| *k != key(url) && *k != direct_key(url))); // an old reason must not outlive the retry
     files.remove(&key(url));
     files.remove(&direct_key(url));
     clicks.remove(&direct_key(url)); // (the choice to load through the proxy stays: Try again fetches at once)
 }
-
-/// Why the last load of a link picture failed, by picture key (a few dozen at most), for the card to show: without it a server that
-/// answers oddly is a mystery.
-/// The server has no image proxy (`HasImageProxy` is false): link pictures load straight from their sites, like the official web app does.
-static NO_PROXY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Mirrors `!Settings::ask_before_direct_pictures` for the drawing code.
 static DIRECT_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -381,28 +448,34 @@ pub fn set_direct_auto(v: bool) {
     DIRECT_AUTO.store(v, std::sync::atomic::Ordering::Relaxed);
 }
 
-pub fn set_no_proxy(v: bool) {
-    NO_PROXY.store(v, std::sync::atomic::Ordering::Relaxed);
+thread_local! {
+    /// Why the last load of a link picture failed, by picture key (a few dozen at most), for the card to show: without it a server that
+    /// answers oddly is a mystery. Only the UI thread's: a worker sends its reason with the answer, so a late one of another server is dropped.
+    static REASONS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-static REASONS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+/// The reasons of one session are not the next one's.
+pub fn forget_failures() {
+    REASONS.with_borrow_mut(Vec::clear);
+}
 
 pub fn note_failure(key: &str, why: &str) {
-    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
-        // development aid: `MATTERLESS_DEBUG=1 cargo run`; the host only (an address is taken from message text)
+    crate::store::debug(|| {
+        // the host only (an address is taken from message text)
         let host = target_of(key).or_else(|| direct_target(key)).and_then(|t| url::Url::parse(t).ok()).and_then(|u| u.host_str().map(str::to_string));
-        eprintln!("matterless: picture from {} failed: {why}", host.as_deref().unwrap_or("(not a link)"));
-    }
-    let mut r = REASONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    r.retain(|(k, _)| k != key);
-    r.push((key.to_string(), clean_to(why, 200)));
-    if r.len() > 60 {
-        r.remove(0);
-    }
+        format!("picture from {} failed: {why}", host.as_deref().unwrap_or("(not a link)"))
+    });
+    REASONS.with_borrow_mut(|r| {
+        r.retain(|(k, _)| k != key);
+        r.push((key.to_string(), clean_to(why, 200)));
+        if r.len() > 60 {
+            r.remove(0);
+        }
+    });
 }
 
 pub fn why(key: &str) -> Option<String> {
-    REASONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|(k, _)| k == key).map(|(_, w)| w.clone())
+    REASONS.with_borrow(|r| r.iter().find(|(k, _)| k == key).map(|(_, w)| w.clone()))
 }
 
 /// What to say, and the buttons, when a picture could not be had: never a dead end.
@@ -422,7 +495,7 @@ pub fn failure_ui(ui: &mut egui::Ui, v: &PostView, url: &str, plan: &Plan) {
             ui.ctx().request_repaint();
         }
         if let Plan::ProxyFailed { can_direct: true } = plan {
-            let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
+            let host = host_of(url);
             if ui.button(format!("Load directly from {host} (that site will see your address)")).clicked() && !v.modal_open {
                 v.previews.borrow_mut().insert(direct_key(url)); // (no cap: only a failed picture shows this button)
             }
@@ -431,10 +504,21 @@ pub fn failure_ui(ui: &mut egui::Ui, v: &PostView, url: &str, plan: &Plan) {
 }
 
 /// A preview picture: a button until clicked, then fetched through the server's proxy. If that fails the picture's place stays, with
-/// the reason and a way to retry (and, for a few well-known thumbnail hosts, to load it directly).
-fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
+/// the reason and a way to retry (and, for a few well-known thumbnail hosts, to load it directly). `click_only`: see `plan_for`.
+pub fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64, click_only: bool) {
     let (w, h) = media::fit_size(w, h, ui.available_width().clamp(48.0, 360.0), 240.0);
-    let plan = plan_for(v, url, false);
+    let plan = plan_for(v, url, false, click_only);
+    // an image written in a message takes one line until it is asked for (there may be several)
+    if click_only {
+        if unloadable(url, v.caps.no_image_proxy) {
+            ui.label(RichText::new("This image cannot be loaded: your server has no image proxy, and only https addresses with a host name and the usual port are loaded directly.").size(11.0).color(pal().faint));
+            return;
+        }
+        if matches!(plan, Plan::Ask | Plan::AskDirect) {
+            ask(ui, v, url, plan == Plan::AskDirect, None);
+            return;
+        }
+    }
     // a failure needs room for its message and buttons, on screen or off
     let h = if matches!(plan, Plan::ProxyFailed { .. } | Plan::DirectFailed) { h.max(100.0) } else { h };
     let slot = egui::Rect::from_min_size(ui.cursor().min, vec2(w, h));
@@ -458,29 +542,7 @@ fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
             v.want_files.borrow_mut().push((k.clone(), Want::Picture));
             placeholder(ui, w, h, "Loading preview…");
         }
-        Plan::Ask => {
-            let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
-            let r = ui.add_sized([w, h], egui::Button::new(RichText::new("Load preview image").color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8));
-            // (said only here: this is the path that goes through your server)
-            ui.label(RichText::new(format!("From {host}, fetched by your server so that site does not see you.")).size(11.0).color(pal().faint));
-            if r.clicked() && !v.modal_open {
-                let mut set = v.previews.borrow_mut();
-                if set.len() < MAX_ALLOWED {
-                    set.insert(url.to_string());
-                }
-            }
-        }
-        Plan::AskDirect => {
-            let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| clean_to(h, 60))).unwrap_or_default();
-            let r = ui.add_sized([w, h], egui::Button::new(RichText::new("Load preview image").color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8));
-            ui.label(RichText::new(format!("Your server has no image proxy: loaded straight from {host}, which will see your address.")).size(11.0).color(pal().faint));
-            if r.clicked() && !v.modal_open {
-                let mut set = v.previews.borrow_mut();
-                if set.len() < MAX_ALLOWED {
-                    set.insert(direct_key(url));
-                }
-            }
-        }
+        Plan::Ask | Plan::AskDirect => ask(ui, v, url, plan == Plan::AskDirect, Some((w, h))),
         Plan::ProxyFailed { .. } | Plan::DirectFailed => {
             // the picture's place stays (same size), so the card keeps its shape and its buttons
             egui::Frame::new().fill(pal().panel).corner_radius(8).inner_margin(Margin::same(8)).show(ui, |ui| {
@@ -492,11 +554,91 @@ fn picture(ui: &mut egui::Ui, v: &PostView, url: &str, w: i64, h: i64) {
     }
 }
 
+/// The button that asks for a picture, and who will see the request. `size`: a preview's, held in place; None: one line.
+fn ask(ui: &mut egui::Ui, v: &PostView, url: &str, direct: bool, size: Option<(f32, f32)>) {
+    let host = host_of(url);
+    let label = if size.is_some() { "Load preview image" } else { "Load image" };
+    let button = egui::Button::new(RichText::new(label).color(pal().body)).fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(8);
+    let from = if direct {
+        format!("Your server has no image proxy: loaded straight from {host}, which will see your address.")
+    } else {
+        format!("From {host}, fetched by your server so that site does not see you.")
+    };
+    let note = RichText::new(from).size(11.0).color(pal().faint);
+    let clicked = match size {
+        Some((w, h)) => {
+            let r = ui.add_sized([w, h], button);
+            ui.label(note);
+            r.clicked()
+        }
+        None => ui.horizontal_wrapped(|ui| {
+            let r = ui.add(button);
+            ui.label(note);
+            r.clicked()
+        }).inner,
+    };
+    if clicked && !v.modal_open {
+        allow(&mut v.previews.borrow_mut(), if direct { direct_key(url) } else { url.to_string() });
+    }
+}
+
+fn allow(clicks: &mut HashSet<String>, key: String) {
+    if clicks.len() >= MAX_ALLOWED {
+        clicks.clear();
+    }
+    clicks.insert(key);
+}
+
+/// The plan for a webhook's override picture, which loads by itself: through the server's proxy ONLY when it has one (a failure never
+/// falls back to the other site), else directly under the same rules as link pictures.
+fn icon_plan(url: &str, proxy: Option<Pic>, direct: Option<Pic>, no_proxy: bool, auto_direct: bool) -> Plan {
+    let plan = match no_proxy {
+        true => plan_no_proxy(url, direct, false, auto_direct, false),
+        false => plan(url, proxy, None, true, false, false),
+    };
+    // the same plan under the icon keys
+    let own = |k: String| match direct_target(&k) {
+        Some(u) => format!("{DIRECT_ICON_PREFIX}{u}"),
+        None => format!("{ICON_PREFIX}{url}"),
+    };
+    match plan {
+        Plan::Show(k) => Plan::Show(own(k)),
+        Plan::Wait(k) => Plan::Wait(own(k)),
+        Plan::Fetch(k) => Plan::Fetch(own(k)),
+        p => p,
+    }
+}
+
+/// Draw a webhook's override picture (decoded square) into `rect`. False: not (yet) there, the caller draws initials.
+pub fn icon(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !ui.is_rect_visible(rect) {
+        return false;
+    }
+    let no_proxy = v.caps.no_image_proxy;
+    let (proxied, direct) = (format!("{ICON_PREFIX}{url}"), format!("{DIRECT_ICON_PREFIX}{url}"));
+    let plan = icon_plan(url, pic_of(v.files.get(&proxied)), pic_of(v.files.get(&direct)), no_proxy, DIRECT_AUTO.load(Relaxed));
+    // drawn, whatever its state (a failed one too): never evicted, and so never refetched, while on screen
+    v.seen_files.borrow_mut().push(if no_proxy { direct } else { proxied });
+    match plan {
+        Plan::Show(k) => {
+            let Some(PicState::Ready(t)) = v.files.get(&k) else { return false };
+            egui::Image::new((t.id(), t.resolution_vec2())).corner_radius(8).paint_at(ui, rect);
+            true
+        }
+        Plan::Fetch(k) => {
+            v.want_files.borrow_mut().push((k, Want::Picture));
+            false
+        }
+        _ => false,
+    }
+}
+
 /// The picture of a YouTube card, drawn into `rect`: loaded by itself: through the server's image proxy, else straight from the allow-listed
 /// image host (see `plan`). The card works without it. A 4:3 thumbnail has bars above and below the
 /// 16:9 picture: they are cropped. Returns what happened, so the card can show a failure line.
 pub fn thumbnail(ui: &mut egui::Ui, v: &PostView, url: &str, rect: egui::Rect) -> Plan {
-    let plan = plan_for(v, url, true);
+    let plan = plan_for(v, url, true, false);
     match &plan {
         Plan::Show(k) => {
             v.seen_files.borrow_mut().push(k.clone());
@@ -523,8 +665,45 @@ fn placeholder(ui: &mut egui::Ui, w: f32, h: f32, text: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_host_keeps_its_end() {
+        use super::{HOST_MAX, host_of};
+        assert_eq!(host_of("https://cdn.example.com/a.png"), "cdn.example.com");
+        let shown = host_of(&format!("https://your-bank.com.{}.evil.example/p", ["a"; 4].map(|a| a.repeat(60)).join(".")));
+        assert!(shown.starts_with('…') && shown.ends_with(".evil.example") && shown.chars().count() == HOST_MAX + 1, "{shown}");
+        assert_eq!(host_of("not a url"), "");
+    }
+
+    #[test]
+    fn a_full_link_guard_forgets_the_prepared_messages_with_it() {
+        let mut guard: super::HashMap<String, String> = (0..4001).map(|i| (i.to_string(), String::new())).collect();
+        let mut prepared: super::HashMap<String, ()> = [("p".to_string(), ())].into();
+        super::watch(&mut guard, &mut prepared, "bank.com", "https://evil.com");
+        assert!(prepared.is_empty() && guard.len() == 1 && guard.contains_key("https://evil.com"));
+    }
+
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn without_a_proxy_some_addresses_cannot_be_loaded_at_all() {
+        for u in ["http://x.example.com/a.png", "https://93.184.216.34/a.png", "https://x.example.com:8443/a.png"] {
+            assert!(unloadable(u, true) && !unloadable(u, false), "{u}");
+        }
+        assert!(!unloadable("https://x.example.com/a.png", true));
+    }
+
+    #[test]
+    fn a_webhook_picture_never_goes_around_the_server_proxy() {
+        let u = "https://img.example.com/i.png";
+        let (proxied, direct) = (format!("icon:{u}"), format!("direct-icon:{u}"));
+        assert_eq!(icon_plan(u, None, None, false, true), Plan::Fetch(proxied.clone()));
+        assert!(target_of(&proxied) == Some(u) && direct_target(&direct) == Some(u) && is_icon_key(&proxied) && is_icon_key(&direct) && !is_icon_key(&key(u)));
+        assert_eq!(icon_plan(u, Some(Pic::Missing), None, false, true), Plan::ProxyFailed { can_direct: true }, "no direct load");
+        assert_eq!(icon_plan(u, None, None, true, true), Plan::Fetch(direct));
+        assert_eq!(icon_plan(u, None, None, true, false), Plan::AskDirect, "the setting is honoured");
+        assert_eq!(icon_plan("https://127.0.0.1/i.png", None, None, true, true), Plan::ProxyFailed { can_direct: false });
+    }
 
     #[test]
     fn an_opengraph_card_is_cleaned_and_capped() {
@@ -556,7 +735,7 @@ mod tests {
         assert!(matches!(&e[0], Embed::Card { url: None, image: None, .. }));
         // wrong types for width, height and images are ignored
         let m = json!({"embeds":[{"type":"image","url":"https://a.com/x.png"}],"images":{"https://a.com/x.png":{"width":"big","height":-1}}});
-        assert_eq!(parse(&m), [Embed::Image { url: "https://a.com/x.png".into(), width: 0, height: -1 }]);
+        assert_eq!(parse(&m), [Embed::Image { url: "https://a.com/x.png".into(), width: 0, height: -1, readable: true }]);
     }
 
     #[test]
@@ -564,13 +743,41 @@ mod tests {
         let many: Vec<Value> = (0..50).map(|i| json!({"type":"image","url":format!("https://a.com/{i}.png")})).collect();
         assert_eq!(parse(&json!({"embeds": many})).len(), MAX_EMBEDS);
         let m = json!({"embeds":[{"type":"image","url":"https://a.com/x.png"}],"images":{"https://a.com/x.png":{"width":640,"height":480,"format":"png"}}});
-        assert_eq!(parse(&m), [Embed::Image { url: "https://a.com/x.png".into(), width: 640, height: 480 }]);
+        assert_eq!(parse(&m), [Embed::Image { url: "https://a.com/x.png".into(), width: 640, height: 480, readable: true }]);
+        for (format, reads) in [("jpeg", true), ("gif", true), ("webp", true), ("svg", false), ("tiff", false)] {
+            let m = json!({"embeds":[{"type":"image","url":"https://a.com/x"}],"images":{"https://a.com/x":{"format":format}}});
+            assert!(matches!(parse(&m)[..], [Embed::Image { readable, .. }] if readable == reads), "{format}");
+        }
+    }
+
+    #[test]
+    fn the_click_after_the_last_remembered_one_still_counts() {
+        let mut clicks: HashSet<String> = (0..MAX_ALLOWED).map(|i| i.to_string()).collect();
+        allow(&mut clicks, "new".into());
+        assert_eq!(clicks, ["new".to_string()].into());
+    }
+
+    #[test]
+    fn the_unknown_author_of_a_quoted_message_is_looked_up() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        let frame = |app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
+        };
+        frame(&mut app);
+        app.posts.last_mut().unwrap().metadata.embeds = parse(&json!({"embeds":[{"type":"permalink","data":{"post":{"user_id":"stranger","message":"hi"}}}]}));
+        frame(&mut app);
+        assert!(app.lookups.asked.contains("stranger"));
     }
 
     #[test]
     fn a_permalink_becomes_a_quote_with_its_first_line() {
         let m = json!({"embeds":[{"type":"permalink","data":{"channel_display_name":"Town Square","post":{"user_id":"abc123","message":"\n  first line\nsecond"}}}]});
-        assert_eq!(parse(&m), [Embed::Quote { user: "abc123".into(), channel: "Town Square".into(), text: "first line".into() }]);
+        assert_eq!(parse(&m), [Embed::Quote { user: "abc123".into(), channel: "Town Square".into(), text: "first line".into(), bot: Default::default() }]);
+        let mut hook = m.clone();
+        hook["embeds"][0]["data"]["post"]["props"] = serde_json::json!({"from_webhook": "true"});
+        assert!(matches!(&parse(&hook)[..], [Embed::Quote { bot, .. }] if bot.bot));
         let mut burn = m.clone();
         burn["embeds"][0]["data"]["post"]["type"] = serde_json::json!("burn_on_read");
         assert!(parse(&burn).is_empty(), "a burn-on-read message is never quoted");

@@ -1,0 +1,5 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Copyright (C) 2026 TJ Downes
+; Added to helper.sb for a video helper that is not in an app bundle (a development build): Homebrew's libraries, and nothing else there.
+(allow file-read*
+  (regex #"^/opt/homebrew/opt/[^/]+$" #"^/opt/homebrew/(opt/[^/]+|Cellar/[^/]+/[^/]+)/lib/[^/]+\.dylib$"))

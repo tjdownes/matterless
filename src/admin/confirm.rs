@@ -3,15 +3,19 @@
 
 //! The one confirmation every destructive or outward admin write goes through (spec 060, FR-020): it names the server, the object and the
 //! effect, its button repeats the verb, and Esc or Cancel do nothing. For permanent or mass actions the admin must also type a word.
-//! The writes themselves come with the beads that need them (mtl-b37.5 and later); until then only the tests build one.
-#![allow(dead_code)]
 use crate::settings::pal;
 use eframe::egui::{self, RichText};
 
 /// Longest word the admin is asked to type.
 const WORD_MAX: usize = 60;
+/// Most detail lines shown: a change with more differences must not be offered.
+pub const DETAILS_MAX: usize = 60;
+/// Longest detail line: a scheme's description (1024) with its label.
+const DETAIL_LEN: usize = 1100;
 /// What is asked for when the object's own name cannot be used.
 const FIXED_WORD: &str = "DELETE";
+/// The same, for giving someone a role.
+pub const GRANT_WORD: &str = "GRANT";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Answer {
@@ -31,6 +35,10 @@ pub struct Confirm {
     effect: String,
     /// A risk note shown in the warning color (lock-out risks, FR-036).
     risk: Option<String>,
+    /// The confirm button, when the verb alone reads badly on it.
+    button: Option<&'static str>,
+    /// Further lines, such as each changed value.
+    pub(super) details: Vec<String>,
     /// The word to type before the button works.
     word: Option<String>,
     typed: String,
@@ -38,12 +46,12 @@ pub struct Confirm {
 
 /// Text that came from the server or the admin, made safe to show: no invisible or control characters.
 fn tidy(s: &str, max: usize) -> String {
-    crate::text::clean_name(s).chars().filter(|c| !c.is_control()).take(max).collect()
+    crate::text::flat(s, max).chars().take(max).collect()
 }
 
 impl Confirm {
     pub fn new(server: &str, verb: &str, object: &str, effect: &str) -> Confirm {
-        Confirm { server: tidy(server, 120), verb: tidy(verb, 60), object: tidy(object, 160), effect: tidy(effect, 300), risk: None, word: None, typed: String::new() }
+        Confirm { server: tidy(server, 120), verb: tidy(verb, 60), object: tidy(object, 160), effect: tidy(effect, 300), risk: None, button: None, details: Vec::new(), word: None, typed: String::new() }
     }
 
     pub fn risk(mut self, note: &str) -> Confirm {
@@ -51,12 +59,27 @@ impl Confirm {
         self
     }
 
+    pub fn button(mut self, label: &'static str) -> Confirm {
+        self.button = Some(label);
+        self
+    }
+
+    pub fn details(mut self, lines: Vec<String>) -> Confirm {
+        self.details = lines.iter().take(DETAILS_MAX).map(|l| tidy(l, DETAIL_LEN)).collect();
+        self
+    }
+
     /// Require typing `word` (for permanent or mass actions: the object's name, or a word such as DELETE). A name that is empty, too long
     /// to type, or has hidden characters in it (so that two different names could look the same) is replaced by the fixed word, never dropped.
-    pub fn typed(mut self, word: &str) -> Confirm {
+    pub fn typed(self, word: &str) -> Confirm {
+        self.typed_or(word, FIXED_WORD)
+    }
+
+    /// The same, with the word that is asked for in place of such a name.
+    pub fn typed_or(mut self, word: &str, instead: &str) -> Confirm {
         let w = word.trim();
         let clean = tidy(w, usize::MAX);
-        self.word = Some(if clean.is_empty() || clean != w || clean.chars().count() > WORD_MAX { FIXED_WORD.to_string() } else { clean });
+        self.word = Some(if clean.is_empty() || clean != w || clean.chars().count() > WORD_MAX { instead.to_string() } else { clean });
         self
     }
 
@@ -67,6 +90,11 @@ impl Confirm {
     /// The lines under the title.
     pub fn lines(&self) -> [String; 3] {
         [format!("Server: {}", self.server), format!("Object: {}", self.object), format!("Effect: {}", self.effect)]
+    }
+
+    #[cfg(test)]
+    pub fn risk_text(&self) -> &str {
+        self.risk.as_deref().unwrap_or_default()
     }
 
     pub fn prompt(&self) -> Option<String> {
@@ -81,18 +109,23 @@ impl Confirm {
     /// Draw the dialog over everything and say what was decided. Enter does not confirm unless the Confirm button has the keyboard focus; Esc cancels.
     pub fn show(&mut self, host: &egui::Ui) -> Answer {
         let mut answer = Answer::Pending;
-        let (title, verb) = (self.title(), self.verb.clone());
+        let (title, verb) = (self.title(), self.button.map_or_else(|| self.verb.clone(), str::to_string));
         let out = crate::dialog::Dialog::new("admin_confirm", &title).actions().show(host, |ui, dlg| {
+            let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
                 for l in self.lines() {
                     ui.label(RichText::new(l).color(pal().body));
+                }
+                for l in &self.details {
+                    ui.add(egui::Label::new(RichText::new(l).color(pal().body)).wrap());
                 }
                 if let Some(r) = &self.risk {
                     ui.add_space(4.0);
                     ui.label(RichText::new(r).color(pal().warn_text).strong());
                 }
                 if let Some(prompt) = self.prompt() {
-                    crate::kit::Field::new(&prompt, &mut self.typed).show(ui);
+                    let r = crate::kit::Field::new(&prompt, &mut self.typed).show(ui);
+                    crate::kit::focus_open(ui, &r, first); // safe: the word itself is the confirmation, and Enter does not press the button
                 }
             });
             dlg.footer(ui, |ui| {
@@ -171,7 +204,7 @@ mod tests {
         let key = |k, pressed| egui::Event::Key { key: k, physical_key: Some(k), pressed, repeat: false, modifiers: Default::default() };
         assert_eq!(run(vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)]), Answer::Pending);
         assert_eq!(run(vec![key(egui::Key::Escape, true), key(egui::Key::Escape, false)]), Answer::Cancelled);
-        // Tab to Cancel, Tab to the Confirm button, then Enter confirms
+        // Tab to Close, Cancel and the Confirm button, then Enter confirms
         let mut c2 = Confirm::new("s", "Delete", "user bob", "gone");
         let ctx2 = egui::Context::default();
         let step = |c: &mut Confirm, events: Vec<egui::Event>| {
@@ -182,9 +215,25 @@ mod tests {
             a
         };
         step(&mut c2, vec![]);
-        for _ in 0..2 {
+        for _ in 0..3 {
             step(&mut c2, vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)]);
         }
         assert_eq!(step(&mut c2, vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)]), Answer::Confirmed);
+    }
+
+    #[test]
+    fn a_typed_confirmation_opens_in_its_box_and_enter_there_does_not_confirm() {
+        let ctx = egui::Context::default();
+        let mut c = Confirm::new("s", "Delete", "team Ops", "gone").typed("Ops");
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let mut answers = vec![];
+        for events in [vec![], vec![], vec![egui::Event::Text("Ops".into())], vec![], vec![key(egui::Key::Enter)], vec![], vec![key(egui::Key::Escape)]] {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| answers.push(c.show(ui)));
+            out.textures_delta.clear();
+        }
+        assert!(c.ready(), "typed at once, without a click: {:?}", c.typed);
+        assert_eq!(answers.pop(), Some(Answer::Cancelled));
+        assert!(answers.iter().all(|a| *a == Answer::Pending), "{answers:?}");
     }
 }

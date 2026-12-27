@@ -2,17 +2,35 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Copyright (C) 2026 TJ Downes -->
 <!-- Windows installer (WiX v4, spec 072 phase 1b). Per user: no admin, installs to %LOCALAPPDATA%\Programs\matterless. Variables come from
-     build.ps1: Version (numeric x.y.z) and Root (absolute path of the repository). Never change UpgradeCode: it is what lets a newer MSI replace an older one. -->
+     build.ps1: Version (numeric x.y.z), Root (absolute path of the repository) and, only for a test msi, FailForTest. Never change UpgradeCode: it is what lets a newer MSI replace an older one. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="matterless" Manufacturer="TJ Downes" Version="$(Version)" UpgradeCode="097049F3-24F9-4FBD-98B7-752DBD20D041"
            Scope="perUser" Compressed="yes" InstallerVersion="500">
     <SummaryInformation Description="matterless, a native desktop client for Mattermost" />
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of matterless is already installed." />
+    <!-- Schedule: the old version is removed inside the new one's transaction, so a failed or cancelled update puts it back. WiX's default
+         removes it before, and a failure would leave no matterless at all. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of matterless is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="AppIcon.ico" SourceFile="$(Root)\assets\logo\app-icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/tjdownes/matterless" />
+
+    <!-- The app's updater (src/update_install.rs) has ended itself so that its files can be replaced, and passes this property to be started
+         again. As the installing user, not waited for, and after the transaction: a failed or cancelled install starts nothing. -->
+    <Property Id="MATTERLESS_START" Secure="yes" />
+    <CustomAction Id="StartApp" FileRef="Exe" ExeCommand="" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="StartApp" After="InstallFinalize" Condition="MATTERLESS_START = 1 AND NOT REMOVE" />
+    </InstallExecuteSequence>
+
+    <?ifdef FailForTest ?>
+    <!-- Only in the msi test-install.ps1 expects to fail: the last step of the transaction, after the old version is gone and the new files are there -->
+    <CustomAction Id="FailForTest" Directory="INSTALLFOLDER" ExeCommand="&quot;[SystemFolder]cmd.exe&quot; /c exit 1" Execute="deferred" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="FailForTest" Before="InstallFinalize" Condition="NOT REMOVE" />
+    </InstallExecuteSequence>
+    <?endif ?>
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
@@ -34,12 +52,24 @@
           <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="matterless" WorkingDirectory="INSTALLFOLDER"
                     Icon="AppIcon.ico" Advertise="no" />
         </File>
+        <File Id="LatexExe" Source="$(Root)\target\release\matterless-latex.exe" />
         <File Id="License" Source="$(Root)\LICENSE" />
         <File Id="Notices" Source="$(Root)\THIRD-PARTY-NOTICES.md" />
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
         <RemoveFolder Id="RemovePrograms" Directory="ProgramsDir" On="uninstall" />
       </Component>
-      <!-- No mattermost:// registration yet: the app ignores the URL argument on Windows (bead mtl-ff4v.13). -->
+      <!-- mattermost:// links (spec 072, mtl-ff4v.13): per-user keys under HKCU\Software\Classes, so no admin is needed and it only affects this user. They
+           take the scheme from the official Mattermost client for this user (docs/help.md says so). A second component with its own fixed Guid, so the
+           first component's Guid stays unchanged. Windows removes the keys with the component at uninstall. -->
+      <Component Guid="458B459C-A4BE-44B9-945D-9D0305FDF961">
+        <RegistryKey Root="HKCU" Key="Software\Classes\mattermost">
+          <RegistryValue Type="string" Value="URL:Mattermost" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]matterless.exe&quot; &quot;%1&quot;" KeyPath="yes" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
     </ComponentGroup>
   </Fragment>
 </Wix>

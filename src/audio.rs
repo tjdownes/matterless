@@ -3,15 +3,21 @@
 
 //! Sound output for the video player, through the default output device (cpal). The decoded sound arrives from the video helper as
 //! interleaved stereo f32 at the device rate and waits in a `Ring`; the device callback takes it from there. The callback never
-//! allocates and only holds the ring's lock for a few microseconds. The number of frames the device has consumed is the playback clock.
+//! allocates, holds the ring's lock for a few microseconds and never waits long for it, so nobody may sleep or block while holding it.
+//! The number of frames the device has consumed is the playback clock.
 
+use cpal::ErrorKind;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
 
 /// How much sound may wait in the ring.
 const RING_SECONDS: usize = 8;
+/// How long the device callback tries to get the ring (its buffers are a few milliseconds long); then it plays silence.
+const CALLBACK_WAIT: Duration = Duration::from_micros(500);
 
 /// What `Ring::push` did.
 #[derive(Debug, PartialEq, Eq)]
@@ -42,7 +48,9 @@ pub struct Ring {
 impl Ring {
     pub fn new(rate: u32) -> Ring {
         let rate = rate.max(1);
-        Ring { buf: VecDeque::with_capacity(rate as usize * 2), cap_samples: rate as usize * 2 * RING_SECONDS, generation: 0, base_ms: 0, have_base: false, played: 0, rate, paused: true, discard: false }
+        let cap_samples = rate as usize * 2 * RING_SECONDS;
+        // all of it now: growing would copy megabytes while the device waits for the lock
+        Ring { buf: VecDeque::with_capacity(cap_samples), cap_samples, generation: 0, base_ms: 0, have_base: false, played: 0, rate, paused: true, discard: false }
     }
 
     /// Start over at `target_ms` under generation `generation`. The position stays at the target until the first sound of the new place arrives.
@@ -112,13 +120,46 @@ pub fn lock(r: &Mutex<Ring>) -> MutexGuard<'_, Ring> {
     r.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The ring for the device callback, which must not wait for a thread that does not run: `None` when it stays taken.
+fn lock_briefly(r: &Mutex<Ring>) -> Option<MutexGuard<'_, Ring>> {
+    let start = Instant::now();
+    loop {
+        match r.try_lock() {
+            Ok(g) => return Some(g),
+            Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) if start.elapsed() < CALLBACK_WAIT => std::hint::spin_loop(),
+            Err(TryLockError::WouldBlock) => return None,
+        }
+    }
+}
+
+/// Whether the stream is of no more use after this error. It plays on after a late buffer, a switch to another device (headphones), and a
+/// refused thread priority.
+fn is_fatal(e: ErrorKind) -> bool {
+    !matches!(e, ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied)
+}
+
 /// Loudness for a volume slider position: squared, so the middle of the slider is about half as loud to the ear.
 pub fn gain_for(volume: f32, muted: bool) -> f32 {
     if muted { 0.0 } else { volume.clamp(0.0, 1.0).powi(2) }
 }
 
+/// The open device. Closing it takes tens of milliseconds, so it stays with the thread that opened it.
+pub struct Device<S = cpal::Stream> {
+    _stream: S,
+    released: Receiver<()>,
+}
+
+impl<S> Device<S> {
+    /// Wait until its `AudioOut` is gone, then close the device.
+    pub fn close_after_use(self) {
+        let _ = self.released.recv(); // nothing is ever sent: this ends when the other side is dropped
+    }
+}
+
+/// What the player holds of an open device. Dropping it never blocks; it makes the `Device`'s thread close the device.
 pub struct AudioOut {
-    _stream: cpal::Stream,
+    _hold: Sender<()>,
     pub ring: Arc<Mutex<Ring>>,
     pub rate: u32,
     volume: Arc<AtomicU32>,
@@ -127,8 +168,9 @@ pub struct AudioOut {
 }
 
 impl AudioOut {
-    /// Open the default output device. `Err` says why not (the video then plays without sound).
-    pub fn open() -> Result<AudioOut, String> {
+    /// Open the default output device. `Err` says why not (the video then plays without sound). Slow (100 ms, seldom more than a second):
+    /// not for the UI thread.
+    pub fn open() -> Result<(AudioOut, Device), String> {
         let dev = cpal::default_host().default_output_device().ok_or("there is no sound output device")?;
         let cfg = dev.default_output_config().map_err(|e| format!("the sound device cannot be used: {e}"))?;
         if cfg.sample_format() != cpal::SampleFormat::F32 {
@@ -152,10 +194,10 @@ impl AudioOut {
                     let target = f32::from_bits(v2.load(Ordering::Relaxed));
                     let t = info.timestamp();
                     l2.store((t.playback.duration_since(t.callback).as_secs_f64() * f64::from(rate)) as u64, Ordering::Relaxed);
-                    let mut ring = lock(&r2);
+                    let mut ring = lock_briefly(&r2);
                     for fr in data.chunks_mut(ch) {
                         gain += (target - gain).clamp(-step, step);
-                        let (l, r) = ring.pop_frame().unwrap_or((0.0, 0.0));
+                        let (l, r) = ring.as_mut().and_then(|r| r.pop_frame()).unwrap_or((0.0, 0.0));
                         // the samples come from the untrusted helper: never NaN, never louder than full scale
                         let (l, r) = (safe_sample(l), safe_sample(r));
                         fr.fill(0.0);
@@ -169,12 +211,17 @@ impl AudioOut {
                         }
                     }
                 },
-                move |_| f2.store(true, Ordering::Relaxed),
+                move |e| {
+                    if is_fatal(e.kind()) {
+                        f2.store(true, Ordering::Relaxed);
+                    }
+                },
                 None,
             )
             .map_err(|e| format!("the sound device would not start: {e}"))?;
         stream.play().map_err(|e| format!("the sound device would not start: {e}"))?;
-        Ok(AudioOut { _stream: stream, ring, rate, volume, latency_frames, failed })
+        let (hold, released) = channel();
+        Ok((AudioOut { _hold: hold, ring, rate, volume, latency_frames, failed }, Device { _stream: stream, released }))
     }
 
     pub fn set_gain(&self, volume: f32, muted: bool) {
@@ -185,7 +232,7 @@ impl AudioOut {
         lock(&self.ring).position_ms(self.latency_frames.load(Ordering::Relaxed))
     }
 
-    /// The device reported an error (unplugged, say): sound stops, the player carries on without it.
+    /// The device is gone (unplugged, say): sound stops, the player carries on without it.
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
     }
@@ -271,6 +318,37 @@ mod tests {
         assert_eq!(r.push(0, 0, &stereo(5000, 0.0)), Push::Took(10_000));
         assert_eq!(r.buffered_frames(), 0);
         assert_eq!(r.push(1, 0, &stereo(1, 0.0)), Push::Stale);
+    }
+
+    #[test]
+    fn the_device_callback_gives_up_on_a_ring_that_stays_taken() {
+        let r = Mutex::new(Ring::new(1000));
+        assert!(lock_briefly(&r).is_some());
+        let _held = lock(&r);
+        assert!(lock_briefly(&r).is_none()); // (waiting would never end here)
+    }
+
+    #[test]
+    fn a_late_buffer_or_new_headphones_do_not_end_the_sound() {
+        assert!([ErrorKind::Xrun, ErrorKind::DeviceChanged, ErrorKind::RealtimeDenied].iter().all(|e| !is_fatal(*e)));
+        assert!([ErrorKind::DeviceNotAvailable, ErrorKind::StreamInvalidated, ErrorKind::Other].iter().all(|e| is_fatal(*e)));
+    }
+
+    /// The device is closed when the player lets go of it, on the thread that opened it, which then ends.
+    #[test]
+    fn letting_go_closes_the_device_on_its_own_thread() {
+        struct Stream(Sender<std::thread::ThreadId>);
+        impl Drop for Stream {
+            fn drop(&mut self) {
+                let _ = self.0.send(std::thread::current().id());
+            }
+        }
+        let ((hold, released), (closed, by)) = (channel::<()>(), channel());
+        let t = std::thread::spawn(move || Device { _stream: Stream(closed), released }.close_after_use());
+        assert!(by.recv_timeout(Duration::from_millis(100)).is_err(), "open while it is held");
+        drop(hold);
+        assert_eq!(by.recv_timeout(Duration::from_secs(20)), Ok(t.thread().id()));
+        t.join().unwrap();
     }
 
     #[test]

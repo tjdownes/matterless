@@ -62,6 +62,13 @@ impl UnreadState {
         }
     }
 
+    /// Esc: the line and the "marked unread" hold are gone. Returns whether either was there.
+    pub fn dismiss(&mut self) -> bool {
+        let had = self.line.take().is_some() | std::mem::take(&mut self.hold);
+        (self.wait, self.scroll, self.seek) = (false, false, 0);
+        had
+    }
+
     /// The first page of posts is in. The read answer is queued before the posts on the one worker thread, so if it is not here yet it
     /// failed: give up (a later read would only say "just now").
     pub fn posts_in(&mut self) {
@@ -109,14 +116,17 @@ impl App {
 
     fn settle_line(&mut self) {
         let me = self.my_id().to_string();
-        let shown = channel_posts(&self.posts);
+        let shown = channel_posts(&self.posts, None);
         self.unread_state.settle(&shown, &me); // a moved line re-measures its two rows where it is drawn (main.rs)
     }
 
     /// Mark this message and all newer ones unread (the server decides which are newer). Shown when the answer comes.
     pub fn mark_unread(&mut self, id: String) {
         let me = self.my_id().to_string();
-        let Some(channel) = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| p.channel_id.clone()) else { return };
+        let Some((channel, root)) = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id).map(|p| (p.channel_id.clone(), p.root_id.clone())) else { return };
+        if self.caps.crt && !root.is_empty() {
+            return self.thread_mark_unread(root, id);
+        }
         if me.is_empty() || safe_id(&id).is_err() || safe_id(&channel).is_err() || !self.unread_state.busy.insert(id.clone()) {
             return;
         }
@@ -151,9 +161,66 @@ impl App {
         }
     }
 
-    /// Mark the channel read, unless I marked it unread and have not left it.
+    /// I read these channels, maybe on another device: their badges go, unless a message came since. The echo of what I read here changes nothing.
+    pub fn on_read_there(&mut self, user: &str, times: Vec<(String, i64)>) {
+        if !user.is_empty() && user != self.my_id() {
+            return;
+        }
+        for (id, at) in times {
+            if self.team_state.read_there.len() < FLAGS_MAX {
+                self.team_state.read_there.insert(id.clone(), (std::time::Instant::now(), at));
+            }
+            match self.channels.iter().find(|c| c.id == id) {
+                Some(c) if c.last_post_at <= at => {
+                    self.unread.remove(&id);
+                    self.unread_state.hold &= self.current.as_deref() != Some(&id);
+                }
+                Some(_) => {}
+                None => self.team_state.unread_soon = true, // in another team: its count is asked for
+            }
+        }
+    }
+
+    /// Esc: the open channel is read, even one I marked unread (not while the list shows the past: what is new was not seen). Nothing is sent
+    /// when there is nothing to clear.
+    pub fn mark_current_read(&mut self) {
+        let Some(channel) = self.current.clone().filter(|_| self.list.window.is_none()) else { return };
+        if self.unread_state.dismiss() | self.unread.remove(&channel).is_some() {
+            self.cmd(Cmd::Read(channel));
+        }
+    }
+
+    /// Shift+Esc: ask before everything in this team is marked read.
+    pub fn ask_read_all(&mut self) {
+        let anything = !self.unread.is_empty() || self.threads.total_unread > 0 || self.unread_state.hold;
+        self.rows.confirm_all = self.team_id().filter(|_| anything).map(String::from);
+    }
+
+    /// The answer was yes (`team`: where it was asked; after a team change nothing happens).
+    pub fn read_all(&mut self, team: &str) {
+        if self.team_id() != Some(team) {
+            return;
+        }
+        self.mark_current_read();
+        let ids = crate::rowmenu::read_batch(self.unread.keys().map(String::as_str));
+        if !ids.is_empty() {
+            let total = self.unread.len();
+            self.mark_all_read(ids, total);
+        }
+        if self.threads.total_unread > 0 {
+            self.read_all_threads();
+        }
+    }
+
+    /// The channel's latest messages are shown: what arrives there is seen (not under the console or in the tray, and not while the list
+    /// is a window on the past, see `around`).
+    pub(crate) fn on_screen(&self, channel: &str) -> bool {
+        !self.chat_hidden() && self.list.window.is_none() && self.current.as_deref() == Some(channel)
+    }
+
+    /// Mark the channel read, unless I marked it unread and have not left it, or its latest messages are not shown.
     pub fn auto_read(&mut self, channel: &str) {
-        if self.unread_state.hold && self.current.as_deref() == Some(channel) {
+        if self.chat_hidden() || (self.unread_state.hold || self.list.window.is_some()) && self.current.as_deref() == Some(channel) {
             return;
         }
         self.cmd(Cmd::Read(channel.to_string()));
@@ -163,6 +230,51 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_channel_is_on_screen_only_while_open_and_not_covered() {
+        let mut app = App::new(egui::Context::default(), Default::default(), None);
+        assert!(!app.on_screen("") && !app.on_screen("c"), "nothing is open");
+        app.current = Some("c".into());
+        assert!(app.on_screen("c") && !app.on_screen("d"));
+        app.tray.hidden = true;
+        assert!(!app.on_screen("c"), "`chat_hidden` (the Admin console, too: see its tests)");
+    }
+
+    #[test]
+    fn what_i_read_on_another_device_is_read_here_unless_something_came_since() {
+        let mut app = crate::demo::app(&egui::Context::default(), "main");
+        crate::demo::frame(&mut app, vec![]);
+        let ids = ["c1", "c2", "c3"].map(String::from);
+        *app.channels = ids.iter().map(|id| serde_json::from_value(serde_json::json!({"id": id, "display_name": id, "name": id, "type": "O", "last_post_at": 100})).unwrap()).collect();
+        *app.unread = ids.iter().map(|id| (id.clone(), (2, 1))).collect();
+        app.current = Some(ids[0].clone());
+        app.unread_state.hold = true; // marked unread here, then read there
+        let me = app.my_id().to_string();
+        assert!(!me.is_empty());
+        app.on_read_there("someone-else", vec![(ids[0].clone(), 100)]);
+        assert!(app.unread.contains_key(&ids[0]) && app.unread_state.hold, "not what I read");
+        let asked = std::time::Instant::now().checked_sub(std::time::Duration::from_millis(1)).unwrap(); // (a coarse clock)
+        app.on_read_there(&me, vec![(ids[0].clone(), 100), (ids[1].clone(), 99), ("elsewhere".into(), 5)]);
+        assert!(!app.unread.contains_key(&ids[0]) && !app.unread_state.hold);
+        assert!(app.unread.contains_key(&ids[1]), "a newer message is still unread");
+        assert!(app.unread.contains_key(&ids[2]) && app.team_state.unread_soon);
+
+        // a member list that was asked for before I read there says the old counts
+        app.current = None;
+        app.channels.iter_mut().for_each(|c| c.total_msg_count = 5);
+        let list = || ids.iter().map(|id| serde_json::from_value(serde_json::json!({"channel_id": id, "msg_count": 1, "mention_count": 1})).unwrap()).collect::<Vec<_>>();
+        app.on_members(list(), asked);
+        assert!(!app.unread.contains_key(&ids[0]), "the badge came back");
+        assert_eq!((app.unread.get(&ids[1]), app.unread.get(&ids[2])), (Some(&(4, 1)), Some(&(4, 1))));
+        // a message since then is counted, and stays counted
+        app.unread.insert(ids[0].clone(), (1, 0));
+        app.on_members(list(), asked);
+        assert_eq!(app.unread.get(&ids[0]), Some(&(1, 0)));
+        // and a list asked for after it is believed again
+        app.on_members(list(), std::time::Instant::now());
+        assert!(app.unread.get(&ids[0]) == Some(&(4, 1)) && app.team_state.read_there.is_empty());
+    }
 
     fn post(id: &str, user: &str, at: i64) -> Post {
         serde_json::from_value(serde_json::json!({"id": id, "user_id": user, "channel_id": "c", "message": id, "create_at": at})).unwrap()

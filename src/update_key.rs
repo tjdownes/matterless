@@ -7,4 +7,4 @@
 //! the 32 raw bytes; the matching private key stays in `<dir>`, offline, and in the CI secret `UPDATE_SIGNING_KEY`; never in git).
 //! While it is all zeros (the placeholder) the update check is switched off and says so in the log, in About and in Settings, so a
 //! build can never trust a key nobody holds. Rotating the key: see spec 072, "Trust model".
-pub const UPDATE_PUBLIC_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+pub const UPDATE_PUBLIC_KEY: &str = "ENpx8DM2EQZX4nJQqMqMrL/0Sngxagt7G5DiKgTMjtw=";

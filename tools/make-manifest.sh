@@ -12,7 +12,7 @@ set -eu
 [ $# -eq 3 ] || { echo "usage: $0 <assets-dir> <version> <notes-file>" >&2; exit 2; }
 dir=$1 version=$2 notes=$3
 cd -P "$(dirname "$0")/.."
-cargo build --release -q -p update-tool
+[ "${SKIP_BUILD:-0}" = 1 ] || cargo build --release -q -p update-tool # CI builds first, in a step that has no secret
 tool=target/release/update-tool
 "$tool" manifest "$dir" --version "$version" --notes "$notes" --published-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --out "$dir/latest.json"
 if [ -z "${UPDATE_SIGNING_KEY:-}" ]; then

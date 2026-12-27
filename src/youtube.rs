@@ -2,8 +2,9 @@
 // Copyright (C) 2026 TJ Downes
 
 //! YouTube links (spec 039): a preview card under a message and an in-window player. Finding the links and judging addresses is pure
-//! and tested here; the web view itself is in `webplayer`. Nothing in this file contacts YouTube or Google: the thumbnail goes through
-//! the signed-in server's image proxy, and the player only starts after a click.
+//! and tested here; the web view itself is in `webplayer`. Nothing in this file contacts YouTube or Google itself: the
+//! thumbnail loads by itself, through the signed-in server's image proxy, or straight from `i.ytimg.com` when the proxy is missing or fails (see
+//! `embeds::plan`); the player only starts after a click.
 
 use super::*;
 use crate::embeds::Embed;
@@ -84,7 +85,7 @@ pub fn parse(address: &str) -> Option<Video> {
 }
 
 /// The first few web addresses written in a message (a markdown link's target and a `<...>` address included).
-fn addresses(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn addresses(text: &str) -> impl Iterator<Item = &str> {
     text.match_indices("https://").take(MAX_CANDIDATES).map(move |(i, _)| {
         let rest = &text[i..];
         let end = rest.find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | '<' | ']' | '"' | '\'' | '|' | '`')).unwrap_or(rest.len());
@@ -95,10 +96,16 @@ fn addresses(text: &str) -> impl Iterator<Item = &str> {
 /// The videos a message shows cards for, in the order they appear, each once: those written in the text, then those in the server's
 /// link previews.
 pub fn find(text: &str, embeds: &[Embed]) -> Vec<Video> {
-    let mut out: Vec<Video> = vec![];
-    if text.contains("youtu") {
-        out.extend(addresses(text).filter_map(parse).fold(vec![], dedupe));
-    }
+    with_previews(in_text(text), embeds)
+}
+
+/// The first half of `find`: slow for a long text, so `Prepared` keeps the result.
+pub fn in_text(text: &str) -> Vec<Video> {
+    if text.contains("youtu") { addresses(text).filter_map(parse).fold(vec![], dedupe) } else { vec![] }
+}
+
+/// The second half: previews can come later than the text, so this is done every time.
+pub fn with_previews(mut out: Vec<Video>, embeds: &[Embed]) -> Vec<Video> {
     for e in embeds {
         if let Embed::Card { url: Some(u), .. } = e
             && let Some(v) = parse(u)
@@ -125,7 +132,7 @@ pub fn card_text<'a>(id: &str, embeds: &'a [Embed]) -> Option<(&'a str, &'a str)
     })
 }
 
-/// The picture shown on the card. Fetched through the server's image proxy; directly only after an explicit click (see `embeds`).
+/// The picture shown on the card. It loads by itself: through the server's image proxy, or directly when that is missing or fails (see `embeds`).
 pub fn thumbnail(id: &str) -> String {
     format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
 }
@@ -201,13 +208,13 @@ impl Open {
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ctx, |ui| {
                 ui.set_width(width);
+                crate::a11y::window(ui, &format!("YouTube, {}", self.title));
                 // the header sits above the picture, never over it: the web view is a native layer above everything egui draws
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(clean_to(&self.title, 90)).strong().color(pal().text));
+                    // the close button first, from the right, so a long title is cut instead of pushing it out
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("Close").color(pal().body)).fill(pal().raised)).on_hover_text("Close (Esc)").clicked() {
-                            close = true;
-                        }
+                        close |= crate::icons::action(ui, crate::icons::Icon::Close, "Close", "Close (Esc)").clicked();
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(RichText::new(clean_to(&self.title, 90)).strong().color(pal().text)).truncate()));
                     });
                 });
                 ui.add_space(6.0);
@@ -396,7 +403,8 @@ pub fn draw(ui: &mut egui::Ui, post: &str, videos: &[Video], embeds: &[Embed], v
                 let c = rect.center();
                 ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-7.0, -11.0), c + vec2(-7.0, 11.0), c + vec2(11.0, 0.0)], Color32::WHITE, Stroke::NONE));
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if crate::webplayer::SUPPORTED { "Play here" } else { "Open in browser" });
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Play video"));
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Play video, {title}")));
+                crate::kit::focus_ring(ui, &resp);
                 if resp.clicked() && !v.modal_open {
                     if !crate::webplayer::SUPPORTED {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(watch_url(video)));
@@ -524,7 +532,7 @@ mod tests {
     #[test]
     fn server_previews_add_cards_and_titles() {
         let card = |u: &str, title: &str| Embed::Card { site: "YouTube".into(), title: title.into(), text: String::new(), url: Some(u.into()), image: None };
-        let e = [card("https://www.youtube.com/watch?v=aaaaaaaaaaa", "A title"), card("https://evil.com/watch?v=bbbbbbbbbbb", "Fake"), Embed::Image { url: "https://youtu.be/ccccccccccc".into(), width: 1, height: 1 }];
+        let e = [card("https://www.youtube.com/watch?v=aaaaaaaaaaa", "A title"), card("https://evil.com/watch?v=bbbbbbbbbbb", "Fake"), Embed::Image { url: "https://youtu.be/ccccccccccc".into(), width: 1, height: 1, readable: true }];
         let found = find("", &e);
         assert_eq!(found, [Video { id: "aaaaaaaaaaa".into(), start: 0 }]);
         assert_eq!(card_text("aaaaaaaaaaa", &e), Some(("YouTube", "A title")));
@@ -653,5 +661,42 @@ mod tests {
     fn the_in_place_picture_follows_the_zoom() {
         // an interface zoom of 1.25: egui point 100 is logical window point 125
         assert_eq!(bounds((100.0, 40.0), (320.0, 180.0), 1.25), Some([125.0, 50.0, 400.0, 225.0]));
+    }
+
+    /// What is kept for a message (`Prepared::videos`) goes with its text, and a preview that comes later still counts.
+    #[test]
+    fn the_cards_follow_an_edit_and_a_late_preview() {
+        fn cards(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| cards(s, out)),
+                egui::Shape::Text(t) if t.galley.text().starts_with("Card") || t.galley.text() == "YouTube video" => out.push(t.galley.text().to_string()),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "main");
+        let mut shown = |edit: Option<(&str, Vec<Embed>)>| {
+            if let Some((message, embeds)) = edit {
+                let last = app.posts.last_mut().expect("demo posts");
+                (last.message, last.metadata.embeds) = (message.into(), embeds);
+            }
+            let mut out = vec![];
+            for _ in 0..6 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 2400.0))), ..Default::default() };
+                let mut frame = ctx.run_ui(input, |ui| app.main_ui(ui));
+                frame.textures_delta.clear();
+                out.clear();
+                frame.shapes.iter().for_each(|s| cards(&s.shape, &mut out));
+            }
+            out
+        };
+        let preview = |id: &str| Embed::Card { site: String::new(), title: format!("Card {id}"), text: String::new(), url: Some(format!("https://youtu.be/{id}")), image: None };
+        let before = shown(None).len();
+        let mut last = |message: &str, embeds| shown(Some((message, embeds))).split_off(before);
+        assert_eq!(last("see https://youtu.be/aaaaaaaaaaa", vec![]), ["YouTube video"]);
+        assert_eq!(last("see https://youtu.be/bbbbbbbbbbb", vec![preview("bbbbbbbbbbb")]), ["Card bbbbbbbbbbb"]);
+        assert_eq!(last("see https://youtu.be/bbbbbbbbbbb", vec![preview("bbbbbbbbbbb"), preview("ccccccccccc")]), ["Card bbbbbbbbbbb", "Card ccccccccccc"]);
+        assert!(last("nothing", vec![]).is_empty());
+        assert_eq!(last(&format!("{} https://youtu.be/aaaaaaaaaaa", "word ".repeat(2000)), vec![]), ["YouTube video"]); // too long to be prepared
     }
 }

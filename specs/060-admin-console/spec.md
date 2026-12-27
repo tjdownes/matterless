@@ -1,8 +1,8 @@
 # Feature Specification: Admin console (administer the server from matterless)
 
-**Feature Branch**: `docs/admin-plan` (planning only), then `feat/admin-*` per bead
-**Epic bead**: `mtl-b37` (children `mtl-b37.1` to `mtl-b37.22`); non-admin gaps are separate beads (listed at the end)
-**Status**: Plan. The console shell (mtl-b37.1: window, left menu, permission gating, confirm dialog) is built; no page does anything yet. Companion: `parity-matrix.md` (every feature found, with endpoints).
+**Feature Branch**: `docs/admin-plan` (planning), then `feat/admin-*` per bead
+**Epic bead**: `mtl-b37` (children `mtl-b37.1` to `mtl-b37.24`); non-admin gaps are separate beads (listed at the end)
+**Status**: Built: the console shell, the Edition, Statistics, Workspace Optimization, Users, Teams, Channels, Bot Accounts, Server Logs, Permissions with team override schemes, System Roles, webhook, slash command, OAuth app and plugin pages, the server settings pages and the test and maintenance actions; the other pages are placeholders. What each has been run against is in `docs/testing.md` ("Not covered": what needs a paid licence). Companion: `parity-matrix.md` (every feature found, with endpoints).
 
 ## Background
 
@@ -20,7 +20,7 @@ What the walk showed that shapes the design:
 **Acceptance Scenarios**:
 1. **Given** my roles include any `sysconsole_read_*` permission, **Then** an **Admin console** entry shows (menu or Settings); otherwise it is not shown at all and none of its requests are made.
 2. **When** I open it, **Then** a window with a **left-hand menu** of collapsible categories opens; the page area is on the right. Categories I cannot read are hidden; pages I can read but not change are marked read-only and have no Save or action buttons.
-3. **When** I switch between pages (or collapse a category), **Then** the window keeps its size and position. (The reported bug in Settings, where switching tabs resizes the window, must not exist here; see FR-002.)
+3. **When** I switch between pages (or collapse a category), **Then** the screen keeps its layout. (The reported bug in Settings, where switching tabs resizes the window, must not exist here; see FR-002.)
 4. **Given** the server turns off a feature (plugin disabled, feature flag off, enterprise page), **Then** the entry is hidden or marked "Not available in matterless" rather than broken.
 
 ### User Story 2 - Look: statistics, users, teams, channels, permissions (Priority: P1)
@@ -54,8 +54,8 @@ Scheduled messages, team settings/invite/manage members, channel rename and conv
 ## Requirements
 
 ### Foundation
-- **FR-001**: The console is a separate window (like Settings), opened from the profile menu or `Cmd+Shift+A` (final key decided with the shortcuts bead `mtl-l7d`). It has a left menu of categories, each collapsible (a chevron, state remembered per category in the settings file; collapsed state is not secret).
-- **FR-002**: The window has a **fixed size** (remembered like the main window) and the page area scrolls. Page content must never change the window size. The same layout (left menu, no resize) is wanted for the existing Settings window (Display, Keyboard shortcuts, Notifications); tracked as a separate bead (`mtl-f3y`).
+- **FR-001**: The console is a screen of the main window (spec 075 replaced the dialog), opened from the profile menu or `Cmd+Shift+A` (final key decided with the shortcuts bead `mtl-l7d`). It has a left menu of categories, each collapsible (a chevron, state remembered per category in the settings file; collapsed state is not secret).
+- **FR-002**: The console takes the main window's space beside the team rail (spec 075). Page content must never change the window size or run past the page's edge. The fixed-size rule still applies to Settings (bead `mtl-f3y`).
 - **FR-003**: Visibility comes from the server. At sign-in and when the console opens, read `GET /users/me` (roles) and `POST /roles/names` for those roles; the set of permission names is kept in memory only. A page is shown if the user has its `sysconsole_read_<area>`; its write controls are shown if it has `sysconsole_write_<area>`. The mapping page to area is a table in code with a test per page.
 - **FR-004**: The client's decision is for display only. The server decides; a 403 is shown as "You do not have permission" and the page goes read-only for the session. Also re-read `GET /users/me` and `/roles/names` on any 403 from an admin call (the shell has no admin calls yet, so this is not built); if a refresh fails the last known access stays, which may be stale.
 - **FR-005**: One typed request layer for admin calls (new `src/admin/` module tree, `api.rs` stays small). Each call is a small function with its path built through `safe_id`, query parameters bounded, response size capped, and every field optional (server data is hostile: unknown or wrong-typed fields are skipped, never fail a page).
@@ -69,7 +69,7 @@ Scheduled messages, team settings/invite/manage members, channel rename and conv
 - **FR-014**: The Workspace Optimization checks are computed from `GET /config`, `/license/client`, `/system/ping` and statistics; no data leaves the machine except calls to the owner's server. The "update available" link opens the server's URL in the browser through the existing link guard.
 
 ### Writing (the safety rules)
-- **FR-020**: Every write goes through one `confirm` dialog helper. The dialog names the server, the object ("user *name*", "channel *name* in team *team*", "setting *Section.Key*") and the effect in a sentence ("Deactivating signs them out and they cannot log in"), and its confirm button repeats the verb. Esc and Cancel do nothing. For permanent or mass actions (permanent delete, Revoke All Sessions, regenerate public-link salt, enforce MFA, change of allowed untrusted connections) the admin must type the object's name or the word shown.
+- **FR-020**: Every write goes through one `confirm` dialog helper. The dialog names the server, the object ("user *name*", "channel *name* in team *team*", "setting *Section.Key*") and the effect in a sentence ("Deactivating signs them out and they cannot log in"), and its confirm button repeats the verb. Esc and Cancel do nothing. For permanent or mass actions (permanent delete, Revoke All Sessions, regenerate public-link salt, enforce MFA, change of allowed untrusted connections) and for those that give someone administrator rights, the admin must type the object's name or the word shown.
 - **FR-021**: Write controls are not drawn when `sysconsole_write_*` (or the specific permission) is missing; if drawn and the server answers 403, show the reason once and hide them.
 - **FR-022**: A write is sent once (no automatic retry), on the worker thread, with a visible in-progress state and the server's answer shown (success text or cleaned error). After success, the affected page is re-read from the server (principle II: the server is the source of truth); nothing is applied optimistically.
 - **FR-023**: Actions that affect only the owner's own account (deactivate self, remove own admin role) get an extra warning and are refused when they would leave no system admin the client can see.
@@ -90,7 +90,7 @@ Scheduled messages, team settings/invite/manage members, channel rename and conv
 - **FR-036**: Settings with a security or lock-out risk get a risk note in the dialog: enforcing MFA, disabling email sign-in, lowering maximum login attempts, changing password rules, disabling account creation, changing Site URL, changing the untrusted-connection allowlist, turning on API user deletion.
 
 ### Test and maintenance actions
-- **FR-040**: `Test Live URL` (`POST /site_url/test`), `Test Connection` for S3 (`POST /file/s3_test`) and SMTP (`POST /email/test`), `Purge All Caches` (`POST /caches/invalidate`), `Reload Configuration From Disk` (`POST /config/reload`), `Recycle Database Connections` (`POST /database/recycle`), `Invalidate pending email invites` (`DELETE /teams/invites/email`), `Regenerate` public link salt (`POST /system/...` per docs; invalidates all links). Each has an effect sentence in its confirm (FR-020). The body for Test Connection is the current form values; secrets in it are not shown in the dialog.
+- **FR-040**: `Test Live URL` (`POST /site_url/test`), `Test Connection` for S3 (`POST /file/s3_test`) and SMTP (`POST /email/test`), `Purge All Caches` (`POST /caches/invalidate`), `Reload Configuration From Disk` (`POST /config/reload`), `Recycle Database Connections` (`POST /database/recycle`), `Invalidate pending email invites` (`DELETE /teams/invites/email`), `Regenerate` public link salt (no endpoint of its own: a new 32-character salt written with `PUT /config/patch`, as the web console does; invalidates all links). Each has an effect sentence in its confirm (FR-020). The body for Test Connection is the current form values; secrets in it are not shown in the dialog.
 
 ### Integration pages (Phase 3)
 - **FR-050**: Listing needs `manage_*` permissions per type; "all users' integrations" needs the `_others` permission. Create forms replicate the web fields (outgoing webhook: Title, Description, Content Type, Channel, Trigger Words one per line, Trigger When, Callback URLs; slash command: Title, Description, Command Trigger Word, Request URL, Request Method, Response Username, Icon, Autocomplete + hint + description) with the server's validation shown. Reserved or built-in command words are rejected by the server; show its text.
@@ -115,27 +115,30 @@ Order is enforced with `bd dep`. Each bead is sized for one subagent session.
 | Phase | Bead | Title (short) | Depends on |
 |---|---|---|---|
 | 1 | mtl-b37.1 (A1) | Console shell, left collapsible menu, fixed size, permission gating, confirm helper | none |
-| 1 | mtl-b37.2 (A2) | About/Edition, Workspace Optimization, System and Team Statistics | A1 |
-| 1 | mtl-b37.3 (A9) | Read-only config viewer, Feature Flags, env locks, masked secrets | A1 |
-| 1 | mtl-b37.4 (A3) | Users list and detail | A1 |
-| 1 | mtl-b37.5 (A4) | User actions (deactivate, roles, reset password, MFA, verify email, sessions, patch) | A3 |
-| 1 | mtl-b37.6 (A5) | Teams list/detail, archive, privacy, members | A1 |
-| 1 | mtl-b37.7 (A6) | Channels list/detail, privacy, archive, members | A1 |
+| 1 | mtl-b37.2 (A2) | About/Edition, System and Team Statistics (built, read-only: `GET /license/client`, `/config/client`, `/system/ping`, `/analytics/old?name=standard\|extra_counts`, `/teams/{id}/stats`; analytics needs `get_analytics`, checked in the server source; TO CHECK on a real server: which admin roles have it and what a sanitised license contains). Charts and user lists: mtl-b37.24. Workspace Optimization: mtl-b37.23 | A1 |
+| 1 | mtl-b37.3 (A9) | Read-only config viewer, Feature Flags, env locks, masked secrets (built: All Settings and Feature Flags pages; `GET /config`, `/config/environment`) | A1 |
+| 1 | mtl-b37.4 (A3) | Users list and detail (built, read-only: `GET /users` page/per_page 50/role/active/inactive, `POST /users/search` limit 100, `GET /users/{id}` and `/teams`; no team filter yet; TO CHECK on a real server: whether `last_activity_at` is filled in list answers, whether emails are blank for read-only and user-manager admins, and the per_page and search limit caps) | A1 |
+| 1 | mtl-b37.5 (A4) | User actions (built: `PUT /users/{id}/active`, `/roles`, `/password`, `/mfa`, `/patch`; `POST /users/password/reset/send`, `/users/{id}/email/verify/member`, `/users/{id}/sessions/revoke/all`; own account never acted on (stricter than FR-023); the user is re-read and compared before each write; no FR-024 log line since the app has no session log; TO CHECK on a real server: all of the writes) | A3 |
+| 1 | mtl-b37.6 (A5) | Teams list/detail (built: `GET /teams` page/per_page 50/include_total_count, `POST /teams/search` page+per_page, `GET /teams/{id}` and `/stats`; no archived filter since the server has none; invite id never read; a partial list permission (only public or only private teams) gives a partial list; a paged search from such an account gets 501 and is retried unpaged; TO CHECK on a real server: that a paged search answers `{teams, total_count}`, and whether archived teams appear in the list). Actions built (`src/admin/spaces.rs`): `DELETE /teams/{id}` (never permanent), `POST .../restore`, `PUT .../privacy` (`O`/`I`), `PUT .../patch` (`allowed_domains`), `GET/POST/DELETE .../members`, `PUT .../members/{u}/schemeRoles`, `GET /users/username/{name}`, `POST /users/ids`; TO CHECK on a real server: all of the writes, and which admin roles may read members | A1 |
+| 1 | mtl-b37.7 (A6) | Channels list/detail (from the server source: `deleted` returns archived only, `include_deleted` both; with neither `public` nor `private` the list has open and private channels, no DMs or GMs; no `per_page` cap; search matches name, display name and purpose; team names are always included. These settle the matching TO CHECK items below. built: `POST /channels/search` with term, page, per_page 50, public/private, include_deleted or deleted, answers `{channels, total_count}` with `team_display_name`; `GET /channels/{id}/stats` `member_count` in the detail only; no `GET /channels`, and opening a channel reads no `GET /channels/{id}` (a search row is the whole channel). Verified in the Mattermost source: the search handler's permission (any of the sysconsole read channels, groups-write or data-retention-read permissions, else 403), the `ChannelSearch` json tags, `ChannelsWithCount`, `ChannelWithTeamData` tags, that `page` and `per_page` together give `{channels, total_count}`, that the app layer has no 501 path and no per_page cap; stats need `read_channel` on the channel. TO CHECK on a real server: that `deleted` lists only archived channels and `include_deleted` both, that neither `public` nor `private` means all types (and DMs are excluded), the store's per_page cap, whether a read-only admin may read stats and private channels' counts (the count then says no permission), and that search results carry `team_display_name`). Actions built (`src/admin/spaces.rs`): `DELETE /channels/{id}` (never permanent), `POST .../restore`, `PUT .../privacy` (`O`/`P`), `GET/POST/DELETE .../members`, `PUT .../members/{u}/schemeRoles`, and `GET /channels/{id}` to re-check before a write; TO CHECK on a real server: all of the writes, and which admin roles may read a private channel | A1 |
 | 1 | mtl-b37.8 (A7) | Permission schemes viewer | A1 |
-| 2 | mtl-b37.9 (B1) | Config edit engine (patch, diff, confirm, locks, validation) | A9 |
+| 2 | mtl-b37.9 (B1) | Config edit engine (built, with the pages of B2, B3, B4 and the settings of C3, C4 as one table: `PUT /config/patch` of changed keys only, plus the non-pointer strings `RateLimitSettings.VaryByHeader` and `ClientRequirements.*`, which the server's merge would otherwise empty; server errors are shown above the page, not beside a field; no `PUT /config` fallback; TO CHECK on a real server: all of it) | A9 |
 | 2 | mtl-b37.10 (B2) | Site Configuration pages | B1 |
 | 2 | mtl-b37.11 (B3) | Environment pages | B1 |
 | 2 | mtl-b37.12 (B3b) | Environment test and maintenance actions | B3 |
 | 2 | mtl-b37.13 (B4) | Authentication pages (non-enterprise) | B1 |
 | 2 | mtl-b37.14 (B5) | Permission scheme editor, channel moderation edit | A7 |
+| 2 | mtl-b37.31, mtl-b37.32 | Team override schemes (create, edit, delete, teams); Reset to defaults, bookmark and custom-group permissions | B5 |
 | 2 | mtl-b37.15 (B6) | Create user, Experimental Features, Developer allowlist | A4 |
-| 3 | mtl-b37.16 (C1) | Incoming and outgoing webhooks | A1 |
-| 3 | mtl-b37.17 (C2) | Slash commands management | A1 |
+| 3 | mtl-b37.16 (C1) | Incoming and outgoing webhooks (built: per team list, create, edit, delete; outgoing token regenerate; an incoming webhook has no token to regenerate. Secrets are masked in the open item with Show and Copy, and can be shown again, since the server gives them again: looser than FR-025. TO CHECK on a real server: all of it) | A1 |
+| 3 | mtl-b37.17 (C2) | Slash commands management (built, as C1; TO CHECK on a real server: all of it) | A1 |
 | 3 | mtl-b37.18 (C3) | OAuth apps and Integration Management settings | A1, B1 |
 | 3 | mtl-b37.19 (C4) | Bot accounts and bot/GIF/CORS/Embedding settings | A1, B1 |
 | 3 | mtl-b37.20 (C5) | Custom emoji management | A1 |
 | 3 | mtl-b37.21 (C6) | Plugin management (enable/disable/remove) | A1 |
 | 3 | mtl-b37.22 (C7) | Server Logs, user report export | A1 |
+| 3 | mtl-b37.23 | Workspace Optimization checks | A9 |
+| 3 | mtl-b37.24 | Statistics charts, team recent and new user lists | A2 |
 | non-admin | mtl-9zd | Scheduled messages | none |
 | non-admin | mtl-7c6 | Channel management gaps: rename, convert, GM convert, unarchive, channel roles | none |
 | non-admin | mtl-wbm | Team settings, Invite people, Manage members | none |

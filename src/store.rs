@@ -38,6 +38,43 @@ pub struct Config {
     pub last_check: i64,
     #[serde(default, deserialize_with = "crate::settings::lenient")]
     pub skipped_version: String,
+    /// `update::State::seen`.
+    #[serde(default, deserialize_with = "crate::settings::lenient")]
+    pub update_seen: String,
+    /// The current server's name in the server list ("": shown by address), and the other servers (spec 077). The fields above are the
+    /// current server's (app-wide: `notifications`, `settings`, the update check).
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, deserialize_with = "crate::settings::lenient")]
+    pub others: Vec<Profile>,
+}
+
+/// Where I was when the app was last used, and when that is saved.
+#[derive(Default)]
+pub struct Last {
+    /// Where I was when the app was last used (see `Config`), and whether the next channel list should reopen it.
+    pub team: String,
+    pub channels: std::collections::HashMap<String, String>,
+    pub restore: bool,
+    pub dirty: bool,
+    pub saved_at: f64,
+    pub warned: bool,
+}
+
+/// What is kept of a server that is not the current one: the same fields as in `Config`.
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone, Default)]
+#[serde(default)]
+pub struct Profile {
+    pub server: String,
+    pub name: String,
+    pub username: String,
+    pub stay_signed_in: bool,
+    pub token_login: bool,
+    pub last_team: String,
+    pub last_channels: std::collections::HashMap<String, String>,
+    pub drafts: Drafts,
+    pub recent_searches: Vec<String>,
+    pub recent_owner: String,
 }
 
 /// One unsent message: `key` is `c:<channel id>` for a channel's message box and `t:<thread root id>` for a thread's reply box.
@@ -48,6 +85,13 @@ pub struct Draft {
     /// When it was last changed (seconds since 1970); a draft untouched for `MAX_DRAFT_AGE_DAYS` days is not restored.
     #[serde(default)]
     pub at: i64,
+    /// The channel of a thread draft (empty for a channel draft): a reply typed offline can be sent without opening its thread.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub channel: String,
+    /// The app that wrote it kept burn-on-read text out of this file. 0.5.0 and older did not, and lack the field (anything odd counts as
+    /// lacking): such a text may have been meant to burn, so it stays off the server until it is changed (`draftsync::Hold`).
+    #[serde(default, deserialize_with = "crate::settings::lenient")]
+    pub plain: bool,
 }
 
 // by hand: a stray `{:?}` (a log line, a failed assert) must never print what someone wrote
@@ -65,28 +109,50 @@ impl std::fmt::Debug for Drafts {
 
 pub const MAX_DRAFT_AGE_DAYS: i64 = 30;
 
-fn unix_now() -> i64 {
+pub fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The unsent messages of one user on one server, oldest first. At most `MAX_DRAFTS`, each at most `MAX_DRAFT_CHARS` characters (cut), none blank.
+/// What the server was last known to hold for one draft (see `draftsync`): a hash of the text, never the text.
+#[derive(Serialize, Deserialize, PartialEq, Clone, Debug, Default)]
+pub struct Synced {
+    pub key: String,
+    /// The channel of a thread draft (empty for a channel draft).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub channel: String,
+    pub hash: u64,
+    /// The box was emptied (sent, cleared, burn-on-read) and the server has not confirmed the deletion.
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+/// The unsent messages of one user on one server, oldest first. At most `MAX_DRAFTS`, each at most `MAX_DRAFT_BYTES` (cut), none blank.
 /// They are only loaded for the same `owner` (server and user id) that wrote them. They live in the settings file, which is private to
 /// this user (folder 0700, file 0600, see `write_private`); never in the keychain.
 #[derive(Serialize, Deserialize, PartialEq, Clone, Default)]
 pub struct Drafts {
     pub owner: String,
     pub items: Vec<Draft>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server: Vec<Synced>,
+    /// Texts typed here that a version from another device took words out of: one per draft, until it is restored or dismissed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Draft>,
+    /// Drafts not written to the server until their text changes (key, hash of the text), see `draftsync::SyncState::held`.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub held: std::collections::HashMap<String, u64>,
     /// Drafts that were pushed out by the limit and are still in a box: not saved again until their text changes (else the limit would churn).
     #[serde(skip)]
     pushed_out: std::collections::HashMap<String, String>,
 }
 
 pub const MAX_DRAFTS: usize = 50;
-pub const MAX_DRAFT_CHARS: usize = 16_000;
+/// As much as a box takes from another device (`draftsync::MAX_BYTES`), so a merged text comes back whole.
+pub const MAX_DRAFT_BYTES: usize = 65_536;
 
-/// `s` cut to `MAX_DRAFT_CHARS` characters (no copy).
+/// `s` cut to `MAX_DRAFT_BYTES`, between two code points (no copy).
 fn cut(s: &str) -> &str {
-    s.char_indices().nth(MAX_DRAFT_CHARS).map_or(s, |(i, _)| &s[..i])
+    &s[..s.floor_char_boundary(MAX_DRAFT_BYTES)]
 }
 
 impl Drafts {
@@ -99,6 +165,9 @@ impl Drafts {
             changed = !self.items.is_empty() || !self.owner.is_empty();
             self.owner = owner.to_string();
             self.items.clear();
+            self.server.clear();
+            self.kept.clear();
+            self.held.clear();
             self.pushed_out.clear();
         }
         let now: std::collections::HashMap<&str, &str> = live.iter().filter(|(_, t)| !t.trim().is_empty()).map(|(k, t)| (k.as_str(), cut(t))).collect();
@@ -106,28 +175,45 @@ impl Drafts {
         self.items.retain(|d| now.contains_key(d.key.as_str())); // a changed one is moved to the end below
         changed |= self.items.len() != before;
         for (k, _) in live {
-            let Some(text) = now.get(k.as_str()) else { continue };
-            if self.pushed_out.get(k.as_str()).is_some_and(|t| t == text) {
-                continue;
-            }
-            self.pushed_out.remove(k.as_str());
-            match self.items.iter().position(|d| d.key == *k) {
-                Some(i) if self.items[i].text == *text => {}
-                found => {
-                    if let Some(i) = found {
-                        self.items.remove(i);
-                    }
-                    self.items.push(Draft { key: k.clone(), text: text.to_string(), at: unix_now() });
-                    changed = true;
-                }
-            }
+            changed |= now.get(k.as_str()).is_some_and(|text| self.put(k, text));
         }
+        changed
+    }
+
+    /// One draft that is not blank; whether that changed anything.
+    pub fn put(&mut self, key: &str, text: &str) -> bool {
+        let text = cut(text);
+        if self.pushed_out.get(key).is_some_and(|t| t == text) {
+            return false;
+        }
+        self.pushed_out.remove(key);
+        let found = self.items.iter().position(|d| d.key == key);
+        if found.is_some_and(|i| self.items[i].text == text) {
+            return false;
+        }
+        let channel = found.map(|i| self.items.remove(i).channel).unwrap_or_default();
+        self.items.push(Draft { key: key.to_string(), text: text.to_string(), at: unix_now(), channel, plain: true });
         while self.items.len() > MAX_DRAFTS {
             let old = self.items.remove(0);
             self.pushed_out.insert(old.key, old.text);
-            changed = true;
         }
-        changed
+        true
+    }
+
+    /// Note the recoverable texts (cut and bounded like the drafts, the newest stay). `(changed, some of them went)`.
+    pub fn set_kept(&mut self, mut kept: Vec<&Draft>) -> (bool, bool) {
+        kept.sort_by(|a, b| (a.at, &a.key).cmp(&(b.at, &b.key)));
+        let new: Vec<Draft> = kept.iter().skip(kept.len().saturating_sub(MAX_DRAFTS)).map(|d| Draft { text: cut(&d.text).to_string(), ..(*d).clone() }).collect();
+        let went = self.kept.iter().any(|d| !new.contains(d));
+        let changed = self.kept != new;
+        self.kept = new;
+        (changed, went)
+    }
+
+    /// Only the deletions still to be confirmed: what may be kept when drafts themselves may not.
+    pub fn without_text(&self) -> Drafts {
+        let server: Vec<Synced> = self.server.iter().filter(|s| s.deleted).cloned().collect();
+        if server.is_empty() { Drafts::default() } else { Drafts { owner: self.owner.clone(), server, ..Default::default() } }
     }
 
     /// The saved drafts, when they are `owner`'s.
@@ -143,12 +229,12 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default(), recent_searches: Vec::new(), recent_owner: String::new(), settings: Default::default(), drafts: Drafts::default(), last_check: 0, skipped_version: String::new() }
+        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default(), recent_searches: Vec::new(), recent_owner: String::new(), settings: Default::default(), drafts: Drafts::default(), last_check: 0, skipped_version: String::new(), update_seen: String::new(), name: String::new(), others: Vec::new() }
     }
 }
 
 /// Write `data` to `p` so that a crash never leaves half a file and nobody else can read it: parent folder 0700, temp file 0600, fsync, rename.
-fn write_private(p: &Path, data: &[u8], durable: bool) -> io::Result<()> {
+pub(crate) fn write_private(p: &Path, data: &[u8], durable: bool) -> io::Result<()> {
     use std::io::Write;
     if let Some(d) = p.parent() {
         let mut b = fs::DirBuilder::new();
@@ -188,7 +274,7 @@ fn remove_stale_temp_files(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let ours = name.starts_with("config.tmp") || name.starts_with("config.prev.tmp") || name.starts_with("session.tmp");
+        let ours = name.starts_with("config.tmp") || name.starts_with("config.prev.tmp") || name.starts_with("session.tmp") || name.starts_with("forget.tmp");
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(60));
         if ours && old {
             let _ = fs::remove_file(e.path());
@@ -197,27 +283,39 @@ fn remove_stale_temp_files(dir: &Path) {
 }
 
 fn path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("matterless").join("config.json"))
+    crate::userdirs::config().map(|d| d.join("matterless").join("config.json"))
 }
 
+/// A development aid: `MATTERLESS_DEBUG=1` prints these to the terminal. No secrets, no addresses or text of messages.
+pub fn debug(msg: impl FnOnce() -> String) {
+    if std::env::var_os("MATTERLESS_DEBUG").is_some() {
+        eprintln!("matterless: {}", msg());
+    }
+}
+
+#[cfg(any(test, feature = "demo"))]
 thread_local! {
     static DEMO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Demo mode (`src/demo.rs`): the config is never read or written and nothing goes to the keychain. Per thread (the window's thread is the
 /// only one that matters: demo mode starts no worker), so a test that switches it on does not affect the others. One-way: no way to switch it off.
-/// shortcut: compiled into release builds too, but only `demo::Run::parse_env` calls it and that returns before it unless the `demo` feature is on.
+#[cfg(any(test, feature = "demo"))]
 pub fn set_demo() {
     DEMO.set(true);
 }
 
 pub fn demo() -> bool {
-    DEMO.get()
+    #[cfg(any(test, feature = "demo"))]
+    return DEMO.get();
+    #[cfg(not(any(test, feature = "demo")))]
+    false
 }
 
 impl Config {
     pub fn load() -> Self {
-        if demo() {
+        // (a test run is never the user's app: it neither reads nor writes their settings file; tests use `load_from` and `save_to`)
+        if demo() || cfg!(test) {
             return Self::default();
         }
         if let Some(d) = path().as_deref().and_then(Path::parent) {
@@ -227,7 +325,7 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        if demo() {
+        if demo() || cfg!(test) {
             return Ok(());
         }
         let p = path().ok_or("no config folder on this system")?;
@@ -248,6 +346,11 @@ impl Config {
             v["drafts"] = serde_json::to_value(Drafts::default()).unwrap_or_default();
             v["recent_searches"] = serde_json::json!([]);
             v["recent_owner"] = serde_json::json!("");
+            for o in v["others"].as_array_mut().into_iter().flatten() {
+                o["drafts"] = serde_json::to_value(Drafts::default()).unwrap_or_default();
+                o["recent_searches"] = serde_json::json!([]);
+                o["recent_owner"] = serde_json::json!("");
+            }
             if let Ok(bytes) = serde_json::to_string_pretty(&v) {
                 let prev = prev_path(p);
                 if fs::read(&prev).ok().as_deref() != Some(bytes.as_bytes()) {
@@ -278,7 +381,8 @@ pub enum Storage {
 }
 
 pub fn storage() -> Storage {
-    if demo() {
+    // A test run is never the user's app: it must not read, change or ask about their saved sign-ins (the integration tests sign in for real).
+    if demo() || cfg!(test) {
         return Storage::Off;
     }
     storage_from(std::env::var_os("MATTERLESS_NO_KEYCHAIN").as_deref(), std::env::var_os("MATTERLESS_TOKEN_FILE").as_deref())
@@ -297,7 +401,7 @@ fn storage_from(no_keychain: Option<&std::ffi::OsStr>, token_file: Option<&std::
 }
 
 fn session_file() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("matterless").join("session.json"))
+    crate::userdirs::config().map(|d| d.join("matterless").join("session.json"))
 }
 
 type Sessions = std::collections::BTreeMap<String, String>;
@@ -316,17 +420,24 @@ fn file_get(p: &Path, server: &str) -> io::Result<Option<String>> {
     Ok(file_read(p)?.remove(server))
 }
 
+/// Held while the session file is read, changed and written back: a removal does that on a thread of its own.
+static FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn file_set(p: &Path, server: &str, value: &str) -> io::Result<()> {
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = file_read(p)?;
     all.insert(server.to_string(), value.to_string());
     write_private(p, serde_json::to_string_pretty(&all)?.as_bytes(), true)
 }
 
-fn file_clear(p: &Path, server: &str) -> io::Result<()> {
+/// `only`: not when another value is there by now.
+fn file_clear(p: &Path, server: &str, only: Option<&str>) -> io::Result<()> {
+    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = file_read(p)?;
-    if all.remove(server).is_none() {
+    if !all.get(server).is_some_and(|v| only.is_none_or(|o| o == v)) {
         return Ok(());
     }
+    all.remove(server);
     if all.is_empty() {
         return match fs::remove_file(p) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -336,6 +447,81 @@ fn file_clear(p: &Path, server: &str) -> io::Result<()> {
     write_private(p, serde_json::to_string_pretty(&all)?.as_bytes(), true)
 }
 
+/// The servers whose saved sign-in must go from the keychain, until the keychain says it is gone: the system may ask the user first, and
+/// the app may quit with that question open. Addresses only, each with a number that tells one request from a later one. (The other
+/// stores ask nobody, so their deletes are never left waiting.)
+fn forget_file() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(p) = FORGET.with_borrow(Clone::clone) {
+        return Some(p);
+    }
+    (storage() == Storage::Keychain).then(|| Some(crate::userdirs::config()?.join("matterless").join("forget.json")))?
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The scratch file a test uses for `forget.json`. The keychain stays off (`storage`).
+    pub static FORGET: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The delete of a saved sign-in, noted on disk before the keychain is asked. Unanswered or refused, it is made again at the next start;
+/// until then `token_get` finds nothing for that server.
+pub struct Forget {
+    file: Option<PathBuf>,
+    server: String,
+    mark: Option<String>,
+}
+
+impl Forget {
+    /// `Err` with it when it could not be noted: the delete is still to be made now.
+    pub fn ask(server: &str) -> (Self, Result<(), String>) {
+        Self::ask_in(forget_file(), server)
+    }
+
+    fn ask_in(file: Option<PathBuf>, server: &str) -> (Self, Result<(), String>) {
+        let mark = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()).to_string();
+        let noted = file.as_deref().map_or(Ok(()), |p| file_set(p, server, &mark)).map_err(|e| format!("could not note that your saved sign-in is to be deleted, so answer the keychain's question before you quit: {e}"));
+        (Self { file, server: server.to_string(), mark: Some(mark) }, noted)
+    }
+
+    /// What is still to be deleted for `server`, if anything: a sign-in saved over it is its end too.
+    pub fn waiting(server: &str) -> Self {
+        Self::waiting_in(forget_file(), server)
+    }
+
+    fn waiting_in(file: Option<PathBuf>, server: &str) -> Self {
+        let mark = file.as_deref().and_then(|p| file_get(p, server).ok()?);
+        Self { file, server: server.to_string(), mark }
+    }
+
+    /// `clear` is `token_clear`.
+    pub fn run(self, clear: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
+        clear(&self.server)?;
+        self.done()
+    }
+
+    /// The entry is gone or replaced. A delete asked for since then still counts.
+    pub fn done(self) -> Result<(), String> {
+        let (Some(p), Some(mark)) = (&self.file, &self.mark) else { return Ok(()) };
+        file_clear(p, &self.server, Some(mark)).map_err(|e| format!("could not note that your saved sign-in was changed: {e}"))
+    }
+}
+
+/// The servers whose delete was not confirmed in an earlier run.
+pub fn to_forget() -> Vec<String> {
+    forget_file().and_then(|p| file_read(&p).ok()).unwrap_or_default().into_keys().collect()
+}
+
+/// An unreadable list is an error: the sign-in could be one that must not be used again.
+fn unless_forgotten<T>(file: Option<&Path>, server: &str, get: impl FnOnce() -> Result<Option<T>, String>) -> Result<Option<T>, String> {
+    match file.map_or(Ok(None), |p| file_get(p, server)) {
+        Ok(None) => get(),
+        Ok(Some(_)) => Ok(None),
+        Err(e) => Err(format!("could not read which saved sign-ins to delete: {e}")),
+    }
+}
+
+#[allow(clippy::disallowed_methods)] // every caller asks `storage` first
 fn entry(server: &str) -> keyring::Result<keyring::Entry> {
     keyring::Entry::new("matterless", server)
 }
@@ -354,7 +540,7 @@ fn decode(stored: &str) -> (String, bool) {
     }
 }
 
-/// `Ok(None)` when nothing is saved; `Err` when the keychain itself failed (locked, denied, unavailable).
+/// `Ok(None)` when nothing is saved, or it is to be deleted (`Forget`); `Err` when the keychain itself failed (locked, denied, unavailable).
 /// On success: the token and whether it is a personal access token.
 pub fn token_get(server: &str) -> Result<Option<(String, bool)>, String> {
     match storage() {
@@ -365,11 +551,11 @@ pub fn token_get(server: &str) -> Result<Option<(String, bool)>, String> {
         }
         Storage::Keychain => {}
     }
-    match entry(server).and_then(|e| e.get_password()) {
+    unless_forgotten(forget_file().as_deref(), server, || match entry(server).and_then(|e| e.get_password()) {
         Ok(t) => Ok(Some(decode(&t))),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(format!("could not read your saved sign-in from the keychain: {e}")),
-    }
+    })
 }
 
 pub fn token_set(server: &str, token: &str, pat: bool) -> Result<(), String> {
@@ -390,12 +576,12 @@ pub fn token_clear(server: &str) -> Result<(), String> {
         Storage::Off => return Ok(()),
         Storage::File => {
             let p = session_file().ok_or("no settings folder on this system")?;
-            return file_clear(&p, server).map_err(|e| format!("could not remove your saved sign-in from the session file: {e}"));
+            return file_clear(&p, server, None).map_err(|e| format!("could not remove your saved sign-in from the session file: {e}"));
         }
         Storage::Keychain => {
             // A sign-in left in the development session file by an earlier run must not outlive a sign-out here. (Never the reverse.)
             if let Some(p) = session_file().filter(|p| p.exists()) {
-                let _ = file_clear(&p, server);
+                let _ = file_clear(&p, server, None);
             }
         }
     }
@@ -408,6 +594,17 @@ pub fn token_clear(server: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test run is not the user's app: whatever a test does, the real keychain is out of reach.
+    #[test]
+    fn a_test_run_never_reaches_the_keychain() {
+        assert_eq!(storage(), Storage::Off);
+        // nor their settings file: nothing is read, and a save writes nothing
+        assert_eq!(serde_json::to_value(Config::load()).unwrap(), serde_json::to_value(Config::default()).unwrap());
+        assert_eq!(Config::default().save(), Ok(()));
+        assert_eq!(token_get("https://example.test"), Ok(None));
+        assert!(forget_file().is_none() && to_forget().is_empty());
+    }
 
     #[test]
     fn the_storage_switches_only_count_real_values_and_off_wins() {
@@ -436,12 +633,12 @@ mod tests {
             assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(fs::metadata(file.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         }
-        file_clear(&file, "https://a").unwrap();
+        file_clear(&file, "https://a", None).unwrap();
         assert_eq!(file_get(&file, "https://a").unwrap(), None);
         assert!(file_get(&file, "https://b").unwrap().is_some());
-        file_clear(&file, "https://b").unwrap();
+        file_clear(&file, "https://b", None).unwrap();
         assert!(!file.exists()); // nothing left: no empty file lying around
-        file_clear(&file, "https://b").unwrap(); // clearing again is fine
+        file_clear(&file, "https://b", None).unwrap(); // clearing again is fine
         // a damaged file is reported, never silently replaced (that would lose the other servers' sign-ins)
         let bad = file.parent().unwrap().join("bad.json");
         fs::write(&bad, "not json").unwrap();
@@ -462,6 +659,52 @@ mod tests {
     }
 
     #[test]
+    fn a_delete_nobody_answered_is_made_later_and_its_sign_in_never_used() {
+        let d = crate::userdirs::temp().join("forget-test");
+        let (p, a) = (d.join("matterless").join("forget.json"), "https://a.example");
+        let file = || Some(p.clone());
+        let saved = || unless_forgotten(Some(&p), a, || Ok(Some("token")));
+        assert_eq!(saved(), Ok(Some("token")));
+        // asked for, and the app quits, or the user says no: noted, with nothing secret, for the owner only
+        drop(Forget::ask_in(file(), a));
+        assert_eq!(saved(), Ok(None));
+        assert!(Forget::ask_in(file(), a).0.run(|_| Err("denied".into())).is_err());
+        assert_eq!(saved(), Ok(None));
+        let text = fs::read_to_string(&p).unwrap();
+        let noted: Sessions = serde_json::from_str(&text).unwrap();
+        assert!(noted.len() == 1 && noted[a].parse::<u128>().is_ok(), "{text}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(&p), mode(p.parent().unwrap())), (0o600, 0o700));
+        }
+        // the next start makes it
+        Forget::ask_in(file(), a).0.run(|s| { assert_eq!(s, a); Ok(()) }).unwrap();
+        assert!(!p.exists() && saved() == Ok(Some("token")));
+        // a new sign-in saved over it ends it, unless I signed out again before that was saved
+        for again in [false, true] {
+            drop(Forget::ask_in(file(), a));
+            let save = Forget::waiting_in(file(), a);
+            if again {
+                drop(Forget::ask_in(file(), a));
+            }
+            save.done().unwrap();
+            assert_eq!(saved().unwrap().is_none(), again);
+        }
+        // a sign-in that nothing was waiting for leaves a later delete alone
+        fs::remove_file(&p).unwrap();
+        let save = Forget::waiting_in(file(), a);
+        drop(Forget::ask_in(file(), a));
+        save.done().unwrap();
+        assert_eq!(saved(), Ok(None));
+        // unreadable: no sign-in is used
+        fs::write(&p, "{").unwrap();
+        assert!(saved().is_err() && Forget::ask_in(file(), a).1.is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn keychain_value_carries_its_kind() {
         assert_eq!(decode(&encode("abc:def", true)), ("abc:def".to_string(), true));
         assert_eq!(decode(&encode("abc", false)), ("abc".to_string(), false));
@@ -474,7 +717,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000 }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into() };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000, channel: String::new(), plain: true }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into(), update_seen: "2026-12-21T10:00:00Z".into(), name: "Work".into(), others: vec![Profile { server: "https://other.example.com".into(), ..Default::default() }] };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
         // a config written before notifications existed still loads, with alerts on
@@ -523,11 +766,11 @@ mod tests {
         assert_eq!(d.items.last().unwrap().key, "c:59");
         assert!(!d.update("o1", &l), "a second look at the same boxes must change nothing");
         assert_eq!(d.items[0].key, "c:10");
-        // each at most 16000 characters, cut on a character boundary
-        let long = "é".repeat(MAX_DRAFT_CHARS + 500);
+        // each at most 64 KiB, cut on a character boundary
+        let long = format!("a{}", "é".repeat(MAX_DRAFT_BYTES));
         let mut d = Drafts::default();
         d.update("o", &[("c:x".to_string(), long.as_str())]);
-        assert_eq!(d.items[0].text.chars().count(), MAX_DRAFT_CHARS);
+        assert_eq!(d.items[0].text.len(), MAX_DRAFT_BYTES - 1);
         assert!(!d.update("o", &[("c:x".to_string(), long.as_str())])); // the same long text is not "changed" every frame
     }
 
@@ -574,6 +817,20 @@ mod tests {
         assert!((l.server.as_str(), l.last_team.as_str()) == ("s", "t1"), "{l:?}");
         assert!(l.settings.theme == crate::settings::Theme::Light && l.settings.sound && !l.settings.ask_before_direct_pictures);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_backup_copy_has_no_drafts_or_searches_of_any_server() {
+        let dir = std::env::temp_dir().join(format!("matterless-others-{}", std::process::id()));
+        let file = dir.join("config.json");
+        let mut drafts = Drafts { owner: "o".into(), ..Default::default() };
+        drafts.update("o", &[("c:1".into(), "unsent words")]);
+        let other = Profile { server: "https://b".into(), drafts, recent_searches: vec!["looked for".into()], recent_owner: "b|u".into(), ..Default::default() };
+        Config { server: "https://a".into(), others: vec![other], ..Default::default() }.save_to(&file).unwrap();
+        let prev = fs::read_to_string(prev_path(&file)).unwrap();
+        assert!(prev.contains("https://b") && !prev.contains("unsent words") && !prev.contains("looked for") && !prev.contains("b|u"), "{prev}");
+        assert!(fs::read_to_string(&file).unwrap().contains("unsent words"));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

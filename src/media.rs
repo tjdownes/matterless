@@ -4,7 +4,7 @@
 //! Decoding of pictures that come from the network. Everything here treats the bytes as hostile: strict size limits, only PNG and
 //! JPEG, and a hard cap on the decoded dimensions and memory so a tiny file cannot claim a gigantic image.
 
-use std::io::Cursor;
+use std::{io::Cursor, sync::{Mutex, MutexGuard, PoisonError}};
 
 /// A decoded picture: RGBA, 8 bits per channel.
 pub struct Rgba {
@@ -33,6 +33,9 @@ pub struct Limits {
 pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true, gif: false, webp: false };
 pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false, gif: false, webp: true };
 
+/// A webhook's picture: fetched like a link picture, kept at avatar size.
+pub const ICON: Limits = Limits { out_side: 96, square: true, ..PICTURE };
+
 /// Custom emoji: Mattermost keeps them at most 128 px; anything bigger than 1024 px or 1 MB is refused, the rest is shrunk to 64 px.
 /// PNG, JPEG, GIF and WebP (an animated one plays: see `decode_emoji`).
 pub const EMOJI: Limits = Limits { max_bytes: 1 << 20, max_side: 1024, max_alloc: 16 << 20, out_side: 64, square: false, gif: true, webp: true };
@@ -41,14 +44,24 @@ pub fn decode_avatar(bytes: &[u8]) -> Result<Rgba, String> {
     decode(bytes, &AVATAR)
 }
 
+#[cfg(test)]
 pub fn decode_picture(bytes: &[u8]) -> Result<Rgba, String> {
     decode(bytes, &PICTURE)
+}
+
+/// Held while a picture that may take up to `PICTURE.max_alloc` or more is decoded: several threads fetch such pictures, and a message full of
+/// huge ones must not take that much memory on each of them.
+static BIG: Mutex<()> = Mutex::new(());
+
+fn one_big() -> MutexGuard<'static, ()> {
+    BIG.lock().unwrap_or_else(PoisonError::into_inner) // (a decoder that panicked left nothing behind)
 }
 
 pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     if bytes.is_empty() || bytes.len() as u64 > lim.max_bytes {
         return Err("picture is empty or too large".into());
     }
+    let _one = (lim.max_alloc >= PICTURE.max_alloc).then(one_big);
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let ok = match reader.format() {
         Some(image::ImageFormat::Png | image::ImageFormat::Jpeg) => true,
@@ -79,6 +92,38 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     // only ever shrink: `thumbnail` would also enlarge a small picture
     let small = if img.width() > lim.out_side || img.height() > lim.out_side { img.thumbnail(lim.out_side, lim.out_side) } else { img }.to_rgba8();
     Ok(Rgba { width: small.width() as usize, height: small.height() as usize, data: small.into_raw() })
+}
+
+/// Bytes a progressive JPEG needs beside its result: the decoder keeps every coefficient (2 bytes each) until the last scan and does not
+/// count them against `max_alloc`. 0 for any other file.
+pub fn progressive_extra(jpeg: &[u8]) -> u64 {
+    let (mut at, mut most) = (2, 0); // after the start marker: segments of `ff`, kind, length (2 bytes, which count themselves)
+    // like the decoder: whatever stands before the next `ff` is passed over, and so are `ff` and 0 before the kind
+    while let Some(ff) = jpeg.get(at..).and_then(|b| b.iter().position(|x| *x == 0xff)) {
+        at += ff;
+        at += jpeg[at..].iter().take_while(|x| matches!(x, 0xff | 0)).count();
+        let Some(&[kind, hi, lo]) = jpeg.get(at..).and_then(|b| b.first_chunk::<3>()) else { break };
+        let len = usize::from(u16::from_be_bytes([hi, lo]));
+        if kind == 0xda || len < 2 {
+            break; // the picture data starts, or nonsense
+        }
+        if kind == 0xc2 {
+            most = most.max(coefficients(&jpeg[at + 3..]));
+        }
+        at += 1 + len;
+    }
+    most
+}
+
+/// The bytes of coefficients a frame header asks for: precision, height, width, components, then for each: id, sampling (across and down,
+/// 4 bits each), table.
+fn coefficients(frame: &[u8]) -> u64 {
+    let Some(&[_, h1, h0, w1, w0, n]) = frame.first_chunk::<6>() else { return 0 };
+    let side = |a, b| u64::from(u16::from_be_bytes([a, b]));
+    let parts: Vec<(u64, u64)> = frame[6..].as_chunks::<3>().0.iter().take(n.into()).map(|c| (u64::from(c[1] >> 4).max(1), u64::from(c[1] & 15).max(1))).collect();
+    let (across, down) = parts.iter().fold((1, 1), |m, p| (m.0.max(p.0), m.1.max(p.1)));
+    let units = side(w1, w0).div_ceil(8 * across) * side(h1, h0).div_ceil(8 * down);
+    units * parts.iter().map(|p| p.0 * p.1).sum::<u64>() * 64 * 2
 }
 
 /// A WebP, with the same limits as the other formats; an animated one gives its first frame.
@@ -300,6 +345,29 @@ pub fn human_size(bytes: i64) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_progressive_jpeg_counts_the_coefficients_the_decoder_keeps() {
+        let jpeg = |kind: u8, sampling: u8| {
+            let mut b = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff]; // start, one other segment, a padding byte
+            b.extend([0xff, kind, 0, 17, 8, 0, 100, 0, 200, 3, 1, sampling, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xda]); // 200 x 100
+            b
+        };
+        assert_eq!(progressive_extra(&jpeg(0xc2, 0x22)), 13 * 7 * 6 * 64 * 2, "colour at half size: 6 blocks for each 16 x 16");
+        assert_eq!(progressive_extra(&jpeg(0xc2, 0x11)), 25 * 13 * 3 * 64 * 2);
+        assert_eq!(progressive_extra(&jpeg(0xc0, 0x22)), 0, "not progressive");
+        // what the decoder passes over does not hide the frame header
+        for junk in [&[7][..], &[0; 9], &[1, 0xff, 0, 0]] {
+            let mut b = jpeg(0xc2, 0x22);
+            b.splice(8..8, junk.iter().copied());
+            assert_eq!(progressive_extra(&b), 13 * 7 * 6 * 64 * 2, "{junk:?}");
+        }
+        let whole = jpeg(0xc2, 0);
+        for cut in 0..whole.len() {
+            progressive_extra(&whole[..cut]); // a cut or senseless header must not panic
+        }
+        assert_eq!(progressive_extra(b"not a picture"), 0);
+    }
+
     /// A tiny two-frame GIF made by hand: 2x2, red then blue, 100 ms each.
     fn gif_two_frames() -> Vec<u8> {
         let mut out = Vec::new();
@@ -431,6 +499,43 @@ mod tests {
         assert!(decode_picture(&png(4096, 1, ColorType::L8, 0)).is_ok());
         assert!(decode_picture(&png(4097, 1, ColorType::L8, 0)).is_err());
         assert!(decode_picture(&vec![0x89; (PICTURE.max_bytes + 1) as usize]).is_err());
+    }
+
+    #[test]
+    fn big_pictures_are_decoded_one_at_a_time_and_avatars_do_not_wait() {
+        let held = one_big();
+        let small = png(2, 2, ColorType::L8, 0);
+        assert!(decode_avatar(&small).is_ok() && decode_emoji(&small).is_ok());
+        let decoding = std::thread::spawn(move || decode_picture(&small).is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!decoding.is_finished(), "it waits for the one before");
+        drop(held);
+        assert!(decoding.join().unwrap());
+    }
+
+    /// Run by hand (bead mtl-y4e): the longest GIF, 150 frames of 2048 x 2048.
+    #[test]
+    #[ignore = "a measurement"]
+    fn perf_gif() {
+        let mut bytes = Vec::new();
+        let mut enc = image::codecs::gif::GifEncoder::new_with_speed(&mut bytes, 30);
+        for n in 0..150u8 {
+            enc.encode_frame(image::Frame::new(image::RgbaImage::from_pixel(2048, 2048, image::Rgba([n, 0, 0, 255])))).unwrap();
+        }
+        drop(enc);
+        let t = std::time::Instant::now();
+        assert_eq!(decode_gif(&bytes).unwrap().frames.len(), 150);
+        eprintln!("took {:?} for {} bytes", t.elapsed(), bytes.len());
+    }
+
+    /// Run by hand (bead mtl-y4e) under `/usr/bin/time -l` for the memory: four threads with three pictures of 11 megapixels each.
+    #[test]
+    #[ignore = "a measurement"]
+    fn perf_decode_peak() {
+        let b = png(4096, 2700, ColorType::Rgba8, 7);
+        let t = std::time::Instant::now();
+        std::thread::scope(|s| (0..4).for_each(|_| { s.spawn(|| (0..3).for_each(|_| assert!(decode_picture(&b).is_ok()))); }));
+        eprintln!("took {:?}", t.elapsed());
     }
 
     #[test]

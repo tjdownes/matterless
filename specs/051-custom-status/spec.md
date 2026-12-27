@@ -1,7 +1,7 @@
 # Feature Specification: Custom status and timed Do Not Disturb
 
 **Feature Branch**: `feat/custom-status` (bead `mtl-bvu`)
-**Status**: Implemented, not yet checked against a real server or by eye.
+**Status**: Implemented. Set with an end, without one, cleared, from the recent ones, and seen on other devices: run against the test server (docs/testing.md).
 
 ## User Scenarios & Testing
 
@@ -29,4 +29,4 @@ The menu entry **Do not disturb** has Don't clear, 30 minutes, 1 hour, 2 hours, 
 - **FR-004**: The dialog counts as a modal (`profile_modal`), so every modal guard covers it.
 
 ## Out of scope / deferred
-Custom emoji pictures in a status, a date-and-time "clear after", the `recent_custom_statuses` preference (recent ones are kept for the session only), a status in the sidebar's direct-message list and message headers, a DND end time set on another device.
+Custom emoji pictures in a status. (Built later: a date-and-time "clear after", the `recent_custom_statuses` preference, a status in the direct-message list and message headers, a DND end time set on another device.)

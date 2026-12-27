@@ -6,6 +6,8 @@
 
 use super::{MAX_ATTACH, MAX_UPLOAD, clean_name, media, upload_name};
 use eframe::egui;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc::Sender};
 
@@ -17,6 +19,19 @@ pub enum Up {
     Uploading,
     Done(String),
     Failed(String),
+}
+
+/// The files waiting to go with messages (those of the open thread are in `Thread`).
+#[derive(Default)]
+pub struct State {
+    /// Files dropped on the window, waiting to be sent with the next message in this channel: path, name, size.
+    pub open: Vec<Att>,
+    /// Attachments of other channels (like drafts).
+    pub stash: std::collections::HashMap<String, Vec<Att>>,
+    /// Attachments of thread replies that are not open now (like `ui_thread::Panel::drafts`), by root id.
+    pub threads: std::collections::HashMap<String, Vec<Att>>,
+    /// File pickers still open (each is a modal).
+    pub pickers: usize,
 }
 
 /// A file waiting to go with a message (spec 062): it is uploaded as soon as it is attached, and keeps the id the server gave it.
@@ -65,6 +80,12 @@ pub fn ids(list: &[Att]) -> Vec<String> {
     list.iter().filter_map(|a| if let Up::Done(id) = &a.up { Some(id.clone()) } else { None }).collect()
 }
 
+/// A file that is on the server already: another device attached it to the draft. There is no local file, so no thumbnail.
+pub fn on_server(id: &str, name: &str, size: u64, channel: &str) -> Att {
+    let uid = UIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Att { path: PathBuf::new(), name: name.to_string(), size, uid, channel: channel.to_string(), up: Up::Done(id.to_string()), since: None, attempt: 0, thumb: None }
+}
+
 /// Shown when Send is pressed while a file is still on its way (cleared again by the answer).
 pub const STILL: &str = "Still uploading the last files. Wait for it to finish.";
 /// Shown when Send is pressed with a file that did not upload.
@@ -75,6 +96,18 @@ pub const FAILED_FILE: &str = "A file did not upload. Retry it or remove it firs
 pub enum Dest {
     Channel(String),
     Thread(String, String),
+    /// My profile picture (the picker takes one picture).
+    Avatar,
+    /// The picture of a new custom emoji (one).
+    Emoji,
+    /// The icon of this team (one).
+    TeamIcon(String),
+    /// The server's brand image, on the Admin console's Customization page (one).
+    Brand,
+    /// A file for a bookmark of this channel (the picker takes one).
+    Bookmark(String),
+    /// A field of an integration's form (`interact.rs`): which opening, the field's name, and whether it takes several.
+    Form { form: u64, field: String, multi: bool },
 }
 
 /// Uploads running at once (the others wait), the bytes that may wait in all boxes together, and how long an upload may stay unanswered.
@@ -95,10 +128,9 @@ impl Drop for Slot {
     }
 }
 
-/// The answer of a picker or a paste job. `epoch` is the sign-in it started under: an answer from an older one is dropped.
+/// The answer of a picker or a paste job. The channel of a session that ended is closed.
 pub struct Done {
     pub dest: Dest,
-    pub epoch: u64,
     pub result: Result<Vec<PathBuf>, String>,
     /// Files made by us (pasted images): deleted again when nobody takes them.
     pub ours: bool,
@@ -112,9 +144,14 @@ const MAX_PIXELS: u64 = 32_000_000;
 /// Add one file to a composer's list (it waits for its upload to start), or say why not. Used by drag and drop, the picker and paste
 /// alike. `room` is what is left of `MAX_PENDING_ALL`; one box may also hold at most `MAX_PENDING`.
 pub fn add(list: &mut Vec<Att>, path: &Path, channel: &str, room: u64) -> Result<(), String> {
+    add_up_to(MAX_ATTACH, list, path, channel, room)
+}
+
+/// The same for a list that may hold `max` files.
+pub fn add_up_to(max: usize, list: &mut Vec<Att>, path: &Path, channel: &str, room: u64) -> Result<(), String> {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => Err("Links are not attached; choose the file itself.".into()),
-        Ok(m) if m.is_file() && m.len() <= MAX_UPLOAD && list.len() < MAX_ATTACH => {
+        Ok(m) if m.is_file() && m.len() <= MAX_UPLOAD && list.len() < max => {
             if list.iter().any(|a| a.path == path) {
                 return Ok(());
             }
@@ -128,31 +165,47 @@ pub fn add(list: &mut Vec<Att>, path: &Path, channel: &str, room: u64) -> Result
             Ok(())
         }
         Ok(m) if m.is_file() && m.len() > MAX_UPLOAD => Err(format!("{} is bigger than {}.", clean_name(&upload_name(path)), media::human_size(MAX_UPLOAD as i64))),
-        Ok(m) if m.is_file() => Err(format!("At most {MAX_ATTACH} files go with one message.")),
+        Ok(m) if m.is_file() => Err(format!("At most {max} files go with one message.")),
         _ => Err("Only files can be attached (not folders).".into()),
     }
 }
 
-/// What a thumbnail may cost: a picture over 24 MB or 8000 px a side (or needing more than 128 MB to decode) gets the plain file card instead;
+/// What a thumbnail may cost: a picture over 24 MB or 8000 px a side (or needing more than 128 MB beside the file to decode) gets the plain file card instead;
 /// the result is 96 px at most.
 const THUMB: media::Limits = media::Limits { max_bytes: 24 << 20, max_side: 8000, max_alloc: 128 << 20, out_side: 96, square: false, gif: true, webp: true };
+
+fn decode_thumb(bytes: &[u8]) -> Result<media::Rgba, String> {
+    media::decode(bytes, &media::Limits { max_alloc: THUMB.max_alloc.saturating_sub(media::progressive_extra(bytes)), ..THUMB })
+}
 
 /// The thumbnail of an image file's bytes (None for anything else or when it does not decode: the card shows a file icon then).
 #[cfg(test)]
 pub fn thumbnail(name: &str, bytes: &[u8]) -> Option<media::Rgba> {
-    is_picture_name(&name.to_ascii_lowercase()).then(|| media::decode(bytes, &THUMB).ok()).flatten()
+    is_picture_name(&name.to_ascii_lowercase()).then(|| decode_thumb(bytes).ok()).flatten()
 }
 
-/// Make the thumbnail on its own thread (a copy of the bytes, only for a picture that is small enough) and hand it to `done`; the upload
-/// does not wait for it.
-pub fn spawn_thumbnail(name: &str, bytes: &[u8], done: impl FnOnce(media::Rgba) + Send + 'static) {
-    let n = name.to_ascii_lowercase();
-    if !is_picture_name(&n) || bytes.len() as u64 > THUMB.max_bytes {
+/// Make the thumbnail of the picture at `path` on its own thread and hand it to `done`; the upload does not wait for it. The file is opened
+/// here, so a pasted file deleted after its upload can still be read.
+pub fn spawn_thumbnail(name: &str, path: &Path, done: impl FnOnce(media::Rgba) + Send + 'static) {
+    if !is_picture_name(&name.to_ascii_lowercase()) {
         return;
     }
-    let bytes = bytes.to_vec();
+    let Ok((f, len)) = open_file(path) else { return };
+    if len > THUMB.max_bytes {
+        return;
+    }
     std::thread::spawn(move || {
-        if let Ok(p) = std::panic::catch_unwind(|| media::decode(&bytes, &THUMB)).unwrap_or(Err(String::new())) {
+        // one at a time: a decode can take `THUMB.max_alloc`; the waiting threads hold only their open file
+        // shortcut: a queue of threads, and the file is read under the lock (reading first would hold up to `THUMB.max_bytes` per waiting
+        // thread), so one slow cloud file delays the other thumbnails; use one decoding thread with a channel if that ever matters
+        static DECODING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = DECODING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let work = move || {
+            let mut bytes = Vec::with_capacity(len as usize);
+            f.take(THUMB.max_bytes + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            decode_thumb(&bytes)
+        };
+        if let Ok(Ok(p)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
             done(p);
         }
     });
@@ -162,9 +215,8 @@ fn is_picture_name(lower: &str) -> bool {
     [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|e| lower.ends_with(e))
 }
 
-/// The bytes of a file to upload, with the size checks (the file may have changed since it was attached).
-pub fn read_file(p: &Path) -> Result<Vec<u8>, String> {
-    use std::io::Read;
+/// A file to upload, open, with its size (it may have changed since it was attached, so it is checked again here).
+pub fn open_file(p: &Path) -> Result<(File, u64), String> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]
@@ -176,21 +228,20 @@ pub fn read_file(p: &Path) -> Result<Vec<u8>, String> {
     }
     let f = o.open(p).map_err(|e| format!("cannot read {}: {e}", upload_name(p)))?;
     let meta = f.metadata().map_err(|e| e.to_string())?;
-    let big = || format!("{} is not a file or is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64));
     if !meta.is_file() || meta.len() > MAX_UPLOAD {
-        return Err(big());
+        return Err(format!("{} is not a file or is bigger than {}", upload_name(p), media::human_size(MAX_UPLOAD as i64)));
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    f.take(MAX_UPLOAD + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?; // the file may have grown since the check
-    if bytes.len() as u64 > MAX_UPLOAD {
-        return Err(big());
-    }
-    Ok(bytes)
+    Ok((f, meta.len()))
+}
+
+/// Size and modification time of an open file: taken before and after an upload to see whether it was changed meanwhile.
+pub fn stamp(f: &File) -> Option<(u64, std::time::SystemTime)> {
+    f.metadata().and_then(|m| Ok((m.len(), m.modified()?))).ok()
 }
 
 /// Where pasted images are kept until they are sent: a private folder in the user's cache (owner only).
 fn paste_dir() -> Option<PathBuf> {
-    dirs::cache_dir().map(|d| d.join("matterless").join("paste"))
+    crate::userdirs::cache().map(|d| d.join("matterless").join("paste"))
 }
 
 /// True for a file in the paste folder (the only files the app deletes by itself).
@@ -217,43 +268,90 @@ pub fn clean_stale() {
     }
 }
 
-/// PNG bytes for straight (not premultiplied) RGBA pixels. Refuses a wrong buffer length, an empty image, more than `MAX_PIXELS` and a result
-/// over the upload limit.
-pub fn encode_png(rgba: &[u8], w: usize, h: usize) -> Result<Vec<u8>, String> {
-    use image::ImageEncoder;
-    let pixels = (w as u64).saturating_mul(h as u64);
-    if pixels == 0 || w > u32::MAX as usize || h > u32::MAX as usize {
+/// Write `pixels` as an RGBA PNG (straight alpha) into `out`, a few thousand pixels at a time, so no second copy of the picture is made.
+/// Refuses a wrong pixel count, an empty image, more than `MAX_PIXELS` and a result over the upload limit.
+pub fn encode_png(pixels: &[egui::Color32], w: usize, h: usize, out: impl Write) -> Result<(), String> {
+    let count = (w as u64).saturating_mul(h as u64);
+    if count == 0 || w > u32::MAX as usize || h > u32::MAX as usize {
         return Err("The clipboard picture is empty.".into());
     }
-    if pixels > MAX_PIXELS {
-        return Err(format!("The clipboard picture is too big ({} million pixels; at most {}).", pixels / 1_000_000, MAX_PIXELS / 1_000_000));
+    if count > MAX_PIXELS {
+        return Err(format!("The clipboard picture is too big ({} million pixels; at most {}).", count / 1_000_000, MAX_PIXELS / 1_000_000));
     }
-    if rgba.len() as u64 != pixels * 4 {
+    if pixels.len() as u64 != count {
         return Err("The clipboard picture could not be read.".into());
     }
-    let mut out = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut out).write_image(rgba, w as u32, h as u32, image::ExtendedColorType::Rgba8).map_err(|e| format!("Could not encode the picture: {e}"))?;
-    if out.len() as u64 > MAX_UPLOAD {
+    let mut out = Capped { out, left: MAX_UPLOAD, over: false, failed: None };
+    let encoded = (|| {
+        let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let mut header = enc.write_header()?;
+        let mut rows = header.stream_writer()?;
+        let mut buf = [0u8; 16 * 1024];
+        for part in pixels.chunks(buf.len() / 4) {
+            for (to, c) in buf.as_chunks_mut::<4>().0.iter_mut().zip(part) {
+                *to = c.to_srgba_unmultiplied();
+            }
+            rows.write_all(&buf[..part.len() * 4])?;
+        }
+        rows.finish()?;
+        header.finish()
+    })();
+    if out.over {
         return Err(format!("The picture is bigger than {} once encoded.", media::human_size(MAX_UPLOAD as i64)));
     }
-    Ok(out)
+    // the encoder writes its last chunk while being dropped and ignores an error there, so `failed` is asked too
+    let flushed = encoded.and_then(|()| out.flush().map_err(Into::into));
+    let failed = out.failed.map_or(flushed, |e| Err(e.into()));
+    failed.map_err(|e: png::EncodingError| format!("Could not save the picture: {e}"))
 }
 
-/// Write PNG bytes to a new owner-only file `image-<date>-<time>.png` in `dir` (made if needed, owner only); never overwrites.
-fn save_png(dir: &Path, png: &[u8], stamp: &str) -> std::io::Result<PathBuf> {
-    use std::io::Write;
+/// Passes at most `left` bytes on; `over` says that more were offered, `failed` keeps an error of the writer underneath.
+struct Capped<W> {
+    out: W,
+    left: u64,
+    over: bool,
+    failed: Option<std::io::Error>,
+}
+
+impl<W: Write> Write for Capped<W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if b.len() as u64 > self.left {
+            self.over = true;
+            return Err(std::io::Error::other("too big"));
+        }
+        let n = self.out.write(b).inspect_err(|e| {
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                self.failed = Some(std::io::Error::new(e.kind(), e.to_string()));
+            }
+        })?;
+        self.left -= n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// Make a new owner-only file `image-<date>-<time>.png` in `dir` (made if needed, owner only) and let `write` fill it; never overwrites, and
+/// a file that could not be filled is removed.
+fn save_png(dir: &Path, stamp: &str, write: impl FnOnce(&mut File) -> Result<(), String>) -> Result<PathBuf, String> {
+    let fail = |e: std::io::Error| format!("Could not save the picture: {e}");
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         use std::os::unix::fs::PermissionsExt;
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(fail)?;
         // a folder that already existed with looser rights is tightened; if it is not ours this fails and nothing is saved
-        if std::fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        if std::fs::metadata(dir).map_err(fail)?.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(fail)?;
         }
     }
     #[cfg(not(unix))]
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir).map_err(fail)?;
     for n in 0..100 {
         let name = if n == 0 { format!("image-{stamp}.png") } else { format!("image-{stamp}-{}.png", n + 1) };
         let path = dir.join(name);
@@ -266,23 +364,46 @@ fn save_png(dir: &Path, png: &[u8], stamp: &str) -> std::io::Result<PathBuf> {
         }
         match o.open(&path) {
             Ok(mut f) => {
-                f.write_all(png)?;
-                return Ok(path);
+                let written = write(&mut f);
+                drop(f);
+                return written.map(|()| path.clone()).inspect_err(|_| {
+                    let _ = std::fs::remove_file(&path);
+                });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
+            Err(e) => return Err(fail(e)),
         }
     }
-    Err(std::io::Error::other("too many pasted pictures with the same name"))
+    Err("Could not save the picture: too many pasted pictures with the same name".into())
 }
 
 /// Open the system's file picker on its own thread (it blocks); the chosen files (none when cancelled) come back as a `Done`.
-pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
+#[allow(clippy::disallowed_methods)] // a test run opens no dialog: as if it was closed
+pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest) {
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         // an answer is always sent, even if the dialog panics: the window counts open pickers
-        let files = std::panic::catch_unwind(|| rfd::FileDialog::new().set_title("Attach files").pick_files()).ok().flatten().unwrap_or_default();
-        let _ = tx.send(Done { dest, epoch, result: Ok(files), ours: false, picker: true });
+        let (picture, emoji) = (matches!(dest, Dest::Avatar | Dest::Brand | Dest::TeamIcon(_)), dest == Dest::Emoji);
+        let (form, one) = (matches!(dest, Dest::Form { .. }), matches!(dest, Dest::Bookmark(_) | Dest::Form { multi: false, .. }));
+        let files = std::panic::catch_unwind(move || {
+            if cfg!(test) {
+                return None;
+            }
+            let d = rfd::FileDialog::new();
+            if emoji {
+                d.set_title("Choose an emoji picture").add_filter("Pictures (PNG, GIF, JPEG)", &["png", "gif", "jpg", "jpeg"]).pick_file().map(|p| vec![p])
+            } else if picture {
+                d.set_title("Choose a picture").add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"]).pick_file().map(|p| vec![p])
+            } else if one {
+                d.set_title(if form { "Choose a file for the form" } else { "Choose a file to bookmark" }).pick_file().map(|p| vec![p])
+            } else {
+                d.set_title("Attach files").pick_files()
+            }
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+        let _ = tx.send(Done { dest, result: Ok(files), ours: false, picker: true });
         ctx.request_repaint();
     });
 }
@@ -290,9 +411,11 @@ pub fn pick(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64) {
 /// The files on the clipboard (copied in Finder): absolute paths only, and at most one more than a message may carry (so the surplus is
 /// reported by `add`) before the disk is touched. Empty when there are none, and always elsewhere than macOS (Explorer sends no text, so
 /// no paste event arrives there).
+#[allow(clippy::disallowed_methods)] // a test run does not read the user's clipboard
 pub fn clipboard_files() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
-    if let Ok(list) = arboard::Clipboard::new().and_then(|mut c| c.get().file_list()) {
+    if !cfg!(test)
+        && let Ok(list) = arboard::Clipboard::new().and_then(|mut c| c.get().file_list()) {
         return only_absolute(list);
     }
     vec![]
@@ -304,27 +427,20 @@ fn only_absolute(list: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// Turn a pasted picture into a PNG file on its own thread (encoding a large one takes a moment).
-pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, epoch: u64, img: Arc<egui::ColorImage>) {
+pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, img: Arc<egui::ColorImage>) {
     if crate::store::demo() {
         return; // demo mode writes nothing but its screenshot
     }
     let (ctx, tx) = (ctx.clone(), tx.clone());
     std::thread::spawn(move || {
         let [w, h] = img.resolution();
-        let result = if (w as u64).saturating_mul(h as u64) > MAX_PIXELS {
-            Err(encode_png(&[], w, h).unwrap_err()) // the one place that words the refusal
-        } else {
-            let mut rgba: Vec<u8> = Vec::with_capacity(w * h * 4);
-            rgba.extend(img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()));
-            drop(img);
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-            encode_png(&rgba, w, h).and_then(|png| {
-                drop(rgba);
-                let dir = paste_dir().ok_or_else(|| "No place to keep the picture.".to_string())?;
-                save_png(&dir, &png, &stamp).map_err(|e| format!("Could not save the picture: {e}"))
-            })
-        };
-        let _ = tx.send(Done { dest, epoch, result: result.map(|p| vec![p]), ours: true, picker: false });
+        let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S").to_string();
+        let result = paste_dir()
+            .ok_or_else(|| "No place to keep the picture.".to_string())
+            .and_then(|dir| save_png(&dir, &stamp, |f| encode_png(img.pixels(), w, h, std::io::BufWriter::new(f))));
+        if let Err(e) = tx.send(Done { dest, result: result.map(|p| vec![p]), ours: true, picker: false }) {
+            e.0.result.iter().flatten().for_each(|p| forget(p)); // signed out meanwhile: nobody takes it
+        }
         ctx.request_repaint();
     });
 }
@@ -381,6 +497,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    fn png_of(w: usize, h: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        encode_png(&vec![egui::Color32::from_rgb(200, 100, 50); w * h], w, h, &mut out).unwrap();
+        out
+    }
+
     fn att(up: Up) -> Att {
         Att { path: PathBuf::from("x"), name: "x".into(), size: 1, uid: 1, channel: "c".into(), up, since: None, attempt: 0, thumb: None }
     }
@@ -398,8 +520,7 @@ mod tests {
 
     #[test]
     fn thumbnails_are_small_and_only_for_pictures() {
-        let px = vec![200u8; 4 * 300 * 200];
-        let png = encode_png(&px, 300, 200).unwrap();
+        let png = png_of(300, 200);
         let t = thumbnail("Photo.PNG", &png).unwrap();
         assert!(t.width <= 96 && t.height <= 96 && t.width > 0 && t.height > 0);
         assert_eq!(t.width * 2, t.height * 3, "the shape is kept");
@@ -413,14 +534,19 @@ mod tests {
         let d = scratch("read");
         let f = d.join("a.bin");
         std::fs::write(&f, b"abc").unwrap();
-        assert_eq!(read_file(&f).unwrap(), b"abc");
-        assert!(read_file(&d).is_err(), "a folder is not a file");
-        assert!(read_file(&d.join("missing")).unwrap_err().contains("cannot read"));
+        let (open, len) = open_file(&f).unwrap();
+        assert_eq!(len, 3);
+        let before = stamp(&open);
+        assert!(before.is_some() && stamp(&open) == before);
+        std::fs::write(&f, b"abcd").unwrap();
+        assert_ne!(stamp(&open), before, "grown while open");
+        assert!(open_file(&d).is_err(), "a folder is not a file");
+        assert!(open_file(&d.join("missing")).unwrap_err().contains("cannot read"));
         #[cfg(unix)]
         {
             let l = d.join("link.bin");
             std::os::unix::fs::symlink(&f, &l).unwrap();
-            assert!(read_file(&l).is_err(), "a path swapped for a link after attaching is refused");
+            assert!(open_file(&l).is_err(), "a path swapped for a link after attaching is refused");
         }
         let _ = std::fs::remove_dir_all(d);
     }
@@ -448,30 +574,58 @@ mod tests {
         let d = scratch("fifo");
         let f = d.join("pipe");
         assert!(std::process::Command::new("mkfifo").arg(&f).status().is_ok_and(|s| s.success()));
-        assert!(read_file(&f).is_err());
+        assert!(open_file(&f).is_err());
         let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
     fn png_encoding_is_bounded_and_valid() {
-        let px = vec![200u8; 4 * 3 * 2];
-        let png = encode_png(&px, 3, 2).unwrap();
-        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-        assert!(encode_png(&px, 0, 2).is_err());
-        assert!(encode_png(&px, 3, 3).is_err(), "wrong buffer length");
-        // refused on size alone, before the buffer matters (no allocation of that many pixels here)
-        assert!(encode_png(&[], 6000, 6000).unwrap_err().contains("too big"));
-        assert!(encode_png(&[], usize::MAX, usize::MAX).is_err());
+        // more pixels than one chunk, half transparent: what comes back is what went in
+        let (w, h) = (101, 67);
+        let px: Vec<egui::Color32> = (0..w * h).map(|n| egui::Color32::from_rgba_unmultiplied(n as u8, (n / 7) as u8, 9, if n % 2 == 0 { 255 } else { 128 })).collect();
+        let mut png = Vec::new();
+        encode_png(&px, w, h, &mut png).unwrap();
+        let back = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(back.dimensions(), (w as u32, h as u32));
+        assert_eq!(back.into_raw(), px.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect::<Vec<u8>>());
+        let none = std::io::sink;
+        assert!(encode_png(&px, 0, 2, none()).is_err());
+        assert!(encode_png(&px, 3, 3, none()).is_err(), "wrong pixel count");
+        // refused on size alone, before the pixels matter (no allocation of that many here)
+        assert!(encode_png(&[], 6000, 6000, none()).unwrap_err().contains("too big"));
+        assert!(encode_png(&[], usize::MAX, usize::MAX, none()).is_err());
+        // any single write that fails is noticed, also the one of the last picture data (made while the encoder is dropped)
+        struct Once(usize, usize);
+        impl Write for Once {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.1 += 1;
+                if self.1 == self.0 { Err(std::io::Error::other("disk full")) } else { Ok(b.len()) }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut count = Once(0, 0);
+        encode_png(&px, w, h, &mut count).unwrap();
+        for bad in 1..=count.1 {
+            assert!(encode_png(&px, w, h, Once(bad, 0)).is_err(), "write {bad} of {} failed unnoticed", count.1);
+        }
+        let mut c = Capped { out: Vec::new(), left: 3, over: false, failed: None };
+        assert!(c.write_all(b"ab").is_ok() && !c.over);
+        assert!(c.write_all(b"cd").is_err() && c.over);
     }
 
     #[test]
     fn saved_pictures_never_overwrite_and_are_private() {
         let d = scratch("save").join("paste");
-        let a = save_png(&d, b"1", "20260101-000000").unwrap();
-        let b = save_png(&d, b"2", "20260101-000000").unwrap();
+        let save = |text: &[u8]| save_png(&d, "20260101-000000", |f| f.write_all(text).map_err(|e| e.to_string()));
+        let a = save(b"1").unwrap();
+        let b = save(b"2").unwrap();
         assert_ne!(a, b);
         assert_eq!(std::fs::read(&a).unwrap(), b"1");
         assert!(b.file_name().unwrap().to_string_lossy().ends_with("-2.png"));
+        assert_eq!(save_png(&d, "20260101-000000", |_| Err("no".into())), Err("no".into()));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "a picture that failed leaves no file");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -493,5 +647,6 @@ mod tests {
             assert!(is_pasted(&d.join("a.png")));
             assert!(!is_pasted(&d.join("..").join("a.png")));
         }
+        let _ = std::fs::remove_dir_all(d);
     }
 }

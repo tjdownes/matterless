@@ -1,0 +1,6 @@
+# The same line endings on every system: tests and scripts compare text files, and Windows would check them out with CRLF.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary
+*.ttf binary

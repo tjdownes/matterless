@@ -1,7 +1,7 @@
 # Feature Specification: Channel details
 
 **Feature Branch**: `feat/channel-details` (bead `mtl-1b1`)
-**Status**: Implemented, not yet run against a real server (the GUI and the API calls are unchecked end to end).
+**Status**: Implemented. The open window follows who joins, leaves or is removed; that runs against the test server (docs/testing.md).
 
 ## User Scenarios & Testing
 
