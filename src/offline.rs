@@ -3,12 +3,12 @@
 
 //! The saved copy of recent messages for reading offline (spec 078): its files, their bounds, and the jobs that change them, one at a time
 //! and in order. When it is written and shown is `offline_ui`. It is the only place where message text goes on the disk: what may never be
-//! written is refused by `Saved::of`, and what is read back is taken for hostile.
+//! written is refused by `Saved::of`, every file is sealed (`offline_key`), and what is read back is taken for hostile all the same.
 
 use crate::api::{Channel, Me, Post, Team, safe_id};
 pub use crate::offline_dir::elsewhere;
 use crate::offline_dir::{Turn, base, entries, first, lock, make, make_base, ours, private, read, remove, to_delete, unsafe_place};
-use crate::{store, text};
+use crate::{offline_key, store, text};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -128,7 +128,7 @@ impl Page {
             let authors: HashSet<String> = self.all().map(|s| s.user.clone()).collect();
             self.names.retain(|id, _| authors.contains(id));
             let b = serde_json::to_vec(self).ok()?;
-            if b.len() <= FILE_MAX {
+            if b.len() + offline_key::EXTRA <= FILE_MAX {
                 return Some(b);
             }
             if !self.threads.is_empty() {
@@ -246,12 +246,12 @@ impl Place {
     }
 
     fn index_file(&self) -> PathBuf {
-        self.dir.join("index.json")
+        self.dir.join("index.bin")
     }
 
     /// (The letters in front keep a channel called "index", or "con" on Windows, from being anything else.)
     fn file(&self, channel: &str) -> Option<PathBuf> {
-        Some(self.dir.join(format!("c-{}.json", safe_id(channel).ok()?)))
+        Some(self.dir.join(format!("c-{}.bin", safe_id(channel).ok()?)))
     }
 
     /// Every folder down to the files is a real one of mine.
@@ -320,7 +320,7 @@ impl Place {
     }
 
     fn write_index(&self, ix: &Index) {
-        let done = self.prepare() && serde_json::to_vec(ix).ok().filter(|b| b.len() <= INDEX_MAX).is_some_and(|b| store::write_private(&self.index_file(), &b, false).is_ok());
+        let done = self.prepare() && serde_json::to_vec(ix).ok().filter(|b| b.len() + offline_key::EXTRA <= INDEX_MAX).is_some_and(|b| write(&self.index_file(), b));
         if !done && self.usable() {
             let _ = remove(&self.dir); // rather no copy than one that lists what is gone
         }
@@ -329,7 +329,7 @@ impl Place {
     /// A file that cannot be written goes: the old one may hold a message that was deleted.
     fn write_page(&self, page: &mut Page) -> bool {
         let Some(file) = self.file(&page.channel).filter(|_| self.prepare()) else { return false };
-        let done = page.bytes().is_some_and(|b| store::write_private(&file, &b, false).is_ok());
+        let done = page.bytes().is_some_and(|b| write(&file, b));
         if !done {
             let _ = remove(&file);
         }
@@ -440,6 +440,11 @@ impl Place {
     }
 }
 
+/// The only way to a file: sealed.
+fn write(file: &Path, data: Vec<u8>) -> bool {
+    offline_key::seal(file, data).is_some_and(|b| store::write_private(file, &b, false).is_ok())
+}
+
 /// Work on the files below a folder.
 type Job = (PathBuf, Box<dyn FnOnce() + Send>);
 
@@ -545,13 +550,13 @@ pub fn folder() -> Option<PathBuf> {
     crate::userdirs::cache().filter(|_| !store::demo()).map(|d| d.join("matterless").join("offline"))
 }
 
-/// `folder`, if the app may store a sign-in: what is not to leave the sign-in on this computer leaves no messages either.
+/// `folder`, if the app may use the keychain: the key is only there, and what is not to leave the sign-in on this computer leaves no messages either.
 fn allowed() -> Option<PathBuf> {
     #[cfg(test)]
     let storage = TEST.with_borrow(|t| t.as_ref().map_or(store::Storage::Off, |t| t.1));
     #[cfg(not(test))]
     let storage = store::storage();
-    folder().filter(|_| storage != store::Storage::Off)
+    folder().filter(|_| storage == store::Storage::Keychain)
 }
 
 /// Where this app may write and show copies. Of several apps that run at once only the first has it, so none writes what another has just
@@ -560,10 +565,11 @@ pub fn root() -> Option<PathBuf> {
     allowed().filter(|root| first(root) == Turn::Mine)
 }
 
-/// Why nothing can be kept although it is switched on: the folder cannot be trusted.
+/// Why nothing can be kept although it is switched on: there is no place for the key, or the folder cannot be trusted.
 pub fn trouble() -> Option<String> {
-    let root = allowed().filter(|root| !make_base(root))?;
-    Some(format!("Messages are not kept for reading offline: {}", unsafe_place(&root)))
+    let folder = folder()?;
+    let why = if allowed().is_none() { store::NO_KEY_PLACE.into() } else if !make_base(&folder) { unsafe_place(&folder) } else { return None };
+    Some(format!("Messages are not kept for reading offline: {why}"))
 }
 
 #[cfg(test)]
@@ -589,12 +595,18 @@ pub mod tests {
         (0..2000).find_map(|_| hold(&lock_file(root)).ok().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(5)); None })).unwrap()
     }
 
-    /// Everything written below `dir`, names of files included.
+    /// What a file holds, opened if it can be.
+    fn text_of(file: &Path) -> String {
+        let data = std::fs::read(file).unwrap();
+        String::from_utf8_lossy(&offline_key::open(file, data.clone()).unwrap_or(data)).into_owned()
+    }
+
+    /// Everything written below `dir`, sealed or not, names of files included.
     pub fn on_disk(dir: &Path) -> String {
         let mut all = String::new();
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             all += &format!("{}\n", e.path().display());
-            all += &if e.path().is_dir() { on_disk(&e.path()) } else { std::fs::read_to_string(e.path()).unwrap() };
+            all += &if e.path().is_dir() { on_disk(&e.path()) } else { text_of(&e.path()) };
         }
         all
     }
@@ -797,7 +809,7 @@ pub mod tests {
             assert!(other.index().is_none() && other.page("c1").is_none());
             // not even with the files put in its place
             std::fs::create_dir_all(&other.dir).unwrap();
-            for f in ["index.json", "c-c1.json"] {
+            for f in ["index.bin", "c-c1.bin"] {
                 std::fs::copy(p.dir.join(f), other.dir.join(f)).unwrap();
             }
             assert!(other.page("c1").is_none() && other.index().is_none());
@@ -825,13 +837,14 @@ pub mod tests {
         let p = mine(&place_for_copies("hostile"));
         let good = |channel: &str| {
             p.save(open(channel, &plain(channel, 0..3), None));
-            serde_json::from_slice::<serde_json::Value>(&std::fs::read(p.file(channel).unwrap()).unwrap()).unwrap()
+            serde_json::from_str::<serde_json::Value>(&text_of(&p.file(channel).unwrap())).unwrap()
         };
         let with = |path: &str, v: serde_json::Value| {
             let mut page = good("c1");
             *page.pointer_mut(path).unwrap() = v;
             serde_json::to_vec(&page).unwrap()
         };
+        let plant = |file: PathBuf, data: &[u8]| assert!(write(&file, data.to_vec()));
         let mut unknown = good("c1");
         unknown["token"] = json!("x");
         let mut long = serde_json::to_vec(&good("c1")).unwrap();
@@ -839,21 +852,50 @@ pub mod tests {
         let many: Vec<_> = (0..=POSTS).map(|_| good("c1")["posts"][0].clone()).collect();
         let bad: Vec<Vec<u8>> = vec![b"".to_vec(), b"{".to_vec(), vec![0xff; 100], b"[".repeat(500_000), long, serde_json::to_vec(&unknown).unwrap(), with("/posts/0/id", json!("../../x")), with("/posts/0/user", json!("a/b")), with("/posts/0/root", json!("?")), with("/posts/0/text", json!(5)), with("/posts", json!(many)), with("/channel", json!("c2")), with("/owner", json!("me2"))];
         for (n, data) in bad.iter().enumerate() {
-            std::fs::write(p.file("c1").unwrap(), data).unwrap();
+            plant(p.file("c1").unwrap(), data);
             assert!(p.page("c1").is_none(), "{n}");
             run();
             assert!(!p.file("c1").unwrap().exists(), "{n}");
         }
         // names are cleaned as they are read
-        std::fs::write(p.file("c1").unwrap(), with("/names/u2", json!("b\u{202e}o\nb"))).unwrap();
+        plant(p.file("c1").unwrap(), &with("/names/u2", json!("b\u{202e}o\nb")));
         assert_eq!(p.page("c1").unwrap().names["u2"].0, "bob");
         // a damaged list takes all of the account with it
         for data in [&b"{"[..], &vec![b' '; INDEX_MAX + 1], format!(r#"{{"server":"https://a.test","owner":"me1","username":"me","confirmed":{},"teams":[["../t","n","N"]],"channels":[]}}"#, store::unix_now()).as_bytes(), format!(r#"{{"server":"https://a.test","owner":"me1","username":"me","confirmed":{},"teams":[],"channels":[]}}"#, i64::MIN).as_bytes()] {
             good("c1");
-            std::fs::write(p.index_file(), data).unwrap();
+            plant(p.index_file(), data);
             assert!(p.index().is_none());
             run();
             assert!(!p.dir.exists());
+        }
+    }
+
+    #[test]
+    fn nothing_on_the_disk_can_be_read_or_changed_without_the_key() {
+        let root = place_for_copies("sealed");
+        let p = mine(&root);
+        let save = || ["c1", "c2"].iter().for_each(|c| p.save(open(c, &plain(c, 0..3), None)));
+        save();
+        let files = [p.file("c1").unwrap(), p.index_file()];
+        for file in &files {
+            let raw = String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned();
+            assert!(["text of", "bob", "a.test", "Title", "\"id\"", "me1"].iter().all(|t| !raw.contains(t)), "{raw}");
+        }
+        // one bit; another channel's file; the plain text that an attacker, or an earlier build, wrote
+        let flipped = |f: &Path| { let mut b = std::fs::read(f).unwrap(); let n = b.len() / 2; b[n] ^= 1; b };
+        for data in [flipped(&files[0]), std::fs::read(p.file("c2").unwrap()).unwrap(), text_of(&files[0]).into_bytes()] {
+            std::fs::write(&files[0], data).unwrap();
+            assert!(p.page("c1").is_none() && p.page("c2").is_some());
+            run();
+            assert!(!files[0].exists());
+            save();
+        }
+        for data in [flipped(&files[1]), text_of(&files[1]).into_bytes()] {
+            std::fs::write(&files[1], data).unwrap();
+            assert!(p.index().is_none());
+            run();
+            assert!(!p.dir.exists());
+            save();
         }
     }
 
@@ -888,8 +930,11 @@ pub mod tests {
     fn copies_need_a_place_where_a_sign_in_may_be_kept() {
         let place = place_for_copies("allowed");
         assert_eq!(root(), Some(place.clone()));
-        TEST.set(Some((place.clone(), store::Storage::Off))); // `MATTERLESS_NO_KEYCHAIN=1`, and the demo
-        assert_eq!((root(), folder()), (None, Some(place)));
+        for no in [store::Storage::Off, store::Storage::File] { // `MATTERLESS_NO_KEYCHAIN=1` and the demo; `MATTERLESS_TOKEN_FILE=1`
+            TEST.set(Some((place.clone(), no)));
+            assert_eq!((root(), folder()), (None, Some(place.clone())));
+            assert!(trouble().is_some_and(|t| t.contains("keychain")));
+        }
         TEST.set(None);
         assert_eq!((root(), folder()), (None, None), "no other test has any");
     }
@@ -1139,7 +1184,7 @@ pub mod tests {
             (0..CHANNELS).for_each(|n| p.save(open(&format!("c{n}"), &long(&format!("c{n}")), None)));
             push(&p, |p| p.change(HashMap::from([("p199".to_string(), (String::new(), None))])));
             let worker = std::thread::spawn(run);
-            let has = |n: usize| std::fs::read_to_string(p.file(&format!("c{n}")).unwrap()).unwrap().contains("\"p199\"");
+            let has = |n: usize| text_of(&p.file(&format!("c{n}")).unwrap()).contains("\"p199\"");
             while has(0) {
                 std::thread::yield_now();
             }

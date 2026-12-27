@@ -30,7 +30,7 @@ fn visited(relay: &Relay, c: &Client, root: &Path, channels: &[&str]) -> Device 
     until(std::slice::from_mut(&mut d), "session", |d| !d[0].app.server.is_empty());
     for id in channels {
         d.open(id);
-        until(std::slice::from_mut(&mut d), "the copy", |_| on_disk(root).contains(&format!("c-{id}.json")));
+        until(std::slice::from_mut(&mut d), "the copy", |_| on_disk(root).contains(&format!("c-{id}.bin")));
     }
     rest(std::slice::from_mut(&mut d), 6.0); // (the last write of the open channel)
     d

@@ -6,6 +6,7 @@
 
 use super::*;
 use offline::{Change, Entry, Name, Open, Place, Saved};
+use offline_key::State as Key;
 
 /// Seconds between two writes of the open channel.
 const EVERY: f64 = 5.0;
@@ -60,7 +61,7 @@ impl App {
     }
 
     fn place(&self, server: &str, user: &str) -> Option<Place> {
-        if self.keeps_copies() { Place::new(&offline::root()?, server, user) } else { None }
+        if self.keeps_copies() && offline_key::state() == Key::Ready { Place::new(&offline::root()?, server, user) } else { None }
     }
 
     fn keeps_copies(&self) -> bool {
@@ -185,6 +186,11 @@ impl App {
         }
         if !self.offline.dirty && self.offline.changes.is_empty() {
             return;
+        }
+        match offline_key::state() {
+            Key::Ready => {}
+            Key::Pending if self.keeps_copies() => return, // (the frame after the keychain's answer goes on from here)
+            _ => return self.offline.changes.clear(),
         }
         if self.offline.changes.len() >= WAITING || offline::idle() {
             self.push_changes();
@@ -374,6 +380,14 @@ impl App {
         }
     }
 
+    /// Copies are to be kept and there is no key yet: the keychain is asked, on a thread. The status line hears of a failure.
+    pub(crate) fn ask_copy_key(&mut self) {
+        if self.keeps_copies() && offline_key::state() != Key::Ready {
+            offline_key::want(true);
+            self.change_store(false, offline_key::settle);
+        }
+    }
+
     /// Signed out of `server`, or it was removed, or there is no sign-in for it. The settings then name nobody whose copies are kept there, so
     /// what cannot be deleted now is deleted at the next start (`tidy`).
     pub(crate) fn wipe_copies(&mut self, server: &str) {
@@ -408,10 +422,15 @@ impl App {
         self.offline.changes.clear();
         self.offline.dirty = self.settings.offline_copy; // the open channel is the first to be saved
         self.offline.user = self.copy_owner();
-        if self.keeps_copies() && let Some(e) = offline::trouble() {
-            self.status = e;
+        if self.settings.offline_copy {
+            match offline::trouble() {
+                Some(e) => self.status = e,
+                None => self.ask_copy_key(),
+            }
         }
         if !self.settings.offline_copy {
+            offline_key::want(false);
+            self.change_store(false, offline_key::settle);
             self.hide_copies();
             self.servers.others.iter_mut().for_each(|p| p.offline_user.clear());
             if let Some(Err(e)) = offline::folder().map(|f| offline::wipe(&f, None)) {
@@ -421,12 +440,19 @@ impl App {
     }
 }
 
-/// At the start, off the window's thread: delete copies that should not be there any more.
-pub(crate) fn tidy(cfg: &Config) {
+/// At the start, off the window's thread: delete copies that should not be there any more. `settle` is `offline_key::settle`.
+pub(crate) fn tidy(cfg: &Config, settle: impl FnOnce() -> Result<(), String> + Send + 'static) {
     let Some(folder) = offline::folder() else { return };
     let on = |stay: bool, server: &str, user: &str| (cfg.settings.offline_copy && stay).then(|| (server.to_string(), user.to_string())); // (`Place` refuses empty ones)
     let keep: Vec<_> = cfg.others.iter().filter_map(|p| on(p.stay_signed_in, &p.server, &p.offline_user)).chain(on(cfg.stay_signed_in, &cfg.server, &cfg.offline_user)).collect();
-    thread::spawn(move || offline::tidy(&folder, &keep));
+    if !keep.is_empty() {
+        offline_key::want(true);
+    }
+    thread::spawn(move || {
+        // without the key nobody can read them, so none stays
+        let readable = !keep.is_empty() && settle().is_ok();
+        offline::tidy(&folder, if readable { &keep } else { &[] });
+    });
 }
 
 #[cfg(test)]
@@ -459,7 +485,7 @@ mod tests {
         offline::run();
         // (the line of jobs is the process's: while another test's wait in it, changes wait for the next frame)
         let t = std::time::Instant::now();
-        while !app.offline.changes.is_empty() {
+        while !app.offline.changes.is_empty() && offline_key::state() != Key::Pending {
             assert!(t.elapsed().as_secs() < 20, "the changes were never written");
             app.drain();
             offline::run();
@@ -509,12 +535,15 @@ mod tests {
 
     #[test]
     fn nothing_is_written_unless_it_was_asked_for() {
-        for case in ["switch", "stay", "no keychain", "all on"] {
+        for case in ["switch", "stay", "no keychain", "token file", "refused", "not answered", "all on"] {
             let (mut app, root, _rx) = app("asked-for");
             match case {
                 "switch" => app.settings.offline_copy = false,
                 "stay" => app.login.stay = false,
                 "no keychain" => offline::TEST.set(Some((root.clone(), store::Storage::Off))),
+                "token file" => offline::TEST.set(Some((root.clone(), store::Storage::File))),
+                "refused" => offline_key::TEST.set(Key::Refused),
+                "not answered" => offline_key::TEST.set(Key::Pending),
                 _ => {}
             }
             let (c, _) = visit_two(&mut app);
@@ -522,8 +551,23 @@ mod tests {
             hear(&mut app, vec![]);
             app.finish_copies();
             assert_eq!(on_disk(&root).is_empty(), case != "all on", "{case}");
+            offline_key::TEST.set(Key::Ready);
         }
         assert!(!Settings::default().offline_copy, "off by default");
+    }
+
+    #[test]
+    fn what_was_deleted_before_the_keychain_answered_is_not_in_the_copy() {
+        let (mut app, root, _rx) = app("late-key");
+        let (_, c) = visit_two(&mut app);
+        let gone = format!("text of {c}-1\"");
+        assert!(on_disk(&root).contains(&gone));
+        offline_key::TEST.set(Key::Pending);
+        hear(&mut app, vec![Evt::PostDeleted(format!("{c}-1"), String::new())]);
+        assert!(on_disk(&root).contains(&gone) && app.copies().is_none());
+        offline_key::TEST.set(Key::Ready);
+        hear(&mut app, vec![]);
+        assert!(!on_disk(&root).contains(&gone) && on_disk(&root).contains(&format!("text of {c}-2")));
     }
 
     #[test]
@@ -942,6 +986,18 @@ mod tests {
     }
 
     #[test]
+    fn switching_on_says_when_there_is_no_place_for_the_key() {
+        for (storage, says) in [(store::Storage::Keychain, false), (store::Storage::File, true), (store::Storage::Off, true)] {
+            let (mut app, root, _rx) = app("on-says");
+            offline::TEST.set(Some((root.clone(), storage)));
+            app.login.stay = storage != store::Storage::Off; // (as the login form has it)
+            let on = app.settings.clone();
+            app.offline_switched(&Settings { offline_copy: false, ..on });
+            assert_eq!(app.status.contains("keychain"), says, "{storage:?}: {}", app.status);
+        }
+    }
+
+    #[test]
     fn switching_off_takes_the_copy_off_the_screen() {
         let (mut app, root, _rx) = app("off-shown");
         let (other, c) = visit_two(&mut app);
@@ -986,7 +1042,7 @@ mod tests {
         // what is written then, whoever is signed in
         let written = app.name_nobody(A, || file).expect("the file names somebody");
         assert!(written.offline_user.is_empty() && written.server == A && written.settings.offline_copy);
-        tidy(&Config { stay_signed_in: true, ..written });
+        tidy(&Config { stay_signed_in: true, ..written }, || Ok(()));
         let t = std::time::Instant::now();
         while offline::of_server(&root, A).exists() {
             assert!(t.elapsed().as_secs() < 20, "still there");
@@ -1056,7 +1112,7 @@ mod tests {
         let (mut old, root, _rx) = app("damaged");
         visit_two(&mut old);
         let dir = std::fs::read_dir(offline::of_server(&root, A)).unwrap().next().unwrap().unwrap().path();
-        std::fs::write(dir.join("index.json"), "{").unwrap();
+        std::fs::write(dir.join("index.bin"), "{").unwrap();
         let (mut app, _rx) = restarted(&old);
         app.events.send(no_connection());
         app.drain();
@@ -1070,20 +1126,22 @@ mod tests {
         let root = place_for_copies("tidy");
         let servers = ["https://a.test", "https://b.test", "https://c.test", "https://gone.test"];
         let there = || servers.map(|s| offline::of_server(&root, s).exists());
-        let start = |on: bool| {
+        let start = |on: bool, key: Result<(), String>| {
+            let readable = on && key.is_ok();
             for s in servers {
                 Place::new(&root, s, "u1").unwrap().save(Open { entry: Entry { id: "c".into(), team: String::new(), kind: "D".into(), name: "d".into(), title: "t".into() }, at: 1, names: Default::default(), posts: vec![], whole: false, replies: true, thread: None, username: "u".into(), confirmed: store::unix_now(), teams: vec![] });
             }
             let other = |s: &str, stay| store::Profile { server: s.into(), stay_signed_in: stay, offline_user: "u1".into(), ..Default::default() };
-            tidy(&Config { server: servers[0].into(), offline_user: "u1".into(), others: vec![other(servers[1], true), other(servers[2], false)], settings: Settings { offline_copy: on, ..Default::default() }, ..Default::default() });
-            let want = [on, on, false, false];
+            tidy(&Config { server: servers[0].into(), offline_user: "u1".into(), others: vec![other(servers[1], true), other(servers[2], false)], settings: Settings { offline_copy: on, ..Default::default() }, ..Default::default() }, move || key);
+            let want = [readable, readable, false, false];
             let t = std::time::Instant::now();
             while there() != want {
                 assert!(t.elapsed().as_secs() < 20, "{:?}", there());
                 thread::sleep(std::time::Duration::from_millis(5));
             }
         };
-        start(true);
-        start(false);
+        start(true, Ok(()));
+        start(false, Ok(()));
+        start(true, Err("the keychain said no".into()));
     }
 }

@@ -277,7 +277,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Reconnect back-off with jitter, 429 Retry-After | have | | | | spec 001; help.md "The connection banner" (`mtl-7m9`) |
 | Live connection through a web proxy | have: environment proxy only, no SOCKS or system settings | `WS /websocket` over HTTP `CONNECT` | | | help.md "Web proxy"; `src/wsproxy.rs` (`mtl-227`) |
 | Sidebar cost with thousands of channels | have | | | | rows sorted only on change, 0.28 to 0.30 ms at 3500 channels (`mtl-n1ts`); `src/sidebar.rs` |
-| Optimistic send, Retry or Delete on a failed post; message cache for reading offline | have; sending server-tested | `POST /posts` (pending_post_id) | | | pending row, Retry, Delete (help.md "Writing"); the cache is off by default (spec 078) |
+| Optimistic send, Retry or Delete on a failed post; message cache for reading offline | have; sending server-tested | `POST /posts` (pending_post_id) | | | pending row, Retry, Delete (help.md "Writing"); the cache is off by default and encrypted (spec 078) |
 
 ## Summary
 

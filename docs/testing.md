@@ -10,7 +10,7 @@ handler. Under `cfg!(test)` each of these is a scratch folder of the test proces
 | Home, config, cache, Downloads, runtime and swept temp folder | `matterless-testuser-<pid>` in the temp folder, owner only; the next run removes those over a day old | `src/userdirs.rs` |
 | Login item | written to the scratch folder; on Windows (registry) nothing | `autostart::set` |
 | Pasted pictures, single-instance lock and port, own word list on Linux | in the scratch folder | `attach`, `instance`, `spell` |
-| Settings file, keychain | nothing is read or saved | `Config::load`, `Config::save`, `store::storage` |
+| Settings file, keychain | nothing is read or saved; offline copies are sealed with a fixed key | `Config::load`, `Config::save`, `store::storage`, `offline_key::key` |
 | System spell checker | not built into a test | `spell::open` |
 | Clipboard | files on it are not read; a copy stays in egui's output (only eframe hands it on, and no test runs eframe) | `attach::clipboard_files` |
 | File dialogs | as if closed | `attach::pick`, `files::download_as` |

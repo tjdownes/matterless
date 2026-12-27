@@ -4,7 +4,7 @@
 //! The folders of the saved copies (`offline`): whether they can be trusted, the few things that are done to files in them, and which of the
 //! running apps has them.
 
-use crate::attach;
+use crate::{attach, offline_key};
 use serde::de::DeserializeOwned;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -131,7 +131,7 @@ pub fn remove(p: &Path) -> std::io::Result<()> {
     gone.or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) })
 }
 
-/// At most `max` bytes of an ordinary file of mine, read strictly. What it is, is asked of the open file; a link is not followed and a pipe
+/// What was sealed into an ordinary file of mine of at most `max` bytes, read strictly. What it is, is asked of the open file; a link is not followed and a pipe
 /// not waited for.
 pub fn read<T: DeserializeOwned>(file: &Path, max: usize) -> Option<T> {
     if !std::fs::symlink_metadata(file).ok()?.is_file() {
@@ -144,7 +144,7 @@ pub fn read<T: DeserializeOwned>(file: &Path, max: usize) -> Option<T> {
     }
     let mut data = Vec::new();
     f.take(max as u64 + 1).read_to_end(&mut data).ok()?;
-    if data.len() > max { None } else { serde_json::from_slice(&data).ok() }
+    if data.len() > max { None } else { serde_json::from_slice(&offline_key::open(file, data)?).ok() }
 }
 
 /// Which of the running apps has the copies.

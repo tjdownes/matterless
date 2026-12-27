@@ -20,6 +20,7 @@ impl App {
         if self.login.stay {
             let (pat, to, old) = (self.token_login, server.clone(), store::Forget::waiting(&server));
             self.change_store(true, move || set(&to, &token, pat).and_then(|()| old.done()));
+            self.ask_copy_key();
         } else {
             self.forget_saved(&server);
         }

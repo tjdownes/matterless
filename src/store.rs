@@ -595,6 +595,35 @@ pub fn token_clear(server: &str) -> Result<(), String> {
     }
 }
 
+/// The name of the key of the offline copies (`offline_key`) in the keychain; no server's, those are addresses.
+const COPY_KEY: &str = "offline copy key";
+pub const NO_KEY_PLACE: &str = "the key that encrypts them can only be kept in the keychain, which this run of the app does not use";
+
+/// Only ever in the keychain: with the sign-in in a file, or nowhere, there is no key and so no copy.
+fn copy_key<T>(what: &str, ask: impl FnOnce(keyring::Entry) -> keyring::Result<T>) -> Result<Option<T>, String> {
+    if storage() != Storage::Keychain {
+        return Err(NO_KEY_PLACE.into());
+    }
+    match entry(COPY_KEY).and_then(ask) {
+        Ok(v) => Ok(Some(v)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("could not {what} their key in the keychain: {e}")),
+    }
+}
+
+pub fn copy_key_get() -> Result<Option<Vec<u8>>, String> {
+    copy_key("read", |e| e.get_secret())
+}
+
+pub fn copy_key_set(key: &[u8]) -> Result<(), String> {
+    copy_key("save", |e| e.set_secret(key)).map(drop)
+}
+
+/// A missing entry counts as success, and so does a keychain that is not used.
+pub fn copy_key_clear() -> Result<(), String> {
+    if storage() == Storage::Keychain { copy_key("delete", |e| e.delete_credential()).map(drop).map_err(|e| format!("The saved messages are deleted, but the app {e}")) } else { Ok(()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

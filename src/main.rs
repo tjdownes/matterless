@@ -68,6 +68,7 @@ mod navkeys;
 mod notify;
 mod offline;
 mod offline_dir;
+mod offline_key;
 mod offline_ui;
 mod osprefs;
 mod outbox;
@@ -611,13 +612,19 @@ impl App {
             attach::clean_stale(); // pasted pictures of an earlier run
             thread::spawn(move || worker(cmd_rx, out));
             thread::spawn(files::sweep_stale);
-            offline_ui::tidy(&cfg);
+            offline_ui::tidy(&cfg, offline_key::settle);
         } // demo: no worker, so every command is dropped (its receiver goes away here)
         ctx.set_theme(cfg.settings.theme_preference()); // the first frame's background is the saved theme's, not a white flash
         if cfg.stay_signed_in && !cfg.server.is_empty() && store::storage() != store::Storage::Off {
             // the keychain can take a moment (or ask for a password): never on the thread that paints the first frame
-            let (out, server) = (out2.clone(), cfg.server.clone());
-            thread::spawn(move || out.send(Evt::Stored(store::token_get(&server))));
+            let (out, server, copies) = (out2.clone(), cfg.server.clone(), live && cfg.settings.offline_copy);
+            thread::spawn(move || {
+                let token = store::token_get(&server);
+                if copies {
+                    let _ = offline_key::settle(); // (`on_stored` asks whether there is a copy; a failure is told after the sign-in)
+                }
+                out.send(Evt::Stored(token));
+            });
         }
         let mut app = Self {
             tx,
