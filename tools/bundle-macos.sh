@@ -35,7 +35,10 @@ cp THIRD-PARTY-NOTICES.md "$APP/Contents/Resources/THIRD-PARTY-NOTICES.md"
 # Notices and the written source offer for the Homebrew libraries copied below, generated from the exact ones this build links (GPL-3.0 section 6).
 tools/ffmpeg-notices.sh "$APP/Contents/Resources"
 for f in THIRD-PARTY-FFMPEG.md SOURCE-OFFER.md; do
-  cmp -s "$f" "$APP/Contents/Resources/$f" || echo "WARNING: $f in the repository differs from this build's Homebrew versions: run tools/ffmpeg-notices.sh and commit it (the app's About window shows the checked-in copy)" >&2
+  cmp -s "$f" "$APP/Contents/Resources/$f" || {
+    echo "WARNING: $f in the repository differs from this build's Homebrew versions: run tools/ffmpeg-notices.sh and commit it (the app's About window shows the checked-in copy)" >&2
+    diff "$f" "$APP/Contents/Resources/$f" | head -60 >&2 || true # what differs, so the log says which versions to match
+  }
 done
 
 cat > "$APP/Contents/Info.plist" <<PLIST
