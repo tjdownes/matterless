@@ -204,14 +204,28 @@ pub fn elsewhere(root: &Path) -> bool {
     base(root) && lock_file(root).exists() && first(root) == Turn::Elsewhere
 }
 
+/// The lock file is empty while there may be a key in the keychain, and one byte long once it was deleted. It is never deleted itself: two
+/// running apps could then each hold one of that name.
+fn set_key_deleted(root: &Path, unless: impl FnOnce() -> bool, deleted: bool) {
+    let held = lock(&HELD);
+    if let Some((_, f)) = held.iter().find(|h| h.0 == lock_file(root)).filter(|_| !unless()) {
+        let _ = f.set_len(deleted.into()); // (not noted: the keychain is asked once more than needed)
+    }
+}
+
+/// Before a key is made or used, and after `offline_key::want(true)`.
+pub fn may_have_key(root: &Path) {
+    if first(root) == Turn::Mine {
+        set_key_deleted(root, || false, false);
+    }
+}
+
 /// The switch is off: its key goes from the keychain, if it did not when the switch was used. The lock file says that there may be one, so who
-/// never used the switch is asked nothing; it goes last. `settle` is `offline_key::settle`.
-/// (Switched on again meanwhile, the next use makes and takes a new one.)
-pub fn end_use(root: &Path, settle: impl FnOnce() -> Result<(), String>) {
-    if base(root) && lock_file(root).exists() && first(root) == Turn::Mine && settle().is_ok() {
-        let mut held = lock(&HELD);
-        held.retain(|h| h.0 != lock_file(root)); // (closed first, for Windows)
-        let _ = remove(&lock_file(root));
+/// never used the switch is asked nothing. `settle` and `wanted` are those of `offline_key`.
+pub fn end_use(root: &Path, settle: impl FnOnce() -> Result<(), String>, wanted: impl FnOnce() -> bool) {
+    let may_be = || std::fs::symlink_metadata(lock_file(root)).is_ok_and(|m| m.len() == 0);
+    if base(root) && may_be() && first(root) == Turn::Mine && settle().is_ok() {
+        set_key_deleted(root, wanted, true); // (not if the switch was used meanwhile)
     }
 }
 

@@ -90,6 +90,10 @@ pub fn want(on: bool) {
     KEEPER.want(on);
 }
 
+pub fn wanted() -> bool {
+    lock(&KEEPER.now).wanted
+}
+
 /// Fetch the key, make it the first time, or delete it. Not on the window's thread.
 pub fn settle() -> Result<(), String> {
     #[cfg(test)]

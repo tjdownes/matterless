@@ -179,6 +179,7 @@ impl App {
         if self.offline.lost.len() >= WAITING {
             self.offline.lost.clear();
             self.offline.flooded = true;
+            self.chan.owed = true; // the list that ends it
             if self.keeps_copies() && offline::root().is_some() {
                 self.forfeit_copies();
             }
@@ -189,8 +190,8 @@ impl App {
     fn forfeit_copies(&mut self) {
         self.offline.forget_waiting();
         let server = self.server.clone();
-        if !server.is_empty() && offline::folder().is_some_and(|f| offline::wipe(&f, Some(&server)).is_err()) {
-            self.wipe_copies(&server); // (says why, and has the next start try again)
+        if !server.is_empty() && offline::folder().is_some_and(|f| offline::wipe(&f, Some(&server)).is_err()) && !self.offline.user.is_empty() {
+            self.wipe_copies(&server); // (says why, and has the next start try again: once, then nobody is named)
         }
     }
 
@@ -243,7 +244,8 @@ impl App {
         match offline_key::state() {
             Key::Ready => {}
             Key::Pending if !self.offline.full() => return, // (the frame after the keychain's answer goes on from here)
-            _ => return self.forfeit_copies(),
+            _ if self.offline.waits() => return self.forfeit_copies(),
+            _ => return self.offline.dirty = false, // (refused: nothing is written in this run)
         }
         if self.offline.full() || offline::idle() {
             self.push_changes();
@@ -292,6 +294,7 @@ impl App {
         let entry = Entry { id: c.id.clone(), team, kind: c.kind.clone(), name: Name::new(&c.name).0, title: Name::new(&self.label(c)).0 };
         let whole = !self.list.more && self.posts.len() <= offline::POSTS;
         let open = Open { entry, at: store::unix_now() * 1000, names, posts, whole, replies: !self.caps.crt, thread, username: self.me.as_ref().map_or(String::new(), |m| Name::new(&m.username).0), confirmed: self.offline.confirmed, teams: self.teams.clone() };
+        self.push_changes(); // first: an older list may not know this channel yet
         offline::push(&place, move |p| p.save(open));
         self.write_copies();
     }
@@ -445,8 +448,10 @@ impl App {
     /// Copies are to be kept and there is no key yet: the keychain is asked, on a thread. The status line hears of a failure.
     pub(crate) fn ask_copy_key(&mut self) {
         if self.keeps_copies() && offline_key::state() != Key::Ready {
-            let _ = offline::root(); // (its lock file says at later starts that there may be a key to delete: `offline_dir::end_use`)
             offline_key::want(true);
+            if let Some(root) = offline::root() {
+                offline::may_have_key(&root);
+            }
             self.change_store(false, offline_key::settle);
         }
     }
@@ -463,10 +468,10 @@ impl App {
 
     /// The settings to write, if they named somebody. `load`: the file, when nobody is signed in.
     fn name_nobody(&mut self, server: &str, load: impl FnOnce() -> Config) -> Option<Config> {
-        if server == self.server || server == self.login.url {
-            self.offline.user.clear();
-        }
         let mut named = false;
+        if server == self.server || server == self.login.url {
+            named |= !std::mem::take(&mut self.offline.user).is_empty(); // (signed in, `config_now` is made from it)
+        }
         for p in self.servers.others.iter_mut().filter(|p| p.server == server) {
             named |= !std::mem::take(&mut p.offline_user).is_empty();
         }
@@ -516,10 +521,13 @@ pub(crate) fn tidy(cfg: &Config, settle: impl FnOnce() -> Result<(), String> + S
         if off {
             offline::tidy(&folder, &[]);
             if keychain {
-                offline::end_use(&folder, settle); // (in a run without one a key would only seem to be deleted)
+                offline::end_use(&folder, settle, offline_key::wanted); // (in a run without one a key would only seem to be deleted)
             }
         } else {
             // without the key nobody can read them, so none stays
+            if keychain && !keep.is_empty() {
+                offline::may_have_key(&folder);
+            }
             let readable = !keep.is_empty() && settle().is_ok();
             offline::tidy(&folder, if readable { &keep } else { &[] });
         }
@@ -710,7 +718,7 @@ mod tests {
         assert!(!on_disk(&root).contains(&format!("c-{one}")) && on_disk(&root).contains(&format!("c-{two}")));
         // too many to remember: all go, and nothing is written until the server's list
         app.lose_copy("more".into());
-        assert!(app.offline.flooded && app.offline.lost.is_empty() && !on_disk(&root).contains("text of"));
+        assert!(app.offline.flooded && app.chan.owed && app.offline.lost.is_empty() && !on_disk(&root).contains("text of"));
         app.lose_copy("still more".into());
         assert!(app.offline.lost.is_empty());
         let live = |id: &str| Evt::PostedLive(post(&two, id, 2000, json!({})), "O".into());
@@ -1199,6 +1207,55 @@ mod tests {
             assert!(t.elapsed().as_secs() < 20, "still there");
             thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_deletion_that_failed_while_signed_in_is_said_once_and_left_to_the_next_start() {
+        let (mut app, root, _rx) = app("retry-in");
+        visit_two(&mut app);
+        assert!(!app.config(A).offline_user.is_empty() && app.logged_in);
+        let mode = |m| std::fs::set_permissions(offline::of_server(&root, A), std::os::unix::fs::PermissionsExt::from_mode(m)).unwrap();
+        // what `wipe_copies` writes
+        let me = app.offline.user.clone();
+        let written = app.name_nobody(A, || panic!("signed in: not from the file")).expect("the settings named me");
+        assert!(written.offline_user.is_empty() && written.server == A);
+        app.offline.user = me;
+        offline_key::TEST.set(Key::Pending);
+        app.copy_gone(&HashSet::from(["gone".to_string()]));
+        mode(0o500);
+        app.finish_copies();
+        assert!(app.status.contains("could not be deleted") && app.config(A).offline_user.is_empty(), "{}", app.status);
+        offline_key::TEST.set(Key::Refused);
+        app.status.clear();
+        app.copy_gone(&HashSet::from(["gone2".to_string()]));
+        app.offline_tick();
+        assert!(app.status.is_empty() && !app.offline.waits(), "not said again: {}", app.status);
+        mode(0o700);
+        offline_key::TEST.set(Key::Ready);
+    }
+
+    #[test]
+    fn a_new_message_deletes_nothing_when_the_keychain_refused() {
+        let (mut app, root, _rx) = app("refused-new");
+        visit_two(&mut app);
+        offline_key::TEST.set(Key::Refused);
+        app.offline.dirty = true;
+        app.offline_tick();
+        assert!(!app.offline.dirty && on_disk(&root).contains("text of"), "(the start deletes them)");
+        offline_key::TEST.set(Key::Ready);
+    }
+
+    #[test]
+    fn a_list_from_before_i_joined_does_not_delete_the_new_copy() {
+        let (mut app, root, _rx) = app("list-first");
+        let (_, c) = visit_two(&mut app);
+        let old = c.clone();
+        app.keep_copies(move |e| e.id != old); // a list without this channel still waits when it is written
+        app.offline.dirty = true;
+        app.save_copy();
+        offline::run();
+        assert!(!app.offline.waits() && on_disk(&root).contains(&format!("text of {c}")));
     }
 
     #[test]
