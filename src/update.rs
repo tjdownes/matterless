@@ -186,8 +186,11 @@ fn latest(now: Timestamp) -> String {
     (now + SignedDuration::from_hours(24)).strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// What a check says of a newer release without a file for this system. `App::on_update` takes it for an answer, not for a failure.
+pub const NOT_HERE: &str = "No newer version for this system.";
+
 /// The whole check, for the pool: manifest, signature, then `update_core::evaluate` (which verifies before it parses). `Ok(None)`: up to
-/// date. `seen` is `State::seen`.
+/// date; `Err(NOT_HERE)`: a newer one, but not for this system. `seen` is `State::seen`.
 /// shortcut: the two files are two requests, so a release published between them fails the signature check (closed: nothing is offered,
 /// the next check works).
 pub fn check(seen: &str) -> Result<Option<Offer>, String> {
@@ -198,7 +201,12 @@ fn check_with(fetch: impl Fn(&str, usize) -> Result<Vec<u8>, String>, key: &str,
     let manifest = fetch(MANIFEST_URL, MANIFEST_MAX)?;
     let sig = fetch(SIG_URL, SIG_MAX)?;
     let (os, arch) = system();
-    update_core::evaluate(key, &manifest, &sig, &Client { version: env!("CARGO_PKG_VERSION"), os, arch, kind: crate::update_install::kind(), seen, latest: &latest(Timestamp::now()) })
+    let version = env!("CARGO_PKG_VERSION");
+    let found = update_core::evaluate(key, &manifest, &sig, &Client { version, os, arch, kind: crate::update_install::kind(), seen, latest: &latest(Timestamp::now()) })?;
+    if found.is_none() && update_core::is_newer(version, &update_core::parse_manifest(&manifest)?.version)? {
+        return Err(NOT_HERE.into());
+    }
+    Ok(found)
 }
 
 /// The one line a manual check shows when it fails.
@@ -258,6 +266,21 @@ mod tests {
         assert_eq!(check(&old, &public, &new).err().as_deref(), Some(update_core::OLDER));
         assert!(check(&day(3), &public, "").is_err_and(|e| e.contains("future")));
         assert!(check(&new, &update_core::keypair([8; 32]).1, "").is_err_and(|e| e.contains("signature")));
+    }
+
+    #[test]
+    fn a_newer_release_without_a_file_for_this_system_is_told_from_no_newer_one() {
+        let (private, public) = update_core::keypair([7; 32]);
+        let check = |version: &str, kind: &str| {
+            let asset = update_core::Asset { kind: kind.into(), ..offer(version).asset };
+            let m = update_core::Manifest { schema: 1, version: version.into(), published_at: "2026-12-21T10:00:00Z".into(), release_notes: String::new(), assets: vec![asset] };
+            let m = serde_json::to_vec(&m).unwrap();
+            let sig = update_core::sign(&private, &m).unwrap().into_bytes();
+            check_with(|url, _| Ok(if url == SIG_URL { sig.clone() } else { m.clone() }), &public, "")
+        };
+        assert_eq!(check("99.0.0", "store").unwrap_err(), NOT_HERE);
+        assert_eq!(check(env!("CARGO_PKG_VERSION"), "store").unwrap(), None);
+        assert_eq!(check("0.0.1", "dmg").unwrap(), None);
     }
 
     #[test]

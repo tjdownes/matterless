@@ -368,6 +368,23 @@ fn broken_attachment_metadata_never_fails_the_page() {
     }
 }
 
+/// serde_json reads an object that begins with one of these keys in a way of its own when its feature `raw_value` or `arbitrary_precision` is
+/// on, and any dependency can switch those on for the whole app (`deny.toml` forbids it). Then one post could fail its page, or pass off
+/// a text as real props.
+#[test]
+fn a_key_that_serde_json_uses_itself_is_plain_data_in_a_post() {
+    for key in ["$serde_json::private::RawValue", "$serde_json::private::Number"] {
+        for value in ["1", "null", r#""{\"username\":\"mallory\"}""#, r#""12""#] {
+            for field in ["props", "metadata"] {
+                let body = format!(r#"{{"order":["b","a"],"posts":{{"a":{{"id":"a","user_id":"u","channel_id":"c","message":"m","{field}":{{"{key}":{value}}}}},
+                    "b":{{"id":"b","user_id":"u","channel_id":"c","message":"m","props":{{"{key}":{value},"username":"bob"}}}}}}}}"#);
+                let p = super::oldest_first(&body).unwrap_or_else(|e| panic!("{field} {key} {value}: {e}"));
+                assert_eq!((p.len(), p[0].props.about.len(), p[1].props.about.as_slice()), (2, 0, ["bob".to_string()].as_slice()), "{field} {key} {value}");
+            }
+        }
+    }
+}
+
 #[test]
 fn acknowledgement_and_burn_events_are_read_and_junk_is_ignored() {
     let ev = |name: &str, data: &str| serde_json::from_str::<serde_json::Value>(&format!(r#"{{"event":"{name}","data":{data}}}"#)).unwrap();

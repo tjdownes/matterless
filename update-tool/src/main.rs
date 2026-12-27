@@ -92,9 +92,20 @@ fn read_key(src: &str) -> R<String> {
     fs::read_to_string(src).map_err(|e| format!("{src}: {e}"))
 }
 
+/// The checks of the app, and that no download is one it would skip without a word (a misspelled name, or a new kind that is not yet in the
+/// lists of `update-core`): the people who need that file would be told that there is no newer version.
+fn check(bytes: &[u8]) -> R<Manifest> {
+    let m = update_core::parse_manifest(bytes)?;
+    let all: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    match all["assets"].as_array().map_or(0, Vec::len) - m.assets.len() {
+        0 => Ok(m),
+        n => Err(format!("{n} download(s) have an os, arch or kind that the app does not know and would skip")),
+    }
+}
+
 fn sign(manifest: &str, key: &str) -> R<()> {
     let bytes = fs::read(manifest).map_err(|e| format!("{manifest}: {e}"))?;
-    update_core::parse_manifest(&bytes)?; // never sign something the app would refuse
+    check(&bytes)?; // never sign something the app would refuse
     let sig = update_core::sign(&read_key(key)?, &bytes)?;
     fs::write(format!("{manifest}.sig"), format!("{sig}\n")).map_err(|e| format!("{manifest}.sig: {e}"))?;
     println!("wrote {manifest}.sig");
@@ -105,7 +116,7 @@ fn verify(manifest: &str, public: &str, sig: &str) -> R<()> {
     let public = fs::read_to_string(public).unwrap_or_else(|_| public.to_string()); // a file, or the key itself
     let (bytes, sig) = (fs::read(manifest).map_err(|e| format!("{manifest}: {e}"))?, fs::read(sig).map_err(|e| format!("{sig}: {e}"))?);
     update_core::verify(&public, &bytes, &sig)?;
-    let m = update_core::parse_manifest(&bytes)?;
+    let m = check(&bytes)?;
     println!("ok: version {}, {} download(s), signature valid", m.version, m.assets.len());
     Ok(())
 }
@@ -148,7 +159,7 @@ fn manifest(dir: &Path, version: &str, notes: &str, published_at: &str, out: &st
     let release_notes = if notes.chars().count() > NOTES_MAX { notes.chars().take(NOTES_MAX - 1).chain(['…']).collect() } else { notes };
     let m = Manifest { schema: 1, version: version.into(), published_at: published_at.into(), release_notes, assets };
     let json = serde_json::to_string_pretty(&m).map_err(|e| e.to_string())? + "\n";
-    update_core::parse_manifest(json.as_bytes())?; // the same checks the app makes
+    check(json.as_bytes())?;
     fs::write(out, &json).map_err(|e| format!("{out}: {e}"))?;
     println!("wrote {out}: version {version}, {} download(s)", m.assets.len());
     Ok(())
@@ -198,6 +209,13 @@ mod tests {
         let m = update_core::parse_manifest(&fs::read(d.join("latest.json")).unwrap()).unwrap();
         assert_eq!((m.assets.len(), m.assets[0].size, m.assets[0].sha256.len()), (1, 9, 64));
         let json = fs::read_to_string(d.join("latest.json")).unwrap();
+        // a download the app would skip: neither signed nor, signed some other way, found good
+        let odd = json.replace("\"dmg\"", "\"DMG\"");
+        fs::write(d.join("odd.json"), &odd).unwrap();
+        assert!(run(&a(&["sign", &s("odd.json"), "--key", &s("keys/update-signing.key")])).unwrap_err().contains("would skip"));
+        let private = fs::read_to_string(d.join("keys").join(KEY_FILE)).unwrap();
+        fs::write(d.join("odd.json.sig"), update_core::sign(&private, odd.as_bytes()).unwrap()).unwrap();
+        assert!(run(&a(&["verify", &s("odd.json"), "--pub", public.trim()])).unwrap_err().contains("would skip"));
         fs::write(d.join("latest.json"), json.replace("things", "thing5")).unwrap();
         assert!(run(&a(&["verify", &s("latest.json"), "--pub", public.trim()])).is_err());
         let _ = fs::remove_dir_all(&d);

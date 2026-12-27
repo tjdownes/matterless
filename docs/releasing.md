@@ -173,14 +173,18 @@ Every release must keep these, or installed copies refuse it (they stay as they 
 
 **What a later manifest may add.** 0.6.0 is the first release that reads `latest.json`, so its rules (`parse_manifest` in `update-core/src/lib.rs`) bind every later one. Installed copies skip or ignore these:
 
-- Downloads for a new system, processor or kind of file. The copy skips an entry whose `os`, `arch` or `kind` is not, letter for letter, in its lists, and looks at nothing else in it. 0.6.0 knows `macos`, `windows`, `linux`; `aarch64`, `x86_64`; `dmg`, `msi`, `appimage`, `deb`. Every entry must still name all three as text. For `update-tool` to write a new one, add it to those lists and to `classify`.
+- Downloads for a new system, processor or kind of file. The copy skips an entry whose `os`, `arch` or `kind` is not, letter for letter, in its lists, and uses nothing else in it. 0.6.0 knows `macos`, `windows`, `linux`; `aarch64`, `x86_64`; `dmg`, `msi`, `appimage`, `deb`. Every entry must still name all three as text. For `update-tool` to write a new one, add it to those lists and to `classify`; until then it refuses to sign or verify such a manifest, so a misspelled name cannot slip through.
 - New fields, in an entry or beside `version`. Old copies ignore them, so a field cannot hold them back: one that said "needs macOS 14" would not stop 0.6.0 from offering the file.
+
+To keep old copies from being offered a file they cannot use (a release that needs a newer macOS, say), publish it under a new `kind` and leave out `dmg`. 0.6.0 then offers nothing and says "No newer version for this system" when asked. (`manifest.yml` insists on exactly one dmg, msi, AppImage and .deb: that check would have to change with it.)
 
 What it may never change, or 0.6.0 refuses the whole manifest or offers nothing:
 
 - An entry with known names has the same fields and rules as now, also when it is for another system: `url` exactly `https://github.com/tjdownes/matterless/releases/download/v<version>/<file>`, `sha256` as 64 lowercase hex digits, `size` from 1 byte to 1 GiB, and each `os`, `arch` and `kind` together only once.
-- Each system keeps an entry under the names it has now. If macOS came only as a `pkg`, or as `universal`, installed copies would never hear of the release.
+- Each system keeps an entry under the names it has now, unless old copies are to be left out on purpose (above). If macOS came only as a `pkg`, or as `universal`, installed copies would never hear of the release.
 - `schema` stays 1; `version` is `X.Y.Z` or `X.Y.Z-prerelease`; `published_at` has the form `YYYY-MM-DDTHH:MM:SSZ`; `release_notes` has at most 8,000 characters. There are 1 to 32 entries, skipped ones included, and the file has at most 64 KiB.
-- The two files keep their names, their place on the newest release and the way they are signed. For a new key see "Key rotation" in spec 072.
+- The two files keep their names, their place on the newest release and the way they are signed.
+
+**A new signing key is not supported by the tools yet** (bead mtl-1hvs). The plan in spec 072 ("Key rotation") is a release that carries the new public key but whose manifest is signed with the old one. `tools/make-manifest.sh`, which `manifest.yml` runs, checks the signature against the key in `src/update_key.rs`, the new one, and would stop. It would have to check against the old key for that release; `UPDATE_SIGNING_KEY` changes only after it.
 
 What CI cannot show, so try it once by hand from one published release to the next: on Windows, that matterless closes before msiexec needs its files, that no "files in use" window appears, that the new version opens, and that Cancel in the progress window leaves the old version; on Ubuntu and Debian, that the package opens in the software centre and installs over the running copy.

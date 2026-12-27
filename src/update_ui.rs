@@ -80,7 +80,8 @@ impl App {
         let u = &mut self.update;
         u.checking = false;
         let wait = |secs: u64| Some(std::time::Instant::now() + std::time::Duration::from_secs(secs));
-        match result {
+        let not_here = matches!(&result, Err(e) if e == update::NOT_HERE);
+        match if not_here { Ok(None) } else { result } {
             Ok(mut found) => {
                 (u.last_check, u.next_at) = (update::now(), wait(update::INTERVAL));
                 if let Some(o) = &found {
@@ -92,7 +93,8 @@ impl App {
                         found = None;
                     }
                 }
-                u.line = found.as_ref().map_or("You have the newest version.".into(), |o| format!("matterless {} is available.", o.version));
+                let none = if not_here { update::NOT_HERE } else { "You have the newest version." };
+                u.line = found.as_ref().map_or(none.into(), |o| format!("matterless {} is available.", o.version));
                 u.dismissed = u.dismissed && found.as_ref().map(|o| &o.version) == u.found.as_ref().map(|o| &o.version); // a newer find shows again
                 replace_found(u, manual, found);
                 self.save_update_prefs();
@@ -323,6 +325,18 @@ mod tests {
         a.on_update(false, Err("the update server answered 503".into()));
         assert_eq!(a.update.line, "Could not check for updates: the update server answered 503");
         assert_eq!(a.update.last_check, 0, "a failure is not a check");
+    }
+
+    #[test]
+    fn a_newer_version_that_is_not_for_this_system_is_an_answer_not_a_failure() {
+        for (result, line) in [(Ok(None), "You have the newest version."), (Err(update::NOT_HERE.to_string()), "No newer version for this system.")] {
+            let mut a = app();
+            a.on_update(false, Ok(Some(offer("0.9.0"))));
+            a.update.last_check = 0;
+            a.on_update(true, result);
+            assert_eq!(a.update.line, line);
+            assert!(a.update.found.is_none() && a.update.last_check > 0, "the next check is in a day, not in an hour");
+        }
     }
 
     #[test]

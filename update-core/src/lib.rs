@@ -16,7 +16,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
+use serde_json::Value;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -50,7 +50,7 @@ pub struct Asset {
 }
 
 /// `latest.json`. The field order is the order the tool writes, so its output is the same every time. From `parse_manifest`, `assets` holds
-/// only the downloads this version knows, possibly none; inside it, `A` is a download's JSON text, not yet read.
+/// only the downloads this version knows, possibly none; inside it, `A` is an `Entry`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Manifest<A = Asset> {
     pub schema: u32,
@@ -189,28 +189,35 @@ fn check_fresh(published_at: &str, seen: &str, latest: &str) -> Result<()> {
     Ok(())
 }
 
-const UNREADABLE: &str = "the update information cannot be read";
+/// A download as listed, before anything is known of it: only its three names must be there, as text.
+#[derive(Deserialize)]
+struct Entry {
+    os: String,
+    arch: String,
+    kind: String,
+    #[serde(default)]
+    url: Value,
+    #[serde(default)]
+    sha256: Value,
+    #[serde(default)]
+    size: Value,
+}
 
-/// A download entry, or None for one of a system, processor or kind of file that only a later version knows; nothing else in that one is
-/// looked at. An entry that does not name all three as text is an error. Read from its own text, so a field given twice is refused.
-fn known_asset(json: &str) -> Result<Option<Asset>> {
-    #[derive(Deserialize)]
-    struct Target {
-        os: String,
-        arch: String,
-        kind: String,
-    }
-    let t: Target = serde_json::from_str(json).map_err(|e| format!("{UNREADABLE}: {e}"))?;
-    if !OSES.contains(&t.os.as_str()) || !ARCHES.contains(&t.arch.as_str()) || !KINDS.contains(&t.kind.as_str()) {
+const BAD_ENTRY: &str = "a download entry in the update information is not valid";
+
+/// None for a download of a system, processor or kind of file that only a later version knows, whatever else it says.
+fn known_asset(e: Entry) -> Result<Option<Asset>> {
+    if !OSES.contains(&e.os.as_str()) || !ARCHES.contains(&e.arch.as_str()) || !KINDS.contains(&e.kind.as_str()) {
         return Ok(None);
     }
-    serde_json::from_str(json).map(Some).map_err(|e| format!("{UNREADABLE}: {e}"))
+    let (Value::String(url), Value::String(sha256), Some(size)) = (e.url, e.sha256, e.size.as_u64()) else { return Err(BAD_ENTRY.into()) };
+    Ok(Some(Asset { os: e.os, arch: e.arch, kind: e.kind, url, sha256, size }))
 }
 
 fn check_asset(a: &Asset, version: &str) -> Result<()> {
     let hash = a.sha256.len() == 64 && a.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     if !hash || a.size == 0 || a.size > ASSET_MAX_BYTES || !download_url_ok(&a.url, version) {
-        return Err("a download entry in the update information is not valid".into());
+        return Err(BAD_ENTRY.into());
     }
     Ok(())
 }
@@ -220,7 +227,7 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
     if bytes.len() > MANIFEST_MAX {
         return Err("the update information is too large".into());
     }
-    let m: Manifest<Box<RawValue>> = serde_json::from_slice(bytes).map_err(|e| format!("{UNREADABLE}: {e}"))?;
+    let m: Manifest<Entry> = serde_json::from_slice(bytes).map_err(|e| format!("the update information cannot be read: {e}"))?;
     parse_version(&m.version)?;
     if m.schema != SCHEMA || !is_time(&m.published_at) {
         return Err("the update information is not in a form this version understands".into());
@@ -229,8 +236,8 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
         return Err("the update information is not in a form this version understands".into());
     }
     let mut assets: Vec<Asset> = Vec::new();
-    for json in &m.assets {
-        let Some(a) = known_asset(json.get())? else { continue };
+    for e in m.assets {
+        let Some(a) = known_asset(e)? else { continue };
         check_asset(&a, &m.version)?;
         if assets.iter().any(|b| (&b.os, &b.arch, &b.kind) == (&a.os, &a.arch, &a.kind)) {
             return Err("the update information lists a download twice".into());
@@ -593,6 +600,16 @@ mod tests {
         // a known one twice, with an unknown one between
         let twice = format!("{good},{},{good}", good.replace("\"msi\"", "\"msix\""));
         assert!(signed_offer(&with_entries(&twice)).unwrap_err().contains("twice"));
+    }
+
+    #[test]
+    fn a_field_given_twice_is_refused_however_it_is_spelled() {
+        let good = serde_json::to_string(&asset("0.7.0", "windows", "x86_64", "msi")).unwrap();
+        for twice in [r#""os":"linux""#, r#""\u006fs":"linux""#, r#""arch":"aarch64""#, r#""kind":"rpm""#, r#""url":"x""#, r#""ur\u006c":"x""#, r#""sha256":"x""#, r#""size":1"#] {
+            for bad in [good.replacen('{', &format!("{{{twice},"), 1), good.replace('}', &format!(",{twice}}}"))] {
+                assert!(signed_offer(&with_entries(&bad)).unwrap_err().contains("duplicate field"), "{bad}");
+            }
+        }
     }
 
     #[test]

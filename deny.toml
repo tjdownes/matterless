@@ -27,6 +27,12 @@ exceptions = [{ crate = "epaint_default_fonts", allow = ["Ubuntu-font-1.0"] }]
 multiple-versions = "allow"
 wildcards = "allow" # the path dependencies (url-handler, taskbar-badge, spell-win) have no version
 
+# With either, serde_json reads an object with a certain first key in a way of its own, so one post could fail its whole page or pass off
+# text as real props (test: a_key_that_serde_json_uses_itself_is_plain_data_in_a_post). Features count for the whole app.
+[[bans.features]]
+crate = "serde_json"
+deny = ["raw_value", "arbitrary_precision"]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
