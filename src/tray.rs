@@ -62,7 +62,7 @@ fn tray_shown() -> bool {
     {
         use launcher::ask;
         let names: Vec<String> = ask("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames", &()).unwrap_or_default();
-        own_item(&names, std::process::id()).is_some_and(|item| ask::<()>(item, "/StatusNotifierItem", "org.freedesktop.DBus.Peer", "Ping", &()).is_some())
+        icon_answers(&names, std::process::id(), |item| ask::<()>(item, "/StatusNotifierItem", "org.freedesktop.DBus.Peer", "Ping", &()).is_some())
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -70,12 +70,13 @@ fn tray_shown() -> bool {
     }
 }
 
-/// The name of this process's tray icon on the session bus, when something there shows such icons.
-/// shortcut: in a Flatpak or Snap `ksni` takes no name, so closing the window quits there; ask `tray-icon` for the name if we ever ship one.
+/// Whether something on the session bus shows tray icons and this process's own, if it has a name there, `answers`.
+/// shortcut: an icon without a name counts as shown, cut off or not, also when its name has left the bus. `ksni` takes none in a Flatpak or
+/// Snap, nor when a program from a Snap (a terminal, an editor) started the app; ask `tray-icon` for the icon's address once it tells.
 #[cfg(any(test, target_os = "linux"))]
-fn own_item(names: &[String], pid: u32) -> Option<&str> {
+fn icon_answers(names: &[String], pid: u32, answers: impl FnOnce(&str) -> bool) -> bool {
     let mine = format!("org.kde.StatusNotifierItem-{pid}-");
-    names.iter().any(|n| n == "org.kde.StatusNotifierWatcher").then(|| names.iter().find(|n| n.starts_with(&mine)))?.map(String::as_str)
+    names.iter().any(|n| n == "org.kde.StatusNotifierWatcher") && names.iter().find(|n| n.starts_with(&mine)).is_none_or(|n| answers(n))
 }
 
 /// The app icon, with the taskbar badge (`taskbar_badge::overlay_bitmap`) over its bottom right quarter when something waits.
@@ -163,7 +164,8 @@ impl App {
             return;
         }
         let quit = self.tray.signals.quit.swap(false, Ordering::Relaxed);
-        // shortcut: on Linux this asks the session bus on the UI thread, once per click of the close button (a second when the icon is cut off)
+        // shortcut: on Linux this asks the session bus on the UI thread, when the icon is made and at each click of the close button:
+        // two questions of at most 1 s each (the second only waits when the icon is cut off), and no limit on connecting, if nothing did before
         if !quit && self.settings.tray && self.settings.close_to_tray && self.tray.icon.is_some() && can_hide_windows() && tray_shown() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // hiding a full-screen window leaves an empty Space on a Mac: the first close only leaves full screen
@@ -225,7 +227,7 @@ impl App {
                     Ok(icon) => {
                         (self.tray.icon, self.tray.shown) = (Some(icon), self.badge.clone());
                         if !tray_shown() {
-                            self.status = "This desktop shows no tray icons (GNOME needs an AppIndicator extension), so closing the window quits.".into();
+                            self.status = "This desktop shows no tray icons (GNOME needs an AppIndicator extension) or the icon does not answer, so closing the window quits.".into();
                         }
                     }
                     Err(e) => {
@@ -256,12 +258,20 @@ mod tests {
     }
 
     #[test]
-    fn only_the_icon_of_this_process_counts_and_only_where_icons_are_shown() {
-        let names = |n: &[&str]| n.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    fn closing_hides_unless_nothing_shows_icons_or_ours_does_not_answer() {
         let (watcher, other, mine) = ("org.kde.StatusNotifierWatcher", "org.kde.StatusNotifierItem-123-1", "org.kde.StatusNotifierItem-12-2");
-        assert_eq!(own_item(&names(&[":1.5", other, mine, watcher]), 12), Some(mine));
-        assert_eq!(own_item(&names(&[other, watcher]), 12), None, "another program's");
-        assert_eq!(own_item(&names(&[other, mine]), 12), None, "nothing shows it");
+        let shown = |names: &[&str], alive: bool| {
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            icon_answers(&names, 12, |item| {
+                assert_eq!(item, mine, "only this process's icon is asked");
+                alive
+            })
+        };
+        assert!(shown(&[":1.5", other, mine, watcher], true));
+        assert!(!shown(&[":1.5", other, mine, watcher], false), "cut off");
+        assert!(shown(&[other, watcher], false), "no name of ours: started from a Snap");
+        assert!(!shown(&[other, mine], true), "nothing shows it");
+        assert!(!shown(&[], true), "the bus did not answer");
     }
 
     #[test]
