@@ -101,12 +101,12 @@ pub(crate) fn step(at: usize, n: usize, cols: usize, key: egui::Key) -> usize {
     }
 }
 
-/// What a click (or Enter) on a file does: see it here, play it here, hand it to the system's program, or only show its menu.
+/// What a click (or Enter) on a file does: see it here, play it here, or show its menu. Handing a file to another program is never
+/// the click itself: it is the menu's labelled **Open** (docs/decisions.md, 2026-12-26).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Primary {
     View,
     Play,
-    Open,
     Menu,
 }
 
@@ -117,7 +117,6 @@ pub(crate) fn primary(r: &Row, video_ok: bool, burn: bool) -> Primary {
         _ if burn => Primary::Menu,
         _ if preview::can_view(&info) => Primary::View,
         _ if video_ok && preview::can_play(&info, false) => Primary::Play,
-        _ if can_open(&r.raw_name) => Primary::Open,
         _ => Primary::Menu,
     }
 }
@@ -156,6 +155,8 @@ pub(super) struct Look {
     /// Where the list was scrolled to last frame, and whether it stood still then: pictures are only asked for at rest.
     offset: f32,
     still: bool,
+    /// The status line as a screen reader last heard it.
+    said: String,
 }
 
 /// What one frame of the window asked for.
@@ -186,6 +187,8 @@ struct Draw<'a> {
     view: View,
     twelve: bool,
     year: i16,
+    /// How many files are shown: each says its place among them.
+    n: usize,
 }
 
 const GAP: f32 = 12.0;
@@ -216,6 +219,10 @@ fn one_line(ui: &egui::Ui, text: &str, size: f32, color: Color32, width: f32) ->
 impl Draw<'_> {
     fn burn(&self, id: &str) -> bool {
         self.burning.contains(id) || self.app.burn.files.borrow().contains(id)
+    }
+
+    fn prim(&self, r: &Row) -> Primary {
+        primary(r, self.app.pics.video_ok, self.burn(&r.id))
     }
 
     fn who(&self, r: &Row) -> String {
@@ -266,14 +273,14 @@ impl Draw<'_> {
         let burn = self.burn(&r.id);
         let picked = self.look.picked.contains(&r.id);
         let risky = is_risky(&r.raw_name);
-        let prim = primary(r, self.app.pics.video_ok, burn);
+        let prim = self.prim(r);
         let who = self.who(r);
         let date = when(r.create_at);
         let short = date.as_ref().map_or_else(String::new, |d| short_date(d, self.year));
         let full = || date.as_ref().map_or_else(String::new, |d| crate::settings::format_date_time(d, self.twelve, true)); // (only a tooltip or a screen reader asks)
         let size = media::human_size(r.size);
         let note = if burn { ", burn-on-read: view it at its message" } else if risky { ", program or script: only Save" } else { "" };
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, picked, format!("{}, {}, {size}, from {who}, {}{note}", r.name, kind_of(r).word(), full())));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, picked, format!("{}, {}, {size}, from {who}, {}{note}, {} of {}", r.name, kind_of(r).word(), full(), idx + 1, self.n)));
         if self.look.focus.as_deref() == Some(r.id.as_str()) {
             resp.request_focus();
             out.focused = true;
@@ -287,29 +294,28 @@ impl Draw<'_> {
             ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
         }
         if resp.clicked() {
-            let (mods, space) = ui.input(|i| (i.modifiers, i.key_pressed(egui::Key::Space)));
+            resp.request_focus(); // the keyboard goes on from the file that was clicked (arrows, Cmd/Ctrl+A)
+            let mods = ui.input(|i| i.modifiers);
             let info = || preview::row_info(r);
             out.act = match prim {
                 _ if mods.shift && self.look.anchor.is_some() => Some(Act::Range(idx)),
                 _ if mods.command || !self.look.picked.is_empty() => Some(Act::Toggle(idx)),
                 Primary::View => Some(Act::View(info())),
                 Primary::Play => Some(Act::Play(info())),
-                // Space only looks: it never hands a file to another program
-                Primary::Open if !(space && resp.has_focus()) => Some(Act::Save { id: r.id.clone(), name: r.raw_name.clone(), open: true }),
-                _ => None,
+                Primary::Menu => None,
             };
         }
         // (a click that selects opens no menu)
         if prim == Primary::Menu && self.look.picked.is_empty() && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
-            egui::Popup::menu(&resp).id(id.with("menu")).show(|ui| self.menu(ui, r, prim, burn, risky, picked, idx, out));
+            egui::Popup::menu(&resp).id(id.with("menu")).show(|ui| self.menu(ui, r, idx, out));
         }
-        resp.context_menu(|ui| self.menu(ui, r, prim, burn, risky, picked, idx, out));
+        resp.context_menu(|ui| self.menu(ui, r, idx, out));
         let grid = self.view == View::Grid;
         let more_at = if grid { egui::pos2(rect.right() - 16.0, rect.bottom() - TILE_TEXT + 17.0) } else { egui::pos2(rect.right() - 20.0, rect.center().y) };
         // (reached by Tab only from its own file: one stop per file, not two)
         let more = ui.interact(egui::Rect::from_center_size(more_at, vec2(24.0, 24.0)), more_id, if near { Sense::click() } else { Sense::CLICK });
         more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Actions for {}", r.name)));
-        egui::Popup::menu(&more).show(|ui| self.menu(ui, r, prim, burn, risky, picked, idx, out));
+        egui::Popup::menu(&more).show(|ui| self.menu(ui, r, idx, out));
         if !ui.is_rect_visible(rect) {
             return;
         }
@@ -339,14 +345,24 @@ impl Draw<'_> {
             mark = pic.center();
             // name | size | who | date | menu: fixed columns at the right, the name takes the rest; nothing wraps
             // (a flagged file says so where the sender and the date would be)
-            let cols = if flag.is_empty() { [(64.0, size.as_str(), p.muted), (132.0, who.as_str(), p.muted), (92.0, short.as_str(), p.muted)] } else { [(64.0, if burn { "" } else { size.as_str() }, p.muted), (132.0 + GAP + 92.0, if burn { "burn-on-read: view it at its message" } else { "program or script: only Save" }, flag_color), (0.0, "", p.muted)] };
             let mut right = rect.right() - 40.0;
-            for (n, (w, text, color)) in cols.into_iter().enumerate().rev() {
+            // (from the right; `flush`: sizes line up at their right)
+            let mut cell = |w: f32, text: &str, color: Color32, flush: bool| {
                 let g = one_line(ui, text, crate::kit::CAPTION, color, w);
-                let x = if n == 0 { right - g.size().x } else { right - w }; // sizes line up at their right
+                let x = if flush { right - g.size().x } else { right - w };
                 ui.painter().galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, color);
-                right -= if w > 0.0 { w + GAP } else { 0.0 };
+                right -= w + GAP;
+            };
+            let (who_w, date_w) = (132.0, 92.0);
+            if burn {
+                cell(who_w + GAP + date_w, "burn-on-read: view it at its message", flag_color, false);
+            } else if risky {
+                cell(who_w + GAP + date_w, "program or script: only Save", flag_color, false);
+            } else {
+                cell(date_w, &short, p.muted, false);
+                cell(who_w, &who, p.muted, false);
             }
+            cell(64.0, if burn { "" } else { &size }, p.muted, true);
             let name = name_line(ui, &r.name, right - (rect.left() + 48.0));
             ui.painter().galley(egui::pos2(rect.left() + 48.0, rect.center().y - name.size().y / 2.0), name, p.text);
         }
@@ -365,9 +381,9 @@ impl Draw<'_> {
     }
 
     /// Everything that can be done with one file. The same lines whether it came from "⋯", a right click or a click on a file that only has a menu.
-    #[allow(clippy::too_many_arguments)]
-    fn menu(&self, ui: &mut egui::Ui, r: &Row, prim: Primary, burn: bool, risky: bool, picked: bool, idx: usize, out: &mut Out) {
+    fn menu(&self, ui: &mut egui::Ui, r: &Row, idx: usize, out: &mut Out) {
         use crate::kit::menu_item;
+        let (burn, risky, picked, prim) = (self.burn(&r.id), is_risky(&r.raw_name), self.look.picked.contains(&r.id), self.prim(r));
         crate::kit::menu(ui);
         let note = |ui: &mut egui::Ui, text: &str| drop(ui.label(RichText::new(text).size(11.5).color(pal().away)));
         if burn {
@@ -409,6 +425,18 @@ impl Draw<'_> {
     }
 }
 
+/// What passes the filter, again. What it hides is selected no longer: "Save N files" saves what is in sight.
+fn rearrange(rows: &[Row], l: &mut Look) {
+    l.shown = arrange(rows, &l.filter);
+    if !l.picked.is_empty() {
+        let shown: HashSet<&str> = l.shown.iter().map(|&i| rows[i].id.as_str()).collect();
+        l.picked.retain(|id| shown.contains(id.as_str()));
+    }
+}
+
+/// So many pages are fetched unasked while the view is not full; then "Load more" asks.
+const AUTO_PAGES: u8 = 3;
+
 impl App {
     /// Work out again what is shown, when the rows, the filter or the known names changed.
     fn files_refresh(&self, d: &mut Dlg) {
@@ -422,20 +450,21 @@ impl App {
         if !seen.contains(l.filter.person.as_str()) {
             l.filter.person.clear();
         }
-        l.shown = arrange(&d.rows, &l.filter);
-        let ids: HashSet<&str> = d.rows.iter().map(|r| r.id.as_str()).collect();
-        l.picked.retain(|id| ids.contains(id.as_str()));
+        rearrange(&d.rows, l);
         (l.stale, l.names) = (false, self.names.len());
     }
 
     /// Search, kind, person, sort and the view. Returns whether the filter changed.
-    fn files_toolbar(ui: &mut egui::Ui, l: &mut Look, view: &mut View, first: bool) -> bool {
+    /// `over`: a viewer is open over the window, so the search box does not take the keyboard.
+    fn files_toolbar(ui: &mut egui::Ui, l: &mut Look, view: &mut View, first: bool, over: bool) -> bool {
         let before = l.filter.clone();
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 130.0).max(120.0);
             ui.allocate_ui(vec2(w, crate::kit::CONTROL_H), |ui| {
                 let r = crate::kit::search_field(ui, egui::Id::unique("files-search"), &mut l.filter.query, "Search file names", 80);
-                crate::kit::focus_open(ui, &r, first);
+                if !over {
+                    crate::kit::focus_open(ui, &r, first);
+                }
             });
             crate::kit::in_row(ui, "View", |ui| _ = crate::kit::segmented(ui, view, &[(View::Grid, "Grid"), (View::List, "List")]));
         });
@@ -478,6 +507,8 @@ impl App {
         let mut view = self.fl.view;
         let mut out = Out::default();
         let (mut more, mut retry, mut save_all, mut clear, mut unfilter, mut all) = (false, false, false, false, false, false);
+        // the view has more lines than fit; "Load more" was clicked
+        let (mut full, mut asked) = (false, false);
         let mut notes = (false, false, false);
         let twelve = self.settings.is_12h(&self.lang);
         let burning: HashSet<&str> = self.burn_files_shown().collect(); // one pass over the posts, not one per file
@@ -486,9 +517,16 @@ impl App {
         let resp = crate::dialog::Dialog::new("files-list", &title).size(crate::dialog::Size::Xl).show(ui, |ui, parts| {
             let first = parts.first_frame;
             parts.body(ui, |ui, _| {
-                let Dlg { rows, look, .. } = &mut dlg;
-                if Self::files_toolbar(ui, look, &mut view, first) {
-                    look.shown = arrange(rows, &look.filter);
+                // under a viewer nothing here keeps the keyboard: egui's Tab cannot leave a widget under a modal, and typing would land in it
+                // (`a11y::keep_focus` in the dialog gives it back when the viewer closes)
+                let over = self.media.viewer.is_some();
+                if over && let Some(id) = ui.memory(|m| m.focused()).filter(|id| ui.ctx().read_response(*id).is_some_and(|r| r.layer_id == ui.layer_id())) {
+                    ui.memory_mut(|m| m.surrender_focus(id));
+                }
+                let Dlg { rows, look, auto, .. } = &mut dlg;
+                if Self::files_toolbar(ui, look, &mut view, first, over) {
+                    rearrange(rows, look);
+                    *auto = 0;
                 }
                 if let Some(e) = &dlg.error {
                     crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the list: {e}"));
@@ -496,8 +534,11 @@ impl App {
                 }
                 let (rows, look) = (&dlg.rows, &mut dlg.look);
                 let n = look.shown.len();
-                // (a page that added nothing is not followed by another unasked: a server that repeats itself would be asked for ever)
-                let may_more = dlg.more && dlg.grew && !dlg.loading && dlg.error.is_none();
+                // (a page that added nothing is not followed by another unasked: a server that repeats itself would be asked for ever;
+                // nor are more than a few that leave the view unfilled: a search with few matches would walk the whole list)
+                let idle = dlg.more && !dlg.loading && dlg.error.is_none();
+                let unasked = dlg.grew && dlg.auto < AUTO_PAGES;
+                let may_more = idle && unasked;
                 let cut_room = if dlg.cut { 24.0 } else { 0.0 };
                 let height = (ui.available_height() - STATUS_H - cut_room - note_room).max(120.0);
                 if n == 0 {
@@ -508,7 +549,8 @@ impl App {
                             (true, true) => drop(ui.label(crate::kit::muted("Loading…"))),
                             (true, false) => crate::kit::empty_state(ui, Icon::File, "No files in this channel"),
                             (false, older) => {
-                                crate::kit::empty_state(ui, Icon::Search, if older { "No files match yet. Looking through older files…" } else { "No files match" });
+                                let looking = dlg.loading || may_more;
+                                crate::kit::empty_state(ui, Icon::Search, if looking { "No files match yet. Looking through older files…" } else if older { "No files match among those loaded so far" } else { "No files match" });
                                 ui.vertical_centered(|ui| unfilter = crate::kit::secondary(ui, "Clear filters", true));
                             }
                         }
@@ -520,7 +562,7 @@ impl App {
                     let tile_w = (width - GAP * (cols - 1) as f32) / cols as f32;
                     let (line_h, gap) = if view == View::Grid { (tile_w * 0.66 + TILE_TEXT, GAP) } else { (LIST_H, 2.0) };
                     let lines = n.div_ceil(cols);
-                    let draw = Draw { app: self, look, burning: &burning, view, twelve, year: crate::dates::now().year() };
+                    let draw = Draw { app: self, look, burning: &burning, view, twelve, year: crate::dates::now().year(), n };
                     let mut go: Option<usize> = None;
                     let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, gap);
                     let area = crate::kit::scroll_top(egui::ScrollArea::vertical().id_salt("files-items").max_height(height).auto_shrink([false, false]), first).show_rows(ui, line_h, lines, |ui, range| {
@@ -528,6 +570,7 @@ impl App {
                         let (left, start) = (ui.max_rect().left(), range.start);
                         let line_rect = |line: usize| egui::Rect::from_min_size(egui::pos2(left, top + (line as f32 - start as f32) * (line_h + gap)), vec2(width, line_h));
                         more = may_more && range.end >= lines;
+                        full = range.end < lines;
                         for line in range.clone() {
                             let (rect, _) = ui.allocate_exact_size(vec2(width, line_h), Sense::hover());
                             for col in 0..cols {
@@ -549,6 +592,9 @@ impl App {
                         crate::a11y::reveal(ui);
                     });
                     ui.spacing_mut().item_spacing.y = spacing;
+                    if full {
+                        dlg.auto = 0;
+                    }
                     ui.add_space(spacing - gap); // (the area was followed by the lines' gap, not the body's)
                     if out.focused {
                         look.focus = None;
@@ -576,9 +622,14 @@ impl App {
                         text += &format!("  ·  {some} selected ({})", media::human_size(bytes));
                     }
                     let said = ui.label(crate::kit::caption(&text));
+                    // (read out when it has settled, not for every page on its way)
+                    if !dlg.loading && !more {
+                        look.said = text;
+                    }
+                    crate::a11y::name(&said, &look.said);
                     crate::a11y::live(&said, ui.ctx(), egui::accesskit::Live::Polite);
-                    if dlg.more && !dlg.grew && !dlg.loading && dlg.error.is_none() {
-                        more |= crate::kit::secondary(ui, "Load more", true);
+                    if idle && !unasked {
+                        asked = crate::kit::secondary(ui, "Load more", true);
                     }
                     if some > 0 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -635,6 +686,7 @@ impl App {
         if unfilter {
             (look.filter, look.stale) = (Filter { sort: look.filter.sort, ..Default::default() }, true);
         }
+        dlg.auto = if asked || unfilter { 0 } else { dlg.auto + u8::from(more) };
         if clear {
             look.picked.clear();
         }
@@ -651,7 +703,7 @@ impl App {
         if let Some(post) = jump {
             self.jump_to(post);
         }
-        if more || retry {
+        if more || asked || retry {
             self.fetch_files(retry);
         }
         self.note_clicks(notes);
@@ -677,10 +729,9 @@ mod tests {
         assert_eq!(what("a.png", true, false), Primary::View);
         assert_eq!(what("a.pdf", false, false), Primary::View);
         assert_eq!(what("a.mp3", false, false), Primary::Play);
-        assert_eq!(primary(&row("f", "a.mp3", false), false, false), Primary::Open, "no player: the system's");
-        assert_eq!(what("a.docx", false, false), Primary::Open);
-        // nothing that Open refuses is ever one click away (a script or a page is read as text here, never run), and a burn-on-read file offers nothing at all
-        for name in ["a.exe", "a.docm", "photo.jpg.command", "a.zip", "a.doc", "\u{202e}gpj.exe"] {
+        assert_eq!(primary(&row("f", "a.mp3", false), false, false), Primary::Menu, "no player: the system's, from the menu");
+        // no click hands a file to another program (a script or a page is read as text here, never run), and a burn-on-read file offers nothing at all
+        for name in ["a.docx", "a.xlsx", "a.pptx", "a.mp4", "a.exe", "a.docm", "photo.jpg.command", "a.zip", "a.doc", "\u{202e}gpj.exe"] {
             assert_eq!(what(name, false, false), Primary::Menu, "{name}");
         }
         for name in ["a.html", "a.svg", "a.sh", "a.js"] {
@@ -746,7 +797,7 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| app.files_ui(ui));
         out.textures_delta.clear();
         let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
-        nodes.iter().filter_map(|(_, n)| Some((n.label()?.to_string(), n.bounds()?))).map(|(l, b)| (l, egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))).collect()
+        nodes.iter().filter_map(|(_, n)| Some((n.label().or(n.value())?.to_string(), n.bounds()?))).map(|(l, b)| (l, egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))).collect()
     }
 
     fn click(ctx: &egui::Context, app: &mut App, label: &str, modifiers: egui::Modifiers) {
@@ -761,21 +812,68 @@ mod tests {
     #[test]
     fn a_click_previews_what_can_be_previewed_and_never_starts_a_program() {
         let ctx = egui::Context::default();
-        let mut app = open(&ctx, vec![row("f-1", "report.pdf", false), row("f-2", "setup.exe", false), row("f-3", "tool.dmg", false)]);
+        let mut app = open(&ctx, vec![row("f-1", "report.pdf", false), row("f-2", "setup.exe", false), row("f-3", "tool.dmg", false), row("f-4", "plan.docx", false)]);
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
-        for name in ["setup.exe,", "tool.dmg,"] {
+        // (a document for another program: its click shows the menu, and Open is a line of it)
+        for (name, open) in [("setup.exe,", false), ("tool.dmg,", false), ("plan.docx,", true)] {
             click(&ctx, &mut app, name, Default::default());
             let menu = frame(&ctx, &mut app, vec![], Default::default());
             let has = |what: &str| menu.iter().any(|(l, _)| l == what);
-            assert!(has("Save") && has("Save as…") && has("Go to message") && !has("Open") && !has("Preview"), "{name}: {menu:?}");
+            assert!(has("Save") && has("Save as…") && has("Go to message") && has("Open") == open && !has("Preview"), "{name}: {menu:?}");
             frame(&ctx, &mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], Default::default());
         }
         assert!(app.media.viewer.is_none() && app.fl.busy.is_empty() && !sent.try_iter().any(|c| matches!(c, Cmd::SaveFile { .. })));
         app.open_files();
-        app.demo_files(vec![row("f-1", "report.pdf", false)]);
+        app.demo_files(vec![row("f-0", "notes.txt", false), row("f-1", "report.pdf", false)]);
+        let seen = frame(&ctx, &mut app, vec![], Default::default());
+        assert!(seen.iter().any(|(l, _)| l.starts_with("report.pdf, document,") && l.ends_with(", 2 of 2")), "each file says its place: {seen:?}");
         click(&ctx, &mut app, "report.pdf,", Default::default());
         assert_eq!(app.media.viewer.as_ref().map(|f| f.id.as_str()), Some("f-1"));
+        // under the viewer nothing of the window has the keyboard: what is typed does not land in the search box
+        frame(&ctx, &mut app, vec![egui::Event::Text("x".into())], Default::default());
+        frame(&ctx, &mut app, vec![], Default::default());
+        assert!(ctx.memory(|m| m.focused()).is_none() && app.fl.dlg.as_ref().unwrap().look.filter.query.is_empty());
+    }
+
+    #[test]
+    fn a_search_with_few_matches_stops_fetching_after_a_few_pages_and_then_asks() {
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, (0..PER_PAGE).map(|n| row(&format!("f-{n}"), &format!("photo {n}.png"), true)).collect());
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let look = |app: &mut App, q: &str| {
+            let l = &mut app.fl.dlg.as_mut().unwrap().look;
+            (l.filter.query, l.stale) = (q.into(), true);
+        };
+        look(&mut app, "nothing like it");
+        // the server answers each page with files that do not match
+        let answer = |app: &mut App, ctx: &egui::Context| {
+            let mut pages = 0;
+            for _ in 0..12 {
+                let seen = frame(ctx, app, vec![], Default::default());
+                for c in sent.try_iter() {
+                    let Cmd::ChannelFiles { channel, page, seq, .. } = c else { continue };
+                    pages += 1;
+                    assert!(seen.iter().any(|(l, _)| l.contains("Looking through older files")), "{seen:?}");
+                    let rows = (0..PER_PAGE).map(|n| row(&format!("g-{page}-{n}"), "other.png", true)).collect();
+                    app.on_channel_files(channel, page, seq, Ok(Page { rows, sent: PER_PAGE }));
+                }
+            }
+            pages
+        };
+        assert_eq!(answer(&mut app, &ctx), usize::from(AUTO_PAGES));
+        let seen = frame(&ctx, &mut app, vec![], Default::default());
+        let has = |what: &str| seen.iter().any(|(l, _)| l.contains(what));
+        assert!(has("Load more") && has("No files match among those loaded so far") && !has("Looking through"), "{seen:?}");
+        click(&ctx, &mut app, "Load more", Default::default());
+        assert_eq!(answer(&mut app, &ctx), usize::from(AUTO_PAGES) + 1, "asked for: that page and a few more");
+        // another search starts the count again
+        let pages = app.fl.dlg.as_ref().unwrap().page;
+        click(&ctx, &mut app, "Clear filters", Default::default());
+        assert_eq!(app.fl.dlg.as_ref().unwrap().auto, 0);
+        look(&mut app, "still nothing");
+        assert!(answer(&mut app, &ctx) > 0 && app.fl.dlg.as_ref().unwrap().page > pages);
     }
 
     #[test]
@@ -817,23 +915,43 @@ mod tests {
         app.burn.files.borrow_mut().insert("f-6".into()); // never saved, however it is asked for
         click(&ctx, &mut app, "doc 0.txt,", egui::Modifiers::COMMAND);
         assert!(app.media.viewer.is_none(), "selecting does not preview");
+        let picked = |app: &App| app.fl.dlg.as_ref().unwrap().look.picked.len();
+        // the keyboard goes on from the file that was clicked: Cmd/Ctrl+A selects all that can be
+        let a = egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        frame(&ctx, &mut app, vec![a], egui::Modifiers::COMMAND);
+        assert_eq!(picked(&app), 6);
+        // what a filter hides is selected no longer: "Save N files" saves what is in sight
+        let look = |app: &mut App, q: &str| {
+            let l = &mut app.fl.dlg.as_mut().unwrap().look;
+            (l.filter.query, l.stale) = (q.into(), true);
+        };
+        look(&mut app, "doc 0");
+        frame(&ctx, &mut app, vec![], Default::default());
+        assert_eq!(picked(&app), 1);
+        look(&mut app, "");
+        frame(&ctx, &mut app, vec![], Default::default());
         click(&ctx, &mut app, "doc 5.txt,", egui::Modifiers::SHIFT);
         click(&ctx, &mut app, "doc 6.txt,", Default::default()); // with a selection, a click selects
-        let picked = |app: &App| app.fl.dlg.as_ref().unwrap().look.picked.len();
         assert_eq!(picked(&app), 6);
         click(&ctx, &mut app, "Save 6 files", Default::default());
         let started = || sent.try_iter().filter_map(|c| if let Cmd::SaveFile { saving, life, .. } = c { Some((saving, life)) } else { None }).collect::<Vec<_>>();
         let mut going = started();
-        assert_eq!((going.len(), app.fl.queue.len(), picked(&app)), (MAX_BUSY, 2, 0));
+        // (one place stays free: a single Save or Open still starts while they run)
+        assert_eq!((going.len(), app.fl.queue.len(), picked(&app)), (MAX_BUSY - 1, 3, 0));
+        app.file_action("s-9", "one.txt", false);
+        let single = started().remove(0);
+        app.on_saved(&single.0, single.1, Ok((PathBuf::from("/x/one.txt"), false)));
+        let warned = "Saved to /x/one.txt (could not mark it as downloaded: do not open it unless you trust it)";
+        assert_eq!(app.fl.note.as_ref().unwrap().text(), warned, "the next file of the batch does not wipe what a single save said");
         let mut n = 0;
         while let Some((saving, life)) = going.pop() {
             n += 1;
-            assert!(saving.batch && app.fl.note.is_none());
+            assert!(saving.batch && app.fl.note.as_ref().unwrap().text() == warned);
             app.on_saved(&saving, life, if n == 2 { Err("no".into()) } else { Ok((PathBuf::from("/x"), true)) });
             going.extend(started());
         }
         assert_eq!(n, 6);
-        assert_eq!(app.fl.note.as_ref().unwrap().text(), "Saved 5 of 6 files to Downloads; the others failed or were cancelled");
+        assert_eq!(app.fl.note.as_ref().unwrap().text(), format!("{warned}  ·  Saved 5 of 6 files to Downloads; the others failed or were cancelled"));
         assert!(app.fl.batch.is_none() && app.fl.busy.is_empty());
         // asked for while single saves fill every place: it starts when one of them ends
         (0..MAX_BUSY).for_each(|n| app.file_action(&format!("s-{n}"), "a.txt", false));
@@ -843,10 +961,11 @@ mod tests {
         app.on_saved(&singles[0].0, singles[0].1, Err("no".into()));
         let going = started();
         assert_eq!((going.len(), app.fl.queue.len()), (1, 5));
+        assert_eq!(app.fl.note.as_ref().unwrap().text(), "Could not save a.txt: no", "a failure is said while the batch goes on");
         // "Cancel all" drops what waits and ends what runs, and the line counts them all
         app.note_clicks((false, false, true));
         assert!(app.fl.queue.is_empty() && going[0].0.cancel.is_on() && !singles[1].0.cancel.is_on());
         app.on_saved(&going[0].0, going[0].1, Err("cancelled".into()));
-        assert_eq!(app.fl.note.as_ref().unwrap().text(), "Saved 0 of 6 files to Downloads; the others failed or were cancelled");
+        assert_eq!(app.fl.note.as_ref().unwrap().text(), "Could not save a.txt: no  ·  Saved 0 of 6 files to Downloads; the others failed or were cancelled");
     }
 }

@@ -576,6 +576,8 @@ struct Dlg {
     error: Option<String>,
     /// The last page added a row: only then is the next one fetched unasked.
     grew: bool,
+    /// Pages fetched unasked in a row without filling the view: after a few, "Load more" asks (a search with few matches would walk the whole list).
+    auto: u8,
     /// What of them is shown, and how (`browser.rs`).
     look: browser::Look,
 }
@@ -598,7 +600,7 @@ pub struct State {
     /// "Save all": the files still to start (id, name as the server wrote it), and the count so far.
     queue: std::collections::VecDeque<(String, String)>,
     batch: Option<Batch>,
-    /// Grid or list: kept while the session lasts.
+    /// Grid or list, until the session ends.
     view: browser::View,
     pub note: Option<Note>,
     open_dir: Option<PathBuf>,
@@ -641,7 +643,7 @@ impl State {
     /// Forget everything (a new session); the counters keep going up.
     pub fn reset(&mut self) {
         self.busy.iter().for_each(|s| s.cancel.cancel());
-        *self = State { life: self.life + 1, seq: self.seq + 1, view: self.view, ..Default::default() };
+        *self = State { life: self.life + 1, seq: self.seq + 1, ..Default::default() };
     }
 }
 
@@ -760,12 +762,13 @@ impl App {
     fn save_all(&mut self, files: Vec<(String, String)>) {
         self.fl.queue.extend(files);
         self.fl.batch.get_or_insert_default();
+        self.fl.note = None;
         self.pump_saves();
     }
 
-    /// Start waiting files while there is room; one that is refused (a burn-on-read file, one already on its way) counts as not saved.
+    /// Start waiting files while there is room, always leaving one place for a single Save or Open; one that is refused (a burn-on-read file, one already on its way) counts as not saved.
     fn pump_saves(&mut self) {
-        while self.fl.busy.len() < MAX_BUSY && let Some((id, name)) = self.fl.queue.pop_front() {
+        while self.fl.busy.len() < MAX_BUSY && self.fl.busy.iter().filter(|s| s.batch).count() < MAX_BUSY - 1 && let Some((id, name)) = self.fl.queue.pop_front() {
             let before = self.fl.busy.len();
             self.file_start(&id, &name, false, false, true);
             if self.fl.busy.len() == before && let Some(b) = self.fl.batch.as_mut() {
@@ -787,7 +790,9 @@ impl App {
         if b.unmarked > 0 {
             text += &format!(" ({} could not be marked as downloaded: do not open them unless you trust them)", b.unmarked);
         }
-        self.note(text, dir);
+        // (what a single save said meanwhile stays: a failure, or a file that could not be marked as downloaded)
+        let (said, path) = self.fl.note.take().map_or((String::new(), None), |n| (n.text + "  ·  ", n.path));
+        self.note(said + &text, path.or(dir));
     }
 
     fn file_start(&mut self, id: &str, raw_name: &str, open: bool, ask: bool, batch: bool) {
@@ -824,7 +829,9 @@ impl App {
         };
         let saving = Arc::new(Saving { id: id.to_string(), name, open, batch, asking: ask.into(), ..Default::default() });
         self.fl.busy.push(saving.clone());
-        self.fl.note = None;
+        if !batch {
+            self.fl.note = None; // (a file of "Save all" starts unasked: what another save said stays)
+        }
         self.cmd(Cmd::SaveFile { saving, name: raw_name.chars().take(300).collect(), dir, ask, life: self.fl.life });
     }
 

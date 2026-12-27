@@ -15,7 +15,7 @@
 2. Programs, scripts, app bundles, disk images, installers, shortcuts, HTML/SVG, macro-enabled documents and the legacy Office/OpenDocument formats show a warning and only **Save**.
 
 ### User Story 3 - Channel files (P2)
-The **Files** button lists the channel's files, newest first, with thumbnail, size, uploader, date, Save/Open, Load more.
+The **Files** button lists the channel's files, newest first, as a file browser (spec 078 replaced the first list with a button row per file and **Load more**): a grid or a one-line list with size, uploader and date; a click previews or plays, and Save, Save as… and Open are in each file's menu. Older files load as the list is scrolled.
 
 ## Requirements
 - **FR-001**: Downloads happen only on a click, on their own thread, streamed to a temp file (`.matterless-*.part`) in the target folder, then renamed over a name claimed with `create_new` (0644 set explicitly; never executable).

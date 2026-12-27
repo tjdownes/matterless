@@ -57,42 +57,44 @@ What I could not verify: the exact menu wording and filter list of the current r
 
 ### Actions: one on click, the rest in a menu
 
-| File | Click or Enter | Space | Menu ("⋯", right-click) |
-|---|---|---|---|
-| Picture, text or code, PDF | Preview (the viewer) | the same | Preview, Open*, Save, Save as…, Go to message, Copy public link**, Select |
-| Sound (where the player runs) | Play | the same | Play, Open*, Save, … |
-| Other type on the Open allow-list (`.docx`, video, …) | Open with the system's program | nothing: Space only looks | Open, Save, … |
-| Anything else (archives, old Office formats) | opens the menu | opens the menu | Save, Save as…, Go to message, … |
-| Program, script, installer (`DANGEROUS`) | opens the menu | opens the menu | Save, Save as…, a warning line, … (never Open) |
-| Burn-on-read file | opens the menu | opens the menu | a line saying where to view it, Go to message |
+| File | Click, Enter or Space | Menu ("⋯", right-click) |
+|---|---|---|
+| Picture, text or code, PDF | Preview (the viewer) | Preview, Open*, Save, Save as…, Go to message, Copy public link**, Select |
+| Sound (where the player runs) | Play | Play, Open*, Save, … |
+| Other type on the Open allow-list (`.docx`, video, …) | opens the menu | Open, Save, … |
+| Anything else (archives, old Office formats) | opens the menu | Save, Save as…, Go to message, … |
+| Program, script, installer (`DANGEROUS`) | opens the menu | Save, Save as…, a warning line, … (never Open) |
+| Burn-on-read file | opens the menu | a line saying where to view it, Go to message |
 
 \* only where `files::can_open` allows it, as today. \** only where the server has public links on.
 
+- **No click hands a file to another program** (decided after the review, 2026-12-26; `docs/decisions.md`): the first build opened a `.docx` or a video on one plain click, where the old window and a message's attachment need the labelled **Open**. Now such a file shows its menu, and **Open** is one more click. The owner can reverse it.
 - **Go to message** closes the window and jumps (`jump_to`), as a search result does.
-- **Selection**: Cmd/Ctrl+click or the menu's **Select** picks a file; Shift+click picks the range from the last one; Cmd/Ctrl+A picks all that are shown. While something is selected a plain click selects too. Burn-on-read files cannot be selected. **Save N files** saves them to Downloads four at a time (the existing limit), the rest wait; one line at the end says how many were saved and how many failed or were cancelled, and how many could not be marked as downloaded. No question is asked first: the button says how many files and the line beside it how many bytes.
+- **Selection**: Cmd/Ctrl+click or the menu's **Select** picks a file; Shift+click picks the range from the last one; Cmd/Ctrl+A picks all that are shown. While something is selected a plain click selects too. Burn-on-read files cannot be selected, and a file that a search or filter hides is deselected, so **Save N files** saves what is in sight. It saves them to Downloads three at a time (one of the four places stays free for a single Save or Open), the rest wait; what a single save said meanwhile (a failure, a file that could not be marked as downloaded) stays in the line; one line at the end says how many were saved and how many failed or were cancelled, and how many could not be marked as downloaded. No question is asked first: the button says how many files and the line beside it how many bytes.
 
 ### Keyboard and screen reader
 
 - Tab order follows the picture: search, view, kinds, person, sort, then the files in order, then the selection buttons. A file's "⋯" is the Tab stop after it only while that file has the focus, so a line of five tiles is five stops, not ten.
-- Arrow keys move between files by the list's own order (left, right, a line up or down), Home and End go to the first and last; the target is scrolled to and takes the focus when drawn, also when it was far out of view. Enter is the click, Space looks without leaving the app, Cmd/Ctrl+Enter selects.
+- Arrow keys move between files by the list's own order (left, right, a line up or down), Home and End go to the first and last; the target is scrolled to and takes the focus when drawn, also when it was far out of view. Enter and Space are the click, Cmd/Ctrl+Enter selects. A click gives the file the keyboard, so the arrows and Cmd/Ctrl+A go on from it. While a viewer is open over the window nothing in the window has the keyboard (what is typed would land in the search box, and Tab could not leave it); the dialog gives it back when the viewer closes.
 - Focus is a 2 pt accent outline on the tile or line; a selected file has an accent outline, a tint and a tick (not colour alone).
-- A file is read as a button with its selected state: "image.png, picture, 1.2 MB, from ivy, Dec 18, 2026 12:20 AM", plus ", program or script: only Save" or ", burn-on-read: view it at its message". "⋯" is "Actions for image.png". The count line is a polite live region, so a filter's result is announced.
+- A file is read as a button with its selected state: "image.png, picture, 1.2 MB, from ivy, Dec 18, 2026 12:20 AM, 12 of 500", with ", program or script: only Save" or ", burn-on-read: view it at its message" before its place. "⋯" is "Actions for image.png". The count line is a polite live region, so a filter's result is announced; its spoken text changes only when loading has settled, not with every page.
 
 ### States
 
-Loading ("Loading…"), empty channel ("No files in this channel"), nothing passes the filter ("No files match", **Clear filters**; while older files remain, "Looking through older files…" and the next page is fetched), error (banner with the reason and **Retry**, as before), a server that lists only its newest 100 (the note as before).
+Loading ("Loading…"), empty channel ("No files in this channel"), nothing passes the filter ("No files match", **Clear filters**; while older pages are being fetched, "Looking through older files…"; when that has stopped and more remain, "No files match among those loaded so far" with **Load more** below), error (banner with the reason and **Retry**, as before), a server that lists only its newest 100 (the note as before).
 
 ### 5,000 files
 
 - The window keeps up to 5,000 rows (was 500; a row is a few hundred bytes). The next page of 50 is fetched when the end of the list comes into view, one request at a time; an error stops it until **Retry**. A page that adds no new file is not followed by another unasked (a server that repeats itself would be asked for ever): a **Load more** button takes its place.
+- Measured (`perf_lists` in `src/perfbench.rs`, release build, Apple M-class, 2026-12-26): the open window with 5,000 rows costs about 0.08 ms a frame over the closed one (0.286 against 0.205 ms with 500 messages loaded, 0.356 against 0.277 ms with 3,000).
 - What passes the filter is worked out once per change (`arrange`: rows, filter, sort, or a name that arrived), not per frame.
 - Only the lines in view are laid out (`ScrollArea::show_rows`); a file's widget id is made from its file id, so focus stays with the file while lines come and go.
 - A picture is asked for only for a tile in sight and only while the list stands still (a list being scrolled passes pictures nobody looks at). They are the pictures the message list and the viewer use, in the same cache with the same limit (16 kept beyond what is on screen), so a click shows the larger view at once.
-- Filter and search work on the files loaded so far. With a filter that matches little, the end is in view and pages keep coming until all are loaded.
+- Filter and search work on the files loaded so far. With a filter that matches little, the end is in view: three pages are fetched unasked, then **Load more** asks (and fetches up to three more after its own). The count starts again when the filter changes or the view fills.
 
 ### Security (unchanged, and tested)
 
-- Nothing is opened that `can_open` refuses: `primary` never returns Open for it, the menu has no Open line for it, and `file_start` and `open_with_system` still check for themselves.
+- Nothing is opened that `can_open` refuses: no click opens anything (`primary` has no Open), the menu has no Open line for it, and `file_start` and `open_with_system` still check for themselves.
 - Names: `Row::name` is cleaned and cut when the answer is read (`parse_page`); every painted name, tooltip and screen-reader name uses it; the saved name still goes through `safe_name`.
 - Burn-on-read: such a file offers no action and cannot be selected; `file_start` refuses it whatever asks; its row leaves with its message (`drop_row`, `drop_rows_of`), and a selection or filter result is rebuilt then.
 - Saves: every save, also each of a "Save all", has its line with Cancel; **Cancel all** drops the waiting ones and ends the running ones; sign-out and quit clear the queue.
@@ -101,10 +103,10 @@ Loading ("Loading…"), empty channel ("No files in this channel"), nothing pass
 ## Left out (follow-ups)
 
 - **Server thumbnails with their own cache.** shortcut: tiles show the viewer's preview picture (up to 1024 px, about 4 MB decoded each); a screen of twenty tiles can hold 80 MB of textures, and scrolling back fetches again. Upgrade to `/files/{id}/thumbnail` under its own key and limit if memory or refetching matters; the key must go through the same burn checks.
-- **Video posters and Play for video.** A poster costs a download of up to 16 MB per video, so tiles show the kind icon; and the list does not keep the type, so video goes to Open. Keeping `mime_type` in `Row` would give Play.
+- **Video posters and Play for video.** A poster costs a download of up to 16 MB per video, so tiles show the kind icon; and the list does not keep the type, so video only has Open in its menu. Keeping `mime_type` in `Row` would give Play.
 - **Search on the server.** The box filters what is loaded; the server's file search could take the words instead.
 - The view choice is not saved across restarts; no sort by clicking a list heading; no Page Up / Page Down.
 
 ## Tests
 
-`src/files/browser.rs` (pure rules and the window at 1280 x 800): kinds and what a click does (nothing dangerous is ever Open, burn-on-read offers nothing); filter and sort; arrow keys; short dates and the picture crop; a click previews a PDF and only opens a menu without Open for a program; 5,000 files draw and ask for pictures only for what is in view, and End reaches the last; selecting with Cmd, Shift and plain clicks, "Save all" four at a time with one line at the end, and Cancel all. `src/files/tests.rs` keeps the burn-on-read, paging and saving tests. No server test clicks in this window (`src/testserver/` has no `open_files` or `files_ui`), so none changed.
+`src/files/browser.rs` (pure rules and the window at 1280 x 800): kinds and what a click does (nothing dangerous is ever Open, burn-on-read offers nothing); filter and sort; arrow keys; short dates and the picture crop; a click previews a PDF, opens a menu with Open for a `.docx` and one without for a program, and under the viewer the window gives up the keyboard; a search with no match stops after three pages and **Load more** goes on; 5,000 files draw and ask for pictures only for what is in view, and End reaches the last; selecting with Cmd, Shift, plain clicks and Cmd+A after a click, a filter that deselects what it hides, "Save all" three at a time with one line at the end that keeps what a single save said, and Cancel all. `src/files/tests.rs` keeps the burn-on-read, paging and saving tests. No server test clicks in this window (`src/testserver/` has no `open_files` or `files_ui`), so none changed.
