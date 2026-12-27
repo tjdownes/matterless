@@ -48,11 +48,11 @@ info = {d["name"]: d for d in json.loads(run("brew", "info", "--json=v1", *pkgs)
 for f, p in pkgs.items():
     d = info[f]
     st = d["versions"]["stable"]
-    if p["version"].split("_")[0] != st:  # installed 9.1_1 is stable 9.1 revision 1
+    if p["version"] != st + ("_%d" % d["revision"] if d["revision"] else ""):  # installed 9.1_1 is stable 9.1 revision 1
         raise SystemExit("%s: installed %s but Homebrew's current formula is %s, so the source URL below would be for another version: brew upgrade first" % (f, p["version"], st))
     if not d["license"]:
         raise SystemExit("formula %s has no licence field: decide by hand" % f)
-    p.update(license=d["license"], home=d["homepage"], url=d["urls"]["stable"], formula=d["ruby_source_path"], fsha=d["ruby_source_checksum"]["sha256"])
+    p.update(license=d["license"], home=d["homepage"], url=d["urls"]["stable"], formula=d["ruby_source_path"], fsha=d["ruby_source_checksum"]["sha256"], tap=d.get("tap_git_head") or "")
 
 # ---- FFmpeg: licence and configuration, read from the build that made the libraries ----------------------------------------
 ffbin = pkgs["ffmpeg"]["dir"] + "/bin/ffmpeg"
@@ -126,7 +126,10 @@ if args[:1] == ["--fetch-sources"]:
             run("git", "-C", repo, "archive", "--format=tar.gz", "-o", os.path.join(out, "%s-%s-%s.tar.gz" % (f, p["version"], rev[:12])), rev)
             run("rm", "-rf", repo)
         # the formula is part of the source (patches, build flags): libvpx's has an inline `patch :DATA`
-        open(os.path.join(out, "formulae", f + ".rb"), "wb").write(download("https://raw.githubusercontent.com/Homebrew/homebrew-core/HEAD/" + p["formula"], p["fsha"]))
+        # at the commit brew's checksum is for: homebrew-core HEAD may already have a newer version
+        if not re.fullmatch(r"[0-9a-f]{40}", p["tap"]):
+            raise SystemExit("%s: brew gave no homebrew-core commit (tap_git_head): cannot fetch the formula it checked" % f)
+        open(os.path.join(out, "formulae", f + ".rb"), "wb").write(download("https://raw.githubusercontent.com/Homebrew/homebrew-core/%s/%s" % (p["tap"], p["formula"]), p["fsha"]))
         print("fetched", f, p["version"])
     sys.exit(0)
 
