@@ -10,7 +10,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained; Linux D-Bus only, not in the macOS binary." },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained; Linux D-Bus only, not in the macOS binary." },
     # Remove when Cargo.lock has no zbus below 6.9 (mtl-2n2h); [bans] below keeps the 6.x copy patched meanwhile.
-    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19 has no patched 5.x; the app, the tray (ksni), saved sign-ins (secret-service) and the screen-reader bridge (accesskit_unix) need 5. Linux only: a program of the same user can cut their session-bus connections until restart; nothing is exposed (docs/decisions.md)." },
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19 has no patched 5.x; the tray (ksni), saved sign-ins (secret-service) and the screen-reader bridge (accesskit_unix) need 5. Linux only: a program of the same user can cut their session-bus connections until restart; nothing is exposed (docs/decisions.md)." },
 ]
 
 [licenses]

@@ -4,7 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **Security (Linux), known problem:** a flaw in the D-Bus library (RUSTSEC-2026-0724) lets another program running as you cut the app's connection to the desktop until it is restarted: the tray icon, the launcher count, Away by idle time, saved sign-ins and the screen reader can then stop working. Nothing is exposed. Only the copy that sends notifications has a fixed version (6.9.0, now used); the rest waits for the libraries that need the older one.
+- **Security (Linux), known problem, now smaller:** a flaw in the D-Bus library (RUSTSEC-2026-0724) lets another program running as you cut the app's connections to the desktop until it is restarted. The launcher count, Away by idle time, the desktop's settings (motion, text size, clock) and notifications now use the fixed version (6.9.0). The tray icon, saved sign-ins and the screen reader can still stop working: their libraries need the older one. Nothing is exposed.
+- **Closing the window on Linux (X11) no longer hides it behind a tray icon that stopped answering:** the app asks its own icon first, and quits as it does without an icon.
 - **Release tooling:** the source of the bundled video libraries is fetched at the Homebrew commit its checksums belong to, so a release build no longer fails when Homebrew updates a library in the meantime.
 
 ## 0.6.0 (2026-12-27)
