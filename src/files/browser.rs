@@ -588,7 +588,7 @@ impl App {
                     }
                 });
                 if dlg.cut {
-                    ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files here. Older ones are at their messages.")));
+                    ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files.")));
                 }
                 notes = note_row(&self.fl, ui);
             });
