@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! LaTeX formulas in messages: `latex` and `tex` code blocks, and `$...$` in text, when the user switches them on (off by default)
-//! and the server allows them (`EnableLatex`, `EnableInlineLatex`), as in the web app.
+//! LaTeX formulas in messages: `latex` and `tex` code blocks, and `$...$` in text, unless the user switches them off,
+//! when the server allows them (`EnableLatex`, `EnableInlineLatex`), as in the web app.
 //!
 //! The source is hostile input and the library that reads it is young, so nothing here looks at it: `latex-helper`, a process of its own
 //! with hard limits on memory and time, parses, lays out and paints. What it refuses, and what ends it, stays on screen as its source.
@@ -638,7 +638,7 @@ mod tests {
                 "another server" => app.switch_server(crate::servers::Act::Add),
                 "sign-out" => app.sign_out_keeping(true, crate::proto::Cmd::Abandon),
                 "switch" => {
-                    app.settings.show_latex = false;
+                    app.settings.show_latex = Some(false);
                     draw(&mut app, vec![]);
                 }
                 _ => eframe::App::on_exit(&mut app),
@@ -675,7 +675,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = crate::demo::app(&ctx, "latex");
-        app.settings.show_latex = show;
+        app.settings.show_latex = Some(show);
         let (c, mut time) = (ctx.clone(), 0.0);
         let draw = move |app: &mut crate::App, events: Vec<egui::Event>| {
             time += 0.1;
@@ -756,11 +756,11 @@ mod tests {
         keep_secret(&ctx);
         let click = |pressed| vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
         frames(&mut app, vec![vec![egui::Event::PointerMoved(pos)], vec![]]);
-        assert!(has_secret(&ctx) && app.settings.show_latex);
+        assert!(has_secret(&ctx) && app.settings.latex_on());
         frames(&mut app, vec![click(true)]);
-        assert!(has_secret(&ctx) && app.settings.show_latex);
+        assert!(has_secret(&ctx) && app.settings.latex_on());
         frames(&mut app, vec![click(false)]);
-        assert!(!app.settings.show_latex && !has_secret(&ctx));
+        assert!(!app.settings.latex_on() && !has_secret(&ctx));
     }
 
     /// How soon the next frame is asked for after one in which nothing is drawn.
@@ -786,10 +786,10 @@ mod tests {
     }
 
     #[test]
-    fn formulas_are_off_until_the_user_switches_them_on() {
+    fn formulas_are_on_until_the_user_switches_them_off() {
         let ctx = ctx_with(true, true);
         assert!(inline_on(&ctx));
-        settings::set_view(&Default::default());
+        settings::set_view(&settings::Settings { show_latex: Some(false), ..Default::default() });
         assert!(!inline_on(&ctx) && is_plain(&ctx, "$x$") && !frame(&ctx, |ui| block(ui, "latex", "x", 400.0)));
         assert!(lock(&shared(&ctx)).kept.is_empty());
     }
@@ -797,7 +797,7 @@ mod tests {
     fn ctx_with(blocks: bool, inline: bool) -> egui::Context {
         let ctx = egui::Context::default();
         crate::theme(&ctx);
-        settings::set_view(&settings::Settings { show_latex: true, ..Default::default() });
+        settings::set_view(&Default::default());
         enable(&ctx, blocks, inline);
         ctx
     }

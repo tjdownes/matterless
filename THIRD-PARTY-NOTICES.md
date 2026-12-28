@@ -824,7 +824,7 @@ Everything reachable through normal dependencies of the programs each installer 
 | fearless_simd_macros | 0.1.0 | Apache-2.0 OR MIT | macOS, Linux, Windows |
 | ffmpeg-next | 9.1.0 | WTFPL | macOS |
 | ffmpeg-sys-next | 9.1.1 | WTFPL | macOS |
-| field-offset | 0.3.7 | MIT OR Apache-2.0 | Linux |
+| field-offset | 0.3.8 | MIT OR Apache-2.0 | Linux |
 | fixedbitset | 0.5.9 | MIT OR Apache-2.0 | Linux |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 | macOS, Linux, Windows |
 | foldhash | 0.1.5 | Zlib | Linux |
@@ -1261,7 +1261,7 @@ Each text is printed once, followed by the crates whose source tree carries exac
 
 ### Text 1
 
-Used by: ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, allocator-api2 0.2.22, alsa 0.11.0, arboard 3.7.0, async-trait 0.1.92, color 0.3.3, enumn 0.1.14, fdeflate 0.3.7, fearless_simd 1.3.0, fearless_simd_macros 0.1.0, field-offset 0.3.7, glifo 0.5.0, half 2.7.1, hayro 0.10.0, hayro-ccitt 0.6.0, hayro-cmap 0.1.2, hayro-font 0.6.0, hayro-interpret 0.10.0, hayro-jbig2 0.5.0, hayro-jpeg2000 0.6.0, hayro-postscript 0.2.0, hayro-syntax 0.10.0, image 0.25.10, image-webp 0.2.5, itoa 1.0.19, libc 0.2.191, linebender_resource_handle 0.1.1, litrs 1.1.0, mach2 0.6.0, miniz_oxide 0.8.9, miniz_oxide 0.9.1, naga 30.0.2, naga-types 30.0.2, num-conv 0.2.2, owned_ttf_parser 0.25.3, pastey 0.2.3, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, range-alloc 0.1.5, raw-window-handle 0.6.2, rustc-hash 2.1.5, rustversion 1.0.23, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_repr 0.1.21, syn 2.0.119, syn 3.0.10, tauri-winrt-notification 0.8.1, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, time 0.3.55, time-core 0.1.9, time-macros 0.2.32, typeid 1.0.3, unicode-ident 1.0.27, utf8-zero 0.8.1, vello_common 0.4.0, vello_cpu 0.4.0, wgpu 30.0.2, wgpu-core 30.0.2, wgpu-core-deps-apple 30.0.2, wgpu-core-deps-windows-linux-android 30.0.2, wgpu-hal 30.0.2, wgpu-naga-bridge 30.0.2, wgpu-types 30.0.2
+Used by: ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, allocator-api2 0.2.22, alsa 0.11.0, arboard 3.7.0, async-trait 0.1.92, color 0.3.3, enumn 0.1.14, fdeflate 0.3.7, fearless_simd 1.3.0, fearless_simd_macros 0.1.0, field-offset 0.3.8, glifo 0.5.0, half 2.7.1, hayro 0.10.0, hayro-ccitt 0.6.0, hayro-cmap 0.1.2, hayro-font 0.6.0, hayro-interpret 0.10.0, hayro-jbig2 0.5.0, hayro-jpeg2000 0.6.0, hayro-postscript 0.2.0, hayro-syntax 0.10.0, image 0.25.10, image-webp 0.2.5, itoa 1.0.19, libc 0.2.191, linebender_resource_handle 0.1.1, litrs 1.1.0, mach2 0.6.0, miniz_oxide 0.8.9, miniz_oxide 0.9.1, naga 30.0.2, naga-types 30.0.2, num-conv 0.2.2, owned_ttf_parser 0.25.3, pastey 0.2.3, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, range-alloc 0.1.5, raw-window-handle 0.6.2, rustc-hash 2.1.5, rustversion 1.0.23, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_repr 0.1.21, syn 2.0.119, syn 3.0.10, tauri-winrt-notification 0.8.1, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, time 0.3.55, time-core 0.1.9, time-macros 0.2.32, typeid 1.0.3, unicode-ident 1.0.27, utf8-zero 0.8.1, vello_common 0.4.0, vello_cpu 0.4.0, wgpu 30.0.2, wgpu-core 30.0.2, wgpu-core-deps-apple 30.0.2, wgpu-core-deps-windows-linux-android 30.0.2, wgpu-hal 30.0.2, wgpu-naga-bridge 30.0.2, wgpu-types 30.0.2
 
 ```text
                                  Apache License
@@ -7174,7 +7174,7 @@ Used by: ffmpeg-next 9.1.0, ffmpeg-sys-next 9.1.1
 
 ### Text 94
 
-Used by: field-offset 0.3.7
+Used by: field-offset 0.3.8
 
 ```text
 MIT License

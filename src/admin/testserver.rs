@@ -860,7 +860,7 @@ fn latex_settings_reach_the_app() {
     let (_, channel) = room(&alice, &bob);
     alice.send(&channel.id, "", "so $x^5$ is, not $5 and $6\n\n```latex\n\\frac{1}{2}\n```", &[], &Default::default(), "").unwrap();
     let text = bob.posts(&channel.id).unwrap().into_iter().find(|p| p.message.starts_with("so ")).expect("post").message;
-    crate::settings::set_view(&crate::settings::Settings { show_latex: true, ..Default::default() });
+    crate::settings::set_view(&crate::settings::Settings { show_latex: Some(true), ..Default::default() });
     let ctx = eframe::egui::Context::default();
     crate::latex::enable(&ctx, true, true);
     let (_, inline) = crate::latex::prepare(&ctx, &text, &Default::default());
