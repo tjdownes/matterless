@@ -4,8 +4,6 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-- **Release tooling:** the source of the bundled video libraries is fetched at the Homebrew commit its checksums belong to, so a release build no longer fails when Homebrew updates a library in the meantime.
-
 ## 0.6.0 (2026-12-27)
 
 - Several servers in one app: switch between them; unread counts and notifications of the others arrive live.
@@ -40,7 +38,7 @@ Your settings and saved sign-in stay. These things change without you doing anyt
 - **LaTeX formulas are drawn** where your server allows them, by a separate program. On Windows it has no sandbox yet: a formula that took it over could reach your files and the network. Off: Settings > Display > **Show LaTeX formulas (experimental)**.
 - **Going back to 0.5.0** loses the entries and unsent drafts of any other servers you added. An update that starts and then crashes is not undone for you; the old copy is kept beside it ([docs/help.md](docs/help.md#updates)). It ignores `forget.json`, so a sign-in whose deletion the keychain never confirmed is used again.
 - **Known: with thousands of channels, rereading the channel list is slow**, as before.
-- **Known, Linux:** another program running as you can cut the app off from the desktop until a restart (RUSTSEC-2026-0724): tray, launcher count, Away, saved sign-ins and screen reader then stop.
+- **Known, Linux:** a program running under your account can cut the app off from the desktop until you restart the app (RUSTSEC-2026-0724): tray, launcher count, Away, saved sign-ins and screen reader can then stop working.
 
 ### Fixed, and broken in 0.4.0 and 0.5.0
 
@@ -79,6 +77,7 @@ Each line says what was checked when it was written. Much of what says "not run 
 - **LaTeX formulas are on by default** (bead mtl-buuh), on every system, where your server allows them. If you switched them off, they stay off. On Windows the program that draws them has limits on memory and time but no sandbox yet: nothing keeps it from your files or the network if a formula took it over. Off: Settings > Display > **Show LaTeX formulas (experimental)**.
 - **Contributing** (bead mtl-315): the new [CONTRIBUTING.md](CONTRIBUTING.md) says that bug reports and feature requests are welcome, and that code from others is not accepted for now.
 - **Security (Linux), known problem:** a flaw in the D-Bus library (RUSTSEC-2026-0724) lets another program running as you cut the app's connection to the desktop until it is restarted: the tray icon, the launcher count, Away by idle time, saved sign-ins and the screen reader can then stop working. Nothing is exposed. Only the copy that sends notifications has a fixed version (6.9.0, now used); the rest waits for the libraries that need the older one.
+- **Release tooling (developers):** the source of the bundled video libraries is fetched at the Homebrew commit its checksums belong to, so a release build no longer fails when Homebrew updates a library in the meantime.
 - **The update check skips downloads it does not know** (a new kind of file, system or processor) instead of refusing the whole update file, so a later release can add them and this version still hears of it. A download it knows with anything wrong in it still refuses the whole file.
 - **What the test server proves, row by row (developers):** [docs/server-coverage.md](docs/server-coverage.md) lists every built row of the three parity matrices with the test that shows it against a real Mattermost, or why none can. 46 more server tests, most in the whole app on two or three devices; they found the bugs fixed below.
 - **Fixed: a channel read on another device kept its unread badge here** until the app next read the whole list. It goes at once now, unless a newer message came since, and an older list of counts that was still on its way does not bring it back. 0.5.0 has this too.
