@@ -200,17 +200,22 @@ const TILE_MIN: f32 = 176.0;
 /// Under a tile's picture: the name and one line about it.
 const TILE_TEXT: f32 = 46.0;
 const LIST_H: f32 = 40.0;
-/// The line under the list: how many files, and the selection's buttons.
-const STATUS_H: f32 = 36.0;
+/// The line under the list (how many files, and the selection's buttons), with the gap before and after it.
+const STATUS_H: f32 = crate::kit::CONTROL_H + 2.0 * crate::kit::sp::S2;
 
 /// A file name on one line of `width`: whole when it fits, else cut in the middle (the extension stays in sight).
 fn name_line(ui: &egui::Ui, name: &str, width: f32) -> Arc<egui::Galley> {
-    let whole = ui.painter().layout_no_wrap(name.to_string(), FontId::proportional(13.5), pal().text);
-    if whole.size().x <= width {
-        return whole;
+    let lay = |text: String| ui.painter().layout_no_wrap(text, FontId::proportional(13.5), pal().text);
+    let (mut fit, mut line) = (name.chars().count(), lay(name.to_string()));
+    // (guessed from the average width: once is enough for most names, a few times for wide letters at the ends; egui keeps the layouts)
+    for _ in 0..8 {
+        if line.size().x <= width {
+            return line;
+        }
+        fit = ((fit as f32 * width / line.size().x) as usize).saturating_sub(1);
+        line = lay(crate::kit::middle(name, fit));
     }
-    let fit = (name.chars().count() as f32 * width / whole.size().x) as usize;
-    one_line(ui, &crate::kit::middle(name, fit.saturating_sub(1)), 13.5, pal().text, width)
+    one_line(ui, &crate::kit::middle(name, fit), 13.5, pal().text, width)
 }
 
 /// One line of text, cut with an ellipsis at `width`.
@@ -317,15 +322,15 @@ impl Draw<'_> {
             let mods = ui.input(|i| i.modifiers);
             let info = || preview::row_info(r);
             out.act = match prim {
-                _ if mods.shift && self.look.anchor.is_some() => Some(Act::Range(idx)),
-                _ if mods.command || mods.shift || !self.look.picked.is_empty() => Some(Act::Toggle(idx)),
+                _ if mods.shift => Some(Act::Range(idx)),
+                _ if mods.command || !self.look.picked.is_empty() => Some(Act::Toggle(idx)),
                 Primary::View => Some(Act::View(info())),
                 Primary::Play => Some(Act::Play(info())),
                 Primary::Menu => None,
             };
         }
-        // (a click that selects opens no menu)
-        if prim == Primary::Menu && !shut && self.look.picked.is_empty() && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
+        // (a click that selects opens no menu; one that is open stays when a "Save all" selects what failed)
+        if prim == Primary::Menu && !shut && (egui::Popup::is_id_open(ui.ctx(), menus[0]) || self.look.picked.is_empty() && !ui.input(|i| i.modifiers.command || i.modifiers.shift)) {
             egui::Popup::menu(&resp).id(menus[0]).show(|ui| self.menu(ui, r, idx, out));
         }
         egui::Popup::context_menu(&resp).id(menus[1]).show(|ui| self.menu(ui, r, idx, out));
@@ -559,8 +564,11 @@ impl App {
                     *auto = 0;
                 }
                 if let Some(e) = &dlg.error {
-                    crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the list: {e}"));
-                    retry = crate::kit::secondary(ui, "Retry", true);
+                    ui.horizontal(|ui| {
+                        let w = ui.available_width() - 80.0; // (the button and the gap)
+                        ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the list: {e}")));
+                        retry = crate::kit::secondary(ui, "Retry", true);
+                    });
                 }
                 let (rows, look) = (&dlg.rows, &mut dlg.look);
                 let n = look.shown.len();
@@ -571,7 +579,7 @@ impl App {
                 let may_more = idle && unasked;
                 let cut_room = if dlg.cut { 24.0 } else { 0.0 };
                 let note_room = busy_room + self.fl.note.as_ref().map_or(0.0, |n| note_height(ui, n));
-                let height = (ui.available_height() - STATUS_H - cut_room - note_room).max(60.0);
+                let height = (ui.available_height() - STATUS_H - cut_room - note_room).max(LIST_H);
                 if n == 0 {
                     ui.allocate_ui(vec2(ui.available_width(), height), |ui| {
                         ui.set_min_height(height);
@@ -596,7 +604,7 @@ impl App {
                     let draw = Draw { app: self, look, burning: &burning, view, twelve, year: crate::dates::now().year(), n, popup: egui::Popup::is_any_open(ui.ctx()) };
                     let mut go: Option<usize> = None;
                     let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, gap);
-                    let area = crate::kit::scroll_top(egui::ScrollArea::vertical().id_salt("files-items").max_height(height).auto_shrink([false, false]), first).show_rows(ui, line_h, lines, |ui, range| {
+                    let area = crate::kit::scroll_top(egui::ScrollArea::vertical().id_salt("files-items").min_scrolled_height(0.0).max_height(height).auto_shrink([false, false]), first).show_rows(ui, line_h, lines, |ui, range| {
                         let top = ui.max_rect().top();
                         let (left, start) = (ui.max_rect().left(), range.start);
                         let line_rect = |line: usize| egui::Rect::from_min_size(egui::pos2(left, top + (line as f32 - start as f32) * (line_h + gap)), vec2(width, line_h));
@@ -646,7 +654,7 @@ impl App {
                     }
                 }
                 ui.horizontal(|ui| {
-                    ui.set_height(STATUS_H - 8.0);
+                    ui.set_height(crate::kit::CONTROL_H);
                     let picked = rows.iter().filter(|r| look.picked.contains(&r.id));
                     // (nothing selected: no pass over the rows)
                     let (some, bytes) = if look.picked.is_empty() { (0, 0) } else { picked.fold((0, 0), |(n, b), r| (n + 1, i64::saturating_add(b, r.size))) };
@@ -680,7 +688,8 @@ impl App {
                     ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files.")));
                 }
                 // (many saves and a long result in a small window: they scroll, so that every button can be reached)
-                egui::ScrollArea::vertical().id_salt("files-notes").max_height(ui.available_height()).auto_shrink([false, true]).show(ui, |ui| {
+                // shortcut: about 11 pt are left for them in the smallest window with Extra large text while "Could not load the list" shows; scroll the whole body if that matters
+                egui::ScrollArea::vertical().id_salt("files-notes").min_scrolled_height(0.0).max_height(ui.available_height()).auto_shrink([false, true]).show(ui, |ui| {
                     notes = note_row(&self.fl, ui);
                     crate::a11y::reveal(ui);
                 });
@@ -706,6 +715,7 @@ impl App {
             }
             Some(Act::Range(i)) => {
                 let from = look.anchor.as_ref().and_then(|a| look.shown.iter().position(|&row| dlg.rows[row].id == *a)).unwrap_or(i);
+                look.anchor = look.anchor.take().or_else(|| id_at(look, i));
                 for k in from.min(i)..=from.max(i) {
                     if let Some(id) = id_at(look, k).filter(|id| !burn.contains(id)) {
                         look.picked.insert(id);
@@ -846,10 +856,10 @@ mod tests {
     }
 
     fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Vec<(String, egui::Pos2)> {
-        frame_at(vec2(1280.0, 800.0), ctx, app, events, modifiers)
+        frame_at(vec2(1280.0, 800.0), ctx, app, events, modifiers).into_iter().map(|(l, r)| (l, r.center())).collect()
     }
 
-    fn frame_at(window: egui::Vec2, ctx: &egui::Context, app: &mut App, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Vec<(String, egui::Pos2)> {
+    fn frame_at(window: egui::Vec2, ctx: &egui::Context, app: &mut App, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Vec<(String, egui::Rect)> {
         events.insert(0, egui::Event::ModifiersChanged(modifiers));
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, window)), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| app.files_ui(ui));
@@ -857,7 +867,7 @@ mod tests {
         let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
         // (a control's name is its label, a text's words are its value: both, each on its own)
         let texts = nodes.iter().flat_map(|(_, n)| [n.label(), n.value()].into_iter().flatten().filter_map(|t| Some((t.to_string(), n.bounds()?))).collect::<Vec<_>>());
-        texts.map(|(l, b)| (l, egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))).collect()
+        texts.map(|(l, b)| (l, egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)))).collect()
     }
 
     fn click(ctx: &egui::Context, app: &mut App, label: &str, modifiers: egui::Modifiers) {
@@ -1294,6 +1304,13 @@ mod tests {
             ids.sort();
             ids.join(" ")
         };
+        // after a selection that no click began (Cmd+A, what a "Save all" could not save) Shift+click adds, and is where the next range starts
+        app.demo_files_look(false, &["f-0", "f-2"]);
+        click(&ctx, &mut app, "doc 2.txt,", egui::Modifiers::SHIFT);
+        assert_eq!(picked(&app), "f-0 f-2");
+        click(&ctx, &mut app, "doc 4.txt,", egui::Modifiers::SHIFT);
+        assert_eq!(picked(&app), "f-0 f-2 f-3 f-4");
+        click(&ctx, &mut app, "Clear selection", Default::default());
         for clear in ["Clear selection", "Save 3 files", "doc 1.txt,"] {
             click(&ctx, &mut app, "doc 1.txt,", egui::Modifiers::SHIFT);
             assert!(app.media.viewer.is_none() && picked(&app) == "f-1", "{clear}: {}", picked(&app));
@@ -1307,6 +1324,17 @@ mod tests {
             assert_eq!(picked(&app), "f-5", "{clear}");
             click(&ctx, &mut app, "Clear selection", Default::default());
         }
+    }
+
+    #[test]
+    fn an_open_menu_stays_when_failed_files_are_selected_again() {
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, vec![row("f-1", "tool.dmg", false), row("f-2", "b.txt", false)]);
+        app.tx = std::sync::mpsc::channel().0;
+        click(&ctx, &mut app, "tool.dmg,", Default::default());
+        pick_again(app.fl.dlg.as_mut().unwrap(), &HashSet::from(["f-2".to_string()]));
+        (0..3).for_each(|_| drop(frame(&ctx, &mut app, vec![], Default::default())));
+        assert!(frame(&ctx, &mut app, vec![], Default::default()).iter().any(|(l, _)| l == "Save as…"));
     }
 
     #[test]
@@ -1357,9 +1385,14 @@ mod tests {
         app.tx = std::sync::mpsc::channel().0;
         app.file_action("f-1", &name, false);
         assert!(app.fl.busy[0].name.ends_with(".zip") && app.fl.busy[0].name.chars().count() == NAME_CHARS);
-        let mut lines = Vec::new();
-        ctx.run_ui(Default::default(), |ui| lines.push(name_line(ui, &name, 200.0))).textures_delta.clear();
-        assert!(lines[0].text().ends_with(".zip") && lines[0].text().contains('…') && lines[0].size().x <= 200.0, "{}", lines[0].text());
+        // also with the widest letters where the cut leaves them
+        let wide = [format!("{}{}.zip", "W".repeat(60), "i".repeat(236)), format!("{}{}.zip", "i".repeat(236), "W".repeat(60)), format!("{}{}.zip", "漢".repeat(20), "i".repeat(270))];
+        for (name, width) in wide.iter().chain([&name]).flat_map(|n| [100.0, 144.0, 200.0, 500.0].map(|w| (n, w))) {
+            let mut lines = Vec::new();
+            ctx.run_ui(Default::default(), |ui| lines.push(name_line(ui, name, width))).textures_delta.clear();
+            let line = &lines[0];
+            assert!(line.text().ends_with(".zip") && line.text().contains('…') && line.size().x <= width && line.size().x > width * 0.5, "{width}: {} of {}", line.size().x, line.text());
+        }
     }
 
     #[test]
@@ -1374,19 +1407,29 @@ mod tests {
         let mut seen = Vec::new();
         (0..4).for_each(|_| seen = frame_at(window, &ctx, &mut app, vec![], Default::default()));
         assert_eq!(app.fl.busy.len(), MAX_BUSY);
-        let place = |seen: &[(String, egui::Pos2)], what: &str| seen.iter().find(|(l, _)| l == what).expect(what).1;
-        let last = window.y - 30.0; // (the window ends 20 above that of the app)
+        let place = |seen: &[(String, egui::Rect)], what: &str| seen.iter().find(|(l, _)| l == what).expect(what).1;
+        let last = window.y - 20.0 - crate::kit::sp::S4; // (the window ends 20 above that of the app, and has a margin)
         for what in ["Cancel all", "Dismiss"] {
-            assert!(place(&seen, what).y < last, "{what} at {:?}", place(&seen, what));
+            assert!(place(&seen, what).bottom() <= last, "{what} at {:?}", place(&seen, what));
         }
+        // in the usual window too, with files selected (their buttons are taller than the text), whatever number of lines the result has
+        for (lines, picked) in (1..12).flat_map(|n| [(n, &[][..]), (n, &["f-1"][..])]) {
+            app.demo_files_look(false, picked);
+            app.note("a long reason ".repeat(lines * 12), Some(PathBuf::from("/x")));
+            let size = vec2(1280.0, 800.0);
+            let mut seen = Vec::new();
+            (0..4).for_each(|_| seen = frame_at(size, &ctx, &mut app, vec![], Default::default()));
+            assert!(place(&seen, "Dismiss").bottom() <= size.y - 20.0 - crate::kit::sp::S4, "{lines} {picked:?}: {:?}", place(&seen, "Dismiss"));
+        }
+        app.demo_files_look(false, &[]);
         // a text longer than there is room for scrolls
         app.note("a long reason ".repeat(120), None);
         (0..4).for_each(|_| seen = frame_at(window, &ctx, &mut app, vec![], Default::default()));
         let over = place(&seen, "Cancel all");
-        assert!(over.y < last && place(&seen, "Dismiss").y > last);
+        assert!(over.bottom() <= last && place(&seen, "Dismiss").bottom() > last);
         let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
-        frame_at(window, &ctx, &mut app, vec![egui::Event::PointerMoved(over), wheel], Default::default());
+        frame_at(window, &ctx, &mut app, vec![egui::Event::PointerMoved(over.center()), wheel], Default::default());
         (0..60).for_each(|_| seen = frame_at(window, &ctx, &mut app, vec![], Default::default()));
-        assert!(place(&seen, "Dismiss").y < last, "{:?}", place(&seen, "Dismiss"));
+        assert!(place(&seen, "Dismiss").bottom() <= last, "{:?}", place(&seen, "Dismiss"));
     }
 }

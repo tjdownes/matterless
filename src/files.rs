@@ -19,7 +19,7 @@ const NAME_BYTES: usize = 200;
 const RAW_CHARS: usize = 300;
 /// Largest file we save (the server's default upload limit is 100 MB). Saving streams to disk, so memory is not the limit.
 pub const MAX_SAVE: u64 = 100 << 20;
-/// Files asked for per page of the channel list, and the most rows one window keeps (a row is a few hundred bytes).
+/// Files asked for per page of the channel list, and the most rows one window keeps (a row is a few hundred bytes; with the longest names a hostile server can send about 2.4 KB, 12 MB in all).
 const PER_PAGE: usize = 50;
 /// Files saved at once; "Save all" keeps the others waiting.
 const MAX_BUSY: usize = 4;
