@@ -23,12 +23,14 @@ pub struct State {
 }
 
 impl App {
-    /// The question before a message is deleted, or before my edit is saved over someone else's message.
+    /// The question before a message is deleted or burned, or before my edit is saved over someone else's message.
     pub(crate) fn show_post_confirm(&mut self, ui: &mut egui::Ui) {
         let Some((id, save)) = self.edit.confirm.clone() else { return };
         let me = self.my_id().to_string();
         let post = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == id);
-        let burn = post.is_some_and(priority::is_burn);
+        // someone else's, open here: only my copy burns. Asked of the timers, not of the list: a message that left the list must not become a deletion
+        let opened = self.burn.burns.contains_key(&id);
+        let burn = opened || post.is_some_and(priority::is_burn);
         let mine = post.is_some_and(|p| p.user_id == me);
         let author = post.filter(|_| !mine).map(|p| self.names.get(&p.user_id).map_or_else(|| "someone else".to_string(), |n| clean_to(n, 40)));
         let preview = match &save {
@@ -39,6 +41,7 @@ impl App {
         let replies = post.filter(|p| save.is_none() && p.root_id.is_empty()).map_or(0, |p| p.reply_count);
         let title = match (&save, burn) {
             (Some(_), _) => "Change someone else's message?",
+            (None, _) if opened => "Burn this message now?",
             (None, true) => "Delete for everyone?",
             (None, false) => "Delete this message?",
         };
@@ -46,7 +49,8 @@ impl App {
         if save.is_some() {
             d = d.no_default(); // asked by the Enter that saved the edit: a second one must not answer
         }
-        let answer = kit::confirm(ui, d, if save.is_some() { "Save" } else { "Delete" }, save.is_none(), |ui| {
+        let label = if save.is_some() { "Save" } else if opened { "Burn now" } else { "Delete" };
+        let answer = kit::confirm(ui, d, label, save.is_none(), |ui| {
             if let Some(who) = &author {
                 ui.label(kit::muted(&format!("Written by {who}.")));
             }
@@ -55,6 +59,7 @@ impl App {
             }
             ui.label(kit::muted(match (&save, burn) {
                 (Some(_), _) => "Everyone will see your text in place of theirs, marked as edited.",
+                (None, _) if opened => "It is removed for you at once, before its time runs out, and cannot be undone.",
                 (None, true) => "It is removed for every reader, whether they opened it or not, and cannot be undone.",
                 (None, false) => "It is removed for everyone and cannot be undone.",
             }));
@@ -68,8 +73,8 @@ impl App {
                 self.finish_edit(id, text);
             } else if !burn {
                 self.cmd(Cmd::DeletePost(id));
-            } else if mine && self.begin_act(&id, "burn") {
-                self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone
+            } else if (mine || opened) && self.begin_act(&id, "burn") {
+                self.cmd(Cmd::Burn(id)); // the author's burn deletes it for everyone, a reader's only for them
             }
         }
         if answer.is_some() {
