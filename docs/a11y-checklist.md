@@ -14,7 +14,7 @@ The tests check that names, roles, focus and contrast are there (`src/a11y.rs`).
 5. **Write** (*demo*): type in the message box, make a mistake, use the emoji picker (type a name, Enter). The box says what you type. A suggestion list for `@` says the chosen name as you press Down.
 6. **A window** (*demo*): Cmd+, for Settings. Its title is said once, then the first control. Change a switch and a choice: the new state is said. Esc: you are back in the message box and VoiceOver says so.
 7. **A question** (*demo*): on a channel in the sidebar, right-click menu (Shift+F10) > Leave channel. The title is said although nothing has the focus. Tab finds Cancel; Esc closes.
-8. **Burn on read** (*server* with burn-on-read messages switched on, and a second account that sends you one): VoiceOver says only that it is one. Reveal it: the text is read. After "Burn now" VO+arrows no longer finds the text.
+8. **Burn on read** (*server* with burn-on-read messages switched on, and a second account that sends you one): VoiceOver says only that it is one. Reveal it: the text is read. "Burn now" asks "Burn this message now?", which is said; Esc cancels. After its own "Burn now" button VO+arrows no longer finds the text.
 9. **Admin console** (*server*, signed in as an administrator, with Settings > "Show the admin console preview" on): move in the Users table with the arrow keys. Each row says enough to know who it is. A repeated button, such as Revoke, says whose it is.
 10. **Loss of connection** (*server*): turn Wi-Fi off (for the test server on this Mac, when no test run is using it: `tools/testserver/server.sh down`, then `up`). "Connection lost" is said once; when it is back, nothing repeats every few seconds.
 

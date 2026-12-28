@@ -303,6 +303,9 @@ fn a_burn_on_read_message_is_revealed_and_burned() {
     until(&mut d, "the text", |d| d[1].app.posts.iter().any(|p| p.id == id && p.message == "for one pair of eyes") && d[1].app.burn.burns.contains_key(&id));
     shown(&mut d, 0, "READ BY 1 OF 1");
     d[1].click("Burn now");
+    rest(&mut d, 0.3);
+    assert!(d[1].app.burn.burns.contains_key(&id), "it asks first");
+    d[1].click("Burn now"); // the button of the question, drawn last
     until(&mut d, "nothing left of it", |d| d[1].app.burn.burned.contains(&id) && d[1].app.posts.iter().all(|p| !p.message.contains("eyes")));
     assert!(!bob.get_value(&format!("/channels/{}/posts", channel.id)).unwrap().to_string().contains("eyes"));
 
