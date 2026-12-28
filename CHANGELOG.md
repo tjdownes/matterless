@@ -4,7 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-## 0.6.0 (2026-12-27)
+## 0.6.0 (2026-12-28)
 
 - Several servers in one app: switch between them; unread counts and notifications of the others arrive live.
 - Drafts follow you to your other devices; scheduled messages, reminders, forwarding, search by keyboard.
