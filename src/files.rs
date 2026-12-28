@@ -10,11 +10,13 @@ use serde_json::json;
 use std::io::{self, Read, Write};
 use crate::api::{Cancel, Progress};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A saved name is at most this many characters and `NAME_BYTES` bytes (file systems count bytes: 255 on most).
 const NAME_CHARS: usize = 120;
 const NAME_BYTES: usize = 200;
+/// So much of a name is read from the server.
+const RAW_CHARS: usize = 300;
 /// Largest file we save (the server's default upload limit is 100 MB). Saving streams to disk, so memory is not the limit.
 pub const MAX_SAVE: u64 = 100 << 20;
 /// Files asked for per page of the channel list, and the most rows one window keeps (a row is a few hundred bytes).
@@ -120,6 +122,17 @@ fn create_new(path: &Path) -> io::Result<std::fs::File> {
     Ok(f)
 }
 
+/// `<pid>-<nanos and a count>`: the count keeps two threads apart that read the same time. Digits only: `sweep` knows our names by that.
+fn unique() -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{}-{nanos}{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+fn part_name() -> String {
+    format!(".matterless-{}.part", unique())
+}
+
 /// Write a file into `dir` under a safe, unused name and return its path. The content goes to a temporary file first (a failure leaves
 /// nothing behind), then takes its name by `create_new` (an existing file, or a link, is never replaced) and a rename.
 #[cfg(test)]
@@ -135,8 +148,7 @@ pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, ca
         std::fs::create_dir_all(dir)?; // only the Downloads folder: the private open folder is never recreated (it may have been removed at sign-out)
     }
     let name = safe_name(raw_name);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let tmp = dir.join(format!(".matterless-{}-{nanos}.part", std::process::id()));
+    let tmp = dir.join(part_name());
     let mut f = create_new(&tmp)?;
     let done = fill(&mut f).and_then(|()| f.flush());
     drop(f);
@@ -182,8 +194,7 @@ pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, ca
 /// marked as downloaded, then renamed over the name. A failure, or `cancel` before the rename, leaves what was there.
 pub fn save_to(dest: &Path, cancel: &Cancel, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<(PathBuf, bool)> {
     let dir = dest.parent().ok_or_else(|| io::Error::other("there is no folder to save in"))?;
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let tmp = dir.join(format!(".matterless-{}-{nanos}.part", std::process::id()));
+    let tmp = dir.join(part_name());
     let mut f = create_new(&tmp)?;
     // a file being replaced keeps its permissions (never gaining "execute"); owner-writable until the download mark is on
     #[cfg(unix)]
@@ -274,7 +285,7 @@ fn all_digits_dash(s: &str) -> bool {
     ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
 }
 
-/// The exact names we create: `matterless-open-<pid>-<nanos>` (a folder) and `.matterless-<pid>-<nanos>.part` (a file).
+/// The exact names we create (`unique`): `matterless-open-<digits>-<digits>` (a folder) and `.matterless-<digits>-<digits>.part` (a file).
 fn open_folder_name(n: &str) -> bool {
     n.strip_prefix("matterless-open-").is_some_and(all_digits_dash)
 }
@@ -333,8 +344,7 @@ pub fn sweep_stale() {
 
 /// A new private (owner only) folder for files that are opened, removed at sign-out and exit.
 pub fn make_open_dir() -> io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = crate::userdirs::temp().join(format!("matterless-open-{}-{nanos}", std::process::id()));
+    let dir = crate::userdirs::temp().join(format!("matterless-open-{}", unique()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -489,7 +499,7 @@ pub struct Row {
     pub post: String,
     /// As the server wrote it (only for the saved name, which `safe_name` makes safe).
     pub raw_name: String,
-    /// Cleaned and cut for display.
+    /// Cleaned for display, whole: where it is drawn on one line it is cut in the middle.
     pub name: String,
     pub size: i64,
     pub user_id: String,
@@ -528,13 +538,13 @@ pub fn parse_page(v: &serde_json::Value, channel: &str) -> Page {
         if safe_id(id).is_err() || page.rows.iter().any(|r| r.id == id) || i["channel_id"].as_str().is_some_and(|c| !c.is_empty() && c != channel) {
             continue;
         }
-        let raw: String = i["name"].as_str().unwrap_or("").chars().take(300).collect();
+        let raw: String = i["name"].as_str().unwrap_or("").chars().take(RAW_CHARS).collect();
         let user = i["user_id"].as_str().filter(|u| safe_id(u).is_ok()).unwrap_or("");
         let mime = i["mime_type"].as_str().unwrap_or("");
         page.rows.push(Row {
             id: id.to_string(),
             post: i["post_id"].as_str().filter(|p| safe_id(p).is_ok()).unwrap_or("").to_string(),
-            name: clean_to(&raw, NAME_CHARS),
+            name: clean_to(&raw, RAW_CHARS),
             raw_name: raw,
             size: i["size"].as_i64().unwrap_or(0).max(0),
             user_id: user.to_string(),
@@ -550,15 +560,23 @@ pub fn parse_page(v: &serde_json::Value, channel: &str) -> Page {
 }
 
 /// The note under the message box after a save or an open.
+#[derive(Default)]
 pub struct Note {
     text: String,
     path: Option<PathBuf>,
+    /// How a "Save all" went, and its folder: stays beside whatever is said later, until Dismiss or the next save.
+    sum: String,
+    dir: Option<PathBuf>,
 }
 
-#[cfg(test)]
 impl Note {
-    pub(crate) fn text(&self) -> &str {
-        &self.text
+    pub(crate) fn text(&self) -> String {
+        let sep = if self.text.is_empty() || self.sum.is_empty() { "" } else { "  ·  " };
+        format!("{}{sep}{}", self.text, self.sum)
+    }
+
+    fn target(&self) -> Option<&PathBuf> {
+        self.path.as_ref().or(self.dir.as_ref())
     }
 }
 
@@ -588,6 +606,10 @@ struct Batch {
     ok: usize,
     failed: usize,
     unmarked: usize,
+    /// The first failure: the file and the reason, cleaned.
+    why: Option<String>,
+    /// The files that failed by themselves (not cancelled): selected again at the end.
+    lost: HashSet<String>,
 }
 
 /// Everything about received files that lives for one session.
@@ -653,7 +675,7 @@ const NOTE_H: f32 = 40.0;
 /// The room the result line takes at the width there is: its text wraps (a long path, a warning, the line of a "Save all"), and its
 /// buttons may need a line of their own.
 fn note_height(ui: &egui::Ui, n: &Note) -> f32 {
-    let text = ui.painter().layout(n.text.clone(), FontId::proportional(12.5), pal().muted, ui.available_width());
+    let text = ui.painter().layout(n.text(), FontId::proportional(12.5), pal().muted, ui.available_width());
     (text.size().y + 28.0).max(NOTE_H)
 }
 
@@ -684,8 +706,8 @@ pub fn note_row(fl: &State, ui: &mut egui::Ui) -> (bool, bool, bool) {
     let Some(n) = &fl.note else { return (false, false, stop) };
     let (mut show, mut close) = (false, false);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(&n.text).size(12.5).color(pal().muted));
-        if n.path.is_some() && ui.small_button(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" }).clicked() {
+        ui.label(RichText::new(n.text()).size(12.5).color(pal().muted));
+        if n.target().is_some() && ui.small_button(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" }).clicked() {
             show = true;
         }
         close = ui.small_button("Dismiss").clicked();
@@ -699,7 +721,8 @@ impl App {
     }
 
     pub(crate) fn note(&mut self, text: String, path: Option<PathBuf>) {
-        self.fl.note = Some(Note { text, path });
+        let n = self.fl.note.get_or_insert_default();
+        (n.text, n.path) = (text, path);
     }
 
     /// The result line above the message box.
@@ -717,7 +740,7 @@ impl App {
             self.fl.busy.iter().filter(|s| s.batch).for_each(|s| s.cancel.cancel());
             self.batch_end();
         }
-        if show && let Some(p) = self.fl.note.as_ref().and_then(|n| n.path.clone()) && let Err(e) = reveal(&p) {
+        if show && let Some(p) = self.fl.note.as_ref().and_then(|n| n.target().cloned()) && let Err(e) = reveal(&p) {
             self.status = format!("Could not show the file: {e}");
         }
         if close {
@@ -804,16 +827,22 @@ impl App {
         let dir = downloads_dir().filter(|_| b.ok > 0);
         let whole = b.ok + b.failed;
         let mut text = if b.failed == 0 { format!("Saved {} to Downloads", browser::count(b.ok)) } else { format!("Saved {} of {} to Downloads; the others failed or were cancelled", b.ok, browser::count(whole)) };
+        if let Some(why) = &b.why {
+            text += &format!(" (first failure: {why})");
+        }
         if b.unmarked > 0 {
             text += &format!(" ({} could not be marked as downloaded: do not open them unless you trust them)", b.unmarked);
         }
         // (what a single save said meanwhile stays: a failure, or a file that could not be marked as downloaded)
-        let (said, path) = self.fl.note.take().map_or((String::new(), None), |n| (n.text + "  ·  ", n.path));
-        self.note(said + &text, path.or(dir));
+        let n = self.fl.note.get_or_insert_default();
+        (n.sum, n.dir) = (text, dir);
+        if let Some(d) = self.fl.dlg.as_mut() {
+            browser::pick_again(d, &b.lost);
+        }
     }
 
     fn file_start(&mut self, id: &str, raw_name: &str, open: bool, ask: bool, batch: bool) {
-        let name = clean_to(raw_name, NAME_CHARS);
+        let name = crate::kit::middle(&clean_to(raw_name, RAW_CHARS), NAME_CHARS);
         if safe_id(id).is_err() {
             return;
         }
@@ -854,7 +883,7 @@ impl App {
         if !batch {
             self.fl.note = None; // (a file of "Save all" starts unasked: what another save said stays)
         }
-        self.cmd(Cmd::SaveFile { saving, name: raw_name.chars().take(300).collect(), dir, ask, life: self.fl.life });
+        self.cmd(Cmd::SaveFile { saving, name: raw_name.chars().take(RAW_CHARS).collect(), dir, ask, life: self.fl.life });
     }
 
     pub fn on_saved(&mut self, saving: &Arc<Saving>, life: u64, result: Result<(PathBuf, bool), String>) {
@@ -866,7 +895,13 @@ impl App {
             if let Some(b) = self.fl.batch.as_mut() {
                 match &result {
                     Ok((_, flagged)) => (b.ok, b.unmarked) = (b.ok + 1, b.unmarked + usize::from(!flagged)),
-                    _ => b.failed += 1,
+                    Err(e) => {
+                        b.failed += 1;
+                        if !saving.cancel.is_on() {
+                            b.why.get_or_insert_with(|| format!("{}: {}", saving.name, clean_to(e, 200)));
+                            b.lost.insert(saving.id.clone());
+                        }
+                    }
                 }
             }
             return self.pump_saves();

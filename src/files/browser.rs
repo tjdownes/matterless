@@ -3,7 +3,7 @@
 
 //! The channel's file browser (spec 078): a grid of pictures or a one-line list, with search, filters, sort and a menu per file.
 //! What is shown is worked out once per change (`arrange`), only the lines in view are drawn, and a picture is asked for only while
-//! the list stands still. Every text of a file is hostile: names are cleaned and cut when the row is read (`parse_page`).
+//! the list stands still. Every text of a file is hostile: names are cleaned and bounded when the row is read (`parse_page`).
 
 use super::*;
 
@@ -318,7 +318,7 @@ impl Draw<'_> {
             let info = || preview::row_info(r);
             out.act = match prim {
                 _ if mods.shift && self.look.anchor.is_some() => Some(Act::Range(idx)),
-                _ if mods.command || !self.look.picked.is_empty() => Some(Act::Toggle(idx)),
+                _ if mods.command || mods.shift || !self.look.picked.is_empty() => Some(Act::Toggle(idx)),
                 Primary::View => Some(Act::View(info())),
                 Primary::Play => Some(Act::Play(info())),
                 Primary::Menu => None,
@@ -456,6 +456,13 @@ fn rearrange(rows: &[Row], l: &mut Look) {
     }
 }
 
+/// What a "Save all" could not save is selected again, to try once more: only what is in sight, and not into a selection made meanwhile.
+pub(super) fn pick_again(d: &mut Dlg, lost: &HashSet<String>) {
+    if d.look.picked.is_empty() {
+        d.look.picked = d.look.shown.iter().filter_map(|&i| d.rows.get(i)).filter(|r| lost.contains(&r.id)).map(|r| r.id.clone()).collect();
+    }
+}
+
 /// So many pages are fetched unasked while the view is not full; then "Load more" asks.
 const AUTO_PAGES: u8 = 3;
 
@@ -564,7 +571,7 @@ impl App {
                 let may_more = idle && unasked;
                 let cut_room = if dlg.cut { 24.0 } else { 0.0 };
                 let note_room = busy_room + self.fl.note.as_ref().map_or(0.0, |n| note_height(ui, n));
-                let height = (ui.available_height() - STATUS_H - cut_room - note_room).max(120.0);
+                let height = (ui.available_height() - STATUS_H - cut_room - note_room).max(60.0);
                 if n == 0 {
                     ui.allocate_ui(vec2(ui.available_width(), height), |ui| {
                         ui.set_min_height(height);
@@ -642,7 +649,7 @@ impl App {
                     ui.set_height(STATUS_H - 8.0);
                     let picked = rows.iter().filter(|r| look.picked.contains(&r.id));
                     // (nothing selected: no pass over the rows)
-                    let (some, bytes) = if look.picked.is_empty() { (0, 0) } else { picked.fold((0, 0), |(n, b), r| (n + 1, b + r.size)) };
+                    let (some, bytes) = if look.picked.is_empty() { (0, 0) } else { picked.fold((0, 0), |(n, b), r| (n + 1, i64::saturating_add(b, r.size))) };
                     let mut text = if n == rows.len() { count(n) } else { format!("{n} of {}", count(rows.len())) };
                     if dlg.loading && !rows.is_empty() {
                         text += "  ·  loading more…";
@@ -672,7 +679,11 @@ impl App {
                 if dlg.cut {
                     ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files.")));
                 }
-                notes = note_row(&self.fl, ui);
+                // (many saves and a long result in a small window: they scroll, so that every button can be reached)
+                egui::ScrollArea::vertical().id_salt("files-notes").max_height(ui.available_height()).auto_shrink([false, true]).show(ui, |ui| {
+                    notes = note_row(&self.fl, ui);
+                    crate::a11y::reveal(ui);
+                });
             });
         });
         drop(burning);
@@ -734,6 +745,9 @@ impl App {
             let files = dlg.rows.iter().filter(|r| look.picked.contains(&r.id)).map(|r| (r.id.clone(), r.raw_name.clone())).collect();
             look.picked.clear();
             self.save_all(files);
+        }
+        if look.picked.is_empty() {
+            look.anchor = None; // (however the selection went: a later Shift+click starts a new one)
         }
         if !resp.close && jump.is_none() {
             self.fl.dlg = Some(dlg);
@@ -831,9 +845,13 @@ mod tests {
         app
     }
 
-    fn frame(ctx: &egui::Context, app: &mut App, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Vec<(String, egui::Pos2)> {
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Vec<(String, egui::Pos2)> {
+        frame_at(vec2(1280.0, 800.0), ctx, app, events, modifiers)
+    }
+
+    fn frame_at(window: egui::Vec2, ctx: &egui::Context, app: &mut App, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Vec<(String, egui::Pos2)> {
         events.insert(0, egui::Event::ModifiersChanged(modifiers));
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, window)), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| app.files_ui(ui));
         out.textures_delta.clear();
         let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
@@ -1238,7 +1256,7 @@ mod tests {
             going.extend(started());
         }
         assert_eq!(n, 6);
-        assert_eq!(app.fl.note.as_ref().unwrap().text(), format!("{warned}  ·  Saved 5 of 6 files to Downloads; the others failed or were cancelled"));
+        assert_eq!(app.fl.note.as_ref().unwrap().text(), format!("{warned}  ·  Saved 5 of 6 files to Downloads; the others failed or were cancelled (first failure: doc 3.txt: no)"));
         assert!(app.fl.batch.is_none() && app.fl.busy.is_empty());
         // asked for while single saves fill every place: it starts when one of them ends
         (0..MAX_BUSY).for_each(|n| app.file_action(&format!("s-{n}"), "a.txt", false));
@@ -1254,5 +1272,121 @@ mod tests {
         assert!(app.fl.queue.is_empty() && going[0].0.cancel.is_on() && !singles[1].0.cancel.is_on());
         app.on_saved(&going[0].0, going[0].1, Err("cancelled".into()));
         assert_eq!(app.fl.note.as_ref().unwrap().text(), "Could not save a.txt: no  ·  Saved 0 of 6 files to Downloads; the others failed or were cancelled");
+    }
+
+    #[test]
+    fn sizes_a_server_made_up_do_not_overflow_the_sum() {
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, ["f-1", "f-2"].map(|id| Row { size: i64::MAX, ..row(id, "a.txt", false) }).into());
+        app.demo_files_look(false, &["f-1", "f-2"]);
+        let seen = frame(&ctx, &mut app, vec![], Default::default());
+        let want = format!("2 selected ({})", media::human_size(i64::MAX));
+        assert!(seen.iter().any(|(l, _)| l.contains(&want)), "{seen:?}");
+    }
+
+    #[test]
+    fn a_shift_click_without_a_selection_starts_one_and_never_uses_an_old_start() {
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, (0..6).map(|n| row(&format!("f-{n}"), &format!("doc {n}.txt"), false)).collect());
+        app.tx = std::sync::mpsc::channel().0;
+        let picked = |app: &App| {
+            let mut ids: Vec<String> = app.fl.dlg.as_ref().unwrap().look.picked.iter().cloned().collect();
+            ids.sort();
+            ids.join(" ")
+        };
+        for clear in ["Clear selection", "Save 3 files", "doc 1.txt,"] {
+            click(&ctx, &mut app, "doc 1.txt,", egui::Modifiers::SHIFT);
+            assert!(app.media.viewer.is_none() && picked(&app) == "f-1", "{clear}: {}", picked(&app));
+            if clear != "doc 1.txt," {
+                click(&ctx, &mut app, "doc 3.txt,", egui::Modifiers::SHIFT);
+                assert_eq!(picked(&app), "f-1 f-2 f-3", "{clear}");
+            }
+            click(&ctx, &mut app, clear, Default::default()); // (the last: a click on the only selected file)
+            assert_eq!(picked(&app), "", "{clear}");
+            click(&ctx, &mut app, "doc 5.txt,", egui::Modifiers::SHIFT);
+            assert_eq!(picked(&app), "f-5", "{clear}");
+            click(&ctx, &mut app, "Clear selection", Default::default());
+        }
+    }
+
+    #[test]
+    fn the_sum_of_a_save_all_says_what_failed_and_stays_when_a_single_save_ends_later() {
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, vec![row("f-0", "a.txt", false), row("f-1", "b.txt", false), row("f-2", "c.txt", false)]);
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let started = || sent.try_iter().filter_map(|c| if let Cmd::SaveFile { saving, life, .. } = c { Some((saving, life)) } else { None }).collect::<Vec<_>>();
+        let said = |app: &App| app.fl.note.as_ref().unwrap().text();
+        app.file_action("s-1", "one.txt", false);
+        let single = started().remove(0);
+        app.save_all(vec![("f-0".into(), "a.txt".into()), ("f-1".into(), "b\u{202e}\n.txt".into()), ("f-2".into(), "c.txt".into())]);
+        let going = started();
+        app.on_saved(&going[0].0, going[0].1, Ok((PathBuf::from("/x/a.txt"), false)));
+        app.on_saved(&going[1].0, going[1].1, Err(format!("disk\nfull {}", "x".repeat(900))));
+        app.on_saved(&going[2].0, going[2].1, Err("another reason".into()));
+        let sum = said(&app);
+        assert!(sum.starts_with("Saved 1 of 3 files to Downloads; the others failed or were cancelled (first failure: b") && sum.contains(".txt: diskfull x"), "{sum}");
+        assert!(sum.contains("(1 could not be marked as downloaded") && !sum.contains(['\n', '\u{202e}']) && sum.chars().count() < 600 && !sum.contains("another reason"), "{sum}");
+        // they are selected again, to try once more
+        assert_eq!(app.fl.dlg.as_ref().unwrap().look.picked, HashSet::from(["f-1".to_string(), "f-2".to_string()]));
+        // what is said later stands beside it, each in the place of the one before
+        app.on_saved(&single.0, single.1, Ok((PathBuf::from("/x/one.txt"), true)));
+        assert_eq!(said(&app), format!("Saved to /x/one.txt  ·  {sum}"));
+        app.on_public_link(app.fl.life, app.fl.link_seq, Err("no".into()));
+        assert_eq!(said(&app), format!("Could not get a public link: no  ·  {sum}"));
+        // the next save, or Dismiss, ends it
+        app.file_action("s-2", "two.txt", false);
+        assert!(app.fl.note.is_none());
+        let two = started().remove(0);
+        app.on_saved(&two.0, two.1, Err("no".into()));
+        assert_eq!(said(&app), "Could not save two.txt: no");
+        app.note_clicks((false, true, false));
+        assert!(app.fl.note.is_none());
+    }
+
+    #[test]
+    fn a_long_name_keeps_its_extension_everywhere() {
+        let name = format!("{}.zip", "n".repeat(126));
+        let page = |name: &str| parse_page(&serde_json::json!({"order": ["f-1"], "file_infos": {"f-1": {"name": name}}}), "ch").rows;
+        let rows = page(&name);
+        assert_eq!((rows[0].name.as_str(), rows[0].raw_name.as_str()), (name.as_str(), name.as_str()), "the tooltip shows the whole name");
+        assert_eq!(arrange(&rows, &Filter { query: ".zip".into(), ..Default::default() }), [0]);
+        assert!(is_risky(&page(&name.replace(".zip", ".exe"))[0].raw_name));
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, vec![]);
+        app.tx = std::sync::mpsc::channel().0;
+        app.file_action("f-1", &name, false);
+        assert!(app.fl.busy[0].name.ends_with(".zip") && app.fl.busy[0].name.chars().count() == NAME_CHARS);
+        let mut lines = Vec::new();
+        ctx.run_ui(Default::default(), |ui| lines.push(name_line(ui, &name, 200.0))).textures_delta.clear();
+        assert!(lines[0].text().ends_with(".zip") && lines[0].text().contains('…') && lines[0].size().x <= 200.0, "{}", lines[0].text());
+    }
+
+    #[test]
+    fn at_the_smallest_window_the_lines_of_many_saves_keep_their_buttons_in_it() {
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, (0..40).map(|n| row(&format!("f-{n}"), "a.txt", false)).collect());
+        app.tx = std::sync::mpsc::channel().0;
+        app.save_all((0..9).map(|n| (format!("f-{n}"), "a.txt".into())).collect());
+        app.file_action("s-1", "one.txt", false);
+        app.note(format!("Saved to /{} (could not mark it as downloaded: do not open it unless you trust it)", "folder with a long name/".repeat(12)), Some(PathBuf::from("/x")));
+        let window = osprefs::MIN_WINDOW;
+        let mut seen = Vec::new();
+        (0..4).for_each(|_| seen = frame_at(window, &ctx, &mut app, vec![], Default::default()));
+        assert_eq!(app.fl.busy.len(), MAX_BUSY);
+        let place = |seen: &[(String, egui::Pos2)], what: &str| seen.iter().find(|(l, _)| l == what).expect(what).1;
+        let last = window.y - 30.0; // (the window ends 20 above that of the app)
+        for what in ["Cancel all", "Dismiss"] {
+            assert!(place(&seen, what).y < last, "{what} at {:?}", place(&seen, what));
+        }
+        // a text longer than there is room for scrolls
+        app.note("a long reason ".repeat(120), None);
+        (0..4).for_each(|_| seen = frame_at(window, &ctx, &mut app, vec![], Default::default()));
+        let over = place(&seen, "Cancel all");
+        assert!(over.y < last && place(&seen, "Dismiss").y > last);
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
+        frame_at(window, &ctx, &mut app, vec![egui::Event::PointerMoved(over), wheel], Default::default());
+        (0..60).for_each(|_| seen = frame_at(window, &ctx, &mut app, vec![], Default::default()));
+        assert!(place(&seen, "Dismiss").y < last, "{:?}", place(&seen, "Dismiss"));
     }
 }

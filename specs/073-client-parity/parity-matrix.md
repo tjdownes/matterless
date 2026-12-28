@@ -226,7 +226,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Text size (four steps) | have | | | | spec 055 |
 | Reduce motion (setting) | have | | | | spec 070 |
 | Follow the OS reduced-motion and text-size settings | have (text size: Windows and GNOME on Wayland; macOS offers apps none) | | | P4 | `src/osprefs.rs`; `mtl-q0k` |
-| Full accessibility review | partial | | | P2 | `mtl-3ax`: names, titles, Tab, focus and contrast tested in all 90 demo scenes; a reader and keyboard walkthrough by a person is `mtl-0w0` |
+| Full accessibility review | partial | | | P2 | `mtl-3ax`: names, titles, Tab, focus and contrast tested in all 92 demo scenes; a reader and keyboard walkthrough by a person is `mtl-0w0` |
 
 ## 11. Themes
 

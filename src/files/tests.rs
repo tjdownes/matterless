@@ -431,7 +431,7 @@ fn the_answer_is_read_newest_first_bounded_and_hostile_proof() {
     let ids: Vec<&str> = p.rows.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["b", "a", "d"]); // "c" is another channel, "bad id!" unusable, the second "a" a duplicate, "zzz" has no info
     assert_eq!((p.rows[0].size, p.rows[0].user_id.as_str(), p.rows[0].thumb, p.rows[0].name.as_str()), (0, "", true, "fdp.exe"));
-    assert!(p.rows[2].name.chars().count() <= NAME_CHARS + 1 && p.rows[2].raw_name.chars().count() == 300);
+    assert!(p.rows[2].name.chars().count() <= RAW_CHARS + 1 && p.rows[2].raw_name.chars().count() == 300);
     assert_eq!((p.rows[2].size, p.rows[1].post.as_str(), p.rows[0].post.as_str()), (0, "p1", ""));
     // not an object, wrong types, no order (the keys are used)
     assert!(parse_page(&json!("x"), "ch").rows.is_empty());
@@ -477,6 +477,15 @@ fn the_private_folder_is_never_recreated_by_a_late_save() {
     }
     assert!(std::fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".part")));
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn names_made_at_the_same_moment_differ_and_the_sweep_knows_them() {
+    let make = || (0..500).map(|_| part_name()).collect::<Vec<_>>();
+    let names: Vec<String> = std::thread::scope(|s| [s.spawn(make), s.spawn(make), s.spawn(make)].into_iter().flat_map(|t| t.join().unwrap()).collect());
+    assert!(names.iter().all(|n| part_file_name(n)), "{}", names[0]);
+    assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len());
+    assert!(open_folder_name(&format!("matterless-open-{}", unique())));
 }
 
 #[test]
