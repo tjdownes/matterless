@@ -350,7 +350,10 @@ mod tests {
     #[test]
     fn large_ordinary_formulas_are_drawn() {
         for (name, s) in large() {
-            assert!(render(&key(&s)).is_some(), "{name}");
+            // not `render`: its 400 ms of processor time fit a release build; a debug build on a slow CI machine ran out of them (mtl-0kj0)
+            let r = key(&s);
+            let drawn = lay_out(&r).and_then(|l| draw(&l, f64::from(r.em), r.display, time_used() + Duration::from_secs(60)));
+            assert!(drawn.is_some(), "{name}");
         }
     }
 
