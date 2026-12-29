@@ -980,9 +980,8 @@ impl App {
         }
     }
 
-    /// A server with a search engine also lists the files of burn-on-read messages (its own database search does not), and nothing in a
-    /// file says so. So where the feature is offered, a file (file id, message id) of a message not held here is locked like one of them
-    /// until the server has said what its message is.
+    /// A file says nothing about its message. So where burn-on-read is offered, a file (file id, message id) of a message not held here is
+    /// locked like a burn-on-read one until the server has said what its message is.
     fn check_posts(&mut self, new: &[(String, String)]) {
         if !self.caps.burn {
             return;

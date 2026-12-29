@@ -183,7 +183,7 @@ fn tiles_are_asked_for_a_few_at_a_time_and_kept_apart_from_the_pictures() {
     assert!(!app.pics.tiles.is_empty() && app.pics.tiles.values().all(|t| matches!(t.0, PicState::Loading)), "only those on their way");
 }
 
-/// A server with a search engine lists burn-on-read files like any other.
+/// A listed file whose message is not held stays locked until the server has said what the message is.
 #[test]
 fn a_file_is_locked_until_its_message_is_known_not_to_burn() {
     let ctx = egui::Context::default();
