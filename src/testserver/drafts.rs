@@ -23,7 +23,7 @@ fn stored(c: &Client, team: &str, channel: &str, root: &str) -> Option<ServerDra
 #[test]
 #[ignore = "needs the local test server"]
 fn drafts_travel_between_two_apps() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
@@ -63,7 +63,7 @@ fn on_disk(d: &Device, text: &str) -> bool {
 #[test]
 #[ignore = "needs the local test server"]
 fn burn_on_read_text_is_never_a_draft_on_the_server() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global(); // another test switches burn-on-read off
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
@@ -116,7 +116,7 @@ fn burn_on_read_text_is_never_a_draft_on_the_server() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_draft_with_a_file_is_sent_from_the_other_device() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
@@ -143,7 +143,7 @@ fn a_draft_with_a_file_is_sent_from_the_other_device() {
 #[test]
 #[ignore = "needs the local test server"]
 fn words_taken_out_elsewhere_can_be_restored() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global(); // another test switches burn-on-read off
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
@@ -185,7 +185,7 @@ fn words_taken_out_elsewhere_can_be_restored() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_draft_survives_a_quit_and_a_lost_connection() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
@@ -226,7 +226,7 @@ fn a_draft_survives_a_quit_and_a_lost_connection() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_draft_made_burn_on_read_elsewhere_is_plain_nowhere() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global(); // another test switches burn-on-read off
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let mut d = [Device::new(&s.url, &me.c)];
@@ -288,7 +288,7 @@ fn a_draft_made_burn_on_read_elsewhere_is_plain_nowhere() {
 #[test]
 #[ignore = "needs the local test server"]
 fn burn_on_read_switched_on_by_the_administrator_is_known_after_a_reconnect() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global();
     let (admin, me, relay) = (s.login("admin"), person(&s), Relay::new(&s));
     let undo = patch(&admin, "ServiceSettings", json!({"EnableBurnOnRead": false}));
@@ -305,7 +305,7 @@ fn burn_on_read_switched_on_by_the_administrator_is_known_after_a_reconnect() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_draft_of_0_5_0_is_not_put_on_the_server_until_it_is_changed() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();

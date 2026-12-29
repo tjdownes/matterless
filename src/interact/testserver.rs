@@ -92,7 +92,7 @@ fn options(v: &[&str]) -> Value {
 #[test]
 #[ignore = "needs the local test server"]
 fn every_kind_of_field_reaches_the_integration() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global();
     let (admin, alice, bob, me) = (s.login("admin"), s.login("alice"), s.login("bob"), person(&s));
     let _undo = set(&admin, "ServiceSettings.AllowedUntrustedInternalConnections", MAIL_HOST);
@@ -183,7 +183,7 @@ fn every_kind_of_field_reaches_the_integration() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_form_that_talks_to_the_integration_before_it_is_sent() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global();
     let (admin, alice, bob, me) = (s.login("admin"), s.login("alice"), s.login("bob"), person(&s));
     let _undo = set(&admin, "ServiceSettings.AllowedUntrustedInternalConnections", MAIL_HOST);
@@ -275,7 +275,7 @@ fn a_form_that_talks_to_the_integration_before_it_is_sent() {
 #[test]
 #[ignore = "needs the local test server"]
 fn commands_and_webhooks_show_in_the_channel() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global();
     let (admin, alice, bob, me) = (s.login("admin"), s.login("alice"), s.login("bob"), person(&s));
     let _undo = set(&admin, "ServiceSettings.AllowedUntrustedInternalConnections", MAIL_HOST);

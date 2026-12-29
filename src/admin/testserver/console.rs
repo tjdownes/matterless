@@ -18,16 +18,6 @@ pub(super) fn console(s: &Server, page: &'static str) -> [Device; 1] {
     d
 }
 
-/// Waits for a text in the window.
-#[track_caller]
-pub(super) fn shows(d: &mut [Device; 1], what: &str) {
-    let start = std::time::Instant::now();
-    while !d[0].texts().iter().any(|t| t.contains(what)) {
-        assert!(start.elapsed().as_secs() < 60, "no {what:?} in {:?}", d[0].texts());
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
 /// A click on this text, once it is there.
 #[track_caller]
 pub(super) fn click(d: &mut [Device; 1], what: &str) {
@@ -44,7 +34,7 @@ fn save_page(d: &mut [Device; 1], answer: &str) {
     click(d, "Save changes...");
     d[0].type_in("Type APPLY to confirm", "APPLY");
     click(d, "Save changes");
-    shows(d, answer);
+    d[0].wait_for(answer);
 }
 
 /// `mmctl --local` in the container: what no administrator can do or see through the API.
@@ -70,7 +60,7 @@ fn ask(url: &str, c: Option<&Client>, headers: &[(&str, &str)], body: Option<Val
 #[test]
 #[ignore = "needs the local test server"]
 fn a_refused_setting_is_named_and_told_beside_its_box() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let before = admin.get_value("/config").unwrap();
@@ -93,7 +83,7 @@ fn a_refused_setting_is_named_and_told_beside_its_box() {
     }
 
     let mut d = console(&s, "password");
-    shows(&mut d, "Save changes...");
+    d[0].wait_for("Save changes...");
     const BOX: &str = "Minimum password length (5 to 72)";
     d[0].type_in(BOX, "3");
     save_page(&mut d, "Nothing was saved.");
@@ -110,7 +100,7 @@ fn a_refused_setting_is_named_and_told_beside_its_box() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_saved_secret_is_emptied_and_the_others_stay() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     const PATH: &str = "EmailSettings.SMTPPassword";
@@ -124,14 +114,14 @@ fn a_saved_secret_is_emptied_and_the_others_stay() {
     assert!(mmctl(&["config", "get", PATH]).unwrap() == format!("\"{secret}\""), "it was not stored");
 
     let mut d = console(&s, "smtp");
-    shows(&mut d, "Set. Leave empty to keep it.");
+    d[0].wait_for("Set. Leave empty to keep it.");
     click(&mut d, "Empty it");
-    shows(&mut d, "Will be emptied when you save.");
+    d[0].wait_for("Will be emptied when you save.");
     click(&mut d, "Save changes...");
-    shows(&mut d, "EmailSettings.SMTPPassword: emptied");
+    d[0].wait_for("EmailSettings.SMTPPassword: emptied");
     click(&mut d, "Cancel");
     save_page(&mut d, "Saved.");
-    shows(&mut d, "Not set. Leave empty to keep it.");
+    d[0].wait_for("Not set. Leave empty to keep it.");
     assert_eq!(mmctl(&["config", "get", PATH]).unwrap(), "\"\"");
     assert!(salt() == salt_before && admin.get_value("/config").unwrap() == before, "another setting changed too");
 }
@@ -139,7 +129,7 @@ fn a_saved_secret_is_emptied_and_the_others_stay() {
 #[test]
 #[ignore = "needs the local test server"]
 fn the_brand_image_is_uploaded_shown_and_removed() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     assert!(admin.brand_image().unwrap().is_none(), "this server has one, which could not be put back");
@@ -147,10 +137,10 @@ fn the_brand_image_is_uploaded_shown_and_removed() {
     let file = std::env::temp_dir().join(format!("matterless-brand-{}.png", unique()));
     image::RgbaImage::from_pixel(40, 20, image::Rgba([200, 30, 30, 255])).save(&file).unwrap();
     let mut d = console(&s, "customization");
-    shows(&mut d, "None, or the server could not read it.");
+    d[0].wait_for("None, or the server could not read it.");
     d[0].app.brand_picked(file.clone()); // (what the file dialog answers)
     click(&mut d, "Upload");
-    shows(&mut d, "The brand image was replaced.");
+    d[0].wait_for("The brand image was replaced.");
     let start = std::time::Instant::now();
     while d[0].texts().iter().any(|t| t == "Reading..." || t.starts_with("None, or")) {
         assert!(start.elapsed().as_secs() < 30, "the picture is not shown");
@@ -165,8 +155,8 @@ fn the_brand_image_is_uploaded_shown_and_removed() {
     click(&mut d, "Remove brand image...");
     d[0].type_in("Type REMOVE to confirm", "REMOVE");
     click(&mut d, "Remove");
-    shows(&mut d, "The brand image was removed.");
-    shows(&mut d, "None, or the server could not read it.");
+    d[0].wait_for("The brand image was removed.");
+    d[0].wait_for("None, or the server could not read it.");
     assert_eq!(web(), 404);
     std::fs::remove_file(file).unwrap();
 }
@@ -176,7 +166,7 @@ fn the_brand_image_is_uploaded_shown_and_removed() {
 #[test]
 #[ignore = "needs the local test server"]
 fn settings_with_the_restart_hint_do_nothing_before_it() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let page = ask(&s.url, None, &[], None).2;
@@ -211,7 +201,7 @@ fn settings_with_the_restart_hint_do_nothing_before_it() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_server_that_restricts_its_administrators() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     const SWITCH: &str = "ExperimentalSettings.RestrictSystemAdmin";
@@ -241,7 +231,7 @@ fn a_server_that_restricts_its_administrators() {
 #[test]
 #[ignore = "needs the local test server"]
 fn no_setting_from_the_environment_reads_as_none_locked() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let env = s.login("bob").get_json("/config/environment").unwrap();
     assert!(env.is_null(), "{env}");
     let now = Loaded::new(s.login("admin").get_value("/config").unwrap(), env);
@@ -272,7 +262,7 @@ fn state(admin: &Client, id: &str) -> Option<i64> {
 #[test]
 #[ignore = "needs the local test server"]
 fn plugins_are_listed_started_stopped_and_removed() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, bob) = (s.login("admin"), s.login("bob"));
     let _one = global();
     let team = admin.teams().unwrap().into_iter().find(|t| t.name == "test").expect("team").id;
@@ -280,18 +270,18 @@ fn plugins_are_listed_started_stopped_and_removed() {
     let _undo = install(&admin, EXPORT);
     let _undo_hold = install(&admin, HOLD);
     let mut d = console(&s, "plugins");
-    shows(&mut d, "Channel Export");
+    d[0].wait_for("Channel Export");
     assert!(d[0].all("Not running").len() == 2 && !command());
 
     click(&mut d, "Channel Export");
     click(&mut d, "Enable…");
     click(&mut d, "Enable");
-    shows(&mut d, "Enabled. The status says whether it runs. (plugin Channel Export)");
+    d[0].wait_for("Enabled. The status says whether it runs. (plugin Channel Export)");
     assert_eq!(d[0].all("Running").len(), 1, "the status is right as soon as the change is told");
     assert!(state(&admin, EXPORT) == Some(2) && command(), "its slash command is offered");
     click(&mut d, "Disable…");
     click(&mut d, "Disable");
-    shows(&mut d, "Disabled. (plugin Channel Export)");
+    d[0].wait_for("Disabled. (plugin Channel Export)");
     assert!(d[0].all("Not running").len() == 1 && state(&admin, EXPORT) == Some(0) && !command());
 
     // removed, and installed again from the image
@@ -301,10 +291,10 @@ fn plugins_are_listed_started_stopped_and_removed() {
         assert_eq!(state(&admin, EXPORT), Some(0));
         d[0].type_in("Type Channel Export to confirm", "Channel Export");
         click(d, "Remove");
-        shows(d, "Removed. (plugin Channel Export)");
+        d[0].wait_for("Removed. (plugin Channel Export)");
     };
     remove(&mut d);
-    shows(&mut d, "Legal Hold Plugin");
+    d[0].wait_for("Legal Hold Plugin");
     assert!(d[0].all("Channel Export").is_empty() && state(&admin, EXPORT).is_none());
     drop(install(&admin, EXPORT));
 
@@ -312,27 +302,27 @@ fn plugins_are_listed_started_stopped_and_removed() {
     click(&mut d, "Legal Hold Plugin");
     click(&mut d, "Enable…");
     click(&mut d, "Enable");
-    shows(&mut d, "this plugin requires an Enterprise license");
+    d[0].wait_for("this plugin requires an Enterprise license");
     assert!(d[0].all("Failed to start").len() == 1 && d[0].all("Enable…").is_empty());
     click(&mut d, "Disable…");
     click(&mut d, "Disable");
-    shows(&mut d, "Disabled. (plugin Legal Hold Plugin)");
+    d[0].wait_for("Disabled. (plugin Legal Hold Plugin)");
     assert_eq!((d[0].all("Not running").len(), state(&admin, HOLD)), (1, Some(0)));
 }
 
 #[test]
 #[ignore = "needs the local test server"]
 fn all_plugins_are_switched_off_and_on_while_the_page_is_open() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let _undo_plugin = install(&admin, EXPORT);
     admin.raw("POST", &format!("/plugins/{EXPORT}/enable"), None).unwrap();
     let _undo = set(&admin, "PluginSettings.Enable", "true");
     let mut d = console(&s, "plugins");
-    shows(&mut d, "Channel Export");
+    d[0].wait_for("Channel Export");
     click(&mut d, "Server-wide plugin settings");
-    shows(&mut d, "Enable plugins");
+    d[0].wait_for("Enable plugins");
     rest(&mut d, 0.5); // (it unfolds)
     click(&mut d, "Enable plugins");
     save_page(&mut d, "Plugins are turned off on this server (PluginSettings.Enable)");
@@ -342,14 +332,14 @@ fn all_plugins_are_switched_off_and_on_while_the_page_is_open() {
     save_page(&mut d, "Channel Export");
     until(&mut d, "running again", |_| state(&admin, EXPORT) == Some(2));
     click(&mut d, "Refresh");
-    shows(&mut d, "Running");
+    d[0].wait_for("Running");
 }
 
 /// What the switch "Restrict plugins available before login" does.
 #[test]
 #[ignore = "needs the local test server"]
 fn plugins_are_named_before_login_only_without_the_restriction() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let _undo_plugin = install(&admin, SURVEY);
@@ -365,7 +355,7 @@ fn plugins_are_named_before_login_only_without_the_restriction() {
 #[test]
 #[ignore = "needs the local test server"]
 fn playbook_permissions_are_obeyed_by_the_plugin() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, bob) = (s.login("admin"), s.login("bob"));
     let _one = global();
     let _undo_plugin = install(&admin, "playbooks");

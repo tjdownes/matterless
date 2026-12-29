@@ -33,7 +33,7 @@ fn say(d: &mut [Device], text: &str) -> String {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_message_is_sent_edited_and_deleted() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (_, channel, mut d) = both(&s);
     let bob = s.login("bob");
     let id = say(&mut d, "first words");
@@ -64,7 +64,7 @@ fn a_message_is_sent_edited_and_deleted() {
 #[test]
 #[ignore = "needs the local test server"]
 fn an_administrator_changes_and_deletes_the_message_of_another() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     admin.join_channel(&channel.id).unwrap();
@@ -92,7 +92,7 @@ fn an_administrator_changes_and_deletes_the_message_of_another() {
 #[test]
 #[ignore = "needs the local test server"]
 fn reactions_come_and_go_for_everyone() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (_, _channel, mut d) = both(&s);
     let bob = s.login("bob");
     let id = say(&mut d, "react to this");
@@ -114,7 +114,7 @@ fn reactions_come_and_go_for_everyone() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_message_is_pinned_and_saved_and_found_in_the_windows() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (_, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
@@ -148,7 +148,7 @@ fn a_message_is_pinned_and_saved_and_found_in_the_windows() {
 #[test]
 #[ignore = "needs the local test server"]
 fn marked_unread_from_a_message_on() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
@@ -174,7 +174,7 @@ fn marked_unread_from_a_message_on() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_thread_is_answered_followed_and_left() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
@@ -219,7 +219,7 @@ fn a_thread_is_answered_followed_and_left() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_message_is_forwarded_only_out_of_public_channels() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (team, from) = room(&alice, &bob);
     let name = unique();
@@ -256,7 +256,7 @@ fn a_message_is_forwarded_only_out_of_public_channels() {
 #[test]
 #[ignore = "needs the local test server"]
 fn an_urgent_message_is_acknowledged() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (_, _channel, mut d) = both(&s);
     let bob = s.login("bob");
     assert!(d[0].app.caps.priority && d[0].app.caps.ack);
@@ -281,7 +281,7 @@ fn an_urgent_message_is_acknowledged() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_burn_on_read_message_is_revealed_and_burned() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global(); // another test switches burn-on-read off for a while
     let (_, channel, mut d) = both(&s);
     let bob = s.login("bob");
@@ -321,7 +321,7 @@ fn a_burn_on_read_message_is_revealed_and_burned() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_message_is_scheduled_changed_sent_now_and_deleted() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
@@ -365,7 +365,7 @@ fn a_message_is_scheduled_changed_sent_now_and_deleted() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_reminder_is_taken_by_the_server() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (_, _channel, mut d) = both(&s);
     let id = say(&mut d, "remember this");
     // shortcut: the server looks for due reminders every five minutes; that it comes is not waited for
@@ -382,7 +382,7 @@ fn a_reminder_is_taken_by_the_server() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_message_that_failed_is_sent_again_or_dropped() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     let relay = device::Relay::new(&s);
@@ -409,7 +409,7 @@ fn a_message_that_failed_is_sent_again_or_dropped() {
 #[test]
 #[ignore = "needs the local test server"]
 fn an_emoji_of_ours_is_added_used_and_deleted() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (_, _channel, mut d) = both(&s);
     let (name, path) = (unique(), std::env::temp_dir().join(format!("{}.png", unique())));
     std::fs::write(&path, png()).unwrap();

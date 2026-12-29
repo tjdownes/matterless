@@ -14,7 +14,7 @@ use crate::teams::MenuAct;
 #[test]
 #[ignore = "needs the local test server"]
 fn my_profile_is_changed_and_shown_on_my_card() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let me = person(&s);
     let mut d = [Device::new(&s.url, &me.c), Device::new(&s.url, &s.login("bob"))];
     d[0].app.open_my_profile();
@@ -37,7 +37,7 @@ fn my_profile_is_changed_and_shown_on_my_card() {
 #[test]
 #[ignore = "needs the local test server"]
 fn presence_and_do_not_disturb_are_seen_by_others_and_kept() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, me) = (s.login("alice"), person(&s));
     let dm = alice.direct(&me.id).unwrap().id;
     send(&alice, &dm, "", "hello");
@@ -68,7 +68,7 @@ fn presence_and_do_not_disturb_are_seen_by_others_and_kept() {
 #[test]
 #[ignore = "needs the local test server"]
 fn only_what_i_asked_for_is_told() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (_, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
@@ -129,7 +129,7 @@ fn only_what_i_asked_for_is_told() {
 #[test]
 #[ignore = "needs the local test server"]
 fn after_a_lost_connection_the_messages_and_counts_are_there() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let rooms = [room(&alice, &bob).1, room(&alice, &bob).1];
     rooms.iter().for_each(|r| drop(me.c.join_channel(&r.id).unwrap()));
@@ -162,7 +162,7 @@ fn after_a_lost_connection_the_messages_and_counts_are_there() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_team_is_made_joined_ordered_and_left() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, owner, guest) = (s.login("admin"), person(&s), person(&s));
     let mut d = [Device::new(&s.url, &owner.c), Device::new(&s.url, &guest.c)];
     let home = d[0].app.teams[0].id.clone();
@@ -216,7 +216,7 @@ fn a_team_is_made_joined_ordered_and_left() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_link_to_a_channel_i_am_not_in_asks_before_it_joins() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (_, channel) = room(&alice, &bob);
     let post = send(&alice, &channel.id, "", "come and see").id;

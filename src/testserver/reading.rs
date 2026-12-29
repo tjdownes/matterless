@@ -12,7 +12,7 @@ use crate::store::Config;
 #[test]
 #[ignore = "needs the local test server"]
 fn a_link_to_an_old_message_shows_it_among_its_neighbours() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (_, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
@@ -61,7 +61,7 @@ fn a_link_to_an_old_message_shows_it_among_its_neighbours() {
 #[test]
 #[ignore = "needs the local test server"]
 fn the_notification_settings_of_a_channel_reach_the_server_and_another_device() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (_, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
@@ -88,7 +88,7 @@ fn the_notification_settings_of_a_channel_reach_the_server_and_another_device() 
 #[test]
 #[ignore = "needs the local test server"]
 fn one_summary_tells_what_was_missed_while_offline() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let rooms = [room(&alice, &bob).1, room(&alice, &bob).1];
     rooms.iter().for_each(|r| drop(me.c.join_channel(&r.id).unwrap()));
@@ -122,7 +122,7 @@ fn one_summary_tells_what_was_missed_while_offline() {
 #[test]
 #[ignore = "needs the local test server"]
 fn replies_missed_on_a_bad_connection_are_told_once() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (_, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();

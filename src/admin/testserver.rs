@@ -59,7 +59,7 @@ pub(crate) fn revoke_sessions(admin: &Client, id: &str) {
 #[test]
 #[ignore = "needs the local test server"]
 fn users_teams_and_sessions() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global(); // another test asks for verified email addresses
     let (name, first, second) = (unique(), password(), password());
@@ -144,7 +144,7 @@ fn bot(c: &Client, w: accounts::Write) -> Result<(Option<Box<Bot>>, Option<Secre
 #[ignore = "needs the local test server"]
 fn bots_and_their_tokens() {
     use accounts::Write::{CreateBot, NewToken, PatchBot, SetBot};
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let _undo = set(&admin, "ServiceSettings.EnableBotAccountCreation", "true");
@@ -176,7 +176,7 @@ fn bots_and_their_tokens() {
 fn a_bots_tokens_and_owner() {
     use accounts::TokenAct::{Disable, Enable, Revoke};
     use accounts::Write::{Assign, CreateBot, NewToken, SetToken};
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, me) = (s.login("admin"), person(&s));
     let _one = global();
     let _undo = set(&admin, "ServiceSettings.EnableBotAccountCreation", "true");
@@ -241,7 +241,7 @@ fn members(c: &Client, space: Space, id: &str) -> Result<Vec<Member>, String> {
 #[test]
 #[ignore = "needs the local test server"]
 fn team_actions() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, bob) = (s.login("admin"), s.login("bob"));
     let name = unique();
     let req = crate::teamdlg::TeamReq::Create(json!({"name": name, "display_name": "Integration team", "type": "O"}));
@@ -279,7 +279,7 @@ fn team_actions() {
 #[test]
 #[ignore = "needs the local test server"]
 fn channel_actions() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     let (id, name) = (channel.id.clone(), channel.name.clone());
@@ -352,7 +352,7 @@ pub(crate) fn set<'a>(admin: &'a Client, path: &'static str, text: &str) -> Undo
 #[test]
 #[ignore = "needs the local test server"]
 fn saving_a_setting_changes_only_that_one() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let raw = || admin.get_value("/config").unwrap();
@@ -379,7 +379,7 @@ fn saving_a_setting_changes_only_that_one() {
 #[test]
 #[ignore = "needs the local test server"]
 fn environment_actions() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let _one = global();
     let run = |action, changes| {
@@ -427,7 +427,7 @@ fn roles(c: &Client) -> HashMap<String, HashSet<String>> {
 #[test]
 #[ignore = "needs the local test server"]
 fn permission_editor_round_trip() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let scheme = system_scheme();
@@ -456,7 +456,7 @@ fn permission_editor_round_trip() {
 #[test]
 #[ignore = "needs the local test server"]
 fn channel_moderation_round_trip() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     let shown = || match schemes::fetch(&admin, schemes::Req::Moderations(channel.id.clone())).unwrap() {
@@ -501,7 +501,7 @@ fn delete_hook(c: &Client, d: &Hook) {
 #[test]
 #[ignore = "needs the local test server"]
 fn webhooks() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let (team, channel) = room(&alice, &bob);
     let create = |kind, values| write_hook(&admin, hooks::Write::Create { kind, team: team.clone(), values }).unwrap().expect("the new webhook");
@@ -533,7 +533,7 @@ fn webhooks() {
 #[test]
 #[ignore = "needs the local test server"]
 fn slash_command() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let _one = global();
     let (team, channel) = room(&alice, &bob);
@@ -564,7 +564,7 @@ fn slash_command() {
 #[test]
 #[ignore = "needs the local test server"]
 fn the_other_program_gets_the_token_the_page_shows() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let _one = global();
     let _undo = set(&admin, "ServiceSettings.AllowedUntrustedInternalConnections", MAIL_HOST);
@@ -635,7 +635,7 @@ fn oauth(c: &Client, req: oauth_apps::Req) -> Result<oauth_apps::Ans, String> {
 fn oauth_app_round_trip() {
     use oauth_apps::Write::{Create, Delete, Regenerate, Update};
     const PROVIDER: &str = "ServiceSettings.EnableOAuthServiceProvider";
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, bob) = (s.login("admin"), s.login("bob"));
     let _one = global();
     {
@@ -702,7 +702,7 @@ fn oauth_app_round_trip() {
 #[test]
 #[ignore = "needs the local test server"]
 fn plugin_switches() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     // compose.yaml sets these two, so that nothing is ever downloaded
@@ -728,7 +728,7 @@ fn plugin_switches() {
 #[test]
 #[ignore = "needs the local test server"]
 fn access_tokens_and_their_longest_life() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let _undo = set(&admin, "ServiceSettings.EnableUserAccessTokens", "true");
@@ -781,7 +781,7 @@ fn access_tokens_and_their_longest_life() {
 #[test]
 #[ignore = "needs the local test server"]
 fn multi_factor_sign_in_and_its_removal() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let _undo = set(&admin, "ServiceSettings.EnableMultifactorAuthentication", "true");
@@ -820,7 +820,7 @@ print('%06d'%((struct.unpack('>I',h[o:o+4])[0]&0x7fffffff)%1000000),end='')";
 #[test]
 #[ignore = "needs the local test server"]
 fn every_setting_of_the_pages_exists() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let now = load(&s.login("admin")).unwrap();
     let missing: Vec<&str> = PAGES.iter().flat_map(|p| p.1).filter(|f| now.text(f).is_none()).map(|f| f.path).collect();
     // of newer servers: the page says "not available"
@@ -830,7 +830,7 @@ fn every_setting_of_the_pages_exists() {
 #[test]
 #[ignore = "needs the local test server"]
 fn theme_settings() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let text = |path: &str| PAGES.iter().flat_map(|p| p.1).find(|f| f.path == path).and_then(|f| load(&admin).unwrap().text(f)).unwrap();
@@ -848,7 +848,7 @@ fn theme_settings() {
 #[test]
 #[ignore = "needs the local test server"]
 fn latex_settings_reach_the_app() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, bob) = (s.login("admin"), s.login("bob"));
     let _one = global();
     let _undo = set(&admin, "ServiceSettings.EnableLatex", "true");
@@ -887,7 +887,7 @@ fn latex_settings_reach_the_app() {
 #[test]
 #[ignore = "needs the local test server"]
 fn connection_tests_and_database() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let run = |action, typed: &[(&'static str, &str)]| {
@@ -912,7 +912,7 @@ fn connection_tests_and_database() {
 #[test]
 #[ignore = "needs the local test server"]
 fn permission_defaults_and_reset() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let scheme = system_scheme();
@@ -976,7 +976,7 @@ fn permission_defaults_and_reset() {
 #[test]
 #[ignore = "needs the local test server"]
 fn team_override_schemes() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let write = |w| schemes::fetch(&admin, schemes::Req::Team(w)).map(|a| if let schemes::Ans::Team(id) = a { id } else { unreachable!() });
@@ -1003,7 +1003,7 @@ fn team_override_schemes() {
 #[test]
 #[ignore = "needs the local test server"]
 fn mails_and_their_links() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, me) = (s.login("admin"), person(&s));
     let _one = global();
     let (port, inbox) = mailbox();
@@ -1058,7 +1058,7 @@ fn mails_and_their_links() {
 #[test]
 #[ignore = "needs the local test server"]
 fn single_sign_on_services_offered() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let offered = || crate::sso::providers(&Client::public_config(&s.url).unwrap().1).into_iter().map(|p| (p.label, p.path)).collect::<Vec<_>>();

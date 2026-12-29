@@ -97,6 +97,16 @@ impl Device {
         self.frame(vec![]).iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect()
     }
 
+    /// Runs the app until a text in the window contains `what`; fails after 60 s.
+    #[track_caller]
+    pub(crate) fn wait_for(&mut self, what: &str) {
+        let start = Instant::now();
+        while !self.texts().iter().any(|t| t.contains(what)) {
+            assert!(start.elapsed() < Duration::from_secs(60), "no {what:?} in {:?}", self.texts());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Types into the (last drawn) box with this label, in place of what is there.
     pub(crate) fn type_in(&mut self, label: &str, text: &str) {
         self.tap(&format!("field {label}"));

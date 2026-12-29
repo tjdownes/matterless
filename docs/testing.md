@@ -57,8 +57,8 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - Seeded: `admin` (system admin), `alice`, `bob`, team `test`, channel `project`, three posts. Their random passwords are in
   `~/.matterless-testserver/seed.json`, the database's in `~/.matterless-testserver/env`: outside every checkout, because the one server is shared by all of them.
   `tools/check-secrets.sh` refuses to commit files with those names, and the script's `curl` calls never use a proxy.
-- The tests run only with `MATTERLESS_TEST_SERVER` set (`server.sh test` sets it) and refuse any address other than
-  `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files (see "What a test run may touch").
+- The tests need `MATTERLESS_TEST_SERVER` (`server.sh test` sets it): without it, one asked for with `--ignored` fails. They refuse any address other
+  than `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files (see "What a test run may touch").
 - A run (130 tests: 129 need the server, the last, `only_this_computer_is_accepted`, only has a name the filter picks up) takes about 16 minutes; two of them are the wait for a refused sign-in to be believed.
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
 - Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
