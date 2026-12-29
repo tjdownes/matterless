@@ -714,7 +714,8 @@ impl App {
             if !mine && !threaded {
                 if !self.window_focused && !self.unread_state.hold && self.list.window.is_none() {
                     // "New messages" goes before the first one that came while I was away
-                    if self.unread_state.line.is_none() || self.tray.back.is_none() {
+                    if self.unread_state.line.is_none() || !self.unread_state.away_line {
+                        self.unread_state.away_line = true;
                         self.unread_state.line = Some(unread::Line { boundary: p.create_at - 1, mine: false });
                     }
                     self.read_later();

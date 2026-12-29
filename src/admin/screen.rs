@@ -137,6 +137,7 @@ impl App {
         if !self.window_focused {
             return self.read_later();
         }
+        self.unread_state.away_line = false; // the absence is over
         if let Some(channel) = self.current.clone()
             && !self.unread_state.hold
             && self.list.window.is_none()
@@ -917,6 +918,26 @@ mod tests {
         app.open_external_links(&ctx);
         app.tray_tick(&ctx); // (as `logic` does next)
         assert!(!app.chat_hidden(), "{}", app.status);
+        assert_eq!(reads(&sent), 1);
+    }
+
+    #[test]
+    fn a_link_opened_before_the_window_is_active_reads_its_channel_once_it_is() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, "users");
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let name = app.channels.iter().find(|c| c.id == demo::MAIN).unwrap().name.clone();
+        app.current = app.channels.iter().find(|c| c.id != demo::MAIN).map(|c| c.id.clone());
+        app.server = "https://chat.example.com".into();
+        let url = format!("mattermost://chat.example.com/{}/channels/{name}", app.teams[app.team].name);
+        assert!(app.ext.pending.push(&url, std::time::Instant::now()));
+        app.window_focused = false;
+        app.open_external_links(&ctx);
+        app.tray_tick(&ctx);
+        assert_eq!((app.current.as_deref(), reads(&sent)), (Some(demo::MAIN), 0), "{}", app.status);
+        app.window_focused = true;
+        app.tray_tick(&ctx);
         assert_eq!(reads(&sent), 1);
     }
 

@@ -999,11 +999,12 @@ impl App {
                 Some(l) => {
                     let (covered, was) = (self.admin_open(), self.current.clone());
                     if self.leave_admin(false) {
-                        self.open_link(l);
-                        // a link that stays in this channel (or fails) leaves it on screen: see `read_after_show`
+                        // a link that stays in this channel (or fails) leaves it on screen: see `read_after_show`. Set first: a channel the
+                        // link opens while the window is not active says itself that it waits (`read_later`).
                         if covered {
                             self.tray.back = Some(was);
                         }
+                        self.open_link(l);
                     }
                 }
                 None => match permalink::elsewhere(&self.servers.others, &url) {

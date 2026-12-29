@@ -36,6 +36,8 @@ pub struct UnreadState {
     settled: bool,
     /// The read for this open waits for an active window: so does the line.
     later: bool,
+    /// The line was put there by a message of this absence (the window not active): later ones leave it.
+    pub away_line: bool,
     /// The post the line was last drawn before (when it changes, cached row heights are dropped).
     pub line_id: Option<String>,
     /// Scroll to the line the next time it is drawn.
@@ -303,6 +305,15 @@ mod tests {
             tick(&mut app, true, false);
             assert_eq!(reads(), 0, "once");
         }
+        // a line from before is moved, also when something else began the waiting
+        app.unread_state.line = Some(Line { boundary: 1, mine: false });
+        tick(&mut app, false, false);
+        arrives(&mut app, "s9", 9_000_000_000_050, "system_header_change");
+        arrives(&mut app, "m1", 9_000_000_000_060, "");
+        arrives(&mut app, "m2", 9_000_000_000_070, "");
+        assert_eq!(app.unread_state.line.map(|l| l.boundary), Some(9_000_000_000_059));
+        tick(&mut app, true, false);
+        reads();
         // marked unread by hand: coming back does not read it
         tick(&mut app, false, false);
         app.unread_state.hold = true;
