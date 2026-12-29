@@ -1,6 +1,6 @@
 # Releasing matterless
 
-Status (2026-12-28): 0.6.0 was released on 2026-12-28 with these workflows: `release.yml` (macOS), `package-windows.yml` and `package-linux.yml`, then `manifest.yml` by hand, which ran for the first time and attached the signed update manifest (`latest.json`, `latest.json.sig`). 0.5.0 (2026-12-21) has no update check, so its users install 0.6.0 by hand. The owner installed the released macOS copy and **Check for updates** answered "You have the newest version" (update information signed 2026-12-28), so the signature and the manifest address work; Windows and Linux copies were not tried. Nothing is published until a tag build succeeds and you publish the draft.
+Status (2026-12-29): 0.6.1 was released on 2026-12-29 with these workflows: `release.yml` (macOS), `package-windows.yml` and `package-linux.yml`, then `manifest.yml` by hand, which attached the signed update manifest (`latest.json`, `latest.json.sig`). The by-hand keychain check of the offline copies (below) was not reported done for this release, and no installed 0.6.1 copy had been tried when it was published. 0.5.0 has no update check, so its users install the current release by hand. Nothing is published until a tag build succeeds and you publish the draft.
 
 Examples below use `X.Y.Z`; the tag is `vX.Y.Z`.
 
