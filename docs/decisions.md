@@ -444,3 +444,4 @@
 - **Ten files in one message (owner):** one constant for adding files and for drafts, as many as Mattermost allows.
 - **Offline copy on Windows keeps its documented limit (owner):** no owner or access-list check; no helper crate and no unmaintained library.
 - **The tray icon and "closing keeps the app running" stay off by default (owner).**
+- **RUSTSEC-2026-0740 and -0741 (zbus, zvariant; published 2026-12-29, hours after 0.6.1):** fixed on `next` by `cargo update` (zbus 5.19.2 and 6.10.0, zvariant 5.15.2). 0.6.1 ships the affected versions on Linux; whether to release 0.6.2 for it is the owner's call.
