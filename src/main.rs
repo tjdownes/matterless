@@ -201,7 +201,7 @@ use std::{
 /// Largest file we upload (the server has its own limit, 100 MB by default, and says so if it is lower).
 const MAX_UPLOAD: u64 = 50 << 20;
 /// At most this many files go with one message (the server's limit is 10).
-const MAX_ATTACH: usize = 5;
+const MAX_ATTACH: usize = 10;
 /// What the emoji picker was opened for.
 enum PickFor {
     /// The icon of the bookmark in the open dialog (`bookmarks.rs`).

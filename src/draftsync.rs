@@ -141,8 +141,6 @@ pub struct ServerDraft {
 /// The owner's open question (bead mtl-c0gk): `true` keeps channel drafts on this computer wherever the server offers burn-on-read, so that text
 /// typed before the switch is turned on never left it. Changing this word is all it takes.
 const HOLD_BACK_WHERE_BURN_IS_OFFERED: bool = false;
-/// Most files of one draft (the server's limit).
-const MAX_FILES: usize = 10;
 /// Longest server draft taken (bytes); a longer one is left alone rather than cut. The server's own limit is 16,383 characters, at most four
 /// bytes each. It also bounds the time of a merge, which runs between two frames (`perf_merge`).
 const MAX_BYTES: usize = store::MAX_DRAFT_BYTES;
@@ -181,13 +179,13 @@ impl ServerDraft {
             return None;
         }
         let text = v["message"].as_str().filter(|t| !t.trim().is_empty() && t.len() <= MAX_BYTES)?.to_string();
-        let names: HashMap<String, (String, u64)> = v["metadata"]["files"].as_array().into_iter().flatten().take(MAX_FILES).filter_map(|f| {
+        let names: HashMap<String, (String, u64)> = v["metadata"]["files"].as_array().into_iter().flatten().take(MAX_ATTACH).filter_map(|f| {
             let size = f["size"].as_u64().unwrap_or(0).min(MAX_UPLOAD);
             Some((safe_id(f["id"].as_str()?).ok()?.to_string(), (clean_name(f["name"].as_str().unwrap_or("file")), size)))
         }).collect();
         // the server describes the files that can still be sent; without any description it failed to look
         let there = |id: &str| names.contains_key(id) || !v["metadata"].is_object();
-        let listed: Vec<String> = v["file_ids"].as_array().into_iter().flatten().filter_map(|f| safe_id(f.as_str()?).ok().map(String::from)).take(MAX_FILES).collect();
+        let listed: Vec<String> = v["file_ids"].as_array().into_iter().flatten().filter_map(|f| safe_id(f.as_str()?).ok().map(String::from)).take(MAX_ATTACH).collect();
         let files = listed.iter().filter(|id| there(id)).cloned().collect();
         let prio = Prio::from_json(&v["priority"]).unwrap_or_default();
         Some(ServerDraft { channel, root: root.to_string(), copy: Remote { text, prio, files }, listed, names, burn: v["type"] == "burn_on_read", at: priority::clamp_ms(v["update_at"].as_i64().unwrap_or(0)) })
@@ -567,8 +565,8 @@ impl App {
         list.retain(|a| !matches!(&a.up, attach::Up::Done(id) if start.contains(id) && !files.contains(id) && !theirs.listed.contains(id)));
         let here = attach::ids(list);
         for id in files.iter().filter(|id| !start.contains(id) && !here.contains(id)) {
-            if list.len() >= MAX_FILES {
-                self.status = format!("At most {MAX_FILES} files go with one message: a file from your other device was left out.");
+            if list.len() >= MAX_ATTACH {
+                self.status = format!("At most {MAX_ATTACH} files go with one message: a file from your other device was left out.");
                 return;
             }
             let (name, size) = theirs.names.get(id).map_or(("file", 0), |(n, s)| (n.as_str(), *s));
