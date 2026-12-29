@@ -7,7 +7,7 @@
 
 ### User Story 1 - Attach button (Priority: P1)
 **Acceptance Scenarios**:
-1. **Given** a channel is open, **When** I click **Attach**, **Then** the system file picker opens; chosen files appear as chips under the same rules as dropped files (5 files, 50 MB, no folders, no duplicates).
+1. **Given** a channel is open, **When** I click **Attach**, **Then** the system file picker opens; chosen files appear as chips under the same rules as dropped files (10 files, 50 MB, no folders, no duplicates).
 2. **Given** the picker is open, **Then** it counts as a modal window (no shortcuts or sends behind it) and the Attach buttons are disabled; cancelling adds nothing.
 3. **Given** I switch channel (or open another thread) while the picker is open, **Then** the files go to the box the picker was started from, not the one now shown; after sign-out they are ignored.
 

@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- A message takes up to 10 files (it was 5), as many as Mattermost allows.
 - **The tray and menu bar icon's menu has a Settings item** that brings the window up with Settings open.
 - **Reading offline**. New switch in Settings > Advanced, **off by default**: "Keep recent messages on this computer for reading offline". The channels and threads you open are then saved on this computer and shown, under a line that says from when they are, when there is no connection, also right after a start. When the connection is back the server's messages take their place.
   - The copy is **encrypted** (AES-256-GCM) with a key that is only in your system's keychain, in files that only your user account can read (mode 0600 in 0700 folders on macOS and Linux, your profile folder on Windows). Turning the switch off deletes the key (tried again at the next start if your system refuses); signing out does not. Without the keychain (`MATTERLESS_NO_KEYCHAIN=1`, `MATTERLESS_TOKEN_FILE=1`, or you refuse) nothing is kept. Bounds: 200 messages and 5 threads per channel, 1 MiB per channel, 50 channels per account.

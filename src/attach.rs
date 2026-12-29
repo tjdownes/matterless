@@ -585,7 +585,7 @@ mod tests {
     #[test]
     fn clipboard_paths_are_absolute_and_capped() {
         let mut l: Vec<PathBuf> = vec!["relative.png".into(), "".into()];
-        l.extend((0..9).map(|n| std::env::temp_dir().join(format!("f{n}"))));
+        l.extend((0..MAX_ATTACH + 4).map(|n| std::env::temp_dir().join(format!("f{n}"))));
         let r = only_absolute(l);
         assert_eq!(r.len(), MAX_ATTACH + 1);
         assert!(r.iter().all(|p| p.is_absolute()));
