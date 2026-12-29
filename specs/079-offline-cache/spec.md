@@ -1,5 +1,7 @@
 # Spec 079: A saved copy of recent messages for reading offline
 
+**Status**: Merged into `next` (PR 175), not yet released; the real keychain has not been tried by hand.
+
 Bead `mtl-ybrw`. This is the first time message text goes on the disk, so what is not needed is left out.
 
 ## What the user sees
