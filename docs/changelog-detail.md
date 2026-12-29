@@ -10,8 +10,6 @@ The full per-feature notes written during development, kept for reference. The r
 - With a screen reader on, custom status emoji pictures are fetched only for rows in view (mtl-2lzq).
 - Channel details reads a large member list again after 3 s for each 200 members loaded (mtl-ifoo).
 
-### Reading offline (spec 079, bead mtl-ybrw)
-
 ### Files browser (spec 078, bead mtl-tzyx)
 - **The Files window is larger and shows the files, not buttons**: a **grid** with large pictures (and an icon with the extension for everything else) or a **list** with one line per file (name, size, sender, date; nothing wraps, long names are cut in the middle so the extension stays).
 - **A click previews or plays.** For any other file it shows the menu ("⋯" beside the name, or a right click): **Preview** or **Play**, **Open**, **Save**, **Save as…**, **Go to message**, **Copy public link**, **Select**. No click hands a file to another program: that is the menu's **Open** (`docs/decisions.md`).
