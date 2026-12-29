@@ -204,9 +204,10 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 
 | Path | What it is |
 |---|---|
-| `src/main.rs` | The window: the `App` state (most of it in one struct per topic, kept in the topic's file: `App::comp`, `App::pics`, `App::drafts`…), start-up and sign-out, the shared helpers, `main_ui` (a short orchestrator of one frame) and the tests |
+| `src/main.rs` | The window: the `App` state (most of it in one struct per topic, kept in the topic's file: `App::comp`, `App::pics`, `App::drafts`…), start-up and sign-out, the shared helpers, `main_ui` (a short orchestrator of one frame); its tests are in `src/tests.rs` |
 | `src/autocomplete.rs` | The suggestion list over a message box (`App::comp`): its keys, its answers from the server, and putting a choice into the text |
 | `src/pics.rs` | The pictures the app holds (`App::pics`): textures and animations with their memory caps, what is asked for, team icons |
+| `src/navigate.rs` | Opening, closing and stepping through channels, threads and teams, and remembering the last ones |
 | `src/navkeys.rs` | The keys for moving around (team, history, message box, react, details) and the list of visited channels |
 | `src/ui_frame.rs` | The start of a frame, the window-wide shortcuts, and `FrameActs`: what the panels ask for and pass to each other during a frame |
 | `src/ui_login.rs` | The sign-in page and its single sign-on part, with the answers to it |
@@ -253,7 +254,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/sso.rs` | Single sign-on: the server's services, the per-attempt random value, the check of the returning `mattermost://` link |
 | `src/servers.rs`, `src/servers_live.rs` | Several servers (spec 077): the list, switching, renaming, removing; and the live connection of each server that is not on screen (unread totals, notifications) |
 | `src/boot.rs` | Start-up state machine (spec 068): splash while a saved sign-in is restored, never the login form |
-| `src/attach.rs` | Attaching files: the shared checks, the early upload state of each file, thumbnails, the native file picker on its own thread, a pasted picture made into a PNG |
+| `src/attach.rs` | Attaching files: the shared checks, the early upload state of each file, thumbnails, the native file picker on its own thread, a pasted picture made into a PNG; what the picker hands back and the running of uploads |
 | `src/composer.rs`, `src/icons.rs`, `src/format.rs` | The message box (spec 062): file cards, text area or Markdown preview, the icon toolbar; painter-drawn icons; the pure Markdown-source edits of the formatting bar |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
 | `src/youtube.rs`, `src/webplayer.rs` | YouTube links: finding and validating video addresses, the preview card (thumbnail via the server's image proxy, else from `i.ytimg.com`), the in-place player and the player window, and the native web view (`wry`, macOS only) with its navigation allow-list |
@@ -311,7 +312,8 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/jumbo.rs`, `src/motion.rs` | Large emoji-only messages; the one place for motion (and Reduce motion) |
 | `src/osprefs.rs` | The system's reduced-motion, text-size and 12/24-hour settings |
 | `src/rowcache.rs` | Measured row heights and the cull for the long message lists |
-| `src/userdirs.rs`, `clippy.toml` | The user's folders, a scratch copy in a test run; the calls that are refused elsewhere ([docs/testing.md](docs/testing.md)) |
+| `src/sync.rs` | Locking a mutex that a panicked thread left behind |
+| `src/userdirs.rs`, `clippy.toml` | The user's folders, a scratch copy in a test run, and making an owner-only folder; the calls that are refused elsewhere ([docs/testing.md](docs/testing.md)) |
 | `src/testhttp.rs` | Tests: the one small HTTP server |
 | `src/testserver.rs` | Ignored integration tests against a local Mattermost ([docs/testing.md](docs/testing.md)) |
 | `src/perfbench.rs`, `src/demo.rs`, `src/demo_off.rs` | Developer tools: the headless frame-cost benchmark and its regression test; demo mode and the screenshot harness (`docs/dev-screenshots.md`), and what stands in for it in a release build |

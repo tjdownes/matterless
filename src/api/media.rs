@@ -23,7 +23,7 @@ pub struct Cancel {
 impl Cancel {
     pub fn cancel(&self) {
         self.on.store(true, Ordering::SeqCst);
-        if let Some(a) = self.agent.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        if let Some(a) = lock(&self.agent).take() {
             a.shutdown();
         }
     }
@@ -279,7 +279,7 @@ impl Client {
     /// The same sign-in on connections of its own, which `cancel` ends. What was read then may be cut short without an error: ask `is_on`.
     pub fn until(&self, cancel: &Cancel) -> Client {
         let c = Client { agent: agent(&self.base, self.refused.clone(), Some(CONNECT)), ..self.clone() };
-        *cancel.agent.lock().unwrap_or_else(PoisonError::into_inner) = Some(c.agent.clone());
+        *lock(&cancel.agent) = Some(c.agent.clone());
         if cancel.is_on() {
             cancel.cancel(); // it came before there was anything to end
         }

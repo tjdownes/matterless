@@ -330,7 +330,7 @@ impl crate::App {
                     p.message = "The vault passphrase is on the sticky note, bottom drawer.".into();
                 }
                 // the author's view: the channel has 4 members, the server clock agrees with this one, and the deadlines are relative to now
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+                let now = crate::store::unix_ms();
                 (self.burn.skew, self.burn.members, self.burn.asked) = (Some(0), [(MAIN.to_string(), 4)].into(), [(MAIN.to_string(), std::time::Instant::now())].into());
                 for (id, unread, all) in [("q-6", (6 * 24 + 18) * 3_600_000, 0), ("q-7", 0, 4 * 60_000 + 32_000)] {
                     if let Some(p) = self.posts.iter_mut().find(|p| p.id == id) {
@@ -380,7 +380,7 @@ impl crate::App {
             ("aboutupdate", false) => {
                 self.about = true;
                 self.update.active = true;
-                (self.update.last_check, self.update.found) = (crate::update::now() - 3 * 3600, Some(demo_offer()));
+                (self.update.last_check, self.update.found) = (crate::store::unix_now() - 3 * 3600, Some(demo_offer()));
                 self.update.line = "matterless 0.5.0 is available.".into();
             }
             ("confirmburn", false) => self.edit.confirm = Some(("q-6".into(), None)),

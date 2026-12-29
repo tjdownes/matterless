@@ -4,7 +4,7 @@
 //! The encryption of the saved copies (`offline`): AES-256-GCM with one random key for this user of this computer, which is in the
 //! keychain and in memory, never in a file. Without it nothing is written and nothing can be read.
 
-use crate::offline_dir::lock;
+use crate::sync::lock;
 use crate::store;
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use std::path::Path;

@@ -4,6 +4,7 @@
 //! X post previews. X gives a server nothing to read, so the app asks its public oEmbed service itself. The reply is hostile input:
 //! only plain text is taken from it, and its HTML is never rendered. (TikTok's service returns only a player, so it has no card.)
 
+use crate::sync::lock;
 use crate::embeds::{Embed, guarded_link, plain};
 use super::*;
 use serde_json::Value;
@@ -31,7 +32,7 @@ pub fn set_on(v: bool) {
 
 /// Sign-out: which links were in the messages.
 pub fn forget() {
-    *CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *lock(&CACHE) = None;
 }
 
 fn handle(s: &str) -> bool {
@@ -155,7 +156,7 @@ fn id(url: &str) -> &str {
 
 /// The card for a link, starting its fetch if it was never asked for and `may_fetch`. At most `MAX_FETCHING` run at once; the rest ask again later.
 fn card(ctx: &egui::Context, l: &str, may_fetch: bool) -> Option<Card> {
-    let mut guard = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = lock(&CACHE);
     let cache = guard.get_or_insert_default();
     if let Some(state) = cache.get(l) {
         return state.clone().flatten();
@@ -172,7 +173,7 @@ fn card(ctx: &egui::Context, l: &str, may_fetch: bool) -> Option<Card> {
         // shortcut: a failed lookup stays failed until the app restarts; add a retry if that bites
         let got = api::direct_get(&endpoint(&link), MAX_REPLY).ok().and_then(|b| read(&b));
         // (not there any more: signed out meanwhile)
-        if let Some(state) = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().get_mut(&link) {
+        if let Some(state) = lock(&CACHE).get_or_insert_default().get_mut(&link) {
             *state = Some(got);
         }
         ctx.request_repaint();

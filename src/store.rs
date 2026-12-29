@@ -3,6 +3,7 @@
 
 //! What survives a restart: server + username in a config file, the session token in the OS keychain.
 //! The password is never stored.
+use crate::sync::lock;
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::{Path, PathBuf}};
 
@@ -113,8 +114,14 @@ impl std::fmt::Debug for Drafts {
 
 pub const MAX_DRAFT_AGE_DAYS: i64 = 30;
 
+/// Seconds since 1970, by this computer's clock.
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The same in milliseconds.
+pub fn unix_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
 }
 
 /// What the server was last known to hold for one draft (see `draftsync`): a hash of the text, never the text.
@@ -428,7 +435,7 @@ fn file_get(p: &Path, server: &str) -> io::Result<Option<String>> {
 static FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn file_set(p: &Path, server: &str, value: &str) -> io::Result<()> {
-    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let _held = lock(&FILE);
     let mut all = file_read(p)?;
     all.insert(server.to_string(), value.to_string());
     write_private(p, serde_json::to_string_pretty(&all)?.as_bytes(), true)
@@ -436,7 +443,7 @@ fn file_set(p: &Path, server: &str, value: &str) -> io::Result<()> {
 
 /// `only`: not when another value is there by now.
 fn file_clear(p: &Path, server: &str, only: Option<&str>) -> io::Result<()> {
-    let _held = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let _held = lock(&FILE);
     let mut all = file_read(p)?;
     if !all.get(server).is_some_and(|v| only.is_none_or(|o| o == v)) {
         return Ok(());

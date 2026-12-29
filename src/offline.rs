@@ -5,9 +5,10 @@
 //! and in order. When it is written and shown is `offline_ui`. It is the only place where message text goes on the disk: what may never be
 //! written is refused by `Saved::of`, every file is sealed (`offline_key`), and what is read back is taken for hostile all the same.
 
+use crate::sync::lock;
 use crate::api::{Channel, Me, Post, Team, safe_id};
 pub use crate::offline_dir::{elsewhere, end_use, may_have_key};
-use crate::offline_dir::{Turn, bad_lock, base, entries, first, lock, make, make_base, ours, private, read, remove, remove_listed, to_delete, unsafe_place};
+use crate::offline_dir::{Turn, bad_lock, base, entries, first, make, make_base, ours, private, read, remove, remove_listed, to_delete, unsafe_place};
 use crate::{offline_key, store, text};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -239,7 +240,7 @@ pub struct Place {
 
 /// The folder of all accounts on `server`. A hash: an address is no file name.
 pub fn of_server(root: &Path, server: &str) -> PathBuf {
-    let hash: String = sha2::Digest::finalize(sha2::Digest::chain_update(<sha2::Sha256 as sha2::Digest>::new(), server)).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let hash: String = update_core::hex(&sha2::Digest::finalize(sha2::Digest::chain_update(<sha2::Sha256 as sha2::Digest>::new(), server))[..16]);
     root.join(hash)
 }
 

@@ -318,7 +318,7 @@ impl App {
     /// The emoji picker's answer.
     pub(crate) fn bookmark_emoji_picked(&mut self, name: String) {
         if let Some(d) = &mut self.bm.dlg {
-            // shortcut: the bar draws text only, so the server's own emoji (pictures) are not offered; draw pictures there to allow them
+            // shortcut: the bar draws text only, so the server's own emoji are not offered; draw them with `custom_status::picture` to allow them
             (d.emoji, d.error) = if emoji::lookup(&name).is_some() { (name, "") } else { (std::mem::take(&mut d.emoji), "Only standard emoji can be used for a bookmark here.") };
         }
     }

@@ -5,12 +5,13 @@
 //! when it is first needed, ended when an answer takes too long, and started again for the next request, but not without end. Nothing in
 //! this file knows what the requests are about.
 
+use crate::sync::lock;
 use crate::helper_proto::{Id, read, write};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::channel;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// For the start of the process, which is not the fault of any request (the system may check a new program first).
@@ -60,10 +61,6 @@ struct State {
     stopped: bool,
     /// Of `child`.
     answers: usize,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether the sandbox on Linux ended it (SIGSYS).

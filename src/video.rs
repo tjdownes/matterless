@@ -6,7 +6,8 @@
 //! stdin (never a path or URL), runs against a wall-clock timeout, and everything it answers is validated before use. Without the helper
 //! binary next to the app, or off macOS, videos stay plain file lines.
 
-use crate::audio::{self, Push, Ring};
+use crate::sync::lock;
+use crate::audio::{Push, Ring};
 use crate::media::Rgba;
 use crate::video_proto::*;
 use std::fs::File;
@@ -434,7 +435,7 @@ impl Reader {
 
     fn push_audio(&self, ring: &Mutex<Ring>, seen: u32, pts_ms: i64, mut rest: &[f32]) {
         while !rest.is_empty() && !self.stopped(seen) {
-            let took = audio::lock(ring).push(seen, pts_ms, rest); // not inside the `match`: that would keep the lock while it sleeps
+            let took = lock(ring).push(seen, pts_ms, rest); // not inside the `match`: that would keep the lock while it sleeps
             match took {
                 Push::Stale => break,
                 Push::Took(n) => {
@@ -727,7 +728,7 @@ mod tests {
         assert!(matches!(r.events.try_recv(), Ok(Event::Meta { duration_ms: 3000, has_audio: true })));
         let f = r.frames.try_recv().unwrap();
         assert_eq!((f.seq, f.w, f.h, f.rgba.len()), (0, 4, 2, 32));
-        assert_eq!(crate::audio::lock(&r.ring).buffered_frames(), 10);
+        assert_eq!(lock(&r.ring).buffered_frames(), 10);
         assert!(matches!(r.events.try_recv(), Ok(Event::Eof(0))));
         // the stream ended without a stop: that is reported, and the helper is told to go
         assert!(matches!(r.events.try_recv(), Ok(Event::Failed(_))));
@@ -771,7 +772,7 @@ mod tests {
         let f = r.frames.try_recv().unwrap();
         assert_eq!((f.seq, f.w), (1, 4));
         assert!(r.frames.try_recv().is_err());
-        assert_eq!(crate::audio::lock(&r.ring).buffered_frames(), 0);
+        assert_eq!(lock(&r.ring).buffered_frames(), 0);
         assert!(!r.events.try_iter().any(|e| matches!(e, Event::Eof(_))));
     }
 
@@ -851,7 +852,7 @@ mod tests {
         let w = woken.clone();
         r.reader.wake = Arc::new(move || _ = w.fetch_add(1, Ordering::Relaxed));
         let s = [msg(R_META, &[META]), audio_msg(0, MAX_AUDIO_FRAMES), audio_msg(0, MAX_AUDIO_FRAMES)].concat(); // four times what fits
-        audio::lock(&r.ring).set_paused(false);
+        lock(&r.ring).set_paused(false);
         let ring = r.ring.clone();
         let t = std::thread::spawn(move || r.reader.run(s.as_slice()));
         let (mut played, mut refused, mut looks, start) = (0, 0, 0, Instant::now());
@@ -920,13 +921,13 @@ mod tests {
             last = f.pts_ms;
         }
         let t = Instant::now();
-        while audio::lock(&ring).buffered_frames() == 0 && t.elapsed() < Duration::from_secs(5) {
+        while lock(&ring).buffered_frames() == 0 && t.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(audio::lock(&ring).buffered_frames() > 0, "no sound arrived");
+        assert!(lock(&ring).buffered_frames() > 0, "no sound arrived");
         // exact seek: nothing older than the target comes back, and nothing of the old position
         let target = duration_ms / 2;
-        let seq = s.seek(target, true, |q| audio::lock(&ring).flush(q, target));
+        let seq = s.seek(target, true, |q| lock(&ring).flush(q, target));
         let f = loop {
             let f = next(&s);
             if f.seq == seq {
@@ -936,7 +937,7 @@ mod tests {
         assert!((target..target + 100).contains(&f.pts_ms), "first picture after seeking to {target} is at {}", f.pts_ms);
         // pause, seek while paused: still one picture to show
         s.set_paused(true);
-        let seq = s.seek(1000, false, |q| audio::lock(&ring).flush(q, 1000));
+        let seq = s.seek(1000, false, |q| lock(&ring).flush(q, 1000));
         let f = loop {
             let f = next(&s);
             if f.seq == seq {
@@ -946,7 +947,7 @@ mod tests {
         assert!(f.pts_ms <= 1000);
         // to the end
         s.set_paused(false);
-        let seq = s.seek(duration_ms - 300, true, |q| audio::lock(&ring).flush(q, duration_ms - 300));
+        let seq = s.seek(duration_ms - 300, true, |q| lock(&ring).flush(q, duration_ms - 300));
         let t = Instant::now();
         loop {
             while s.frames.try_recv().is_ok() {}
@@ -959,7 +960,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         // and again from the start after the end
-        let seq = s.seek(0, true, |q| audio::lock(&ring).flush(q, 0));
+        let seq = s.seek(0, true, |q| lock(&ring).flush(q, 0));
         assert_eq!(loop { let f = next(&s); if f.seq == seq { break f; } }.pts_ms.max(0) / 100, 0);
         // closing kills the helper
         drop(s);
@@ -984,7 +985,7 @@ mod tests {
                     Event::Failed(e) => break e,
                 }
             };
-            println!("{}: {end}, {meta:?}, {} ms of sound, {} pictures", f.file_name().unwrap().display(), audio::lock(&ring).buffered_frames() / 48, s.frames.try_iter().count());
+            println!("{}: {end}, {meta:?}, {} ms of sound, {} pictures", f.file_name().unwrap().display(), lock(&ring).buffered_frames() / 48, s.frames.try_iter().count());
         }
     }
 }
