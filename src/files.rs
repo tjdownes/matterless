@@ -505,6 +505,8 @@ pub struct Row {
     pub user_id: String,
     pub create_at: i64,
     pub thumb: bool,
+    /// The server calls it a video: it can be played (the helper decides what it really is).
+    pub video: bool,
 }
 
 /// Without a search engine the server does not page: whatever is asked, it answers with up to this many files, and nothing after them.
@@ -550,6 +552,7 @@ pub fn parse_page(v: &serde_json::Value, channel: &str) -> Page {
             user_id: user.to_string(),
             create_at: i["create_at"].as_i64().unwrap_or(0),
             thumb: i["has_preview_image"].as_bool().unwrap_or(false) && mime.starts_with("image/"),
+            video: mime.starts_with("video/"),
         });
         if page.rows.len() >= PER_PAGE * 2 {
             break;

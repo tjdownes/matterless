@@ -22,7 +22,7 @@ Also found while reading (not visible in a screenshot):
 
 - Every row is laid out every frame, in view or not (500 rows: `perfbench` has the number), and a picture is asked for the moment its row is in sight, also while the list is being scrolled past it.
 - A burn-on-read file's row says "view only" but offers no way to view it.
-- A video is never offered **Play** here: the list does not keep the file's type, and `preview::can_play` wants `video/…`. (Not changed by this spec; see "Left out".)
+- A video is never offered **Play** here: the list does not keep the file's type, and `preview::can_play` wants `video/…`. (Added later, bead `mtl-p34s`.)
 
 ## What others do (from memory; not checked against a running copy)
 
@@ -60,8 +60,8 @@ What I could not verify: the exact menu wording and filter list of the current r
 | File | Click, Enter or Space | Menu ("⋯", right-click) |
 |---|---|---|
 | Picture, text or code, PDF | Preview (the viewer) | Preview, Open*, Save, Save as…, Go to message, Copy public link**, Select |
-| Sound (where the player runs) | Play | Play, Open*, Save, … |
-| Other type on the Open allow-list (`.docx`, video, …) | opens the menu | Open, Save, … |
+| Sound, and video (by the server's type), up to the size in Settings, where the player runs | Play | Play, Open*, Save, … |
+| Other type on the Open allow-list (`.docx`, a video too large to play, …) | opens the menu | Open, Save, … |
 | Anything else (archives, old Office formats) | opens the menu | Save, Save as…, Go to message, … |
 | Program, script, installer (`DANGEROUS`) | opens the menu | Save, Save as…, a warning line, … (never Open) |
 | Burn-on-read file | opens the menu | a line saying where to view it, Go to message |
@@ -103,7 +103,7 @@ Loading ("Loading…"), empty channel ("No files in this channel"), nothing pass
 
 ## Left out (follow-ups)
 
-- **Video posters and Play for video.** A poster costs a download of up to 16 MB per video, so tiles show the kind icon; and the list does not keep the type, so video only has Open in its menu. Keeping `mime_type` in `Row` would give Play.
+- **Making video posters.** A poster costs a download of up to 16 MB per video, so the window shows one only when the message list has made it already (`mtl-p34s`); otherwise the tile has the kind icon.
 - **Search on the server.** The box filters what is loaded; the server's file search could take the words instead.
 - The view choice is not saved across restarts; no sort by clicking a list heading; no Page Up / Page Down.
 

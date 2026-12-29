@@ -33,7 +33,7 @@ pub fn can_text(f: &FileInfo) -> bool {
 /// A row of the Files window as the viewer wants it (the list only tells us a picture has a preview).
 pub fn row_info(r: &files::Row) -> FileInfo {
     let gif = r.raw_name.to_ascii_lowercase().ends_with(".gif");
-    let mime = if gif { "image/gif" } else if r.thumb { "image/*" } else { "" };
+    let mime = if gif { "image/gif" } else if r.thumb { "image/*" } else if r.video { "video/*" } else { "" };
     FileInfo { id: r.id.clone(), name: r.raw_name.clone(), size: r.size, mime_type: mime.into(), has_preview_image: r.thumb, ..Default::default() }
 }
 

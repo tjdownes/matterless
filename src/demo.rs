@@ -436,7 +436,7 @@ impl crate::App {
                         self.on_picture(key, Ok(crate::media::Rgba { width: p.width, height: p.height, data: p.data.clone() }));
                     }
                 }
-                self.demo_files(files.map(|(id, name, size, user, days, thumb)| crate::files::Row { id: id.into(), post: "p-9".into(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - days * DAY - 40 * MIN, thumb }).into());
+                self.demo_files(files.map(|(id, name, size, user, days, thumb)| crate::files::Row { id: id.into(), post: "p-9".into(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - days * DAY - 40 * MIN, thumb, video: name.ends_with(".mp4") }).into());
                 self.demo_files_look(scene == "fileslist", if scene == "filespick" { &["f1", "f4", "f8"] } else { &[] });
             }
             ("pdf" | "pdfzoom", false) => {

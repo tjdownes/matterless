@@ -102,7 +102,7 @@ fn the_window_offers_no_save_for_a_burn_file_loaded_or_only_recorded() {
     (app.me, *app.channels, app.teams) = (Some(demo::me()), demo::channels(), demo::teams());
     app.current = Some(app.channels[0].id.clone());
     app.open_files();
-    app.demo_files(["f-1", "f-2", "f-3"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: false }).into());
+    app.demo_files(["f-1", "f-2", "f-3"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: false, video: false }).into());
     assert_eq!((frame(&mut app), frame(&mut app)), (0, 0));
     app.posts = vec![serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "type": "burn_on_read", "metadata": {"files": [{"id": "f-1", "name": "a.png"}]}})).unwrap()];
     assert_eq!(frame(&mut app), 1);
@@ -122,7 +122,7 @@ fn a_burned_file_leaves_the_window_and_is_not_asked_for_again() {
     let (tx, sent) = std::sync::mpsc::channel();
     app.tx = tx;
     let asked = |id: &str| sent.try_iter().filter(|c| matches!(c, Cmd::Media(Key::Tile(x)) if x == id)).count();
-    let rows = || ["f-1", "f-2"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
+    let rows = || ["f-1", "f-2"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true, video: false }).to_vec();
     app.open_files();
     app.demo_files(rows());
     (0..3).for_each(|_| frame(&mut app));
@@ -153,7 +153,7 @@ fn tiles_are_asked_for_a_few_at_a_time_and_kept_apart_from_the_pictures() {
     let (tx, sent) = std::sync::mpsc::channel();
     app.tx = tx;
     let asked = || sent.try_iter().filter_map(|c| match c { Cmd::Media(k @ (Key::Tile(_) | Key::Thumb(_))) => Some(k), _ => None }).collect::<Vec<_>>();
-    let rows = (0..12).map(|i| Row { id: format!("f-{i}"), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 100 - i, thumb: true }).collect();
+    let rows = (0..12).map(|i| Row { id: format!("f-{i}"), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 100 - i, thumb: true, video: false }).collect();
     app.open_files();
     app.demo_files(rows);
     (0..4).for_each(|_| frame(&mut app));
@@ -198,7 +198,7 @@ fn a_file_leaves_the_window_with_a_message_that_was_never_loaded() {
             assert!(p.metadata.files.is_empty());
             app.posts.push(p);
         }
-        let rows = || [("f-1", "gone"), ("f-2", "kept"), ("f-3", "")].map(|(id, post)| Row { id: id.into(), post: post.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
+        let rows = || [("f-1", "gone"), ("f-2", "kept"), ("f-3", "")].map(|(id, post)| Row { id: id.into(), post: post.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true, video: false }).to_vec();
         app.open_files();
         app.demo_files(rows());
         for id in ["f-1", "f-2"] {

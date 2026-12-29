@@ -256,6 +256,15 @@ impl Draw<'_> {
                 return;
             }
         }
+        // a video's poster only when the message list has made it already: making one here would download the whole video
+        if r.video && !burn && self.app.pics.video_len.contains_key(&r.id) && let Some(PicState::Ready(t)) = self.app.pics.files.get(&r.id) {
+            self.app.pics.seen_files.borrow_mut().push(r.id.clone());
+            egui::Image::new((t.id(), rect.size())).uv(cover(t.resolution_vec2(), rect.aspect_ratio())).corner_radius(6).paint_at(ui, rect);
+            let badge = rect.size().min_elem().min(36.0);
+            ui.painter().circle_filled(rect.center(), badge / 2.0, Color32::from_black_alpha(160));
+            icons::paint(ui.painter(), egui::Rect::from_center_size(rect.center(), vec2(badge * 0.6, badge * 0.6)), Icon::Video, Color32::WHITE);
+            return;
+        }
         let small = rect.height() < 48.0;
         let side = if small { 18.0 } else { 40.0 };
         let icon = if burn { Icon::Flame } else { kind_of(r).icon() };
@@ -782,7 +791,7 @@ mod tests {
     use super::*;
 
     fn row(id: &str, name: &str, thumb: bool) -> Row {
-        Row { id: id.into(), post: "p-1".into(), raw_name: name.into(), name: name.into(), size: 10, user_id: "u-1".into(), create_at: 1_700_000_000_000, thumb }
+        Row { id: id.into(), post: "p-1".into(), raw_name: name.into(), name: name.into(), size: 10, user_id: "u-1".into(), create_at: 1_700_000_000_000, thumb, video: false }
     }
 
     #[test]
@@ -805,6 +814,10 @@ mod tests {
             assert!(!can_open(name) && what(name, false, false) == Primary::View, "{name}");
         }
         assert_eq!((what("a.png", true, true), what("a.docx", false, true)), (Primary::Menu, Primary::Menu));
+        // a video is played when the server calls it one, it is not too large and the player runs
+        let film = Row { video: true, ..row("f", "a.mp4", false) };
+        assert_eq!((primary(&film, true, false), primary(&film, false, false), primary(&film, true, true)), (Primary::Play, Primary::Menu, Primary::Menu));
+        assert_eq!(primary(&Row { size: i64::MAX, ..film }, true, false), Primary::Menu);
     }
 
     #[test]
