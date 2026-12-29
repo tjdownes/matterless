@@ -1980,6 +1980,7 @@ impl eframe::App for App {
         self.sync_drafts();
         self.flush_remembered(true); // the last channel change may still be waiting for its write
         self.finish_copies();
+        offline::run(); // the process ends next: wait for what was started
         if self.recent.dirty && self.recent.loaded {
             self.recent.dirty = false;
             let me = self.my_id().to_string();
