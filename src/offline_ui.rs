@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The saved copy of recent messages (spec 078) in the app: when the open channel is written, when a copy is shown and what takes its place,
+//! The saved copy of recent messages (spec 079) in the app: when the open channel is written, when a copy is shown and what takes its place,
 //! and a start without a connection. The files are `offline`'s.
 
 use super::*;

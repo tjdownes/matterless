@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The whole app and its saved copy of recent messages (spec 078): without a connection, after a restart, and for another user.
+//! The whole app and its saved copy of recent messages (spec 079): without a connection, after a restart, and for another user.
 
 use super::device::{Device, Relay, rest, until, within};
 use super::*;

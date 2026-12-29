@@ -26,7 +26,7 @@ pub(crate) enum Cmd {
     SsoOptions { url: String, attempt: u64 },
     /// Finish a browser sign-in with its one-time code.
     LoginSso { url: String, code: String, attempt: u64 },
-    /// `offline`: there is a saved copy to read (spec 078), so an unreachable server starts the session anyway (`Evt::Offline`).
+    /// `offline`: there is a saved copy to read (spec 079), so an unreachable server starts the session anyway (`Evt::Offline`).
     Resume { url: String, token: String, pat: bool, attempt: u64, offline: bool },
     /// Read the account of a session that started so: it answers with `Me`, `Teams`, `TeamsOrderRead` and `Caps`, like a sign-in.
     Account,

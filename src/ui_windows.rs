@@ -73,7 +73,7 @@ impl App {
 
     /// The switch for LaTeX formulas may have changed: `$...$` in messages is then prepared differently.
     pub(crate) fn latex_switched(&mut self, before: &settings::Settings) {
-        if before.show_latex != self.settings.show_latex {
+        if before.latex_on() != self.settings.latex_on() {
             self.prepared.borrow_mut().clear();
             latex::scrub(&self.ctx);
         }

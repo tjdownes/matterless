@@ -928,7 +928,7 @@ mod tests {
         (cmds, rx)
     }
 
-    /// Spec 078. Without a copy to show the sign-in fails as always; with one the session starts, and the account comes when it is asked for.
+    /// Spec 079. Without a copy to show the sign-in fails as always; with one the session starts, and the account comes when it is asked for.
     #[test]
     fn an_unreachable_server_starts_a_session_only_when_there_is_a_copy_to_read() {
         let up = Arc::new(AtomicBool::new(false));

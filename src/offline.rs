@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The saved copy of recent messages for reading offline (spec 078): its files, their bounds, and the jobs that change them, one at a time
+//! The saved copy of recent messages for reading offline (spec 079): its files, their bounds, and the jobs that change them, one at a time
 //! and in order. When it is written and shown is `offline_ui`. It is the only place where message text goes on the disk: what may never be
 //! written is refused by `Saved::of`, every file is sealed (`offline_key`), and what is read back is taken for hostile all the same.
 

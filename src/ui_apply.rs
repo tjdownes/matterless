@@ -45,7 +45,7 @@ impl App {
                     self.finish_edit(id, text);
                 }
             }
-            if let Some(id) = a.delete {
+            if let Some(id) = a.delete.or(a.burn) {
                 self.edit.confirm = Some((id, None));
             }
             if let Some(id) = a.history {
@@ -63,9 +63,6 @@ impl App {
             }
             if let Some(post) = a.reveal && self.begin_act(&post, "reveal") {
                 self.cmd(Cmd::Reveal(post));
-            }
-            if let Some(post) = a.burn && self.begin_act(&post, "burn") {
-                self.cmd(Cmd::Burn(post));
             }
             if let Some(post) = a.pin {
                 self.toggle_pin(post);

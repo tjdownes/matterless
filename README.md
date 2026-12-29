@@ -32,7 +32,7 @@ No Electron, no embedded web app: it talks to your server's REST API and WebSock
 - **Native and small.** One Rust program drawn with [egui](https://github.com/emilk/egui): a stripped release binary of about 25 MB, a macOS `.app` of about 79 MB including the helper programs and the FFmpeg libraries (measured, see [Numbers](#the-numbers)).
 - **Fast by design.** The UI thread never waits for the network: ordered requests go through one worker thread, slow ones through a bounded pool, the WebSocket and each sign-in have their own thread. An idle window with nothing uploading requests no repaint (a focused text box wakes it twice a second for the cursor). Frame cost is measured in a headless benchmark (budgets in [docs/audits](docs/audits/README.md)).
 - **Careful with your data.** Sign-in token in the OS keychain, passwords never stored, certificates checked against the system trust store with no "ignore errors" switch, no telemetry, hostile text and files handled defensively (see [Security and privacy](#security-and-privacy)).
-- **Free software.** GPL-3.0-or-later, with the dependency licences reviewed (open questions, such as the bundled fonts, are listed in [docs/licence-audit.md](docs/licence-audit.md)).
+- **Free software.** GPL-3.0-or-later, with the dependency licences reviewed (the judgement calls, such as the bundled fonts, are in [docs/licence-audit.md](docs/licence-audit.md)).
 
 ## Screenshots
 
@@ -84,7 +84,7 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 **Messaging**
 - Live messages over WebSocket with a "Connection lost" banner, unread badges, a New messages line, mark as unread, Dock badge (macOS), taskbar badge (Windows) and launcher count (Linux), and the same count in the window title.
-- Formatted messages: tables, task lists, code blocks with copy and a language label and syntax colours for common languages, LaTeX formulas where the server allows them (experimental and off by default: Settings > Display > Show LaTeX formulas (experimental). The library that reads them is young, so a separate small program with hard limits on memory and time draws them), images written in a message loaded on a click, Show more, large emoji-only messages, colour emoji.
+- Formatted messages: tables, task lists, code blocks with copy and a language label and syntax colours for common languages, LaTeX formulas where the server allows them (experimental, on by default; off: Settings > Display > Show LaTeX formulas (experimental). The library that reads them is young, so a separate small program with hard limits on memory and time draws them), images written in a message loaded on a click, Show more, large emoji-only messages, colour emoji.
 - Reactions (with who reacted), custom emoji (shown as pictures in messages too; add and delete them from the emoji picker where your account may), emoji skin tones, recall of sent messages (Ctrl/Cmd+Up), edit and delete messages (your own; others' with the server permission), edit history of your own messages, threads, loading earlier messages, drafts that survive a restart (listed under Drafts in the sidebar) and follow you to your other devices (where the server allows it), scheduled messages (where the server is licensed for them: schedule, repeat every week, list, edit, reschedule, send now, delete), Recent mentions, `#hashtags` that search on click, and a BOT tag on bot and webhook posts (with the webhook's own name and picture when the server allows it).
 - Message box with a Markdown formatting bar and preview, `@` `~` `:` `/` autocomplete, slash commands, bot cards with their buttons and menus, forms opened by integrations, and private "only visible to you" messages, files that upload as soon as you attach them (drop, paperclip, paste).
 - Message priority with acknowledgements and burn-on-read messages (when your server offers them; a burn-on-read message loads no card or link pictures from other sites).
@@ -148,19 +148,19 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 ## The numbers
 
-Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-26 at commit `f3e8a66` (the macOS bundle earlier). Run it to refresh them.
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-26 at commit `f3e8a66` (the macOS bundle earlier, lines and unit tests again on 2026-12-27). Run it to refresh them.
 
 | What | Value |
 |---|---|
-| Lines of Rust (all crates of the project) | 110,996 in 217 files |
-| Unit tests (`cargo test --workspace`) | 1,828 |
+| Lines of Rust (all crates of the project) | 111,060 in 217 files |
+| Unit tests (`cargo test --workspace`) | 1,829 |
 | Commits | 1,413 |
 | Feature specs (`specs/`) | 77 |
 | Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 691 |
 | Release binary (`target/release/matterless`, stripped) | 25 MB |
 | macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
 | Screenshots (`docs/screenshots/`) | 34 |
-| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 0 (4 "unmaintained" notices; see [docs/audits](docs/audits/)) |
+| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 1 on Linux, accepted for now (RUSTSEC-2026-0724, see the [changelog](CHANGELOG.md)); 4 "unmaintained" notices; see [docs/audits](docs/audits/) |
 
 ## Security and privacy
 
@@ -175,7 +175,7 @@ Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-26 at commit `f3e8a66`
   - on a server **without an image proxy**, the pictures of link previews, linked pictures, bot cards and webhooks, from their own sites (Settings > Advanced > Load link pictures straight from their sites…), and pictures from the hosts you put on your own always-load list (empty at first).
 
   **Only when you click or start it:** images written in a message (unless their host is on that list), **Load directly**, the YouTube player (YouTube and Google pages, which may include ads and tracking), single sign-on (your server's sign-in service) and installing an update.
-- Hostile text is cleaned (reordering and hidden characters), links that show one address but open another ask first, received files are never executed, video and sound decoding runs in a sandboxed helper with limits on memory and processor time, and a PDF is read only after you press Preview, by a separate program in a sandbox with a memory and time limit (macOS: `sandbox-exec`; Linux: seccomp, and Landlock where the kernel has it). LaTeX formulas are drawn the same way. Video and sound are off on Windows and Linux and PDF pages on Windows, because there is no sandbox for them there yet; on Windows the formula program has limits only.
+- Hostile text is cleaned (reordering and hidden characters), links that show one address but open another ask first, received files are never executed, video and sound decoding runs in a sandboxed helper with limits on memory and processor time, and a PDF is read only after you press Preview, by a separate program in a sandbox with a memory and time limit (macOS: `sandbox-exec`; Linux: seccomp, and Landlock where the kernel has it). LaTeX formulas are drawn by a separate program of the same kind, without a press. Video and sound are off on Windows and Linux and PDF pages on Windows, because there is no sandbox for them there yet; on Windows the formula program has limits only, and nothing keeps it from your files or the network if a formula took it over.
 - Regular audits (hostile review of every branch; Ponytail, security and performance audits per release) are written down in [docs/audits](docs/audits/README.md). `tools/audit.sh` runs `cargo audit` and `cargo deny`; `tools/check-secrets.sh` keeps secrets out of git, in the pre-commit hook and in CI.
 
 ## Development
@@ -269,7 +269,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, followed live, written from Settings), the theme set there, and my notification settings and time zone |
 | `src/custom_theme.rs` | Custom colours: reads a pasted Mattermost theme or the account's, derives the palettes, contrast warnings |
 | `src/settings.rs` | Preferences (theme, clock, density, notifications), the theme palettes and the fixed-size Settings window |
-| `src/offline.rs`, `src/offline_dir.rs`, `src/offline_key.rs`, `src/offline_ui.rs` | The saved copy of recent messages for reading offline (spec 078): the files, their bounds and what may never be written; their folders; their encryption; and when it is written, shown and replaced |
+| `src/offline.rs`, `src/offline_dir.rs`, `src/offline_key.rs`, `src/offline_ui.rs` | The saved copy of recent messages for reading offline (spec 079): the files, their bounds and what may never be written; their folders; their encryption; and when it is written, shown and replaced |
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
 | `src/history.rs` | Earlier versions of my edited messages, and my rights over other people's messages in a channel |
@@ -332,7 +332,7 @@ The design mock-ups live in a design canvas; the main window follows them.
 
 ## Contributing
 
-Issues and pull requests are welcome on [GitHub](https://github.com/tjdownes/matterless). Branch from `next`, keep changes small, add a test next to new logic, update the docs and `CHANGELOG.md` with the code, and note that new source files start with the SPDX and copyright lines (see [CLAUDE.md](CLAUDE.md)). Because the owner may offer separate commercial licences, do not submit code copied from other projects without checking its licence.
+Bug reports and feature requests are welcome as [issues](https://github.com/tjdownes/matterless/issues). Pull requests with code from others are not accepted for now: [CONTRIBUTING.md](CONTRIBUTING.md) says why.
 
 ## Licence and third-party notices
 

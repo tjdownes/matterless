@@ -75,7 +75,7 @@ Companion to `spec.md`; same format as `specs/069-left-panel-parity/parity-matri
 | Markdown: headings, emphasis, lists, quotes, links, rules | have | | | | spec 007, 048; `src/markdown.rs` |
 | Markdown tables and task lists | have | | | | spec 048; help.md "Message formatting" |
 | Code blocks with copy; syntax colours | have | | | | copy, fold, language label, colours for common languages (`src/highlight.rs`) |
-| LaTeX (code block `latex`, inline) | have; server-tested | client side (server flag `EnableLatex`, `EnableInlineLatex`) | | | `src/latex.rs`, `latex-helper/`; help.md "Message formatting"; experimental, off by default (Settings > Display); run on the test server (its two settings, a formula of a real message) |
+| LaTeX (code block `latex`, inline) | have; server-tested | client side (server flag `EnableLatex`, `EnableInlineLatex`) | | | `src/latex.rs`, `latex-helper/`; help.md "Message formatting"; experimental, on by default (Settings > Display); run on the test server (its two settings, a formula of a real message) |
 | Show more / Show less on long messages | have | | | | help.md "Message formatting" |
 | Large emoji-only messages | have | | | | spec 063; `src/jumbo.rs` |
 | Custom emoji inside message text (pictures) | have; server-tested | `GET /emoji/{id}/image` | | | spec 037; help.md "Custom emoji"; `src/custom_emoji.rs` |
@@ -277,7 +277,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Reconnect back-off with jitter, 429 Retry-After | have | | | | spec 001; help.md "The connection banner" (`mtl-7m9`) |
 | Live connection through a web proxy | have: environment proxy only, no SOCKS or system settings | `WS /websocket` over HTTP `CONNECT` | | | help.md "Web proxy"; `src/wsproxy.rs` (`mtl-227`) |
 | Sidebar cost with thousands of channels | have | | | | rows sorted only on change, 0.28 to 0.30 ms at 3500 channels (`mtl-n1ts`); `src/sidebar.rs` |
-| Optimistic send, Retry or Delete on a failed post; message cache for reading offline | have; sending server-tested | `POST /posts` (pending_post_id) | | | pending row, Retry, Delete (help.md "Writing"); the cache is off by default and encrypted (spec 078) |
+| Optimistic send, Retry or Delete on a failed post; message cache for reading offline | have; sending server-tested | `POST /posts` (pending_post_id) | | | pending row, Retry, Delete (help.md "Writing"); the cache is off by default and encrypted (spec 079) |
 
 ## Summary
 

@@ -1,4 +1,4 @@
-# Spec 078: A saved copy of recent messages for reading offline
+# Spec 079: A saved copy of recent messages for reading offline
 
 Bead `mtl-ybrw`. This is the first time message text goes on the disk, so what is not needed is left out.
 

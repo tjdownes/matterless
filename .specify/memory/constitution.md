@@ -8,7 +8,7 @@ matterless is a native Rust desktop client for Mattermost. These principles are 
 The client is a Rust program with a native UI (egui). It does not embed the Mattermost web app. Add a dependency only when writing the code ourselves would be longer or less safe; say why in the plan.
 
 ### II. The server is the source of truth
-All state comes from the Mattermost REST API and WebSocket. The client keeps no copy of messages on disk EXCEPT an optional one for reading offline (spec 078). That copy:
+All state comes from the Mattermost REST API and WebSocket. The client keeps no copy of messages on disk EXCEPT an optional one for reading offline (spec 079). That copy:
 - is off by default, and only the user switches it on, in Settings on this computer;
 - is encrypted and authenticated (AES-256-GCM, a new random nonce for each write) with a random key that lives in the OS keychain and in memory, never in a file. No keychain (switched off, refused, or the development session file in its place) means no copy: nothing is written in plain text instead;
 - is bounded in size (messages, threads and bytes per channel, channels per account) and in age: 14 days after the server last answered for the account it is deleted the next time the app runs (as long as the app is not started, nothing deletes it);
