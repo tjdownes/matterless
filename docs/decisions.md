@@ -425,3 +425,6 @@
 - **A click on a playable video plays it, like a sound file (mtl-p34s):** no click hands a file to another program, and no video is downloaded just to make a poster.
 - **Search text goes to the server's file search (mtl-jhw1):** words as prefixes, operators taken as text.
 - **A file of an unloaded message stays locked where burn-on-read is offered** until the server says the message is not burn-on-read: a server with a search engine lists files of burn-on-read messages.
+## 2026-12-28, performance batch
+
+- **Channel details reload wait grows with the pages loaded (mtl-ifoo):** 3 s per page, up to 75 s, rather than applying join and leave events to the list. One line, one source of truth; the cost is a staler list in very large channels. Undo: drop `* d.pages` in `details_tick`.

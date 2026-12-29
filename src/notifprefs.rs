@@ -97,15 +97,14 @@ const HELD_MAX: usize = 50;
 fn missed_text(mut found: Vec<Missed>) -> Option<(String, Missed)> {
     found.sort_by_key(|m| (!m.root.is_empty(), std::cmp::Reverse(m.n)));
     let part = |replies: bool, one: &str, many: &str| {
-        let (mut total, mut places) = (0i64, Vec::new());
+        let (mut total, mut places, mut seen) = (0i64, Vec::new(), HashSet::new());
         for m in found.iter().filter(|m| m.root.is_empty() != replies) {
             total = total.saturating_add(m.n);
-            if !places.contains(&m.place.as_str()) {
-                places.push(&m.place);
+            if seen.insert(m.place.as_str()) && places.len() < 3 {
+                places.push(m.place.as_str());
             }
         }
-        let more = places.len().saturating_sub(3);
-        places.truncate(3);
+        let more = seen.len() - places.len();
         let more = if more > 0 { format!(", {more} more") } else { String::new() };
         (total > 0).then(|| format!("{total} new {} {}{more}", if total == 1 { one } else { many }, places.join(", ")))
     };
@@ -1148,6 +1147,8 @@ mod tests {
         let (text, first) = missed_text(vec![m(1, "T", "r")]).unwrap();
         assert_eq!((text.as_str(), first.root.as_str()), ("1 new reply to threads you follow in T", "r"));
         assert_eq!(missed_text((0..5).map(|i| m(5 - i, &format!("c{i}"), "")).collect()).unwrap().0, "15 new messages in c0, c1, c2, 2 more");
+        // two channels of the same name are one place
+        assert_eq!(missed_text(["a", "a", "b", "c", "d", "d"].map(|p| m(1, p, "")).into()).unwrap().0, "6 new messages in a, b, c, 1 more");
     }
 
     #[test]
