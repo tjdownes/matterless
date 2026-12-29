@@ -608,11 +608,17 @@ pub mod tests {
         root
     }
 
+    /// This process lets go of the lock of `root`, as if it had not started yet. Unlocked before it is closed: a program that another test
+    /// starts at this moment shares the open file until it runs, and would hold the lock for that long.
+    pub fn let_go(root: &Path) {
+        lock(&HELD).retain(|h| h.0 != lock_file(root) || h.1.unlock().is_err());
+    }
+
     /// Another running app has the copies in `root`, until this is dropped.
     pub fn other_app(root: &Path) -> std::fs::File {
-        lock(&HELD).retain(|h| h.0 != lock_file(root));
+        let_go(root);
         assert!(make_base(root));
-        // (a program that another test starts at this moment shares the open file until it runs)
+        // (the one before may have been closed only, and be shared like that)
         (0..2000).find_map(|_| hold(&lock_file(root)).ok().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(5)); None })).unwrap()
     }
 
@@ -991,7 +997,7 @@ pub mod tests {
         assert!(lock_file(&root).exists() && lock(&HELD).iter().any(|h| h.0 == lock_file(&root)));
         // another running app has it
         may_have_key(&root);
-        lock(&HELD).retain(|h| h.0 != lock_file(&root));
+        let_go(&root);
         let _other = other_app(&root);
         assert!(!asked(Ok(()), false), "not mine to delete");
     }
@@ -1043,7 +1049,7 @@ pub mod tests {
                     std::fs::write(target.join(f), "mine").unwrap();
                 }
                 let before = on_disk(&target);
-                lock(&HELD).retain(|h| h.0 != lock_file(&root)); // (as at a start)
+                let_go(&root); // (as at a start)
                 std::os::unix::fs::symlink(&target, &link).unwrap();
                 let (what, work) = all_work(&root).swap_remove(n);
                 work();
