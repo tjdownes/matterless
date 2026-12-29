@@ -54,7 +54,7 @@ impl App {
     pub(crate) fn on_statuses(&mut self, list: Vec<(String, String, Option<i64>)>) {
         let mine_recent = self.who.my_status_set.is_some_and(|t| t.elapsed().as_secs() < 5);
         let me = self.my_id().to_string();
-        self.notif.status_known |= list.iter().any(|(u, ..)| *u == me);
+        self.missed.status_known |= list.iter().any(|(u, ..)| *u == me);
         let list: Vec<_> = list.into_iter().filter(|(u, _, _)| !(mine_recent && *u == me)).collect(); // an older answer must not undo my click
         let polled = list.len() > 1; // a poll answer (more than one person) is always kept; single live changes are bounded
         for (user, status, end) in list {

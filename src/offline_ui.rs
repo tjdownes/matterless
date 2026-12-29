@@ -465,7 +465,7 @@ impl App {
         self.set_teams(teams);
         self.account_confirmed();
         self.on_resync();
-        self.missed = None; // the copy has no counts: what waited before the start is unread, not "missed"
+        self.missed.here.waiting = None; // the copy has no counts: what waited before the start is unread, not "missed"
     }
 
     /// Signed in: nobody else's copies stay on this server.
@@ -1042,7 +1042,7 @@ mod tests {
         hear(&mut app, vec![Evt::Retry(0), Evt::Resync]);
         assert!(matches!(&asked(&rx)[..], [Cmd::Account]));
         hear(&mut app, vec![Evt::Me(old.me.clone().unwrap()), Evt::Teams(old.teams.clone())]);
-        assert!(!app.offline.unverified && app.missed.is_none());
+        assert!(!app.offline.unverified && app.missed.here.waiting.is_none());
         assert_eq!((app.current.as_ref(), app.posts.len()), (Some(&two), 5), "no jump");
         let wants = asked(&rx);
         assert!(wants.iter().any(|c| matches!(c, Cmd::Channels(t) if *t == team)) && wants.iter().any(|c| matches!(c, Cmd::Posts(c) if *c == two)) && wants.iter().any(|c| matches!(c, Cmd::CommandList(_))));

@@ -62,7 +62,7 @@ impl Device {
             self.app.drain();
             std::thread::sleep(Duration::from_millis(5));
         }
-        until(std::slice::from_mut(self), "channels, settings and connection", |d| !d[0].app.channels.is_empty() && d[0].app.dsync.prefs_known && d[0].app.notif.status_known);
+        until(std::slice::from_mut(self), "channels, settings and connection", |d| !d[0].app.channels.is_empty() && d[0].app.dsync.prefs_known && d[0].app.missed.status_known);
     }
 
     /// One frame of the window: what was drawn.

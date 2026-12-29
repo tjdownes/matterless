@@ -2116,10 +2116,10 @@ mod tests {
     fn only_a_reconnect_with_a_channel_list_has_something_to_compare_with() {
         let (mut app, _rx) = app();
         app.on_resync();
-        assert!(app.missed.take().is_some());
+        assert!(app.missed.here.waiting.take().is_some());
         app.channels.clear();
         app.on_resync();
-        assert!(app.missed.is_none(), "the start: the waiting backlog is not announced");
+        assert!(app.missed.here.waiting.is_none(), "the start: the waiting backlog is not announced");
     }
 
     #[test]
