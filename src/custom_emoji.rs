@@ -544,6 +544,33 @@ mod tests {
     }
 
     #[test]
+    fn a_status_picture_is_held_back_only_for_a_row_out_of_view() {
+        use crate::custom_status::{picture, row_in_view, row_picture};
+        let ctx = egui::Context::default();
+        let at = |top: f32, row: bool| {
+            let s = list(&["party"]);
+            ctx.run_ui(Default::default(), |ui| {
+                let clip = ui.clip_rect();
+                let place = egui::Rect::from_min_size(egui::pos2(clip.left(), clip.top() + top), egui::vec2(200.0, 40.0));
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(place));
+                ui.set_clip_rect(clip);
+                if row {
+                    let in_view = row_in_view(ui);
+                    row_picture(ui, "party", 15.0, &s, in_view);
+                } else {
+                    picture(ui, "party", 15.0, &s);
+                }
+            })
+            .textures_delta
+            .clear();
+            s.has_wants()
+        };
+        assert!(at(100_000.0, false), "the sidebar footer: the cursor is below what it paints into");
+        assert!(!at(100_000.0, true), "a row out of view");
+        assert!(at(-20.0, true), "a row half in view");
+    }
+
+    #[test]
     fn unknown_or_unloaded_pictures_are_not_requested() {
         let s = list(&["party"]);
         assert!(s.texture("nope").is_none() && !s.has_wants());
