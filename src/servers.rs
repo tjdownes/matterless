@@ -899,7 +899,7 @@ mod tests {
         part("media", fields!(viewers::State of &app.media => viewer, player, prefs, yt, web, inline, placed));
         part("chan", fields!(channels::State of &app.chan => dlg, confirm, owed, server, converting, fetched_at, unknown, refresh, refreshed_at));
         part("list", fields!(around::List of &app.list => more, loading_older, known, window, cap, heights, anchor, at_bottom, fresh, counted));
-        part("offline", fields!(offline_ui::State of &app.offline => user, unverified, asked, channel, thread, dirty, saved_at, changes, names, confirmed, lost, left, flooded, owed, gone));
+        part("offline", fields!(offline_ui::State of &app.offline => user, unverified, asked, channel, thread, dirty, saved_at, changes, names, confirmed, lost, left, flooded, owed, gone, away));
         part("dels", fields!(drain_posts::Deletes of &app.dels => ids, known, drops, healed));
         part("boxes", fields!(composer::Boxes of &app.boxes => preview, ids, last, refocus));
         part("who", fields!(drain_misc::Who of &app.who => presence, presence_asked, my_status_set, typing, typing_sent));

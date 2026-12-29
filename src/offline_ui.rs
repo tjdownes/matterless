@@ -7,6 +7,7 @@
 use super::*;
 use offline::{Change, Entry, Name, Open, Place, Saved};
 use offline_key::State as Key;
+use servers_live::Gone;
 
 /// Seconds between two writes of the open channel.
 const EVERY: f64 = 5.0;
@@ -41,6 +42,8 @@ pub struct State {
     /// The open channel is not as it was written.
     pub dirty: bool,
     pub saved_at: Option<f64>,
+    /// Channels and teams lost on servers that are not on screen, still to be taken out of their files: by server.
+    pub away: HashMap<String, Vec<Gone>>,
     /// Deleted and edited messages, by id, still to be taken out of the files.
     pub changes: HashMap<String, Change>,
     /// Whose names come from a copy: they are looked up again.
@@ -186,6 +189,33 @@ impl App {
         }
     }
 
+    /// The same on a server that is not on screen, told by its own connection (`servers_live`). `user`: whom the event names.
+    pub(crate) fn lose_away_copy(&mut self, server: String, user: Option<String>, gone: Gone) {
+        let mine = |p: &store::Profile| p.server == server && !p.offline_user.is_empty() && user.as_ref().is_none_or(|u| *u == p.offline_user);
+        if self.settings.offline_copy && self.servers.others.iter().any(mine) {
+            self.offline.away.entry(server).or_default().push(gone);
+        }
+    }
+
+    /// One job for each server, whatever the number of events of the frame. Without the key that server's copies cannot be changed: all go.
+    fn drop_away_copies(&mut self) {
+        for (server, gone) in std::mem::take(&mut self.offline.away) {
+            let Some(user) = self.servers.others.iter().find(|p| p.server == server).map(|p| p.offline_user.clone()) else { continue };
+            let Some(folder) = offline::root() else { continue }; // none are kept, or another running app has them
+            if offline_key::state() != Key::Ready {
+                self.wipe_copies(&server);
+            } else if let Some(place) = Place::new(&folder, &server, &user) {
+                offline::push(&place, move |p| {
+                    p.retain(|c| !gone.iter().any(|g| match g {
+                        Gone::Channel(id) => c.id == *id,
+                        Gone::Team(id) => c.team == *id,
+                    }))
+                });
+                self.write_copies();
+            }
+        }
+    }
+
     /// What is to be taken out of this account's files cannot be: all of them go, for which no key is needed.
     fn forfeit_copies(&mut self) {
         self.offline.forget_waiting();
@@ -234,6 +264,9 @@ impl App {
                 self.cmd(Cmd::Account);
             }
             self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(ASK_AGAIN));
+        }
+        if !self.offline.away.is_empty() {
+            self.drop_away_copies();
         }
         if !self.offline.dirty && !self.offline.waits() {
             return;
@@ -731,6 +764,39 @@ mod tests {
         let (team, list) = (app.team_id().unwrap().to_string(), app.channels.clone());
         hear(&mut app, vec![Evt::Channels(team, list), live("late2")]);
         assert!(!app.offline.flooded && on_disk(&root).contains("late2"));
+    }
+
+    #[test]
+    fn what_is_lost_on_a_server_that_is_not_on_screen_leaves_its_copy() {
+        for how in ["channel", "somebody else", "switch off", "team", "no key"] {
+            let (mut app, root, _rx) = app("away-lost");
+            let (one, two) = visit_two(&mut app);
+            let me = app.my_id().to_string();
+            let team = app.team_id().unwrap().to_string();
+            app.servers.others = vec![store::Profile { server: A.into(), stay_signed_in: true, offline_user: me.clone(), ..Default::default() }];
+            (app.server, app.login.url) = ("https://b.test".into(), "https://b.test".into());
+            app.login.stay = false; // (the server on screen keeps none, the other still does)
+            let lost = |user: Option<&str>, gone| Evt::ServerLost(A.into(), user.map(String::from), gone);
+            let event = match how {
+                "somebody else" => lost(Some("u9"), Gone::Channel(one.clone())),
+                "team" => lost(Some(&me), Gone::Team(team.clone())),
+                _ => lost(None, Gone::Channel(one.clone())),
+            };
+            app.settings.offline_copy = how != "switch off";
+            if how == "no key" {
+                offline_key::TEST.set(Key::Pending);
+            }
+            hear(&mut app, vec![event]);
+            offline_key::TEST.set(Key::Ready);
+            let there = |c: &str| on_disk(&root).contains(&format!("c-{c}"));
+            let left = match how {
+                "channel" => (false, true),
+                "team" | "no key" => (false, false),
+                _ => (true, true),
+            };
+            assert_eq!((there(&one), there(&two)), left, "{how}");
+            assert!(app.offline.away.is_empty(), "{how}");
+        }
     }
 
     #[test]
