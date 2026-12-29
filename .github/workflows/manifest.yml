@@ -11,6 +11,9 @@ on:
       tag:
         description: 'Release tag (for example v0.5.1); its DRAFT release must already hold the dmg, msi, AppImage and deb'
         required: true
+      verify_key:
+        description: 'Only for the release that carries a new update key: the OLD PUBLIC key (docs/releasing.md); never paste a .key file here. Otherwise leave empty'
+        required: false
 permissions:
   contents: read
 jobs:
@@ -58,6 +61,7 @@ jobs:
       - name: Write, sign and verify latest.json (the only step that sees the key; it builds nothing)
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_VERIFY_KEY: ${{ inputs.verify_key }}
           REQUIRE_SIGNING: '1'
           SKIP_BUILD: '1'
         run: tools/make-manifest.sh assets "${TAG#v}" notes.md

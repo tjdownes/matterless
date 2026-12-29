@@ -256,8 +256,9 @@ mod tests {
 
     #[test]
     fn one_that_its_sandbox_ends_is_told_apart() {
-        // while it works, and before it is ready
-        for command in [|| sh(r"printf '\000\000\000\000'; read x; kill -SYS $$"), || sh("kill -SYS $$")] {
+        // while it works, and before it is ready (`-r`: the request starts with random bytes, and a `\` as the last of them would otherwise join
+        // the line's end to a next line that never comes)
+        for command in [|| sh(r"printf '\000\000\000\000'; read -r x; kill -SYS $$"), || sh("kill -SYS $$")] {
             let h = Helper::new(command, START_TIME, 100); // (not `LIMIT`: on a busy computer, or while Linux writes a core dump, half a second can pass)
             assert_eq!((h.ask(b"\n".to_vec()), h.pid()), (Answer::Forbidden, None));
         }

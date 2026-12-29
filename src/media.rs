@@ -77,7 +77,8 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     if !ok {
         // say what it looks like instead (the first bytes tell a WebP or AVIF from garbage)
         let head: String = bytes.iter().take(12).map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
-        return Err(format!("not a supported picture (PNG, JPEG{}; it starts with \"{head}\")", if lim.webp { ", GIF, WebP" } else { "" }));
+        let (gif, webp) = (if lim.gif { ", GIF" } else { "" }, if lim.webp { ", WebP" } else { "" });
+        return Err(format!("not a supported picture (PNG, JPEG{gif}{webp}; it starts with \"{head}\")"));
     }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(lim.max_side);

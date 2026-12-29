@@ -433,3 +433,7 @@
 ## 2026-12-28, performance batch
 
 - **Channel details reload wait grows with the pages loaded (mtl-ifoo):** 3 s per page, up to 75 s, rather than applying join and leave events to the list. One line, one source of truth; the cost is a staler list in very large channels. Undo: drop `* d.pages` in `details_tick`.
+
+## 2026-12-28, small fixes
+
+- **A cut tray icon is made again at the close button (mtl-a6r9):** one try, then closing quits as before; no regular bus polling.

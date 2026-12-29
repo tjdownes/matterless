@@ -813,6 +813,33 @@ mod tests {
     use std::sync::mpsc::channel;
 
     const OVER: &str = "HTTP/1.1 401 Unauthorized\r\nX-Version-Id: 12.2.1\r\nContent-Length: 46\r\nConnection: close\r\n\r\n{\"id\":\"api.context.session_expired.app_error\"}";
+
+    /// A command `handle` sends to a family that has no arm for it would end the worker (`unreachable!`): read off the two sources, as the
+    /// compiler cannot see it.
+    #[test]
+    fn every_command_has_its_arm_in_the_family_it_is_sent_to() {
+        let names = |s: &str| s.split("Cmd::").skip(1).map(|s| s.chars().take_while(char::is_ascii_alphanumeric).collect::<String>()).collect::<Vec<_>>();
+        let run = include_str!("worker/run.rs");
+        let handle = include_str!("worker.rs").split_once("let out = &gated;").unwrap().1.split_once("=> unreachable!()").unwrap().0;
+        let (mut listed, mut families) = (Vec::new(), 0);
+        for line in handle.lines() {
+            if line.trim_start().starts_with("Cmd::") || line.trim_start().starts_with("| Cmd::") {
+                listed.extend(names(line));
+            }
+            if let Some((_, call)) = line.split_once("=> run::") {
+                let family = call.split_once('(').unwrap().0;
+                let body = run.split_once(&format!("fn {family}(")).unwrap().1.split_once("\n}").unwrap().0;
+                let arms = names(body);
+                for cmd in listed.drain(..) {
+                    assert!(arms.contains(&cmd), "Cmd::{cmd} is sent to run::{family}, which has no arm for it");
+                }
+                families += 1;
+            } else if line.ends_with("=> {") {
+                listed.clear(); // (handled in `handle` itself)
+            }
+        }
+        assert_eq!(families, run.matches("\npub(super) fn ").count(), "a family was not read");
+    }
     const GATEWAY: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno";
     const MFA: &str = "HTTP/1.1 401 Unauthorized\r\nX-Version-Id: 12.2.1\r\nContent-Length: 43\r\nConnection: close\r\n\r\n{\"id\":\"api.context.mfa_required.app_error\"}";
 

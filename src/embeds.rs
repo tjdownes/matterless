@@ -22,7 +22,7 @@ pub const KEY_PREFIX: &str = "preview:";
 pub enum Embed {
     /// An OpenGraph card. `image` is the address of the preview picture, with the size the server saw.
     Card { site: String, title: String, text: String, url: Option<String>, image: Option<(String, i64, i64)> },
-    /// A linked picture. `readable`: the server did not say that it is in a format this app cannot read (SVG, BMP, TIFF…).
+    /// A linked picture. `readable`: the server did not say that it is in a format this app cannot read (GIF, SVG, BMP, TIFF…).
     Image { url: String, width: i64, height: i64, readable: bool },
     /// A message linked by its permalink: who wrote it (user id), in which channel, and its first line.
     Quote { user: String, channel: String, text: String, bot: BotProps },
@@ -62,6 +62,11 @@ fn int(v: &Value, k: &str) -> i64 {
     v.get(k).and_then(Value::as_i64).unwrap_or(0)
 }
 
+/// Whether the server did not say that the picture at `url` is in a format `decode_for` refuses (GIF among them).
+fn readable(images: Option<&Value>, url: &str) -> bool {
+    matches!(s(images.and_then(|m| m.get(url)).unwrap_or(&Value::Null), "format"), "" | "png" | "jpeg" | "webp")
+}
+
 /// The previews of one post from its metadata (`embeds`, and `images` for the sizes of linked pictures). Anything odd is skipped.
 pub fn parse(meta: &Value) -> Vec<Embed> {
     let images = meta.get("images");
@@ -81,7 +86,7 @@ fn one(e: &Value, images: Option<&Value>) -> Option<Embed> {
             }
             let image = data.get("images").and_then(Value::as_array).and_then(|a| a.first()).and_then(|i| {
                 let u = web(s(i, "secure_url")).or_else(|| web(s(i, "url")))?;
-                Some((u, int(i, "width"), int(i, "height")))
+                readable(images, &u).then(|| (u, int(i, "width"), int(i, "height")))
             });
             let url = web(s(e, "url")).or_else(|| web(s(data, "url")));
             Some(Embed::Card { site: plain(s(data, "site_name"), 60), title, text, url, image })
@@ -90,7 +95,7 @@ fn one(e: &Value, images: Option<&Value>) -> Option<Embed> {
             let raw = s(e, "url");
             let url = web(raw)?;
             let dims = images.and_then(|m| m.get(raw)).unwrap_or(&Value::Null);
-            Some(Embed::Image { url, width: int(dims, "width"), height: int(dims, "height"), readable: matches!(s(dims, "format"), "" | "png" | "jpeg" | "gif" | "webp") })
+            Some(Embed::Image { url, width: int(dims, "width"), height: int(dims, "height"), readable: readable(images, raw) })
         }
         "permalink" => {
             let post = data.get("post")?;
@@ -747,9 +752,12 @@ mod tests {
         assert_eq!(parse(&json!({"embeds": many})).len(), MAX_EMBEDS);
         let m = json!({"embeds":[{"type":"image","url":"https://a.com/x.png"}],"images":{"https://a.com/x.png":{"width":640,"height":480,"format":"png"}}});
         assert_eq!(parse(&m), [Embed::Image { url: "https://a.com/x.png".into(), width: 640, height: 480, readable: true }]);
-        for (format, reads) in [("jpeg", true), ("gif", true), ("webp", true), ("svg", false), ("tiff", false)] {
+        for (format, reads) in [("jpeg", true), ("gif", false), ("webp", true), ("svg", false), ("tiff", false)] {
             let m = json!({"embeds":[{"type":"image","url":"https://a.com/x"}],"images":{"https://a.com/x":{"format":format}}});
             assert!(matches!(parse(&m)[..], [Embed::Image { readable, .. }] if readable == reads), "{format}");
+            // a card's picture that would be refused is not offered at all
+            let m = json!({"embeds":[{"type":"opengraph","data":{"title":"t","images":[{"url":"https://a.com/x"}]}}],"images":{"https://a.com/x":{"format":format}}});
+            assert!(matches!(&parse(&m)[..], [Embed::Card { image, .. }] if image.is_some() == reads), "{format}");
         }
     }
 
