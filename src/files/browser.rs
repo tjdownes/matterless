@@ -155,6 +155,8 @@ pub(super) struct Look {
     /// Where the list was scrolled to last frame, and whether it stood still then: pictures are only asked for at rest.
     offset: f32,
     still: bool,
+    /// When the filter last changed (the input's time).
+    typed: f64,
     /// The status line as a screen reader last heard it.
     said: String,
 }
@@ -473,6 +475,10 @@ pub(super) fn pick_again(d: &mut Dlg, lost: &HashSet<String>) {
     }
 }
 
+/// The box is asked of the server this long after the last change, and from this many characters.
+const SEARCH_WAIT: f64 = 0.4;
+const SEARCH_LEAST: usize = 2;
+
 /// So many pages are fetched unasked while the view is not full; then "Load more" asks.
 const AUTO_PAGES: u8 = 3;
 
@@ -569,6 +575,7 @@ impl App {
                 let Dlg { rows, look, auto, .. } = &mut dlg;
                 if Self::files_toolbar(ui, look, &mut view, first, over) {
                     rearrange(rows, look);
+                    look.typed = ui.input(|i| i.time);
                     *auto = 0;
                 }
                 if let Some(e) = &dlg.error {
@@ -584,7 +591,11 @@ impl App {
                 // nor are more than a few that leave the view unfilled: a search with few matches would walk the whole list)
                 let idle = dlg.more && !dlg.loading && dlg.error.is_none();
                 let unasked = dlg.grew && dlg.auto < AUTO_PAGES;
-                let may_more = idle && unasked;
+                // (with words in the box the server is asked for them: walking the pages is then only for a search that failed)
+                let words = look.filter.query.trim();
+                let search = words.chars().count() >= SEARCH_LEAST;
+                let pending = search && (dlg.searching || words != dlg.sought);
+                let may_more = idle && unasked && (!search || dlg.search_failed);
                 let cut_room = if dlg.cut { 24.0 } else { 0.0 };
                 let note_room = busy_room + self.fl.note.as_ref().map_or(0.0, |n| note_height(ui, n));
                 let height = (ui.available_height() - STATUS_H - cut_room - note_room).max(LIST_H);
@@ -596,7 +607,8 @@ impl App {
                             (true, false) => crate::kit::empty_state(ui, Icon::File, "No files in this channel"),
                             (false, older) => {
                                 let looking = dlg.loading || may_more;
-                                crate::kit::empty_state(ui, Icon::Search, if looking { "No files match yet. Looking through older files…" } else if older { "No files match among those loaded so far" } else { "No files match" });
+                                let what = if pending { "No files match yet. Searching…" } else if looking { "No files match yet. Looking through older files…" } else if older { "No files match among those loaded so far" } else { "No files match" };
+                                crate::kit::empty_state(ui, Icon::Search, what);
                                 ui.vertical_centered(|ui| unfilter = crate::kit::secondary(ui, "Clear filters", true));
                             }
                         }
@@ -670,6 +682,11 @@ impl App {
                     if dlg.loading && !rows.is_empty() {
                         text += "  ·  loading more…";
                     }
+                    if pending {
+                        text += "  ·  searching…";
+                    } else if search && dlg.search_failed {
+                        text += "  ·  the server search failed";
+                    }
                     if some > 0 {
                         text += &format!("  ·  {some} selected ({})", media::human_size(bytes));
                     }
@@ -677,7 +694,7 @@ impl App {
                     let line = one_line(ui, &text, crate::kit::CAPTION, pal().muted, ui.available_width());
                     let (rect, said) = ui.allocate_exact_size(line.size(), Sense::hover());
                     ui.painter().galley(rect.min, line, pal().muted);
-                    if !dlg.loading && !more {
+                    if !dlg.loading && !more && !pending {
                         look.said = text;
                     }
                     said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &look.said));
@@ -771,6 +788,16 @@ impl App {
         if look.picked.is_empty() {
             look.anchor = None; // (however the selection went: a later Shift+click starts a new one)
         }
+        let words = dlg.look.filter.query.trim();
+        let mut search = None;
+        if words.chars().count() >= SEARCH_LEAST && !dlg.searching && words != dlg.sought {
+            let wait = dlg.look.typed + SEARCH_WAIT - ui.input(|i| i.time);
+            if wait > 0.0 {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            } else {
+                search = Some(words.to_string());
+            }
+        }
         if !resp.close && jump.is_none() {
             self.fl.dlg = Some(dlg);
         } else {
@@ -781,6 +808,9 @@ impl App {
         }
         if more || asked || retry {
             self.fetch_files(retry);
+        }
+        if let Some(words) = search {
+            self.search_files(words);
         }
         self.note_clicks(notes);
     }
@@ -1161,16 +1191,16 @@ mod tests {
     }
 
     #[test]
-    fn a_search_with_few_matches_stops_fetching_after_a_few_pages_and_then_asks() {
+    fn a_filter_with_few_matches_stops_fetching_after_a_few_pages_and_then_asks() {
         let ctx = egui::Context::default();
         let mut app = open(&ctx, (0..PER_PAGE).map(|n| row(&format!("f-{n}"), &format!("photo {n}.png"), true)).collect());
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
-        let look = |app: &mut App, q: &str| {
+        let look = |app: &mut App, kind: Kind| {
             let l = &mut app.fl.dlg.as_mut().unwrap().look;
-            (l.filter.query, l.stale) = (q.into(), true);
+            (l.filter.kind, l.stale) = (Some(kind), true);
         };
-        look(&mut app, "nothing like it");
+        look(&mut app, Kind::Video);
         // the server answers each page with files that do not match
         let answer = |app: &mut App, ctx: &egui::Context| {
             let (mut pages, mut said) = (0, None);
@@ -1196,18 +1226,55 @@ mod tests {
         let has = |what: &str| seen.iter().any(|(l, _)| l.contains(what));
         assert!(has("Load more") && has("No files match among those loaded so far") && !has("Looking through"), "{seen:?}");
         assert!(has(&format!("0 of {} files", PER_PAGE * 4)), "{seen:?}");
-        // another search, typed in the box, starts the count again
-        click(&ctx, &mut app, "Search file names", Default::default());
-        frame(&ctx, &mut app, vec![egui::Event::Text("z".into())], Default::default());
-        assert_eq!(answer(&mut app, &ctx), usize::from(AUTO_PAGES), "typed: {:?}", app.fl.dlg.as_ref().unwrap().look.filter.query);
+        // another kind, picked in the toolbar, starts the count again
+        click(&ctx, &mut app, "Audio", Default::default());
+        assert_eq!(answer(&mut app, &ctx), usize::from(AUTO_PAGES));
         click(&ctx, &mut app, "Load more", Default::default());
         assert_eq!(answer(&mut app, &ctx), usize::from(AUTO_PAGES) + 1, "asked for: that page and a few more");
-        // another search starts the count again
+        // clearing the filters starts it again
         let pages = app.fl.dlg.as_ref().unwrap().page;
         click(&ctx, &mut app, "Clear filters", Default::default());
         assert_eq!(app.fl.dlg.as_ref().unwrap().auto, 0);
-        look(&mut app, "still nothing");
+        look(&mut app, Kind::Sound);
         assert!(answer(&mut app, &ctx) > 0 && app.fl.dlg.as_ref().unwrap().page > pages);
+    }
+
+    #[test]
+    fn a_typed_name_is_asked_of_the_server_once_and_its_files_join_the_list() {
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, (0..PER_PAGE).map(|n| row(&format!("f-{n}"), &format!("photo {n}.png"), true)).collect());
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let run = |app: &mut App| (0..40).map(|_| frame(&ctx, app, vec![], Default::default())).last().unwrap();
+        let asked = || sent.try_iter().filter_map(|c| match c { Cmd::ChannelFiles { channel, words, page, seq, .. } => Some((channel, words, page, seq)), _ => None }).collect::<Vec<_>>();
+        click(&ctx, &mut app, "Search file names", Default::default());
+        frame(&ctx, &mut app, vec![egui::Event::Text("plan".into())], Default::default());
+        assert!(asked().is_empty(), "not while it is still being typed");
+        let seen = run(&mut app);
+        let calls = asked();
+        assert_eq!(calls.iter().map(|c| (c.1.as_str(), c.2)).collect::<Vec<_>>(), [("plan", 0)], "one search, and no walk through the pages");
+        assert!(seen.iter().any(|(l, _)| l.contains("Searching")), "{seen:?}");
+        // an old file, a file held already and a burned one: the first joins the list
+        app.burn.gone_files.insert("gone".into());
+        let rows = vec![row("old", "plan.pdf", false), row("f-1", "plan.pdf", false), row("gone", "plan.pdf", false)];
+        app.on_files_found(calls[0].0.clone(), calls[0].3, Ok(Page { sent: 3, rows }));
+        let seen = run(&mut app);
+        assert!(seen.iter().any(|(l, _)| l.contains(&format!("1 of {} files", PER_PAGE + 1))), "{seen:?}");
+        assert!(asked().is_empty(), "and not asked again");
+        // an answer for a window since closed is dropped; a search that fails says so and walks the pages as before
+        app.on_files_found(calls[0].0.clone(), calls[0].3 + 1, Ok(Page { sent: 1, rows: vec![row("x", "plan.txt", false)] }));
+        frame(&ctx, &mut app, vec![egui::Event::Text("x".into())], Default::default());
+        run(&mut app);
+        let calls = asked();
+        assert_eq!(calls[0].1, "planx");
+        app.on_files_found(calls[0].0.clone(), calls[0].3, Err("no".into()));
+        run(&mut app);
+        let pages = asked();
+        assert_eq!(pages.iter().map(|c| (c.1.as_str(), c.2)).collect::<Vec<_>>(), [("", 1)]);
+        app.on_channel_files(pages[0].0.clone(), 1, pages[0].3, Ok(Page::default()));
+        let seen = run(&mut app);
+        assert!(seen.iter().any(|(l, _)| l.contains("the server search failed")), "{seen:?}");
+        assert_eq!(app.fl.dlg.as_ref().unwrap().rows.len(), PER_PAGE + 1);
     }
 
     #[test]

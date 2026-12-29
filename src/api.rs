@@ -1166,8 +1166,9 @@ impl Client {
     }
 
     /// One page of the files of a channel (newest first), from the team's file search.
-    pub fn channel_files(&self, team: &str, channel: &str, channel_name: &str, page: u32) -> R<crate::files::Page> {
-        let v: Value = self.post(&format!("/teams/{}/files/search", safe_id(team)?), crate::files::search_body(safe_id(channel)?, channel_name, page))?;
+    /// With `words`, only the files whose name (or text) has them.
+    pub fn channel_files(&self, team: &str, channel: &str, channel_name: &str, page: u32, words: &str) -> R<crate::files::Page> {
+        let v: Value = self.post(&format!("/teams/{}/files/search", safe_id(team)?), crate::files::search_body(safe_id(channel)?, channel_name, page, words))?;
         Ok(crate::files::parse_page(&v, channel))
     }
 

@@ -91,7 +91,7 @@ Loading ("Loading…"), empty channel ("No files in this channel"), nothing pass
 - Only the lines in view are laid out (`ScrollArea::show_rows`); a file's widget id is made from its file id, so focus stays with the file while lines come and go.
 - A picture is asked for only for a tile in sight and only while the list stands still (a list being scrolled passes pictures nobody looks at), and at most 4 are on their way at once: what is scrolled past before its turn is never fetched.
 - The window's pictures have a cache of their own (`Pics::tiles`, beads `mtl-wzhg`, `mtl-rn2r`), apart from the message list's and the viewer's: a grid tile is the server's preview shrunk to 384 px (at most 590 KB), a list line the server's thumbnail (`/files/{id}/thumbnail`, 120 x 100: enough for 32 pt, too small for a tile). The 80 drawn last are kept (47 MB at most), and all go when the window closes. A click therefore fetches the preview again for the viewer.
-- Filter and search work on the files loaded so far. With a filter that matches little, the end is in view: three pages are fetched unasked, then **Load more** asks (and fetches up to three more after its own). The count starts again when the filter changes or the view fills.
+- The kind, sender and sort filters work on the files loaded so far. A search of two characters or more is also asked of the server (`files/search` with the words as `word*`, operators taken as text; 0.4 s after the last change, one request at a time, its first page only): its files join the loaded rows, and the box still shows those whose name contains the text. No pages are walked unasked for a search, unless the server's search failed (the count line says so). With a filter that matches little, the end is in view: three pages are fetched unasked, then **Load more** asks (and fetches up to three more after its own). The count starts again when the filter changes or the view fills.
 
 ### Security (unchanged, and tested)
 
@@ -104,7 +104,7 @@ Loading ("Loading…"), empty channel ("No files in this channel"), nothing pass
 ## Left out (follow-ups)
 
 - **Making video posters.** A poster costs a download of up to 16 MB per video, so the window shows one only when the message list has made it already (`mtl-p34s`); otherwise the tile has the kind icon.
-- **Search on the server.** The box filters what is loaded; the server's file search could take the words instead.
+- Further pages of the server's search matches (only the first is taken).
 - The view choice is not saved across restarts; no sort by clicking a list heading; no Page Up / Page Down.
 
 ## Tests

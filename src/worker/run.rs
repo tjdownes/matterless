@@ -247,10 +247,12 @@ pub(super) fn files(cmd: Cmd, session: &Session, out: &Out) {
                 out.send(Evt::Saved { saving, life, result });
             });
         }
-        Cmd::ChannelFiles { team, channel, name, page, seq } => {
-            bg(c, out, fail!(channel; |e| Evt::ChannelFiles { channel, page, seq, result: Err(e) }), move |c, out| {
-                let result = c.channel_files(&team, &channel, &name, page).map_err(|e| e.to_string());
-                out.send(Evt::ChannelFiles { channel, page, seq, result });
+        Cmd::ChannelFiles { team, channel, name, words, page, seq } => {
+            let search = !words.is_empty();
+            let answer = move |channel, result| if search { Evt::FilesFound { channel, seq, result } } else { Evt::ChannelFiles { channel, page, seq, result } };
+            bg(c, out, fail!(channel; |e| answer(channel, Err(e))), move |c, out| {
+                let result = c.channel_files(&team, &channel, &name, page, &words).map_err(|e| e.to_string());
+                out.send(answer(channel, result));
             });
         }
         Cmd::FileText { id, life } => {

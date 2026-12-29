@@ -519,11 +519,22 @@ pub struct Page {
     pub sent: usize,
 }
 
+/// So many words of the search box go to the server.
+const SEARCH_WORDS: usize = 10;
+
+/// What was typed, as the file search takes it: operators (`from:`, `-word`, quotes) are read as text, and each word matches from its start.
+pub fn search_words(typed: &str) -> String {
+    let plain = typed.replace([':', '"', '*'], " ");
+    plain.split_whitespace().map(|w| w.trim_start_matches('-')).filter(|w| !w.is_empty()).take(SEARCH_WORDS).map(|w| format!("{w}*")).collect::<Vec<_>>().join(" ")
+}
+
 /// The request body: files in a channel (`channel_ids`, and the `in:` search operator for servers that only know that), newest
 /// first by the server's own order.
-pub fn search_body(channel: &str, channel_name: &str, page: u32) -> serde_json::Value {
+pub fn search_body(channel: &str, channel_name: &str, page: u32, words: &str) -> serde_json::Value {
     let ok = !channel_name.is_empty() && channel_name.len() <= 64 && channel_name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'));
-    json!({"terms": if ok { format!("in:{channel_name}") } else { String::new() }, "is_or_search": false, "include_deleted_channels": false, "channel_ids": [channel], "page": page, "per_page": PER_PAGE})
+    let within = if ok { format!("in:{channel_name}") } else { String::new() };
+    let terms = [within, search_words(words)].join(" ");
+    json!({"terms": terms.trim(), "is_or_search": false, "include_deleted_channels": false, "channel_ids": [channel], "page": page, "per_page": PER_PAGE})
 }
 
 /// Read the answer of the file search for `channel`: files of other channels (a server that ignores the filter) and unusable ids are
@@ -599,6 +610,10 @@ struct Dlg {
     grew: bool,
     /// Pages fetched unasked in a row without filling the view: after a few, "Load more" asks (a search with few matches would walk the whole list).
     auto: u8,
+    /// The search box's text the server was last asked for, whether its answer is awaited, and whether it failed.
+    sought: String,
+    searching: bool,
+    search_failed: bool,
     /// What of them is shown, and how (`browser.rs`).
     look: browser::Look,
 }
@@ -933,7 +948,7 @@ impl App {
         let (title, name) = self.channels.iter().find(|c| c.id == channel).map_or_else(|| ("this channel".to_string(), String::new()), |c| (clean_name(&self.label(c)), c.name.clone()));
         self.fl.seq += 1;
         self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), loading: true, ..Default::default() });
-        self.cmd(Cmd::ChannelFiles { team, channel, name, page: 0, seq: self.fl.seq });
+        self.cmd(Cmd::ChannelFiles { team, channel, name, words: String::new(), page: 0, seq: self.fl.seq });
     }
 
     /// Screenshot scenes: the list as if the server had answered.
@@ -960,7 +975,50 @@ impl App {
         }
         let (channel, page) = (d.channel.clone(), d.page);
         let name = self.channels.iter().find(|c| c.id == channel).map(|c| c.name.clone()).unwrap_or_default();
-        self.cmd(Cmd::ChannelFiles { team, channel, name, page, seq });
+        self.cmd(Cmd::ChannelFiles { team, channel, name, words: String::new(), page, seq });
+    }
+
+    /// Ask the server for the files whose name has these words, also those not loaded yet; they join the list.
+    /// shortcut: the first page of matches only (50, or what a server without a search engine sends); "Load more" walks the list for the rest.
+    fn search_files(&mut self, words: String) {
+        let Some(team) = self.team_id().map(str::to_string) else { return };
+        let seq = self.fl.seq;
+        let Some(d) = self.fl.dlg.as_mut() else { return };
+        (d.sought, d.searching, d.search_failed) = (words.clone(), true, false);
+        let channel = d.channel.clone();
+        let name = self.channels.iter().find(|c| c.id == channel).map(|c| c.name.clone()).unwrap_or_default();
+        self.cmd(Cmd::ChannelFiles { team, channel, name, words, page: 0, seq });
+    }
+
+    /// The server's answer to `search_files`.
+    pub fn on_files_found(&mut self, channel: String, seq: u64, result: Result<Page, String>) {
+        if seq != self.fl.seq {
+            return;
+        }
+        let Some(d) = self.fl.dlg.as_mut().filter(|d| d.channel == channel && d.searching) else { return };
+        d.searching = false;
+        match result {
+            Err(_) => d.search_failed = true, // (the loaded files are still searched, and the window says so)
+            Ok(p) => self.add_files(p.rows),
+        }
+    }
+
+    /// Put rows into the open window, newest first: never a file twice, one that is gone, or more than `MAX_ROWS`.
+    fn add_files(&mut self, rows: Vec<Row>) {
+        let Some(d) = self.fl.dlg.as_mut() else { return };
+        let mut who = Vec::new();
+        let known: HashSet<String> = d.rows.iter().map(|r| r.id.clone()).collect(); // (not a pass over the rows per new one)
+        for r in rows {
+            if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.dels.ids.contains(&r.post) && !known.contains(&r.id) {
+                who.push(r.user_id.clone());
+                d.rows.push(r);
+            }
+        }
+        d.rows.sort_by_key(|r| std::cmp::Reverse(r.create_at));
+        d.look.stale = true;
+        for u in who.into_iter().filter(|u| !u.is_empty()) {
+            self.lookup(&u);
+        }
     }
 
     pub fn on_channel_files(&mut self, channel: String, page: u32, seq: u64, result: Result<Page, String>) {
@@ -975,22 +1033,13 @@ impl App {
             }
             Ok(p) => {
                 d.error = None;
-                let (before, mut who) = (d.rows.len(), Vec::new());
-                let known: HashSet<String> = d.rows.iter().map(|r| r.id.clone()).collect(); // (not a pass over the rows per new one)
-                for r in p.rows {
-                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.dels.ids.contains(&r.post) && !known.contains(&r.id) {
-                        who.push(r.user_id.clone());
-                        d.rows.push(r);
-                    }
-                }
-                d.grew = d.rows.len() > before;
-                d.rows.sort_by_key(|r| std::cmp::Reverse(r.create_at));
-                d.look.stale = true;
                 // more than was asked for: everything the server will ever list
-                d.more = p.sent == PER_PAGE && d.rows.len() < MAX_ROWS;
                 d.cut |= p.sent >= UNPAGED;
-                for u in who.into_iter().filter(|u| !u.is_empty()) {
-                    self.lookup(&u);
+                let (full, before) = (p.sent == PER_PAGE, d.rows.len());
+                self.add_files(p.rows);
+                if let Some(d) = self.fl.dlg.as_mut() {
+                    d.grew = d.rows.len() > before;
+                    d.more = full && d.rows.len() < MAX_ROWS;
                 }
             }
         }

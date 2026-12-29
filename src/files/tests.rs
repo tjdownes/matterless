@@ -443,13 +443,22 @@ fn the_open_folder_is_private_and_new() {
 }
 
 #[test]
+fn typed_words_cannot_change_what_is_searched() {
+    assert_eq!(search_words("  Q4 report.pdf "), "Q4* report.pdf*");
+    assert_eq!(search_words("in:secret -from:bob \"a b\" *"), "in* secret* from* bob* a* b*");
+    assert_eq!(search_words(&"a ".repeat(50)).split(' ').count(), 10);
+    assert_eq!(search_body("c", "town-square", 0, "plan")["terms"], "in:town-square plan*");
+    assert_eq!(search_body("c", "Bad Name", 0, "plan")["terms"], "plan*");
+}
+
+#[test]
 fn the_request_asks_for_one_channel_and_a_safe_in_term() {
-    let b = search_body("chan1", "town-square", 2);
+    let b = search_body("chan1", "town-square", 2, "");
     assert_eq!((b["terms"].as_str(), b["channel_ids"][0].as_str(), b["page"].as_u64(), b["per_page"].as_u64()), (Some("in:town-square"), Some("chan1"), Some(2), Some(50)));
     assert_eq!(b["is_or_search"], false);
     // a name with other characters (a term could carry operators) is not put into the terms
     for n in ["", "a b", "x from:bob", "Upper", "q\"r", "a".repeat(65).as_str()] {
-        assert_eq!(search_body("c", n, 0)["terms"], "", "{n}");
+        assert_eq!(search_body("c", n, 0, "")["terms"], "", "{n}");
     }
 }
 

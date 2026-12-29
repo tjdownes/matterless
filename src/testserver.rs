@@ -394,14 +394,14 @@ fn files_of_one_channel() {
     let (elsewhere, _) = post(&other.id, "notes.txt", b"other notes");
     let (private, private_post) = post(&dm.id, &format!("{}.txt", unique()), b"between us");
 
-    let page = bob.channel_files(&team, &channel.id, &channel.name, 0).unwrap();
+    let page = bob.channel_files(&team, &channel.id, &channel.name, 0, "").unwrap();
     assert_eq!(page.rows.iter().map(|r| (r.id.as_str(), r.name.as_str(), r.thumb)).collect::<Vec<_>>(), [(picture.as_str(), "dot.png", true), (text.as_str(), "notes.txt", false)]);
     assert_eq!((page.sent, page.rows[1].size, page.rows[1].user_id.as_str()), (2, 10, alice.me().unwrap().id.as_str()));
-    assert_eq!(bob.channel_files(&team, &channel.id, &channel.name, 1).unwrap().sent, 0);
+    assert_eq!(bob.channel_files(&team, &channel.id, &channel.name, 1, "").unwrap().sent, 0);
     assert_eq!(bob.file_bytes(&text, 100).unwrap(), b"some notes");
-    let there = bob.channel_files(&team, &other.id, &other.name, 0).unwrap();
+    let there = bob.channel_files(&team, &other.id, &other.name, 0, "").unwrap();
     assert_eq!(there.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [elsewhere.as_str()]);
-    let direct = bob.channel_files(&team, &dm.id, &dm.name, 0).unwrap();
+    let direct = bob.channel_files(&team, &dm.id, &dm.name, 0, "").unwrap();
     assert!(direct.rows.iter().any(|r| r.id == private), "a direct message's file was not found");
     alice.delete_post(&private_post).unwrap();
 }
@@ -419,7 +419,7 @@ fn many_files_of_a_private_channel_and_archived() {
     for some in ids.chunks(10) {
         alice.send(&channel.id, "", "files", some, &SendOpts::default(), "").unwrap();
     }
-    let page = |c: &Client, n| c.channel_files(&team, &channel.id, &channel.name, n).unwrap();
+    let page = |c: &Client, n| c.channel_files(&team, &channel.id, &channel.name, n, "").unwrap();
     let (first, second) = (page(&bob, 0), page(&bob, 1));
     // without a search engine the server does not page: it answers with up to 100 files at once, and nothing after (the window says so)
     assert_eq!((first.sent, second.sent), (100, 0));
