@@ -12,7 +12,7 @@ use eframe::egui;
 #[test]
 #[ignore = "needs the local test server"]
 fn typing_is_seen_by_the_others_in_the_channel_and_in_the_thread() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     let root = send(&alice, &channel.id, "", "a question").id;
@@ -47,7 +47,7 @@ fn typing_is_seen_by_the_others_in_the_channel_and_in_the_thread() {
 #[test]
 #[ignore = "needs the local test server"]
 fn older_messages_are_loaded_page_by_page() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     const N: usize = 130; // three pages
@@ -75,7 +75,7 @@ fn older_messages_are_loaded_page_by_page() {
 #[test]
 #[ignore = "needs the local test server"]
 fn notices_and_previews_are_shown() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob, me) = (s.login("admin"), s.login("alice"), s.login("bob"), person(&s));
     let (_, channel) = room(&alice, &bob);
     let mut d = [Device::new(&s.url, &bob)];
@@ -102,7 +102,7 @@ fn notices_and_previews_are_shown() {
 #[test]
 #[ignore = "needs the local test server"]
 fn the_switcher_finds_channels_and_people() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let team = alice.teams().unwrap().iter().find(|t| t.name == "test").unwrap().id.clone();
     let name = unique();
@@ -124,7 +124,7 @@ fn the_switcher_finds_channels_and_people() {
 #[test]
 #[ignore = "needs the local test server"]
 fn my_picture_is_changed_and_seen_by_others() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let me = person(&s);
     let mut d = [Device::new(&s.url, &me.c)];
     let path = std::env::temp_dir().join(format!("{}.png", unique()));
@@ -144,7 +144,7 @@ fn my_picture_is_changed_and_seen_by_others() {
 #[test]
 #[ignore = "needs the local test server"]
 fn the_windows_of_a_team_change_it_for_its_members() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, owner, guest) = (s.login("admin"), person(&s), person(&s));
     let name = unique();
     let team = owner.c.raw("POST", "/teams", Some(json!({"name": name, "display_name": name, "type": "O"}))).unwrap()["id"].as_str().unwrap().to_string();
@@ -228,7 +228,7 @@ fn the_windows_of_a_team_change_it_for_its_members() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_group_message_is_made_a_channel_in_its_details() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let group = me.c.group_channel(&[alice.me().unwrap().id, bob.me().unwrap().id]).unwrap().id;
     send(&me.c, &group, "", "from the group");
@@ -250,7 +250,7 @@ fn a_group_message_is_made_a_channel_in_its_details() {
 #[test]
 #[ignore = "needs the local test server"]
 fn the_message_box_offers_people_the_server_knows() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s)); // (alice's app has not heard of the new person)
     let (_, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();

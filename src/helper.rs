@@ -5,12 +5,13 @@
 //! when it is first needed, ended when an answer takes too long, and started again for the next request, but not without end. Nothing in
 //! this file knows what the requests are about.
 
+use crate::sync::lock;
 use crate::helper_proto::{Id, read, write};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::channel;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// For the start of the process, which is not the fault of any request (the system may check a new program first).
@@ -60,10 +61,6 @@ struct State {
     stopped: bool,
     /// Of `child`.
     answers: usize,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether the sandbox on Linux ended it (SIGSYS).
@@ -256,8 +253,9 @@ mod tests {
 
     #[test]
     fn one_that_its_sandbox_ends_is_told_apart() {
-        // while it works, and before it is ready
-        for command in [|| sh(r"printf '\000\000\000\000'; read x; kill -SYS $$"), || sh("kill -SYS $$")] {
+        // while it works, and before it is ready (`-r`: the request starts with random bytes, and a `\` as the last of them would otherwise join
+        // the line's end to a next line that never comes)
+        for command in [|| sh(r"printf '\000\000\000\000'; read -r x; kill -SYS $$"), || sh("kill -SYS $$")] {
             let h = Helper::new(command, START_TIME, 100); // (not `LIMIT`: on a busy computer, or while Linux writes a core dump, half a second can pass)
             assert_eq!((h.ask(b"\n".to_vec()), h.pid()), (Answer::Forbidden, None));
         }

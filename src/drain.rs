@@ -18,6 +18,7 @@ impl App {
             if !self.gate.admit(self.logged_in, ev_kind(&e)) {
                 continue;
             }
+            self.note_for_copy(&e);
             match e {
                 Evt::Session { server, token } => self.on_session(server, token, store::token_set),
                 Evt::SsoOptions(r) => self.on_sso_options(r),
@@ -26,9 +27,11 @@ impl App {
                 Evt::ServerUnread(server, u) => self.on_server_unread(server, u),
                 Evt::ServerEnded(server, why) => self.on_server_ended(server, why),
                 Evt::ServerPost(n) => self.on_server_post(*n),
+                Evt::ServerLost(server, user, gone) => self.lose_away_copy(server, user, gone),
                 Evt::Update { manual, result } => self.on_update(manual, result),
                 Evt::UpdateStaged(job, result) => self.on_update_staged(job, result),
                 Evt::ResumeFailed { url, error, expired, pat, unreachable } => self.on_resume_failed(url, error, expired, pat, unreachable),
+                Evt::Offline { url, error } => self.on_offline(url, error),
                 Evt::SendFailed { channel, root, msg, error, send_id } => self.on_send_failed(channel, root, msg, error, send_id),
                 Evt::Resync => self.on_resync(),
                 Evt::DraftsFetched { team, result } => self.on_drafts_fetched(team, result),
@@ -115,7 +118,10 @@ impl App {
                 Evt::AdminOauth { seq, result } => self.on_admin_oauth(seq, result),
                 Evt::AdminPlugins { seq, result } => self.on_admin_plugins(seq, result),
                 Evt::Teams(t) => self.on_teams(t),
-                Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => self.on_channels(c),
+                Evt::Channels(team, c) if self.team_id() == Some(team.as_str()) => {
+                    self.on_channels(c);
+                    self.keep_listed_copies();
+                }
                 Evt::CommandList(team, list) => self.on_command_list(team, list),
                 Evt::CommandDone(team, place, trigger, out) => self.on_command_done(team, place, trigger, out),
                 Evt::Dialog(r) if self.logged_in => self.interact.arrived(*r),
@@ -152,6 +158,7 @@ impl App {
                 other => self.on_window_event(other),
             }
         }
+        self.offline_tick();
         self.tell_missed();
         self.sync_drafts();
         self.draft_sync_tick();

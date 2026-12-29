@@ -236,6 +236,12 @@ pub struct Post {
     /// When the post was last edited (milliseconds; 0 = never).
     #[serde(default)]
     pub edit_at: i64,
+    /// When anything about it changed (milliseconds): for a thread's first message also when a reply is added, edited or deleted.
+    #[serde(default)]
+    pub update_at: i64,
+    /// Read from the saved copy (spec 079), not from the server: nothing is fetched for it.
+    #[serde(skip)]
+    pub saved_copy: bool,
     /// Pinned to its channel (the server's own flag; some events and old servers may lack it).
     #[serde(default)]
     pub is_pinned: bool,

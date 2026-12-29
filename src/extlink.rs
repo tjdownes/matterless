@@ -4,7 +4,8 @@
 //! `mattermost://` links that arrive from outside the app (macOS "open URL" Apple event, spec 056; the command line and the single-instance hand-over on Windows and Linux, `instance.rs`). The text comes from any other
 //! program, so it is checked here before anything looks at it; `permalink::parse` then decides whether it is for the signed-in server.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use crate::sync::lock;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Where the Apple-event callback leaves a link for the UI thread: one slot, so a flood of events cannot grow a queue.
@@ -15,14 +16,14 @@ pub type Inbox = Arc<Mutex<Option<String>>>;
 pub fn offer(slot: &Inbox, raw: String) -> bool {
     let keep = raw.len() <= MAX_LEN;
     if keep {
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(raw);
+        *lock(slot) = Some(raw);
     }
     keep
 }
 
 /// The link waiting in the slot, if any (the slot is left empty).
 pub fn take_inbox(slot: &Inbox) -> Option<String> {
-    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+    lock(slot).take()
 }
 
 /// Longest accepted link, in bytes. Real permalinks are far shorter.

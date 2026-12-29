@@ -391,7 +391,7 @@ A new row in a matrix gets its line here in the same commit; a renamed test is r
 | System Admins / Roles (system roles page) | server-tested | `users_teams_and_sessions` (who holds which; what they allow needs a licence) |
 | Web Server | server-tested | `settings_of_every_page_are_saved_and_read_back`, `settings_with_the_restart_hint_do_nothing_before_it` |
 | Database | server-tested | `settings_of_every_page_are_saved_and_read_back`, `connection_tests_and_database` |
-| File Storage | server-tested | `settings_of_every_page_are_saved_and_read_back`, `connection_tests_and_database` (S3 needs a service) |
+| File Storage | server-tested | `settings_of_every_page_are_saved_and_read_back`, `connection_tests_and_database` (S3 against a stand-in only: `a_file_storage_test_succeeds_with_the_typed_and_the_saved_secret_and_fails_after_30_s`) |
 | Image Proxy | server-tested | `image_links_with_the_image_proxy_on` |
 | SMTP | server-tested | `settings_of_every_page_are_saved_and_read_back`, `a_saved_secret_is_emptied_and_the_others_stay`, `connection_tests_and_database` |
 | Push Notification Server | server-tested | `settings_of_every_page_are_saved_and_read_back` (one setting of the page; a push needs a phone) |

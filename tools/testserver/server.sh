@@ -70,7 +70,7 @@ case "${1:-}" in
     mkdir "$STATE/test.lock" 2>/dev/null || { echo "server.sh: another test run is using the server. If none is (it was killed), remove the stale lock: rmdir '$STATE/test.lock'" >&2; exit 1; }
     trap 'rmdir "$STATE/test.lock"' EXIT
     trap 'exit 130' HUP INT TERM
-    # a fresh process each time: see GOGC in compose.yaml (about 1.3 GiB more per run, and slow once it reaches the limit)
+    # a fresh process each time: see GOGC in compose.yaml (it climbs to 8 GiB within minutes of a run; docs/testing.md)
     ./server.sh down
     ./server.sh up
     cd ../..

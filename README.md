@@ -100,6 +100,7 @@ Features newer than the last release are listed under Unreleased in the changelo
 - Video posters and playback with sound, and sound files (MP3, M4A, AAC, Ogg, Opus, WAV, FLAC), in a sandboxed helper process (macOS, needs FFmpeg).
 - PDF pages in the app with zoom, search and copying text, drawn on request by a separate sandboxed program (macOS, Linux).
 - Save and Open received files with an allow-list of types and a content check, with progress and Cancel; preview pictures (next and previous) and text files in the app; copy public links where the server allows them.
+- A file browser per channel: a grid of pictures or a one-line list, search by name, filters by kind and sender, sort, a menu per file with **Go to message**, and saving several at once.
 
 **You**
 - Times in your account's time zone (automatic or chosen), presence dots, custom status, timed Do Not Disturb, profile cards (local time, last online, Add to channel; also from a DM row, the DM header and the quick switcher), editing your own profile (and picture), automatic Away when idle, desktop notifications that open their channel (not yet tried on Windows and Linux).
@@ -148,24 +149,25 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 ## The numbers
 
-Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-26 at commit `f3e8a66` (the macOS bundle earlier, lines and unit tests again on 2026-12-27). Run it to refresh them.
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-29 at commit `9f1eb339`. Run it to refresh them.
 
 | What | Value |
 |---|---|
-| Lines of Rust (all crates of the project) | 111,060 in 217 files |
-| Unit tests (`cargo test --workspace`) | 1,829 |
-| Commits | 1,413 |
-| Feature specs (`specs/`) | 77 |
+| Lines of Rust (all crates of the project) | 117,560 in 232 files |
+| Unit tests (`cargo test --workspace`) | 1,937 |
+| Commits | 1,551 |
+| Feature specs (`specs/`) | 79 |
 | Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 691 |
 | Release binary (`target/release/matterless`, stripped) | 25 MB |
 | macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
 | Screenshots (`docs/screenshots/`) | 34 |
-| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 1 on Linux, accepted for now (RUSTSEC-2026-0724, see the [changelog](CHANGELOG.md)); 4 "unmaintained" notices; see [docs/audits](docs/audits/) |
+| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | none; 4 "unmaintained" notices (0.6.0 has one more on Linux, RUSTSEC-2026-0724, see the [changelog](CHANGELOG.md)); see [docs/audits](docs/audits/) |
 
 ## Security and privacy
 
-- Only `https://` servers (`http://` for `localhost`). Passwords, MFA codes and secrets and newly created access tokens are never stored; the session or personal access token lives in the OS keychain. The settings file (`config.json`, with a spare copy without drafts and searches in `config.prev.json`) holds, **as plain text**, the server addresses and usernames, your settings, the ids of the team and channel you had open, your unsent drafts (also your earlier text of a draft that another device changed, until you restore or dismiss it, and a short fingerprint of the drafts the server holds) and your last 10 searches. Only your user account can read it (mode 0600 in a 0700 folder on macOS and Linux, your profile folder on Windows); programs you run, administrators and unencrypted backups can. Keeping drafts and searches there can be switched off in Settings > Advanced, and text typed with Burn on read on is never in it. Separately from that file, drafts are synced with your account on the server when it allows that (on by default; Settings > Advanced > Sync drafts with the server). Beside it, `forget.json` holds the addresses of servers whose saved sign-in is still to be deleted from the keychain (never the sign-in). Two explicit development opt-ins exist: `MATTERLESS_TOKEN_FILE=1` (an owner-only file) and `MATTERLESS_NO_KEYCHAIN=1` (nothing stored).
+- Only `https://` servers (`http://` for `localhost`). Passwords, MFA codes and secrets and newly created access tokens are never stored; the session or personal access token lives in the OS keychain. The settings file (`config.json`, with a spare copy without drafts and searches in `config.prev.json`) holds, **as plain text**, the server addresses and usernames, your settings, the ids of the team and channel you had open, while messages are kept for reading offline your user id on each server, your unsent drafts (also your earlier text of a draft that another device changed, until you restore or dismiss it, and a short fingerprint of the drafts the server holds) and your last 10 searches. Only your user account can read it (mode 0600 in a 0700 folder on macOS and Linux, your profile folder on Windows); programs you run, administrators and unencrypted backups can. Keeping drafts and searches there can be switched off in Settings > Advanced, and text typed with Burn on read on is never in it. Separately from that file, drafts are synced with your account on the server when it allows that (on by default; Settings > Advanced > Sync drafts with the server). Beside it, `forget.json` holds the addresses of servers whose saved sign-in is still to be deleted from the keychain (never the sign-in). Two explicit development opt-ins exist: `MATTERLESS_TOKEN_FILE=1` (an owner-only file) and `MATTERLESS_NO_KEYCHAIN=1` (nothing stored).
 - Single sign-on happens in your own browser (macOS, Windows) or in a sign-in window that is a separate process (Linux); the app never sees your password. A sign-in link is accepted only while you are waiting for it, for the same server and with that attempt's random value. On Linux the sign-in code is never on a command line; Google refuses that window. With the browser (macOS, Windows), Mattermost's design leaves limits: whatever program is registered for `mattermost://` receives the one-time code, and someone who learns the attempt's random value can try to sign you in to their account (login CSRF). See the [help](docs/help.md#single-sign-on).
+- **Messages are not kept on disk** unless you switch on **Keep recent messages on this computer for reading offline** (Settings > Advanced, off by default). That copy is encrypted (AES-256-GCM) with a key that is only in the OS keychain, in files that only your user account can read (mode 0600 in 0700 folders on macOS and Linux, your profile folder on Windows, whose access rights the app does not check); without the keychain there is none. It is bounded, never has burn-on-read messages or files, and is deleted when you sign out, switch it off, or after 14 days without the server (by the app, so not before it is started again) ([user guide](docs/help.md#reading-offline)).
 - Certificates are checked against the operating system's trust store (a company CA works); there is no switch to ignore errors.
 - **No telemetry, no analytics.** The app contacts your Mattermost server. It also contacts other sites, which then see your IP address but never your token, and, apart from your server's own sign-in service, not your server or name. The [user guide has the full table](docs/help.md#what-matterless-contacts-and-when) with every case and its switch. **By itself**, all on by default:
   - the **update check** (about once a day: `github.com` and its download host; Settings > Advanced > Check for updates);
@@ -202,9 +204,10 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 
 | Path | What it is |
 |---|---|
-| `src/main.rs` | The window: the `App` state (most of it in one struct per topic, kept in the topic's file: `App::comp`, `App::pics`, `App::drafts`…), start-up and sign-out, the shared helpers, `main_ui` (a short orchestrator of one frame) and the tests |
+| `src/main.rs` | The window: the `App` state (most of it in one struct per topic, kept in the topic's file: `App::comp`, `App::pics`, `App::drafts`…), start-up and sign-out, the shared helpers, `main_ui` (a short orchestrator of one frame); its tests are in `src/tests.rs` |
 | `src/autocomplete.rs` | The suggestion list over a message box (`App::comp`): its keys, its answers from the server, and putting a choice into the text |
 | `src/pics.rs` | The pictures the app holds (`App::pics`): textures and animations with their memory caps, what is asked for, team icons |
+| `src/navigate.rs` | Opening, closing and stepping through channels, threads and teams, and remembering the last ones |
 | `src/navkeys.rs` | The keys for moving around (team, history, message box, react, details) and the list of visited channels |
 | `src/ui_frame.rs` | The start of a frame, the window-wide shortcuts, and `FrameActs`: what the panels ask for and pass to each other during a frame |
 | `src/ui_login.rs` | The sign-in page and its single sign-on part, with the answers to it |
@@ -241,6 +244,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/launcher.rs` | Linux launcher count over D-Bus (`com.canonical.Unity.LauncherEntry`), and questions to the desktop's services; safe Rust on zbus |
 | `src/instance.rs` | Windows and Linux: one instance per user (file lock plus a token-guarded loopback port); a second launch hands its link over and exits |
 | `src/notify.rs` | Desktop notifications, and the pure rules (`decide`) that turn a post, the channel's notify props and my global ones into "notify / mark unread / mention", with whole-word keyword matching compiled once |
+| `src/missed.rs` | What arrived while the connection was down: the counts from before, what was found, and the one summary text |
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |
 | `src/admin/` (`mod.rs`, `confirm.rs`, `pages.rs`, `perms.rs`, `list.rs`, `users.rs`, `actions.rs`, `teams.rs`, `channels.rs`, `spaces.rs`, `stats.rs`, `charts.rs`, `checks.rs`, `system_roles.rs`, `hooks.rs`, `hooks_ui.rs`, `reports.rs`, `schemes.rs`, `schemes_edit.rs`, `schemes_team.rs`, `member.rs`, `accounts.rs`, `accounts_ui.rs`, `config.rs`, `config_fields.rs`, `config_ui.rs`, `brand.rs`, `env_actions.rs`, `crud.rs`, `oauth_apps.rs`, `plugins.rs`, `screen.rs`) | Admin console preview shell (hidden unless Settings > Advanced turns it on) (spec 060): the screen in place of the chat with its layout and leaving rules (`screen.rs`, spec 075), permission gating from the server's roles, and the shared confirmation dialog; the Users page (list, search, filters, detail) is `users.rs` and the confirmed changes to a user are `actions.rs` (their teams and sessions drawn by `member.rs`), bots, new users and signing everyone out are `accounts.rs` (requests) and `accounts_ui.rs` (pages), webhooks and slash commands are `hooks.rs` (requests) and `hooks_ui.rs` (pages), the Teams page (server-paged list, search, detail) `teams.rs` and the Channels page (the same, with type and archived filters) `channels.rs`, with their members and confirmed changes in `spaces.rs`; the Edition and License and Statistics pages are `stats.rs` (its daily bar charts `charts.rs`, the Workspace Optimization checks `checks.rs`), the Server Logs page with its downloads and the user report export `reports.rs`, the Permissions page `schemes.rs`, with changes to roles (playbook and run member roles included) and channel moderation in `schemes_edit.rs` and team override schemes in `schemes_team.rs`; the OAuth apps page is `oauth_apps.rs` and Plugin Management `plugins.rs`; what these two share with the bot, webhook and slash command pages (one confirmed change at a time, the box that shows a new secret once) is `crud.rs`; the server settings pages are a table (`config_fields.rs`) drawn by `config_ui.rs`, with reading, masking, diffing and saving in `config.rs`, the test and maintenance actions in `env_actions.rs` and the brand image in `brand.rs` (Plugin Management draws its server-wide settings the same way, above its list); what the three list pages share (state and stale-answer rules, search box, table, pager, detail sheet) is `list.rs`; the other pages come with their own beads |
@@ -250,7 +254,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/sso.rs` | Single sign-on: the server's services, the per-attempt random value, the check of the returning `mattermost://` link |
 | `src/servers.rs`, `src/servers_live.rs` | Several servers (spec 077): the list, switching, renaming, removing; and the live connection of each server that is not on screen (unread totals, notifications) |
 | `src/boot.rs` | Start-up state machine (spec 068): splash while a saved sign-in is restored, never the login form |
-| `src/attach.rs` | Attaching files: the shared checks, the early upload state of each file, thumbnails, the native file picker on its own thread, a pasted picture made into a PNG |
+| `src/attach.rs` | Attaching files: the shared checks, the early upload state of each file, thumbnails, the native file picker on its own thread, a pasted picture made into a PNG; what the picker hands back and the running of uploads |
 | `src/composer.rs`, `src/icons.rs`, `src/format.rs` | The message box (spec 062): file cards, text area or Markdown preview, the icon toolbar; painter-drawn icons; the pure Markdown-source edits of the formatting bar |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
 | `src/youtube.rs`, `src/webplayer.rs` | YouTube links: finding and validating video addresses, the preview card (thumbnail via the server's image proxy, else from `i.ytimg.com`), the in-place player and the player window, and the native web view (`wry`, macOS only) with its navigation allow-list |
@@ -260,7 +264,8 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/categories.rs` | Sidebar categories from the server: parsing (bounded, hostile-safe), layout and sort modes, moves, the request bodies, the refetch state, the category header and the name dialog |
 | `src/favorites.rs` | Favorite and muted channels: sidebar sections, mute rules, requests |
 | `src/rowmenu.rs` | Sidebar row menus (hover "..."), section title menus, close conversation, mark category as read |
-| `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites) or where the save dialog says, opening with the system only for an allow-list of types, the channel Files window |
+| `src/files.rs` | Received files (spec 054): hostile-name sanitising, saving to Downloads (never overwrites) or where the save dialog says, opening with the system only for an allow-list of types, "Save all" |
+| `src/files/browser.rs` | The channel's file browser (spec 078): grid and list, search, filters, sort, the menu of a file, selection; only the lines in view are drawn |
 | `src/forward.rs` | Forwarding a message (what may go where) and reminders about one |
 | `src/permalink.rs` | Message links: building, recognising links to this server and the others of the list, jumping to a message |
 | `src/around.rs` | The messages around a linked one, when it is too far back to page to |
@@ -268,6 +273,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/serverprefs.rs` | Account preferences kept on the server (read at sign-in, followed live, written from Settings), the theme set there, and my notification settings and time zone |
 | `src/custom_theme.rs` | Custom colours: reads a pasted Mattermost theme or the account's, derives the palettes, contrast warnings |
 | `src/settings.rs` | Preferences (theme, clock, density, notifications), the theme palettes and the fixed-size Settings window |
+| `src/offline.rs`, `src/offline_dir.rs`, `src/offline_key.rs`, `src/offline_ui.rs` | The saved copy of recent messages for reading offline (spec 079): the files, their bounds and what may never be written; their folders; their encryption; and when it is written, shown and replaced |
 | `src/store.rs` | Saved settings (config file, including unsent drafts) and the saved sign-in (OS keychain; optional development file) |
 | `src/text.rs` | Hostile text: removes reordering and hidden characters from names and messages, keeping emoji joiners |
 | `src/history.rs` | Earlier versions of my edited messages, and my rights over other people's messages in a channel |
@@ -306,7 +312,8 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/jumbo.rs`, `src/motion.rs` | Large emoji-only messages; the one place for motion (and Reduce motion) |
 | `src/osprefs.rs` | The system's reduced-motion, text-size and 12/24-hour settings |
 | `src/rowcache.rs` | Measured row heights and the cull for the long message lists |
-| `src/userdirs.rs`, `clippy.toml` | The user's folders, a scratch copy in a test run; the calls that are refused elsewhere ([docs/testing.md](docs/testing.md)) |
+| `src/sync.rs` | Locking a mutex that a panicked thread left behind |
+| `src/userdirs.rs`, `clippy.toml` | The user's folders, a scratch copy in a test run, and making an owner-only folder; the calls that are refused elsewhere ([docs/testing.md](docs/testing.md)) |
 | `src/testhttp.rs` | Tests: the one small HTTP server |
 | `src/testserver.rs` | Ignored integration tests against a local Mattermost ([docs/testing.md](docs/testing.md)) |
 | `src/perfbench.rs`, `src/demo.rs`, `src/demo_off.rs` | Developer tools: the headless frame-cost benchmark and its regression test; demo mode and the screenshot harness (`docs/dev-screenshots.md`), and what stands in for it in a release build |

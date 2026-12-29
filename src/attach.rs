@@ -4,7 +4,9 @@
 //! Attaching files to a message (spec 058): the checks shared by drag and drop, the Attach button and paste, the native file picker (on its
 //! own thread, because the dialog blocks) and turning a pasted image into a PNG file. (A child of the crate root, so it sees its constants.)
 
-use super::{MAX_ATTACH, MAX_UPLOAD, clean_name, media, upload_name};
+use crate::sync::lock;
+use crate::attach;
+use super::{App, Cmd, MAX_ATTACH, MAX_UPLOAD, clean_name, media, upload_name};
 use eframe::egui;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -199,7 +201,7 @@ pub fn spawn_thumbnail(name: &str, path: &Path, done: impl FnOnce(media::Rgba) +
         // shortcut: a queue of threads, and the file is read under the lock (reading first would hold up to `THUMB.max_bytes` per waiting
         // thread), so one slow cloud file delays the other thumbnails; use one decoding thread with a channel if that ever matters
         static DECODING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _one = DECODING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _one = lock(&DECODING);
         let work = move || {
             let mut bytes = Vec::with_capacity(len as usize);
             f.take(THUMB.max_bytes + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
@@ -445,6 +447,137 @@ pub fn paste(ctx: &egui::Context, tx: &Sender<Done>, dest: Dest, img: Arc<egui::
     });
 }
 
+/// The composer side: what arrives from the picker, and the uploads.
+impl App {
+    /// Files chosen in the picker or made from a pasted picture arrive here (spec 058).
+    pub(crate) fn drain_attach(&mut self) {
+        while let Ok(d) = self.attach_rx.try_recv() {
+            if d.picker {
+                self.attach.pickers = self.attach.pickers.saturating_sub(1);
+            }
+            let paths = match d.result {
+                Ok(p) => p,
+                Err(e) => {
+                    self.status = e;
+                    continue;
+                }
+            };
+            if d.dest == Dest::Avatar {
+                if let Some(p) = paths.into_iter().next() {
+                    self.upload_picture(p);
+                }
+                continue;
+            }
+            if let Dest::TeamIcon(team) = &d.dest {
+                if let Some(p) = paths.into_iter().next() {
+                    self.team_icon_picked(team, p);
+                }
+                continue;
+            }
+            if d.dest == Dest::Emoji {
+                if let Some(m) = &mut self.emoji_mgr {
+                    m.file = paths.into_iter().next().or_else(|| m.file.take()); // cancelled: the earlier choice stays
+                }
+                continue;
+            }
+            if d.dest == Dest::Brand {
+                if let Some(p) = paths.into_iter().next() {
+                    self.brand_picked(p);
+                }
+                continue;
+            }
+            if let Dest::Bookmark(channel) = &d.dest {
+                if let Some(p) = paths.into_iter().next() {
+                    self.bookmark_file(channel.clone(), p);
+                }
+                continue;
+            }
+            if let Dest::Form { form, field, .. } = &d.dest {
+                let room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
+                self.interact.add_files(*form, field, &paths, room);
+                continue;
+            }
+            // Where it belongs now: the composer it was started for, whichever is open at this moment.
+            let open_thread = matches!(&d.dest, Dest::Thread(r, _) if self.thread.as_ref().is_some_and(|t| t.root == *r));
+            let mut room = attach::MAX_PENDING_ALL.saturating_sub(self.all_atts().map(|a| a.size).sum());
+            let (list, channel) = match &d.dest {
+                Dest::Avatar | Dest::Emoji | Dest::Brand | Dest::TeamIcon(_) | Dest::Bookmark(_) | Dest::Form { .. } => (None, String::new()), // handled above
+                Dest::Channel(c) if self.current.as_ref() == Some(c) => (Some(&mut self.attach.open), c.clone()),
+                Dest::Channel(c) => (Some(self.attach.stash.entry(c.clone()).or_default()), c.clone()),
+                Dest::Thread(_, ch) if open_thread => (self.thread.as_mut().map(|t| &mut t.attachments), ch.clone()),
+                Dest::Thread(r, ch) => (Some(self.attach.threads.entry(r.clone()).or_default()), ch.clone()),
+            };
+            let mut note = None;
+            if let Some(list) = list {
+                for p in &paths {
+                    let held = |l: &[Att]| l.iter().map(|a| a.size).sum::<u64>();
+                    let before = held(list);
+                    let added = attach::add(list, p, &channel, room);
+                    room = room.saturating_sub(held(list) - before); // one pick cannot overshoot
+                    match added {
+                        Ok(()) => {}
+                        Err(e) => {
+                            note = Some(e);
+                            if d.ours {
+                                attach::forget(p);
+                            }
+                        }
+                    }
+                }
+            } else if d.ours {
+                paths.iter().for_each(|p| attach::forget(p));
+            }
+            if let Some(n) = note {
+                self.status = n;
+            }
+        }
+    }
+
+    /// Every attached file, wherever its box is (open, or kept with another channel's or thread's draft).
+    pub(crate) fn all_atts(&self) -> impl Iterator<Item = &Att> {
+        self.attach.open.iter().chain(self.attach.stash.values().flatten()).chain(self.attach.threads.values().flatten()).chain(self.thread.iter().flat_map(|t| t.attachments.iter())).chain(self.interact.files())
+    }
+
+    fn all_atts_mut(&mut self) -> impl Iterator<Item = &mut Att> {
+        self.attach.open.iter_mut().chain(self.attach.stash.values_mut().flatten()).chain(self.attach.threads.values_mut().flatten()).chain(self.thread.iter_mut().flat_map(|t| t.attachments.iter_mut())).chain(self.interact.files_mut())
+    }
+
+    pub(crate) fn find_att(&mut self, uid: u64) -> Option<&mut Att> {
+        self.all_atts_mut().find(|a| a.uid == uid)
+    }
+
+    /// Start waiting uploads while fewer than `MAX_ACTIVE` upload threads exist, and fail a card whose thread got no answer for `STUCK`.
+    pub(crate) fn pump_uploads(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        for a in self.all_atts_mut().filter(|a| a.up == attach::Up::Uploading && a.since.is_some_and(|s| s.elapsed() > attach::STUCK)) {
+            a.up = attach::Up::Failed("timed out".into());
+        }
+        let mut start = vec![];
+        for a in self.all_atts_mut().filter(|a| a.up == attach::Up::Waiting) {
+            if attach::IN_FLIGHT.load(Relaxed) >= attach::MAX_ACTIVE {
+                break;
+            }
+            attach::IN_FLIGHT.fetch_add(1, Relaxed); // released by the thread's `Slot`
+            (a.up, a.since, a.attempt) = (attach::Up::Uploading, Some(std::time::Instant::now()), a.attempt + 1);
+            start.push(Cmd::Upload { uid: a.uid, attempt: a.attempt, channel: a.channel.clone(), path: a.path.clone(), name: a.name.clone() });
+        }
+        start.into_iter().for_each(|c| self.cmd(c));
+    }
+
+    /// Upload a file that failed once more.
+    pub(crate) fn retry_upload(&mut self, uid: u64) {
+        let Some(a) = self.find_att(uid).filter(|a| matches!(a.up, attach::Up::Failed(_))) else { return };
+        a.up = attach::Up::Waiting; // `pump_uploads` starts it
+        if self.status == attach::FAILED_FILE {
+            self.status.clear();
+        }
+    }
+
+    pub(crate) fn any_uploading(&self) -> bool {
+        self.all_atts().any(|a| matches!(a.up, attach::Up::Waiting | attach::Up::Uploading))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,7 +585,7 @@ mod tests {
     #[test]
     fn clipboard_paths_are_absolute_and_capped() {
         let mut l: Vec<PathBuf> = vec!["relative.png".into(), "".into()];
-        l.extend((0..9).map(|n| std::env::temp_dir().join(format!("f{n}"))));
+        l.extend((0..MAX_ATTACH + 4).map(|n| std::env::temp_dir().join(format!("f{n}"))));
         let r = only_absolute(l);
         assert_eq!(r.len(), MAX_ATTACH + 1);
         assert!(r.iter().all(|p| p.is_absolute()));

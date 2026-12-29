@@ -154,7 +154,7 @@ fn manifest(dir: &Path, version: &str, notes: &str, published_at: &str, out: &st
         let name = e.file_name().to_string_lossy().into_owned();
         let Some((os, arch, kind)) = classify(&name, version)? else { continue };
         let bytes = fs::read(e.path()).map_err(|e| format!("{name}: {e}"))?;
-        let sha256 = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let sha256 = update_core::hex(&Sha256::digest(&bytes));
         let url = format!("https://github.com/tjdownes/matterless/releases/download/v{version}/{name}");
         assets.push(Asset { os: os.into(), arch: arch.into(), kind: kind.into(), url, sha256, size: bytes.len() as u64 });
     }

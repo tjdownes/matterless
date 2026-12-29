@@ -6,12 +6,13 @@
 //! allocates, holds the ring's lock for a few microseconds and never waits long for it, so nobody may sleep or block while holding it.
 //! The number of frames the device has consumed is the playback clock.
 
+use crate::sync::lock;
 use cpal::ErrorKind;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 /// How much sound may wait in the ring.
@@ -114,10 +115,6 @@ impl Ring {
 /// A sample that is safe to play: not-a-number and infinite values become silence, the rest stays within full scale.
 fn safe_sample(s: f32) -> f32 {
     if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 }
-}
-
-pub fn lock(r: &Mutex<Ring>) -> MutexGuard<'_, Ring> {
-    r.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The ring for the device callback, which must not wait for a thread that does not run: `None` when it stays taken.

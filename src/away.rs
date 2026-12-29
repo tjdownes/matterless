@@ -7,6 +7,7 @@
 //! The system's idle time is read on macOS, Windows, GNOME, KDE on X11 and Wayland desktops with `ext-idle-notify` (`src/wlidle.rs`).
 //! shortcut: on other Linux desktops (most on X11) input in this window counts, like in a browser, so working in another program shows Away.
 
+use crate::sync::lock;
 use eframe::egui;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -22,7 +23,7 @@ const BEAT: Duration = Duration::from_secs(60);
 static LAST_INPUT: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn last_input() -> std::sync::MutexGuard<'static, Option<Instant>> {
-    LAST_INPUT.lock().unwrap_or_else(|e| e.into_inner())
+    lock(&LAST_INPUT)
 }
 
 /// Once a drawn frame: note input in this window (what counts where the system's idle time is not read).
@@ -73,7 +74,7 @@ fn system_idle() -> Option<Duration> {
         return Some(idle);
     }
     static NOBODY: Mutex<Option<Instant>> = Mutex::new(None);
-    let mut nobody = NOBODY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut nobody = lock(&NOBODY);
     if nobody.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
         return None;
     }

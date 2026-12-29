@@ -1,6 +1,6 @@
 # Releasing matterless
 
-Status (2026-12-26): 0.5.0 was released on 2026-12-21 with these workflows: `release.yml` (macOS), `package-windows.yml` and `package-linux.yml`. The signed update manifest has its own, `manifest.yml`, run by hand after them; it was not on `main` then and **has never run** (bead mtl-f5ec), so 0.6.0 is its first use. Nothing is published until a tag build succeeds and you publish the draft.
+Status (2026-12-28): 0.6.0 was released on 2026-12-28 with these workflows: `release.yml` (macOS), `package-windows.yml` and `package-linux.yml`, then `manifest.yml` by hand, which ran for the first time and attached the signed update manifest (`latest.json`, `latest.json.sig`). 0.5.0 (2026-12-21) has no update check, so its users install 0.6.0 by hand. The owner installed the released macOS copy and **Check for updates** answered "You have the newest version" (update information signed 2026-12-28), so the signature and the manifest address work; Windows and Linux copies were not tried. Nothing is published until a tag build succeeds and you publish the draft.
 
 Examples below use `X.Y.Z`; the tag is `vX.Y.Z`.
 
@@ -162,7 +162,7 @@ Homebrew's FFmpeg and the libraries it needs are bundled in the app. They are GP
 
 1. The notices match the release build. The bundle step warns "THIRD-PARTY-FFMPEG.md in the repository differs" when the runner's Homebrew versions are not the ones checked in. The dmg is right either way; to keep the About window and the repository in step, run `tools/ffmpeg-notices.sh` on a Mac with the same Homebrew versions, commit, and re-run.
 2. The recorded FFmpeg build is still what you accept: in the log or in `SOURCE-OFFER.md` the configuration must show `--enable-gpl --enable-version3` and no `--enable-nonfree` (the script stops on nonfree or when `ffmpeg -L` and the flags disagree).
-3. The source offer URLs still work: open the release page, the upstream links and the `Formula/...` paths in `SOURCE-OFFER.md`, and check the `.tar` is attached and complete (12 formulae, x264 as a git archive).
+3. The source offer URLs still work: open the release page, the upstream links and the `Formula/...` paths in `SOURCE-OFFER.md`, and check the `.tar` is attached and complete (11 formulae, x264 as a git archive).
 4. Keep the source tar for every published dmg (the offer, GPL-3.0 section 6(d)/6(b), promises it for as long as the dmg is distributed and at least three years): never delete it from a published release, and if a release is removed or recreated, re-attach the tar (download it first from the workflow run's `macos-dmg` artifact, kept 14 days, or keep your own copy of it with the release's `SHA256SUMS`). `SHA256SUMS` covers the dmg, `SOURCE-OFFER.md` and the tar; the publish job verifies all three. The tar also holds each Homebrew formula in `formulae/` (libvpx's carries a patch). This is engineering wording, not legal advice.
 5. The licence decision is still the owner's: this is an engineering review, not legal advice. Bead mtl-ff4v.12 (a decoder-only LGPL FFmpeg built from source) stays open as the later way to drop the GPL weight, the encoders and the size.
 
@@ -187,6 +187,26 @@ What it may never change, or 0.6.0 refuses the whole manifest or offers nothing:
 - `schema` stays 1; `version` is `X.Y.Z` or `X.Y.Z-prerelease`; `published_at` has the form `YYYY-MM-DDTHH:MM:SSZ`; `release_notes` has at most 8,000 characters. There are 1 to 32 entries, skipped ones included, and the file has at most 64 KiB.
 - The two files keep their names, their place on the newest release and the way they are signed.
 
-**A new signing key is not supported by the tools yet** (bead mtl-1hvs). The plan in spec 072 ("Key rotation") is a release that carries the new public key but whose manifest is signed with the old one. `tools/make-manifest.sh`, which `manifest.yml` runs, checks the signature against the key in `src/update_key.rs`, the new one, and would stop. It would have to check against the old key for that release; `UPDATE_SIGNING_KEY` changes only after it.
+**A new signing key** (spec 072, "Key rotation") takes one release in between, and only works while you still hold the old private key:
+
+1. Make the new pair (`cargo run -p update-tool -- keygen <new folder>`) and put the new public key in `src/update_key.rs`. Leave the secret `UPDATE_SIGNING_KEY` as it is: this release is signed with the old key, which installed copies check with.
+2. Before releasing it, check that the new private key and the value in `src/update_key.rs` are a pair: nothing else does, because this release is verified with the old key, and a wrong value would leave every copy that takes it unable to verify any later manifest. On your own computer, from the checkout to be released, sign a copy of the published manifest with the new key and verify it:
+
+   ```sh
+   d=$(mktemp -d)
+   gh release download --repo tjdownes/matterless --pattern latest.json --dir "$d"
+   cargo run -q -p update-tool -- sign "$d/latest.json" --key <new folder>/update-signing.key
+   cargo run -q -p update-tool -- verify "$d/latest.json" --pub "$(sed -n 's/^pub const UPDATE_PUBLIC_KEY: &str = "\(.*\)";.*/\1/p' src/update_key.rs)"
+   rm -r "$d"
+   ```
+
+   If `verify` fails, do not release. The private key stays where `keygen` put it: never copy it into the checkout or paste it anywhere.
+3. Release it, and run `manifest.yml` with `verify_key` set to the OLD public key (by hand: `UPDATE_VERIFY_KEY=<old public key>`). Without it `tools/make-manifest.sh` checks against the new key and stops.
+   (Copies that already have the new key fail the update check until the next release.)
+4. Once it is published, set `UPDATE_SIGNING_KEY` to the new private key. Later releases leave `verify_key` empty.
+
+Copies that skip the release in between can never verify a later manifest and have to be downloaded by hand, so publish the next release as late as you can.
 
 What CI cannot show, so try it once by hand from one published release to the next: on Windows, that matterless closes before msiexec needs its files, that no "files in use" window appears, that the new version opens, and that Cancel in the progress window leaves the old version; on Ubuntu and Debian, that the package opens in the software centre and installs over the running copy.
+
+The same for the offline copies, whose key in the real keychain no test reaches (once per release on a Mac, Windows and Linux, with a throwaway account): switch on **Keep recent messages on this computer for reading offline** and open a channel; restart without a connection, and the channel shows its copy; refuse the keychain (on a Mac **Deny**, on Linux cancel the unlocking), and the app says why and `matterless/offline` in the cache folder is empty; on Windows, which does not ask, start with `MATTERLESS_NO_KEYCHAIN=1`: the folder is empty too, but no message says so; switch it off, and the keychain's entry `offline copy key` is gone, and after the next start `matterless/offline.lock` is one byte long (its note that there is no key left to delete).

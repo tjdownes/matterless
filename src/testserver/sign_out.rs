@@ -9,7 +9,7 @@ use super::*;
 #[test]
 #[ignore = "needs the local test server"]
 fn after_a_sign_out_the_next_account_sees_nothing_of_the_first() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, first, second) = (s.login("alice"), person(&s), person(&s));
     let team = alice.teams().unwrap().into_iter().find(|t| t.name == "test").expect("team").id;
     let mark = unique(); // in every text of the first account

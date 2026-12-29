@@ -8,14 +8,15 @@ use super::device::{Device, rest, until};
 use super::*;
 use crate::a11y::contrast;
 use crate::categories::CatAct;
-use crate::custom_status::{Clear, now_unix, set_body};
+use crate::custom_status::{Clear, set_body};
+use crate::store::unix_now;
 use crate::settings::{Settings, Theme, pal};
 use crate::store::Config;
 
 #[test]
 #[ignore = "needs the local test server"]
 fn a_custom_status_is_seen_everywhere_until_it_ends() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let me = person(&s);
     let mut all = [Device::new(&s.url, &me.c), Device::new(&s.url, &me.c), Device::new(&s.url, &s.login("bob"))];
     let shown = |d: &Device| (if d.app.my_id() == me.id { d.app.my_custom() } else { d.app.custom_of(&me.id) }).cloned();
@@ -30,7 +31,7 @@ fn a_custom_status_is_seen_everywhere_until_it_ends() {
     all[0].click("30 minutes");
     all[0].click("Set status");
     everywhere(&mut all, Some(&lunch));
-    let left = |d: &Device| shown(d).unwrap().expires.expect("an end") - now_unix();
+    let left = |d: &Device| shown(d).unwrap().expires.expect("an end") - unix_now();
     assert!(all.iter().all(|d| (1700..=1800).contains(&left(d))), "{:?}", all.iter().map(left).collect::<Vec<_>>());
     until(&mut all, "the window closed", |d| !d[0].app.cstat_modal()); // (the live event can come before the answer)
     assert!(all[0].app.status.is_empty(), "{}", all[0].app.status);
@@ -39,11 +40,11 @@ fn a_custom_status_is_seen_everywhere_until_it_ends() {
     assert!(crate::custom_status::from_props(&me.c.get_value("/users/me").unwrap()["props"]).is_none());
 
     // one that ends by itself: nobody tells the apps
-    let end = now_unix() + 8;
+    let end = unix_now() + 8;
     all[1].app.cmd(Cmd::SetCustom(set_body("calendar", &short, Clear::At(end), &crate::dates::now()).unwrap()));
     everywhere(&mut all, Some(&short));
     everywhere(&mut all, None);
-    assert!(now_unix() >= end);
+    assert!(unix_now() >= end);
 
     // the other device offers both again, the newest first, and so does one that starts now
     let recent = |d: &mut Device| {
@@ -62,7 +63,7 @@ fn a_custom_status_is_seen_everywhere_until_it_ends() {
 #[test]
 #[ignore = "needs the local test server"]
 fn the_time_zone_of_the_account_is_saved_and_followed() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let me = person(&s);
     let mut all = [Device::new(&s.url, &me.c), Device::new(&s.url, &me.c)];
     let follow = |all: &mut [Device], want: Option<&str>| {
@@ -86,7 +87,7 @@ fn the_time_zone_of_the_account_is_saved_and_followed() {
 #[test]
 #[ignore = "needs the local test server"]
 fn the_theme_of_the_account_is_drawn_and_can_be_read() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let me = person(&s);
     let on = || Config { settings: Settings { account_theme: true, ..Default::default() }, ..Default::default() };
     let mut d = [Device::with(&s.url, &me.c, on())];
@@ -125,7 +126,7 @@ fn the_theme_of_the_account_is_drawn_and_can_be_read() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_muted_category_mutes_its_channels_on_both_devices() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, inside) = room(&alice, &bob);
     let (_, outside) = room(&alice, &bob);
@@ -150,7 +151,7 @@ fn a_muted_category_mutes_its_channels_on_both_devices() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_token_gets_a_new_secret_but_not_from_an_app_that_signed_in_with_one() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, me) = (s.login("admin"), person(&s));
     let _one = global();
     let _undo = crate::admin::testserver::set(&admin, "ServiceSettings.EnableUserAccessTokens", "true");
@@ -172,7 +173,7 @@ fn a_token_gets_a_new_secret_but_not_from_an_app_that_signed_in_with_one() {
         d[0].app.open_security();
         rest(d, 0.5);
         d[0].click("Access tokens");
-        until(d, "list", |_| true);
+        d[0].wait_for("robot");
         rest(d, 1.0);
     };
     let mut d = [Device::new(&s.url, &me.c)];
@@ -206,7 +207,7 @@ fn a_token_gets_a_new_secret_but_not_from_an_app_that_signed_in_with_one() {
 #[ignore = "needs the local test server"]
 fn display_settings_of_the_account_reach_the_other_device() {
     use crate::settings::{Clock, Density, SendMode};
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let me = person(&s);
     let mut d = [Device::new(&s.url, &me.c), Device::new(&s.url, &me.c)];
     rest(&mut d, 0.5);

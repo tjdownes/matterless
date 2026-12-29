@@ -15,14 +15,14 @@
 2. Programs, scripts, app bundles, disk images, installers, shortcuts, HTML/SVG, macro-enabled documents and the legacy Office/OpenDocument formats show a warning and only **Save**.
 
 ### User Story 3 - Channel files (P2)
-The **Files** button lists the channel's files, newest first, with thumbnail, size, uploader, date, Save/Open, Load more.
+The **Files** button lists the channel's files, newest first, as a file browser (spec 078 replaced the first list with a button row per file and **Load more**): a grid or a one-line list with size, uploader and date; a click previews or plays, and Save, Save as… and Open are in each file's menu. Older files load as the list is scrolled.
 
 ## Requirements
 - **FR-001**: Downloads happen only on a click, on their own thread, streamed to a temp file (`.matterless-*.part`) in the target folder, then renamed over a name claimed with `create_new` (0644 set explicitly; never executable).
 - **FR-002**: `files::safe_name`: last path part (`/` and `\`), no control/bidi/hidden characters, `:<>"|?*` become `_`, no leading or trailing dots or spaces, Windows device names get a `_` prefix, at most 120 characters and 200 bytes, extension (letters and digits, up to 16) kept, never empty.
 - **FR-003**: `files::can_open` decides by the sanitised name's extension against an allow-list; the server's mime type is never consulted. `is_risky` (a block-list) only decides the warning; anything not allow-listed is not opened.
 - **FR-004**: Opening uses a per-session folder (mode 0700, new each session), `open`/`explorer`/`xdg-open` with an argument array and an absolute path; the folder is deleted at sign-out and exit.
-- **FR-005**: The list uses `POST /teams/{team}/files/search` with `{terms:"in:<channel name>" (only for a name of [a-z0-9._-]; otherwise only `channel_ids`, plus dropping other channels' rows client-side), channel_ids:[id], page, per_page:50}`; rows of other channels, bad ids and duplicates are dropped client-side; at most 500 rows; texts pass `clean_to`.
+- **FR-005**: The list uses `POST /teams/{team}/files/search` with `{terms:"in:<channel name>" (only for a name of [a-z0-9._-]; otherwise only `channel_ids`, plus dropping other channels' rows client-side), channel_ids:[id], page, per_page:50}`; rows of other channels, bad ids and duplicates are dropped client-side; at most 5,000 rows; texts pass `clean_to`.
 - **FR-006**: Saved and channel-list answers carry a session number (`files::State::life`, and a window number for the list) that moves on at sign-out and when the window opens or closes; an older answer is dropped (as well as the per-session `Out` gate). One save per file at a time, at most 4 at once; a refused click says so in the result line.
 
 ## Out of scope / known gaps

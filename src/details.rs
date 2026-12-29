@@ -10,7 +10,7 @@ use std::time::Duration;
 
 /// How long the people box must be still before the server is asked.
 const DEBOUNCE: f64 = 0.35;
-/// While people come and go the list is asked for again at most this often (seconds).
+/// While people come and go the list is asked for again at most this often (seconds) for each page loaded.
 const RELOAD_EVERY: f64 = 3.0;
 /// After a failed question what I may do in the channel (seconds).
 const RIGHTS_RETRY: f64 = 15.0;
@@ -401,12 +401,13 @@ impl App {
     }
 
     /// Ask again for the members once someone came or went, and for my rights once my role changed: each not while an answer is due, nor more
-    /// than every `RELOAD_EVERY`.
+    /// than every `RELOAD_EVERY` (the list: that for each page).
     fn details_tick(&mut self) {
         let Some(d) = self.details.as_ref() else { return };
         let (id, now) = (d.id.clone(), self.now);
         let rights = (d.rights_stale && !self.rights_on_the_way(&id)).then_some(d.rights_due - now);
-        let list = (d.stale && !d.loading).then_some(d.asked_at + RELOAD_EVERY - now);
+        // a reload is one request after the other for every page loaded, so more pages wait longer
+        let list = (d.stale && !d.loading).then_some(d.asked_at + RELOAD_EVERY * d.pages as f64 - now);
         if list.is_some_and(|wait| wait <= 0.0) {
             self.load_details();
         }
@@ -1229,9 +1230,21 @@ mod tests {
         app.details_stale("another channel");
         app.details_tick();
         assert_eq!(asked(), 0);
+        // five pages are five requests, so five times the wait
+        app.details.as_mut().unwrap().pages = 5;
+        app.now += RELOAD_EVERY * 3.0; // 12 s after the last question: under 15
+        app.details_stale(&ch.id);
+        app.details_tick();
+        assert_eq!(asked(), 0);
+        app.now += RELOAD_EVERY;
+        app.details_tick();
+        assert_eq!(asked(), 1);
+        answer(&mut app, &["bob"]);
+        app.details.as_mut().unwrap().pages = 1;
+        app.now += RELOAD_EVERY;
         // the server's events: only the ones about this channel
         for (channel, want) in [(Some("another"), 0), (None, 0), (Some(ch.id.as_str()), 1)] {
-            app.on_window_event(Evt::ChannelsStale(None, None, channel.map(String::from)));
+            app.on_window_event(Evt::ChannelsStale(None, None, channel.map(String::from), false));
             app.details_tick();
             assert_eq!(asked(), want, "{channel:?}");
         }

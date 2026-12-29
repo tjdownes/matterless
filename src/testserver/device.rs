@@ -29,7 +29,7 @@ impl Device {
         let mut d = Device::start(cfg);
         // (the number of the newest sign-in is the process's: this one is never the older one)
         (d.app.login.stay, d.app.logged_in) = (true, true);
-        d.app.cmd(Cmd::Resume { url: url.into(), token: c.token().into(), pat: false, attempt: u64::MAX });
+        d.app.cmd(Cmd::Resume { url: url.into(), token: c.token().into(), pat: false, attempt: u64::MAX, offline: false });
         d.ready();
         d
     }
@@ -62,7 +62,7 @@ impl Device {
             self.app.drain();
             std::thread::sleep(Duration::from_millis(5));
         }
-        until(std::slice::from_mut(self), "channels, settings and connection", |d| !d[0].app.channels.is_empty() && d[0].app.dsync.prefs_known && d[0].app.notif.status_known);
+        until(std::slice::from_mut(self), "channels, settings and connection", |d| !d[0].app.channels.is_empty() && d[0].app.dsync.prefs_known && d[0].app.missed.status_known);
     }
 
     /// One frame of the window: what was drawn.
@@ -95,6 +95,16 @@ impl Device {
     /// Every text in the window.
     pub(crate) fn texts(&mut self) -> Vec<String> {
         self.frame(vec![]).iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect()
+    }
+
+    /// Runs the app until a text in the window contains `what`; fails after 60 s.
+    #[track_caller]
+    pub(crate) fn wait_for(&mut self, what: &str) {
+        let start = Instant::now();
+        while !self.texts().iter().any(|t| t.contains(what)) {
+            assert!(start.elapsed() < Duration::from_secs(60), "no {what:?} in {:?}", self.texts());
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Types into the (last drawn) box with this label, in place of what is there.

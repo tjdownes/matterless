@@ -38,7 +38,7 @@ fn confirm(d: &mut [Device; 1], action: &str, yes: &str, word: &str, sent: impl 
 #[test]
 #[ignore = "needs the local test server"]
 fn giving_someone_power_asks_for_their_name() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, who) = (s.login("admin"), person(&s));
     let team = admin.teams().unwrap().into_iter().find(|t| t.name == "test").expect("team").id;
     let mut d = console(&s, "Users");
@@ -60,7 +60,7 @@ fn giving_someone_power_asks_for_their_name() {
 #[test]
 #[ignore = "needs the local test server"]
 fn removing_the_brand_image_asks_for_a_word() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let before = admin.brand_image().unwrap();

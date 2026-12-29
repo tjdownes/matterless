@@ -261,6 +261,15 @@ impl State {
         self.repaint.take().map(|w| std::time::Duration::from_secs_f64(w.clamp(0.02, 5.0)))
     }
 
+    /// The picture if it is already here, for a row out of view: neither asked for nor counted as drawn, so it can be evicted.
+    pub fn loaded(&self, name: &str) -> Option<&egui::TextureHandle> {
+        match self.pics.get(self.id_of.get(name)?)? {
+            Pic::Ready(t) => Some(t),
+            Pic::Animated(frames, _) => frames.first(),
+            _ => None,
+        }
+    }
+
     pub fn texture(&self, name: &str) -> Option<&egui::TextureHandle> {
         let id = self.id_of.get(name)?;
         self.seen.borrow_mut().push(id.clone());
@@ -535,9 +544,37 @@ mod tests {
     }
 
     #[test]
+    fn a_status_picture_is_held_back_only_for_a_row_out_of_view() {
+        use crate::custom_status::{picture, row_in_view, row_picture};
+        let ctx = egui::Context::default();
+        let at = |top: f32, row: bool| {
+            let s = list(&["party"]);
+            ctx.run_ui(Default::default(), |ui| {
+                let clip = ui.clip_rect();
+                let place = egui::Rect::from_min_size(egui::pos2(clip.left(), clip.top() + top), egui::vec2(200.0, 40.0));
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(place));
+                ui.set_clip_rect(clip);
+                if row {
+                    let in_view = row_in_view(ui);
+                    row_picture(ui, "party", 15.0, &s, in_view);
+                } else {
+                    picture(ui, "party", 15.0, &s);
+                }
+            })
+            .textures_delta
+            .clear();
+            s.has_wants()
+        };
+        assert!(at(100_000.0, false), "the sidebar footer: the cursor is below what it paints into");
+        assert!(!at(100_000.0, true), "a row out of view");
+        assert!(at(-20.0, true), "a row half in view");
+    }
+
+    #[test]
     fn unknown_or_unloaded_pictures_are_not_requested() {
         let s = list(&["party"]);
         assert!(s.texture("nope").is_none() && !s.has_wants());
+        assert!(s.loaded("party").is_none() && !s.has_wants()); // a row out of view asks for nothing
         assert!(s.texture("party").is_none() && s.has_wants()); // known name, no picture yet: wanted
         let mut s = s;
         assert_eq!(s.tick(1), ["id0"]);

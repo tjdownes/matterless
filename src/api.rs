@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
+use crate::sync::lock;
 use crate::draftsync::{Remote, ServerDraft};
 use crate::{clean_to, forms::{self, Choice}, interact::Lookup};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, AtomicU64, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::net::TcpStream;
 use std::{collections::HashMap, error::Error, io, time::{Duration, Instant}};
 use tungstenite::{Message, stream::MaybeTlsStream};
@@ -764,11 +765,11 @@ impl Client {
     /// shortcut: a role changed meanwhile shows after the next start or sign-in (it only decides which menu items are drawn; the server
     /// still decides); drop the entry on `user_role_updated` / `memberrole_updated` if that matters.
     pub fn roles_kept(&self, path: &str) -> R<Value> {
-        if let Some(v) = self.kept.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
+        if let Some(v) = lock(&self.kept).get(path) {
             return Ok(v.clone());
         }
         let v = json!({"roles": self.get_value(path)?["roles"]});
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_string(), v.clone());
+        lock(&self.kept).insert(path.to_string(), v.clone());
         Ok(v)
     }
 
@@ -858,6 +859,11 @@ impl Client {
     /// channel is reopened; so are posts erased from its database, which no answer lists.
     pub fn deleted_since(&self, channel: &str, since: i64) -> R<Vec<(String, String)>> {
         Ok(deleted_in(&self.get(&format!("/channels/{}/posts?since={since}", safe_id(channel)?))?))
+    }
+
+    /// The posts of these ids that I may read (at most 1,000).
+    pub fn posts_by_ids(&self, ids: &[String]) -> R<Vec<Post>> {
+        Ok(serde_json::from_value(self.post("/posts/ids", serde_json::json!(ids))?)?)
     }
 
     /// One post by id (the server refuses with its own reason when I may not read its channel).
@@ -953,7 +959,7 @@ impl Client {
             let post = || if ended() { Err("signed out".into()) } else { self.send_once(&body, left().min(SEND_TRY)) };
             let e = match there.and_then(|p| p.map_or_else(post, Ok)) {
                 Ok(p) => {
-                    self.sent.lock().unwrap_or_else(PoisonError::into_inner).insert(p.id.clone());
+                    lock(&self.sent).insert(p.id.clone());
                     return Ok(p);
                 }
                 Err(e) => e,
@@ -986,7 +992,7 @@ impl Client {
         let channel = safe_id(body["channel_id"].as_str().unwrap_or_default())?;
         let mut v: Value = self.fetch(&format!("/channels/{channel}/posts?since={}", since - 1), left().min(SEND_LOOK))?.body_mut().read_json()?;
         let me = body["pending_post_id"].as_str().and_then(|p| p.split(':').next()).unwrap_or_default();
-        let sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        let sent = lock(&self.sent);
         let files = |p: &Value| p["file_ids"].as_array().cloned().unwrap_or_default();
         let text = |p: &Value| unproxied(p["message"].as_str().unwrap_or_default().trim());
         let same = |p: &&mut Value| {
@@ -1166,8 +1172,9 @@ impl Client {
     }
 
     /// One page of the files of a channel (newest first), from the team's file search.
-    pub fn channel_files(&self, team: &str, channel: &str, channel_name: &str, page: u32) -> R<crate::files::Page> {
-        let v: Value = self.post(&format!("/teams/{}/files/search", safe_id(team)?), crate::files::search_body(safe_id(channel)?, channel_name, page))?;
+    /// With `words`, only the files whose name (or text) has them.
+    pub fn channel_files(&self, team: &str, channel: &str, channel_name: &str, page: u32, words: &str) -> R<crate::files::Page> {
+        let v: Value = self.post(&format!("/teams/{}/files/search", safe_id(team)?), crate::files::search_body(safe_id(channel)?, channel_name, page, words))?;
         Ok(crate::files::parse_page(&v, channel))
     }
 

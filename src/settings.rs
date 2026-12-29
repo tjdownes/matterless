@@ -133,6 +133,9 @@ pub struct Settings {
     /// Do not keep the last searches on the disk (off by default; they are never kept when drafts are not).
     #[serde(deserialize_with = "lenient")]
     pub forget_searches: bool,
+    /// Keep recent messages on the disk for reading offline (spec 079).
+    #[serde(deserialize_with = "lenient")]
+    pub offline_copy: bool,
     #[serde(deserialize_with = "lenient")]
     pub text_size: TextSize,
     /// Inverted, so that the default is on: the system's text size (see `osprefs`) comes on top of the one above.
@@ -1079,6 +1082,7 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
         s.forget_searches = !searches;
         o.changed = true;
     }
+    o.changed |= kit::switch_row(ui, "Keep recent messages on this computer for reading offline", "Messages of the channels you open, private channels and direct messages too, are then stored on this computer's disk, encrypted with a key in your system's keychain: whoever can open your user account here can still read them. Without pictures and files, and never burn-on-read messages. Off: they are deleted at once, for all servers. Signing out deletes them too. If your session is ended elsewhere, they are deleted when the app next reaches the server, or the first time it runs after 14 days without the server: as long as the app is not started, they stay. Needs \"Stay signed in\".", &mut s.offline_copy).changed();
     ui.add_space(8.0);
     o.changed |= switch_not(ui, "Sync drafts with the server (account)", "Unsent text follows you to your other devices, when the server allows it. Burn-on-read text is never sent. Off: drafts stay on this computer.", &mut s.local_drafts_only);
     ui.add_space(8.0);
@@ -1092,7 +1096,7 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     heading(ui, "This app");
     o.changed |= switch_not(ui, "Check for updates", "About once a day, asks github.com for a small signed file that names the newest version. It sends no server address, name or token, and installs nothing. You can also check from About.", &mut s.no_update_check);
     let icon = if cfg!(target_os = "macos") { "Show an icon in the menu bar" } else { "Show an icon in the tray" };
-    o.changed |= kit::switch_row(ui, icon, "Off by default. The icon shows unread messages and mentions, and its menu opens or quits the app.", &mut s.tray).changed();
+    o.changed |= kit::switch_row(ui, icon, "Off by default. The icon shows unread messages and mentions, and its menu opens the app or its Settings, or quits.", &mut s.tray).changed();
     let hides = crate::tray::can_hide_windows();
     ui.indent("close_to_tray", |ui| {
         let desc = match (hides, s.tray) {
@@ -1298,6 +1302,7 @@ mod tests {
             ("Show the admin console preview", "show_admin_preview"),
             ("Keep drafts between runs", "forget_drafts"),
             ("Keep recent searches between runs", "forget_searches"),
+            ("Keep recent messages on this computer for reading offline", "offline_copy"),
             ("Sync drafts with the server (account)", "local_drafts_only"),
             ("Check for updates", "no_update_check"),
             (if cfg!(target_os = "macos") { "Show an icon in the menu bar" } else { "Show an icon in the tray" }, "tray"),

@@ -21,6 +21,7 @@
 // shortcut: a new version that starts and then crashes is not rolled back by itself (the .previous copy is there to restore by hand);
 // add a started-up marker if that happens. After a failed MSI nothing starts the old version again: the user does.
 
+use crate::sync::lock;
 use crate::update::Install;
 use crate::update_download::{self, TEMP, Verified, private_dir};
 use std::ffi::{OsStr, OsString};
@@ -231,8 +232,14 @@ fn check_signature(app: &Path, team: &str, id: &str) -> Result<(), String> {
 /// refused while the old one is still in place). Only ever run on a file that passed the checks above.
 fn self_check(program: &Path, version: &str, wait: Duration) -> Result<(), String> {
     let no = || "the new version did not start".to_string();
-    let mut child = Command::new(program).arg(SELF_CHECK).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| no())?;
     let end = Instant::now() + wait;
+    let mut child = loop {
+        match Command::new(program).arg(SELF_CHECK).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            // a process another thread started at that moment can still hold the just-written file open for writing ("text file busy")
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+            r => break r.map_err(|_| no())?,
+        }
+    };
     // read on another thread: a program the new one started can hold the pipe open after it has exited
     let (tx, rx) = std::sync::mpsc::channel();
     if let Some(out) = child.stdout.take() {
@@ -497,7 +504,7 @@ static PENDING: Mutex<Option<Staged>> = Mutex::new(None);
 
 /// "Restart to update": install when the window has closed (`finish`).
 pub fn schedule(s: Staged) {
-    *PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(s);
+    *lock(&PENDING) = Some(s);
 }
 
 /// The last thing `main` does, after the window and the single-instance lock are gone.
@@ -505,7 +512,7 @@ pub fn finish() {
     if cfg!(test) {
         return; // a test run replaces no program
     }
-    let pending = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let pending = lock(&PENDING).take();
     if let Some(s) = pending {
         let done = apply(&s, check_again, start);
         if let Err(e) = &done {
@@ -548,7 +555,7 @@ mod tests {
 
     fn offer(kind: &str, bytes: &[u8]) -> Offer {
         use sha2::Digest;
-        let sha256 = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let sha256 = update_core::hex(&sha2::Sha256::digest(bytes));
         let url = "https://github.com/tjdownes/matterless/releases/download/v99.0.0/m".into();
         Offer { version: "99.0.0".into(), notes: String::new(), asset: Asset { os: "x".into(), arch: "x".into(), kind: kind.into(), url, sha256, size: bytes.len() as u64 } }
     }
@@ -810,6 +817,15 @@ mod tests {
         assert!(self_check(&script("mute", "sleep 30 &"), "1.2.3", Duration::from_millis(300)).is_err());
         assert!(began.elapsed() < wait);
         assert!(self_check(&d.0.join("missing"), "1.2.3", wait).is_err());
+        // still open for writing for a moment (Linux: "text file busy"): tried again
+        let p = script("busy", "echo 1.2.3");
+        let held = fs::OpenOptions::new().append(true).open(&p).unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held)
+        });
+        assert_eq!(self_check(&p, "1.2.3", wait), Ok(()));
+        t.join().unwrap();
     }
 
     /// A real disk image: mounted, copied, detached. The signature check is stood in for (tests sign nothing).

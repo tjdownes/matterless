@@ -16,6 +16,8 @@ impl App {
             Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),
             Evt::Saved { saving, life, result } => self.on_saved(&saving, life, result),
             Evt::ChannelFiles { channel, page, seq, result } => self.on_channel_files(channel, page, seq, result),
+            Evt::FilesFound { channel, seq, result } => self.on_files_found(channel, seq, result),
+            Evt::PostKinds { seq, ids, result } => self.on_post_kinds(seq, &ids, result),
             Evt::FileText { id, life, result } => self.on_file_text(id, life, result),
             Evt::Pdf { id, life, ask, result } => self.on_pdf(&id, life, ask, result),
             Evt::PublicLink { life, seq, result } => self.on_public_link(life, seq, result),
@@ -75,10 +77,13 @@ impl App {
             Evt::Converted { id, win, result } => self.on_converted(id, win, result),
             Evt::Archived { team, seq, result } => self.on_archived(team, seq, result),
             Evt::Restored { team, id, win, result } => self.on_restored(team, id, win, result),
-            Evt::ChannelsStale(u, t, c) => {
+            Evt::ChannelsStale(u, t, c, lost) => {
                 self.chan.owed |= crate::channels::stale_for(u.as_deref(), t.as_deref(), self.my_id(), self.team_id());
                 if let Some(c) = c {
                     self.details_stale(&c);
+                    if lost && u.is_none_or(|u| u == self.my_id()) {
+                        self.lose_copy(c);
+                    }
                 }
             }
             Evt::MemberDone { channel, win, user, act, error } => self.on_member_done(channel, win, user, act, error),

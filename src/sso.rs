@@ -75,7 +75,7 @@ impl Attempt {
     pub fn new(server: &str, now: Instant) -> Result<Self, String> {
         let mut b = [0u8; 32];
         getrandom::fill(&mut b).map_err(|e| format!("no random numbers from the system: {e}"))?;
-        Ok(Self { server: server.to_string(), window: None, state: b.iter().map(|x| format!("{x:02x}")).collect(), until: now + TIMEOUT, until_wall: SystemTime::now() + TIMEOUT })
+        Ok(Self { server: server.to_string(), window: None, state: update_core::hex(&b), until: now + TIMEOUT, until_wall: SystemTime::now() + TIMEOUT })
     }
 
     /// The page to open in the browser.

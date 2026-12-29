@@ -83,7 +83,7 @@ impl App {
         match result {
             Ok(Answer { published_at, newer, offer: mut found }) => {
                 u.seen = published_at; // also when it offers nothing: what was signed before it, a withdrawn release say, is never offered again
-                (u.last_check, u.next_at) = (update::now(), wait(update::INTERVAL));
+                (u.last_check, u.next_at) = (crate::store::unix_now(), wait(update::INTERVAL));
                 u.line = match &found {
                     Some(o) => format!("matterless {} is available.", o.version), // (also of a skipped one)
                     None if newer => "No newer version for this system.".into(),
@@ -261,7 +261,7 @@ impl App {
             ui.label(crate::kit::caption("Updates"));
             let shown = if !u.active { "off in this build (no update key)".to_string() } else if self.settings.no_update_check { "off (Settings > Advanced)".to_string() } else {
                 let signed = u.seen.get(..10).map(|day| format!("; update information signed {day}")).unwrap_or_default();
-                format!("last checked {}{signed}", update::age(u.last_check, update::now()))
+                format!("last checked {}{signed}", update::age(u.last_check, crate::store::unix_now()))
             };
             ui.label(RichText::new(shown).size(12.5).color(pal().body));
         });

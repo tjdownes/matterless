@@ -8,7 +8,15 @@ matterless is a native Rust desktop client for Mattermost. These principles are 
 The client is a Rust program with a native UI (egui). It does not embed the Mattermost web app. Add a dependency only when writing the code ourselves would be longer or less safe; say why in the plan.
 
 ### II. The server is the source of truth
-All state comes from the Mattermost REST API and WebSocket. The client keeps no copy of messages on disk. Anything it must remember (server, username, session token) is stored as described in Principle III. The one exception is the user's own unsent drafts: text typed but not yet sent is kept in the owner-only config file (bounded, per user and server, deleted on sign-out, switchable off in Settings) so it survives a restart. Your last few search texts (also bounded, per user and server, deleted on sign-out, under the same switch) are kept the same way.
+All state comes from the Mattermost REST API and WebSocket. The client keeps no copy of messages on disk EXCEPT an optional one for reading offline (spec 079). That copy:
+- is off by default, and only the user switches it on, in Settings on this computer;
+- is encrypted and authenticated (AES-256-GCM, a new random nonce for each write) with a random key that lives in the OS keychain and in memory, never in a file. No keychain (switched off, refused, or the development session file in its place) means no copy: nothing is written in plain text instead;
+- is bounded in size (messages, threads and bytes per channel, channels per account) and in age: 14 days after the server last answered for the account it is deleted the next time the app runs (as long as the app is not started, nothing deletes it);
+- is per server and user, in owner-only files, and never holds a burn-on-read message;
+- is deleted on sign-out (that account's) and when it is switched off (every account's); the key goes when it is switched off, and if the system refuses that or has not answered when the app ends, the deletion is tried again at the next start. After a sign-out the key stays, and still opens copies of the files made elsewhere before;
+- is shown only without a connection, is marked as a copy, and never decides anything.
+
+Anything it must remember (server, username, session token) is stored as described in Principle III. The other exception is the user's own unsent drafts: text typed but not yet sent is kept in the owner-only config file (bounded, per user and server, deleted on sign-out, switchable off in Settings) so it survives a restart. Your last few search texts (also bounded, per user and server, deleted on sign-out, under the same switch) are kept the same way.
 
 ### III. Secrets stay out of plain files (NON-NEGOTIABLE)
 Passwords and MFA codes are never stored. The session token lives in the OS keychain. The only exception is an explicit development opt-in (`MATTERLESS_TOKEN_FILE=1`) that keeps it in an owner-only file; it is never the default, never switchable from the UI, and documented as weaker. The config file holds the server, username, remembered ids and unsent drafts, and nothing secret (drafts are private text, not credentials; the file is owner-only). Logging never prints tokens or message bodies.
@@ -39,4 +47,4 @@ Branches: `main` is production (only releases are merged into it). `next` is the
 
 This constitution supersedes other practice. Amendments are made by editing this file, bumping the version, and recording why in `CHANGELOG.md`.
 
-**Version**: 1.3.0 | **Ratified**: 2026-12-19 | **Last Amended**: 2026-12-19
+**Version**: 1.4.0 | **Ratified**: 2026-12-19 | **Last Amended**: 2026-12-27

@@ -4,7 +4,8 @@
 //! Decoding of pictures that come from the network. Everything here treats the bytes as hostile: strict size limits, only PNG and
 //! JPEG, and a hard cap on the decoded dimensions and memory so a tiny file cannot claim a gigantic image.
 
-use std::{io::Cursor, sync::{Mutex, MutexGuard, PoisonError}};
+use crate::sync::lock;
+use std::{io::Cursor, sync::{Mutex, MutexGuard}};
 
 /// A decoded picture: RGBA, 8 bits per channel.
 pub struct Rgba {
@@ -33,6 +34,11 @@ pub struct Limits {
 pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true, gif: false, webp: false };
 pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false, gif: false, webp: true };
 
+/// A tile of the Files window: the server's preview, kept small (a grid tile is under 200 pt wide).
+pub const TILE: Limits = Limits { out_side: 384, ..PICTURE };
+/// The server's own thumbnail of an attached image (120 x 100), for the 32 pt pictures of the Files window's list.
+pub const THUMB: Limits = Limits { max_bytes: 1 << 20, max_side: 1024, max_alloc: 16 << 20, webp: false, ..TILE };
+
 /// A webhook's picture: fetched like a link picture, kept at avatar size.
 pub const ICON: Limits = Limits { out_side: 96, square: true, ..PICTURE };
 
@@ -54,7 +60,7 @@ pub fn decode_picture(bytes: &[u8]) -> Result<Rgba, String> {
 static BIG: Mutex<()> = Mutex::new(());
 
 fn one_big() -> MutexGuard<'static, ()> {
-    BIG.lock().unwrap_or_else(PoisonError::into_inner) // (a decoder that panicked left nothing behind)
+    lock(&BIG) // (a decoder that panicked left nothing behind)
 }
 
 pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
@@ -72,7 +78,8 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     if !ok {
         // say what it looks like instead (the first bytes tell a WebP or AVIF from garbage)
         let head: String = bytes.iter().take(12).map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
-        return Err(format!("not a supported picture (PNG, JPEG{}; it starts with \"{head}\")", if lim.webp { ", GIF, WebP" } else { "" }));
+        let (gif, webp) = (if lim.gif { ", GIF" } else { "" }, if lim.webp { ", WebP" } else { "" });
+        return Err(format!("not a supported picture (PNG, JPEG{gif}{webp}; it starts with \"{head}\")"));
     }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(lim.max_side);

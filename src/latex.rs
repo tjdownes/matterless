@@ -8,6 +8,7 @@
 //! with hard limits on memory and time, parses, lays out and paints. What it refuses, and what ends it, stays on screen as its source.
 //! Formulas are asked for on a thread, one at a time, and kept.
 
+use crate::sync::lock;
 use crate::helper::{self, Answer, Helper};
 use crate::latex_proto::{MAX_PIXELS, MAX_REPLY, MAX_SOURCE, Request, decode_picture};
 use crate::{custom_emoji, markdown, settings, video};
@@ -17,7 +18,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
 use std::process::Command;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// A formula that is not drawn after this time ends the helper, and is not drawn again. By the clock, so it is generous: on a busy machine an
@@ -88,10 +89,6 @@ type Shared = Arc<Mutex<State>>;
 /// The formulas of this sign-in, in egui's memory until `forget`.
 fn shared(ctx: &egui::Context) -> Shared {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Shared>(egui::Id::NULL.with("latex")).clone())
-}
-
-fn lock<T>(s: &Mutex<T>) -> MutexGuard<'_, T> {
-    s.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What the server allows; true when that is a change.

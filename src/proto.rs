@@ -26,7 +26,10 @@ pub(crate) enum Cmd {
     SsoOptions { url: String, attempt: u64 },
     /// Finish a browser sign-in with its one-time code.
     LoginSso { url: String, code: String, attempt: u64 },
-    Resume { url: String, token: String, pat: bool, attempt: u64 },
+    /// `offline`: there is a saved copy to read (spec 079), so an unreachable server starts the session anyway (`Evt::Offline`).
+    Resume { url: String, token: String, pat: bool, attempt: u64, offline: bool },
+    /// Read the account of a session that started so: it answers with `Me`, `Teams`, `TeamsOrderRead` and `Caps`, like a sign-in.
+    Account,
     /// Stop the session just started by a restore the user gave up on, without revoking its token on the server.
     Abandon,
     Logout,
@@ -248,7 +251,8 @@ pub(crate) enum Cmd {
     /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
     SaveFile { saving: Arc<crate::files::Saving>, name: String, dir: Option<std::path::PathBuf>, ask: bool, life: u64 },
     /// One page of the files of a channel.
-    ChannelFiles { team: String, channel: String, name: String, page: u32, seq: u64 },
+    ChannelFiles { team: String, channel: String, name: String, words: String, page: u32, seq: u64 },
+    PostKinds { ids: Vec<String>, seq: u64 },
     /// The text of a file for the preview, and its public link (`life`, `seq`: see `files::State`).
     FileText { id: String, life: u64 },
     /// Draw a page of the PDF in the viewer; `None`: the viewer closed.
@@ -269,6 +273,8 @@ pub(crate) enum Evt {
     ServerUnread(String, (bool, i64)),
     /// Another server's connection ended for good, and why (a few words for the list).
     ServerEnded(String, &'static str),
+    /// A channel or team that was lost on another server: its address, whom the event names (`None`: me, or everybody), and what.
+    ServerLost(String, Option<String>, crate::servers_live::Gone),
     /// A message on another server that may deserve a notification.
     ServerPost(Box<crate::servers_live::Note>),
     /// The server's address as used, and its browser sign-in services.
@@ -277,6 +283,8 @@ pub(crate) enum Evt {
     Stored(Result<Option<(String, bool)>, String>),
     /// A saved token was rejected (`expired`) or could not be tried (offline etc.).
     ResumeFailed { url: String, error: String, expired: bool, pat: bool, unreachable: bool },
+    /// The server could not be reached (`error`), and the session on `url` started without its word.
+    Offline { url: String, error: String },
     /// The worker starts handling attempt `attempt`: the events up to the next marker (`Me`, `Teams`, `Session`, `ResumeFailed`, `Err`) belong to it.
     Attempt(u64),
     /// The server accepted nothing: give the text back so it is not lost.
@@ -433,6 +441,9 @@ pub(crate) enum Evt {
     /// A save or open of a file ended: the path it got, or the reason.
     Saved { saving: Arc<crate::files::Saving>, life: u64, result: Result<(std::path::PathBuf, bool), String> },
     ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
+    /// The messages of files in the Files window, for their kind only.
+    PostKinds { seq: u64, ids: Vec<String>, result: Result<Vec<Post>, String> },
+    FilesFound { channel: String, seq: u64, result: Result<files::Page, String> },
     FileText { id: String, life: u64, result: Result<Vec<String>, String> },
     Pdf { id: String, life: u64, ask: crate::pdf::Ask, result: Result<crate::pdf::Answer, String> },
     PublicLink { life: u64, seq: u64, result: Result<String, String> },
@@ -478,8 +489,9 @@ pub(crate) enum Evt {
     Converted { id: String, win: u64, result: Result<Channel, String> },
     Archived { team: String, seq: u64, result: Result<(Vec<Channel>, Option<String>), String> },
     Restored { team: String, id: String, win: u64, result: Result<Channel, String> },
-    /// The channel list is out of date; the user and team it names, if any (ignored when it names another user or team).
-    ChannelsStale(Option<String>, Option<String>, Option<String>),
+    /// The channel list is out of date; the user, team and channel it names, if any (ignored when it names another user or team), and whether
+    /// that user, or everybody, lost the channel.
+    ChannelsStale(Option<String>, Option<String>, Option<String>, bool),
     /// An add, remove or admin change of a channel member ended: `error` is the server's reason when it was refused.
     MemberDone { channel: String, win: u64, user: Me, act: crate::details::MemberAct, error: Option<String> },
     /// A group message was (or could not be) turned into a channel of `team`.
@@ -528,6 +540,15 @@ pub(crate) enum Evt {
     Err(String),
 }
 
+/// The id or address a key is for.
+impl AsRef<str> for Key {
+    fn as_ref(&self) -> &str {
+        match self {
+            Key::Avatar(s) | Key::TeamIcon(s, _) | Key::Picture(s) | Key::Tile(s) | Key::Thumb(s) | Key::Emoji(s) | Key::Video(s) | Key::Gif(s) => s,
+        }
+    }
+}
+
 /// A picture we may fetch from the signed-in server.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Key {
@@ -537,6 +558,10 @@ pub(crate) enum Key {
     TeamIcon(String, i64),
     /// The preview of an attached image (by file id).
     Picture(String),
+    /// A grid tile of the Files window (by file id): the preview, decoded small and kept apart (`Pics::tiles`).
+    Tile(String),
+    /// A list line's picture in the Files window (by file id): the server's thumbnail, kept with the tiles.
+    Thumb(String),
     /// A custom emoji's picture (by emoji id).
     Emoji(String),
     /// The poster frame of an attached video (by file id): fetched whole, decoded in the sandboxed helper process.

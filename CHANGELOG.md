@@ -4,7 +4,44 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
-## 0.6.0 (2026-12-27)
+## 0.6.1 (2026-12-29)
+
+- Messages are now read only while the window is active; until then they count as unread.
+- New, off by default: read recent messages offline from an encrypted copy (Settings > Advanced).
+- The Files window is now a file browser: grid or list, search, filters, and saving several at once.
+- A message can now carry up to 10 files (it was 5).
+- The tray and menu bar icon's menu now has a Settings item.
+- Linux: a D-Bus security fix, and closing no longer hides the window behind a dead tray icon (X11).
+
+### Before you go back to 0.6.0, and known gaps
+
+- Switch **Reading offline** off first: 0.6.0 does not delete the saved copies or their key.
+- On Windows the app does not check who may access the offline copy's folder, and the formula and PDF helpers have no sandbox.
+- The Linux tray fix was not tried on a real desktop.
+
+### Details
+
+- **Read behaviour changed: nothing is marked read while you are not looking.** A message in the open channel or thread was marked read on the server even with the window behind others or minimised, so there was no badge and your other devices lost the unread mark. Now, as in the official web and desktop apps, it is read only while the window is active (focused and not minimised). Until then it counts as unread (sidebar, Dock or taskbar), and it is read once when you come back. This also holds for a channel opened or reloaded while the window is not active.
+- A message takes up to 10 files (it was 5), as many as Mattermost allows.
+- **The tray and menu bar icon's menu has a Settings item** that brings the window up with Settings open.
+- **Reading offline**. New switch in Settings > Advanced, **off by default**: "Keep recent messages on this computer for reading offline". The channels and threads you open are then saved on this computer and shown, under a line that says from when they are, when there is no connection, also right after a start. When the connection is back the server's messages take their place.
+  - The copy is **encrypted** (AES-256-GCM) with a key that is only in your system's keychain, in files that only your user account can read (mode 0600 in 0700 folders on macOS and Linux, your profile folder on Windows). Turning the switch off deletes the key (tried again at the next start if your system refuses); signing out does not. Without the keychain (`MATTERLESS_NO_KEYCHAIN=1`, `MATTERLESS_TOKEN_FILE=1`, or you refuse) nothing is kept. Bounds: 200 messages and 5 threads per channel, 1 MiB per channel, 50 channels per account.
+  - Never saved: burn-on-read messages, files, pictures, cards, notices, drafts and the sign-in. Deleted and burned messages leave the copy with the event, or when the channel is loaded again; channels you leave are deleted, also channels and teams lost on a server that is not on screen, while its connection is up. A webhook's saved message says it was posted by a webhook.
+  - Deleted by turning the switch off, signing out, removing the server, a session the server ends, another user signing in on that server, and 14 days without the server. The app does that: as long as it is not started, the files stay.
+  - The cache folder must be safe from other users of the computer, else nothing is kept and the app says so (on Windows the app does not check this: it relies on the access rights of your user profile). Of two running apps only the first has the copies.
+  - Constitution 1.4.0: principle II said that the client keeps no copy of messages on disk. The owner agreed to one exception, because reading without a connection is not possible otherwise: an optional copy, off by default, encrypted with a key in the keychain, bounded, and deleted on sign-out and when switched off.
+- **The Files window is a file browser:** a grid of pictures or a list, search (also on your server, so older files are found without loading them all), filters, sort, a menu per file, and saving several at once. On macOS, videos play from it, with their poster when the message list has already made one. A burn-on-read file is locked there.
+- **Security (Linux):** fixed the known problem of 0.6.0, a flaw in the D-Bus library (RUSTSEC-2026-0724) that let another program running as you cut the app's connections to the desktop (tray icon, launcher count, idle time, notifications, saved sign-ins, screen reader) until it was restarted. All of them now use fixed versions (5.19.1 and 6.9.0).
+- **Closing the window on Linux (X11) no longer hides it behind a tray icon that stopped answering:** the app asks its own icon first; if it does not answer, the app makes it again once, and quits if that does not work, as it does without an icon. Tried with a test program against a D-Bus daemon only, not in the whole app or on a real desktop.
+- **Update check (Linux):** if the system says the downloaded program is busy ("text file busy"), the check tries again within its time limit instead of refusing the update. Seen, as far as we can tell, only in an automatic test.
+- A linked GIF, or a link card with one, is no longer offered to load and then refused.
+- Release tools: a release that changes the update signing key can be signed and checked with the old key.
+- Less waiting after a reconnect with thousands of channels, in reading the channel list again and in the missed-message summary.
+- The first read of many long synced drafts is faster.
+- With a screen reader on, custom status emoji pictures are fetched only for rows in view.
+- Channel details reads a large member list again less often.
+
+## 0.6.0 (2026-12-28)
 
 - Several servers in one app: switch between them; unread counts and notifications of the others arrive live.
 - Drafts follow you to your other devices; scheduled messages, reminders, forwarding, search by keyboard.

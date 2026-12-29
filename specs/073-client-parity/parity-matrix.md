@@ -226,7 +226,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Text size (four steps) | have | | | | spec 055 |
 | Reduce motion (setting) | have | | | | spec 070 |
 | Follow the OS reduced-motion and text-size settings | have (text size: Windows and GNOME on Wayland; macOS offers apps none) | | | P4 | `src/osprefs.rs`; `mtl-q0k` |
-| Full accessibility review | partial | | | P2 | `mtl-3ax`: names, titles, Tab, focus and contrast tested in all 90 demo scenes; a reader and keyboard walkthrough by a person is `mtl-0w0` |
+| Full accessibility review | partial | | | P2 | `mtl-3ax`: names, titles, Tab, focus and contrast tested in all 92 demo scenes; a reader and keyboard walkthrough by a person is `mtl-0w0` |
 
 ## 11. Themes
 
@@ -265,7 +265,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | PDF, text, code and audio preview inside the app | partial; server-tested | `GET /files/{f}` | | P3 | text and code (`src/preview.rs`); PDF pages (`src/pdf.rs`, `pdf-helper/`) with zoom, search and copying text (`mtl-8tmb`), macOS and Linux (Windows: no sandbox yet); audio in the player, macOS only (other systems `mtl-ff4v.1`); `mtl-d0td` |
 | Copy public link | have; server-tested | `GET /files/{f}/link` | | | help.md "Saving and opening files"; server setting `EnablePublicLink` |
 | Native save-as dialog | have | | | P3 | `mtl-5tq` |
-| Files of a channel, search | have; server-tested | `POST /teams/{t}/files/search` | | | spec 054 |
+| Files of a channel, search | have; server-tested | `POST /teams/{t}/files/search` | | | spec 054, 078; the search box also sends its words to the server (one word prefix run against the test server) |
 
 ## 15. Performance and offline behaviour
 
@@ -277,7 +277,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | Reconnect back-off with jitter, 429 Retry-After | have | | | | spec 001; help.md "The connection banner" (`mtl-7m9`) |
 | Live connection through a web proxy | have: environment proxy only, no SOCKS or system settings | `WS /websocket` over HTTP `CONNECT` | | | help.md "Web proxy"; `src/wsproxy.rs` (`mtl-227`) |
 | Sidebar cost with thousands of channels | have | | | | rows sorted only on change, 0.28 to 0.30 ms at 3500 channels (`mtl-n1ts`); `src/sidebar.rs` |
-| Optimistic send, Retry or Delete on a failed post; message cache for reading offline | partial; server-tested | `POST /posts` (pending_post_id) | | P3 | pending row, Retry, Delete (help.md "Writing"); no message cache |
+| Optimistic send, Retry or Delete on a failed post; message cache for reading offline | have; sending server-tested | `POST /posts` (pending_post_id) | | | pending row, Retry, Delete (help.md "Writing"); the cache is off by default and encrypted (spec 079) |
 
 ## Summary
 
@@ -299,8 +299,8 @@ Counts are rows with a status other than `out`. Score = (have + half of partial)
 | 12. Teams and servers | 4 | 1 | 0 | 0 | 5 | 90% |
 | 13. Deep links | 4 | 0 | 0 | 0 | 4 | 100% |
 | 14. File preview | 5 | 1 | 0 | 0 | 6 | 92% |
-| 15. Performance and offline behaviour | 6 | 1 | 0 | 0 | 7 | 93% |
+| 15. Performance and offline behaviour | 7 | 0 | 0 | 0 | 7 | 100% |
 
-**Total: 169 have, 11 partial, 0 missing, 12 out. Score 96.9% of the 180 rows in scope.**
+**Total: 170 have, 10 partial, 0 missing, 12 out. Score 97.2% of the 180 rows in scope.**
 
 **How reliable is this number?** Roughly plus or minus 10 points. The items are my own list of the web app's features from the product docs and memory, not a walk of a live web client, so a feature I forgot is not counted (the real score is probably lower), and rows are uneven in size (one row for the whole formatting bar, one each for MFA and sessions). `have` means the code and help text say so and a unit test or spec exists in most cases; none of it was run against a server or looked at on screen in this pass, and Windows and Linux were not run by hand. Items marked `out` are not counted. Several old beads are open although built, so bead status was not used as evidence. Redo the count after a walk of the web client, as was done for specs 060 and 069.
