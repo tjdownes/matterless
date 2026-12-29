@@ -57,7 +57,7 @@ struct Watch(&'static Mutex<Input>);
 
 impl Watch {
     fn set(&self, input: Input) {
-        *lock(&self.0) = input;
+        *lock(self.0) = input;
     }
 }
 
@@ -82,7 +82,7 @@ fn listen(conn: &Connection, state: &mut Watch) -> Result<(), Box<dyn std::error
     // version 1 has only the kind that also takes a playing video for someone at the computer
     let _notification = if notifier.version() >= 2 { notifier.get_input_idle_notification(ms, &seat, &qh, ()) } else { notifier.get_idle_notification(ms, &seat, &qh, ()) };
     queue.roundtrip(state)?;
-    if *lock(&state.0) == Input::Unknown {
+    if *lock(state.0) == Input::Unknown {
         state.set(Input::Active); // it took the request, and tells only of changes
     }
     loop {
