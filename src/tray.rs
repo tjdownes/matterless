@@ -184,8 +184,8 @@ impl App {
         }
         let quit = self.tray.signals.quit.swap(false, Ordering::Relaxed);
         // shortcut: on Linux this asks the session bus on the UI thread, when the icon is made and at each click of the close button:
-        // two questions of at most 1 s each (the second only waits when the icon is cut off; then it makes a new one and asks again), and no
-        // limit on connecting, if nothing did before
+        // at most 1 s for each of this process's icon names until one answers, so 1 s more for every icon cut off earlier that kept its name
+        // (and again for the new one made when none answers), and no limit on connecting, if nothing did before
         if !quit && self.settings.tray && self.settings.close_to_tray && self.tray.icon.is_some() && can_hide_windows() && self.icon_usable(ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // hiding a full-screen window leaves an empty Space on a Mac: the first close only leaves full screen

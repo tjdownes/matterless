@@ -190,9 +190,20 @@ What it may never change, or 0.6.0 refuses the whole manifest or offers nothing:
 **A new signing key** (spec 072, "Key rotation") takes one release in between, and only works while you still hold the old private key:
 
 1. Make the new pair (`cargo run -p update-tool -- keygen <new folder>`) and put the new public key in `src/update_key.rs`. Leave the secret `UPDATE_SIGNING_KEY` as it is: this release is signed with the old key, which installed copies check with.
-2. Release it, and run `manifest.yml` with `verify_key` set to the OLD public key (by hand: `UPDATE_VERIFY_KEY=<old public key>`). Without it `tools/make-manifest.sh` checks against the new key and stops.
-(Copies that already have the new key fail the update check until the next release.)
-3. Once it is published, set `UPDATE_SIGNING_KEY` to the new private key. Later releases leave `verify_key` empty.
+2. Before releasing it, check that the new private key and the value in `src/update_key.rs` are a pair: nothing else does, because this release is verified with the old key, and a wrong value would leave every copy that takes it unable to verify any later manifest. On your own computer, from the checkout to be released, sign a copy of the published manifest with the new key and verify it:
+
+   ```sh
+   d=$(mktemp -d)
+   gh release download --repo tjdownes/matterless --pattern latest.json --dir "$d"
+   cargo run -q -p update-tool -- sign "$d/latest.json" --key <new folder>/update-signing.key
+   cargo run -q -p update-tool -- verify "$d/latest.json" --pub "$(sed -n 's/^pub const UPDATE_PUBLIC_KEY: &str = "\(.*\)";.*/\1/p' src/update_key.rs)"
+   rm -r "$d"
+   ```
+
+   If `verify` fails, do not release. The private key stays where `keygen` put it: never copy it into the checkout or paste it anywhere.
+3. Release it, and run `manifest.yml` with `verify_key` set to the OLD public key (by hand: `UPDATE_VERIFY_KEY=<old public key>`). Without it `tools/make-manifest.sh` checks against the new key and stops.
+   (Copies that already have the new key fail the update check until the next release.)
+4. Once it is published, set `UPDATE_SIGNING_KEY` to the new private key. Later releases leave `verify_key` empty.
 
 Copies that skip the release in between can never verify a later manifest and have to be downloaded by hand, so publish the next release as late as you can.
 
