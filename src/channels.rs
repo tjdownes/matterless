@@ -655,6 +655,7 @@ impl App {
                 (self.current, self.comp.open) = (None, None);
                 (self.details, self.jump) = (None, None);
                 self.fl.close();
+                self.fl.note = None;
                 self.unread_state.reset(false);
                 self.forget_history();
             }

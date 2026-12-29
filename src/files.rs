@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! Received files (spec 054): saving an attachment, opening it with the system, and the channel's file list. The rules at the top are
+//! Received files (spec 054): saving an attachment, opening it with the system, and the channel's file list (its window is `files/browser.rs`, spec 078). The rules at the top are
 //! pure and tested; the worker side, the window and the handlers are `impl App` blocks (a child of the crate root, like `pins`).
 //! Everything the server says about a file (name, type, size, uploader) is hostile.
 
@@ -10,16 +10,20 @@ use serde_json::json;
 use std::io::{self, Read, Write};
 use crate::api::{Cancel, Progress};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A saved name is at most this many characters and `NAME_BYTES` bytes (file systems count bytes: 255 on most).
 const NAME_CHARS: usize = 120;
 const NAME_BYTES: usize = 200;
+/// So much of a name is read from the server.
+const RAW_CHARS: usize = 300;
 /// Largest file we save (the server's default upload limit is 100 MB). Saving streams to disk, so memory is not the limit.
 pub const MAX_SAVE: u64 = 100 << 20;
-/// Files asked for per page of the channel list, and the most rows one window keeps.
+/// Files asked for per page of the channel list, and the most rows one window keeps (a row is a few hundred bytes; with the longest names a hostile server can send about 2.4 KB, 12 MB in all).
 const PER_PAGE: usize = 50;
-const MAX_ROWS: usize = 500;
+/// Files saved at once; "Save all" keeps the others waiting.
+const MAX_BUSY: usize = 4;
+const MAX_ROWS: usize = 5000;
 
 /// Windows device names: a file called that cannot be created there (and confuses other tools).
 const RESERVED: [&str; 25] = ["CONIN$", "CONOUT$", "CLOCK$", "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
@@ -118,6 +122,17 @@ fn create_new(path: &Path) -> io::Result<std::fs::File> {
     Ok(f)
 }
 
+/// `<pid>-<nanos and a count>`: the count keeps two threads apart that read the same time. Digits only: `sweep` knows our names by that.
+fn unique() -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{}-{nanos}{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+fn part_name() -> String {
+    format!(".matterless-{}.part", unique())
+}
+
 /// Write a file into `dir` under a safe, unused name and return its path. The content goes to a temporary file first (a failure leaves
 /// nothing behind), then takes its name by `create_new` (an existing file, or a link, is never replaced) and a rename.
 #[cfg(test)]
@@ -133,8 +148,7 @@ pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, ca
         std::fs::create_dir_all(dir)?; // only the Downloads folder: the private open folder is never recreated (it may have been removed at sign-out)
     }
     let name = safe_name(raw_name);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let tmp = dir.join(format!(".matterless-{}-{nanos}.part", std::process::id()));
+    let tmp = dir.join(part_name());
     let mut f = create_new(&tmp)?;
     let done = fill(&mut f).and_then(|()| f.flush());
     drop(f);
@@ -180,8 +194,7 @@ pub fn save_with(dir: &Path, make_dir: bool, raw_name: &str, need_flag: bool, ca
 /// marked as downloaded, then renamed over the name. A failure, or `cancel` before the rename, leaves what was there.
 pub fn save_to(dest: &Path, cancel: &Cancel, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<(PathBuf, bool)> {
     let dir = dest.parent().ok_or_else(|| io::Error::other("there is no folder to save in"))?;
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let tmp = dir.join(format!(".matterless-{}-{nanos}.part", std::process::id()));
+    let tmp = dir.join(part_name());
     let mut f = create_new(&tmp)?;
     // a file being replaced keeps its permissions (never gaining "execute"); owner-writable until the download mark is on
     #[cfg(unix)]
@@ -272,7 +285,7 @@ fn all_digits_dash(s: &str) -> bool {
     ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
 }
 
-/// The exact names we create: `matterless-open-<pid>-<nanos>` (a folder) and `.matterless-<pid>-<nanos>.part` (a file).
+/// The exact names we create (`unique`): `matterless-open-<digits>-<digits>` (a folder) and `.matterless-<digits>-<digits>.part` (a file).
 fn open_folder_name(n: &str) -> bool {
     n.strip_prefix("matterless-open-").is_some_and(all_digits_dash)
 }
@@ -331,8 +344,7 @@ pub fn sweep_stale() {
 
 /// A new private (owner only) folder for files that are opened, removed at sign-out and exit.
 pub fn make_open_dir() -> io::Result<PathBuf> {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let dir = crate::userdirs::temp().join(format!("matterless-open-{}-{nanos}", std::process::id()));
+    let dir = crate::userdirs::temp().join(format!("matterless-open-{}", unique()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -420,6 +432,8 @@ pub struct Saving {
     /// Cleaned and cut for display.
     name: String,
     open: bool,
+    /// One of a "Save all": it gets no line of its own when it ends, only the sum does.
+    batch: bool,
     /// The system's save dialog is open: nothing moves until it is answered.
     asking: AtomicBool,
     pub cancel: Cancel,
@@ -485,7 +499,7 @@ pub struct Row {
     pub post: String,
     /// As the server wrote it (only for the saved name, which `safe_name` makes safe).
     pub raw_name: String,
-    /// Cleaned and cut for display.
+    /// Cleaned for display, whole: where it is drawn on one line it is cut in the middle.
     pub name: String,
     pub size: i64,
     pub user_id: String,
@@ -524,13 +538,13 @@ pub fn parse_page(v: &serde_json::Value, channel: &str) -> Page {
         if safe_id(id).is_err() || page.rows.iter().any(|r| r.id == id) || i["channel_id"].as_str().is_some_and(|c| !c.is_empty() && c != channel) {
             continue;
         }
-        let raw: String = i["name"].as_str().unwrap_or("").chars().take(300).collect();
+        let raw: String = i["name"].as_str().unwrap_or("").chars().take(RAW_CHARS).collect();
         let user = i["user_id"].as_str().filter(|u| safe_id(u).is_ok()).unwrap_or("");
         let mime = i["mime_type"].as_str().unwrap_or("");
         page.rows.push(Row {
             id: id.to_string(),
             post: i["post_id"].as_str().filter(|p| safe_id(p).is_ok()).unwrap_or("").to_string(),
-            name: clean_to(&raw, NAME_CHARS),
+            name: clean_to(&raw, RAW_CHARS),
             raw_name: raw,
             size: i["size"].as_i64().unwrap_or(0).max(0),
             user_id: user.to_string(),
@@ -546,18 +560,27 @@ pub fn parse_page(v: &serde_json::Value, channel: &str) -> Page {
 }
 
 /// The note under the message box after a save or an open.
+#[derive(Default)]
 pub struct Note {
     text: String,
     path: Option<PathBuf>,
+    /// How a "Save all" went, and its folder: stays beside whatever is said later, until Dismiss or the next save.
+    sum: String,
+    dir: Option<PathBuf>,
 }
 
-#[cfg(test)]
 impl Note {
-    pub(crate) fn text(&self) -> &str {
-        &self.text
+    pub(crate) fn text(&self) -> String {
+        let sep = if self.text.is_empty() || self.sum.is_empty() { "" } else { "  ·  " };
+        format!("{}{sep}{}", self.text, self.sum)
+    }
+
+    fn target(&self) -> Option<&PathBuf> {
+        self.path.as_ref().or(self.dir.as_ref())
     }
 }
 
+#[derive(Default)]
 struct Dlg {
     channel: String,
     title: String,
@@ -569,6 +592,24 @@ struct Dlg {
     /// The server lists no more than these, but there may be more.
     cut: bool,
     error: Option<String>,
+    /// The last page added a row: only then is the next one fetched unasked.
+    grew: bool,
+    /// Pages fetched unasked in a row without filling the view: after a few, "Load more" asks (a search with few matches would walk the whole list).
+    auto: u8,
+    /// What of them is shown, and how (`browser.rs`).
+    look: browser::Look,
+}
+
+/// "Save all" so far: saved, not saved (failed, refused or cancelled), and saved without the download mark.
+#[derive(Default)]
+struct Batch {
+    ok: usize,
+    failed: usize,
+    unmarked: usize,
+    /// The first failure: the file and the reason, cleaned.
+    why: Option<String>,
+    /// The files that failed by themselves (not cancelled): selected again at the end.
+    lost: HashSet<String>,
 }
 
 /// Everything about received files that lives for one session.
@@ -578,6 +619,11 @@ pub struct State {
     /// Files being saved, oldest first (one request per file at a time, at most a few at once). Their Cancel button
     /// ends them, and a sign-out (`reset`): nothing of a session goes on without a line that tells of it.
     busy: Vec<Arc<Saving>>,
+    /// "Save all": the files still to start (id, name as the server wrote it), and the count so far.
+    queue: std::collections::VecDeque<(String, String)>,
+    batch: Option<Batch>,
+    /// Grid or list, until the session ends.
+    view: browser::View,
     pub note: Option<Note>,
     open_dir: Option<PathBuf>,
     /// Moves on at every `reset`: an answer carrying an older number is dropped (like `categories`).
@@ -596,13 +642,15 @@ impl State {
     pub(crate) fn drop_row(&mut self, id: &str) {
         if let Some(d) = self.dlg.as_mut() {
             d.rows.retain(|r| r.id != id);
+            d.look.stale = true;
         }
     }
 
     /// The rows of messages that are gone leave too: (message, file) of each.
     pub(crate) fn drop_rows_of(&mut self, posts: &HashSet<String>) -> Vec<(String, String)> {
-        let rows = self.dlg.iter_mut().flat_map(|d| d.rows.extract_if(.., |r| posts.contains(&r.post)));
-        rows.map(|r| (r.post, r.id)).collect()
+        let Some(d) = self.dlg.as_mut() else { return Vec::new() };
+        d.look.stale = true;
+        d.rows.extract_if(.., |r| posts.contains(&r.post)).map(|r| (r.post, r.id)).collect()
     }
 
     pub fn close(&mut self) {
@@ -624,8 +672,15 @@ impl State {
 /// Height of one line of `note_row`.
 const NOTE_H: f32 = 40.0;
 
-/// Draw a line for each file being saved, and the result line; returns (show in folder clicked, dismissed).
-pub fn note_row(fl: &State, ui: &mut egui::Ui) -> (bool, bool) {
+/// The room the result line takes at the width there is: its text wraps (a long path, a warning, the line of a "Save all"), and its
+/// buttons may need a line of their own.
+fn note_height(ui: &egui::Ui, n: &Note) -> f32 {
+    let text = ui.painter().layout(n.text(), FontId::proportional(12.5), pal().muted, ui.available_width());
+    (text.size().y + 28.0).max(NOTE_H)
+}
+
+/// Draw a line for each file being saved, one for those waiting, and the result line; returns (show in folder clicked, dismissed, "Cancel all" clicked).
+pub fn note_row(fl: &State, ui: &mut egui::Ui) -> (bool, bool, bool) {
     for s in &fl.busy {
         let (text, part) = s.status();
         ui.horizontal(|ui| {
@@ -641,16 +696,23 @@ pub fn note_row(fl: &State, ui: &mut egui::Ui) -> (bool, bool) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
-    let Some(n) = &fl.note else { return (false, false) };
+    let mut stop = false;
+    if !fl.queue.is_empty() {
+        ui.horizontal(|ui| {
+            stop = ui.add(egui::Button::new("Cancel all").small()).on_hover_text("Stop saving these files").clicked();
+            ui.label(RichText::new(format!("{} more waiting to be saved", fl.queue.len())).size(12.5).color(pal().muted));
+        });
+    }
+    let Some(n) = &fl.note else { return (false, false, stop) };
     let (mut show, mut close) = (false, false);
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(&n.text).size(12.5).color(pal().muted));
-        if n.path.is_some() && ui.small_button(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" }).clicked() {
+        ui.label(RichText::new(n.text()).size(12.5).color(pal().muted));
+        if n.target().is_some() && ui.small_button(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" }).clicked() {
             show = true;
         }
         close = ui.small_button("Dismiss").clicked();
     });
-    (show, close)
+    (show, close, stop)
 }
 
 impl App {
@@ -659,17 +721,26 @@ impl App {
     }
 
     pub(crate) fn note(&mut self, text: String, path: Option<PathBuf>) {
-        self.fl.note = Some(Note { text, path });
+        let n = self.fl.note.get_or_insert_default();
+        (n.text, n.path) = (text, path);
     }
 
     /// The result line above the message box.
     pub fn file_note_ui(&mut self, ui: &mut egui::Ui) {
-        let (show, close) = note_row(&self.fl, ui);
-        self.note_clicks(show, close);
+        let clicks = note_row(&self.fl, ui);
+        self.note_clicks(clicks);
     }
 
-    pub fn note_clicks(&mut self, show: bool, close: bool) {
-        if show && let Some(p) = self.fl.note.as_ref().and_then(|n| n.path.clone()) && let Err(e) = reveal(&p) {
+    pub fn note_clicks(&mut self, (show, close, stop): (bool, bool, bool)) {
+        if stop {
+            if let Some(b) = self.fl.batch.as_mut() {
+                b.failed += self.fl.queue.len();
+            }
+            self.fl.queue.clear();
+            self.fl.busy.iter().filter(|s| s.batch).for_each(|s| s.cancel.cancel());
+            self.batch_end();
+        }
+        if show && let Some(p) = self.fl.note.as_ref().and_then(|n| n.target().cloned()) && let Err(e) = reveal(&p) {
             self.status = format!("Could not show the file: {e}");
         }
         if close {
@@ -687,6 +758,7 @@ impl App {
     /// End the saves, then remove the folder of opened files (sign-out, exit): a file still on its way into it would keep it there.
     /// shortcut: not waited for, so quitting can still leave a `.part` file where "Save as" was writing; `sweep_stale` looks in Downloads only.
     pub fn clean_open_dir(&mut self) {
+        self.fl.queue.clear();
         self.fl.busy.iter().for_each(|s| s.cancel.cancel());
         if let Some(d) = self.fl.open_dir.take() {
             let _ = std::fs::remove_dir_all(d);
@@ -708,28 +780,86 @@ impl App {
     /// Save a file to Downloads (`open` false) or put it in the private folder and open it with the system (`open` true, only for the
     /// allow-listed types).
     pub fn file_action(&mut self, id: &str, raw_name: &str, open: bool) {
-        self.file_start(id, raw_name, open, false);
+        self.file_start(id, raw_name, open, false, false);
     }
 
     /// Save a file where the user says.
     pub fn save_as(&mut self, id: &str, raw_name: &str) {
-        self.file_start(id, raw_name, false, true);
+        self.file_start(id, raw_name, false, true, false);
     }
 
-    fn file_start(&mut self, id: &str, raw_name: &str, open: bool, ask: bool) {
-        let name = clean_to(raw_name, NAME_CHARS);
+    /// "Save all": these go to Downloads, a few at a time, and one line says how it went.
+    fn save_all(&mut self, mut files: Vec<(String, String)>) {
+        // (asked for again while it waits or runs in a "Save all": not a second copy in Downloads. A file on its way for a single
+        // Save, Open or Save as… is tried when its turn comes: refused and counted as not saved if it is still on its way then, saved
+        // again under the next free name if that single save has finished)
+        let known: HashSet<String> = self.fl.queue.iter().map(|f| f.0.clone()).chain(self.fl.busy.iter().filter(|s| s.batch).map(|s| s.id.clone())).collect();
+        files.retain(|f| !known.contains(&f.0));
+        if files.is_empty() {
+            return;
+        }
+        self.fl.queue.extend(files);
+        if self.fl.batch.is_none() {
+            self.fl.note = None; // (not by a second one while the first runs: what a single save said meanwhile stays)
+        }
+        self.fl.batch.get_or_insert_default();
+        self.pump_saves();
+    }
+
+    /// Start waiting files while there is room, in at most three of the four places (so one single Save or Open can start meanwhile); one that is refused (a burn-on-read file, one already on its way) counts as not saved.
+    fn pump_saves(&mut self) {
+        while self.fl.busy.len() < MAX_BUSY && self.fl.busy.iter().filter(|s| s.batch).count() < MAX_BUSY - 1 && let Some((id, name)) = self.fl.queue.pop_front() {
+            let before = self.fl.busy.len();
+            self.file_start(&id, &name, false, false, true);
+            if self.fl.busy.len() == before && let Some(b) = self.fl.batch.as_mut() {
+                b.failed += 1;
+            }
+        }
+        self.batch_end();
+    }
+
+    /// The last of a "Save all" is done: say how it went.
+    fn batch_end(&mut self) {
+        if !self.fl.queue.is_empty() || self.fl.busy.iter().any(|s| s.batch) {
+            return;
+        }
+        let Some(b) = self.fl.batch.take() else { return };
+        let dir = downloads_dir().filter(|_| b.ok > 0);
+        let whole = b.ok + b.failed;
+        let mut text = if b.failed == 0 { format!("Saved {} to Downloads", browser::count(b.ok)) } else { format!("Saved {} of {} to Downloads; the others failed or were cancelled", b.ok, browser::count(whole)) };
+        if let Some(why) = &b.why {
+            text += &format!(" (first failure: {why})");
+        }
+        if b.unmarked > 0 {
+            text += &format!(" ({} could not be marked as downloaded: do not open them unless you trust them)", b.unmarked);
+        }
+        // (what a single save said meanwhile stays: a failure, or a file that could not be marked as downloaded)
+        let n = self.fl.note.get_or_insert_default();
+        (n.sum, n.dir) = (text, dir);
+        if let Some(d) = self.fl.dlg.as_mut() {
+            browser::pick_again(d, &b.lost);
+        }
+    }
+
+    fn file_start(&mut self, id: &str, raw_name: &str, open: bool, ask: bool, batch: bool) {
+        let name = crate::kit::middle(&clean_to(raw_name, RAW_CHARS), NAME_CHARS);
         if safe_id(id).is_err() {
             return;
         }
+        // (a file of "Save all" that is refused counts as not saved, and says nothing over what a single save said)
         if self.is_burn_file(id) {
-            self.note(format!("{name} is in a burn-on-read message: it can only be viewed here."), None);
+            if !batch {
+                self.note(format!("{name} is in a burn-on-read message: it can only be viewed here."), None);
+            }
             return;
         }
         if self.fl.busy.iter().any(|s| s.id == id) {
-            self.note(format!("{name} is already being saved."), None);
+            if !batch {
+                self.note(format!("{name} is already being saved."), None);
+            }
             return;
         }
-        if self.fl.busy.len() >= 4 {
+        if self.fl.busy.len() >= MAX_BUSY {
             self.note("Four files are being saved already. Wait for one to finish.".into(), None);
             return;
         }
@@ -748,10 +878,12 @@ impl App {
         } else {
             None
         };
-        let saving = Arc::new(Saving { id: id.to_string(), name, open, asking: ask.into(), ..Default::default() });
+        let saving = Arc::new(Saving { id: id.to_string(), name, open, batch, asking: ask.into(), ..Default::default() });
         self.fl.busy.push(saving.clone());
-        self.fl.note = None;
-        self.cmd(Cmd::SaveFile { saving, name: raw_name.chars().take(300).collect(), dir, ask, life: self.fl.life });
+        if !batch {
+            self.fl.note = None; // (a file of "Save all" starts unasked: what another save said stays)
+        }
+        self.cmd(Cmd::SaveFile { saving, name: raw_name.chars().take(RAW_CHARS).collect(), dir, ask, life: self.fl.life });
     }
 
     pub fn on_saved(&mut self, saving: &Arc<Saving>, life: u64, result: Result<(PathBuf, bool), String>) {
@@ -759,6 +891,21 @@ impl App {
             return; // not ours (a session that ended)
         };
         self.fl.busy.remove(at);
+        if saving.batch {
+            if let Some(b) = self.fl.batch.as_mut() {
+                match &result {
+                    Ok((_, flagged)) => (b.ok, b.unmarked) = (b.ok + 1, b.unmarked + usize::from(!flagged)),
+                    Err(e) => {
+                        b.failed += 1;
+                        if !saving.cancel.is_on() {
+                            b.why.get_or_insert_with(|| format!("{}: {}", saving.name, clean_to(e, 200)));
+                            b.lost.insert(saving.id.clone());
+                        }
+                    }
+                }
+            }
+            return self.pump_saves();
+        }
         let (shown, open) = (&saving.name, saving.open);
         match result {
             Err(e) if e.is_empty() => {} // the save dialog was closed
@@ -774,6 +921,7 @@ impl App {
                 self.note(format!("Saved to {}{warn}", clean_to(&p.display().to_string(), 300)), Some(p));
             }
         }
+        self.pump_saves(); // (a "Save all" asked for while single saves filled the places starts now)
     }
 
     /// The files of the current channel (button in the channel's top bar).
@@ -781,7 +929,7 @@ impl App {
         let (Some(channel), Some(team)) = (self.current.clone(), self.team_id().map(str::to_string)) else { return };
         let (title, name) = self.channels.iter().find(|c| c.id == channel).map_or_else(|| ("this channel".to_string(), String::new()), |c| (clean_name(&self.label(c)), c.name.clone()));
         self.fl.seq += 1;
-        self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), rows: Vec::new(), page: 0, loading: true, more: false, cut: false, error: None });
+        self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), loading: true, ..Default::default() });
         self.cmd(Cmd::ChannelFiles { team, channel, name, page: 0, seq: self.fl.seq });
     }
 
@@ -824,147 +972,29 @@ impl App {
             }
             Ok(p) => {
                 d.error = None;
+                let (before, mut who) = (d.rows.len(), Vec::new());
+                let known: HashSet<String> = d.rows.iter().map(|r| r.id.clone()).collect(); // (not a pass over the rows per new one)
                 for r in p.rows {
-                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.dels.ids.contains(&r.post) && !d.rows.iter().any(|x| x.id == r.id) {
+                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.dels.ids.contains(&r.post) && !known.contains(&r.id) {
+                        who.push(r.user_id.clone());
                         d.rows.push(r);
                     }
                 }
+                d.grew = d.rows.len() > before;
                 d.rows.sort_by_key(|r| std::cmp::Reverse(r.create_at));
+                d.look.stale = true;
                 // more than was asked for: everything the server will ever list
                 d.more = p.sent == PER_PAGE && d.rows.len() < MAX_ROWS;
                 d.cut |= p.sent >= UNPAGED;
-                let who: Vec<String> = d.rows.iter().map(|r| r.user_id.clone()).filter(|u| !u.is_empty()).collect();
-                for u in who {
+                for u in who.into_iter().filter(|u| !u.is_empty()) {
                     self.lookup(&u);
                 }
             }
         }
     }
-
-    /// The channel's files window: newest first, Save and Open per row, "Load more".
-    pub fn files_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(dlg) = self.fl.dlg.take() else { return };
-        let mut act: Option<(String, String, bool)> = None;
-        let mut save_as: Option<(String, String)> = None;
-        let (mut view, mut play, mut link): (Option<FileInfo>, Option<FileInfo>, Option<String>) = (None, None, None);
-        let public_link = self.caps.public_link;
-        let (mut more, mut retry, mut show, mut close_note) = (false, false, false, false);
-        let twelve = self.settings.is_12h(&self.lang);
-        let burning: HashSet<&str> = self.burn_files_shown().collect(); // one pass over the posts, not one per row
-        let resp = crate::dialog::Dialog::new("files-list", &dlg.title).size(crate::dialog::Size::Large).show(ui, |ui, dlg_parts| {
-            let first = dlg_parts.first_frame;
-            dlg_parts.body(ui, |ui, _| {
-                if let Some(e) = &dlg.error {
-                    crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the list: {e}"));
-                    retry = crate::kit::secondary(ui, "Retry", true);
-                }
-                if dlg.rows.is_empty() && dlg.error.is_none() {
-                    if dlg.loading {
-                        ui.label(crate::kit::muted("Loading…"));
-                    } else {
-                        crate::kit::empty_state(ui, crate::icons::Icon::File, "No files in this channel");
-                    }
-                }
-                let note_room = NOTE_H * (self.fl.busy.len() + usize::from(self.fl.note.is_some())) as f32;
-                crate::kit::scroll_top(egui::ScrollArea::vertical().max_height((ui.available_height() - note_room).max(120.0)).auto_shrink([false, true]), first).show(ui, |ui| {
-                    for r in &dlg.rows {
-                        crate::kit::list_row(ui, &r.name, 56.0, false, false, |ui, row| {
-                            let burn = burning.contains(r.id.as_str()) || self.burn.files.borrow().contains(&r.id);
-                            row.actions(ui, |ui| {
-                                if burn {
-                                    ui.label(RichText::new("view only").size(11.0).color(pal().faint));
-                                    return;
-                                }
-                                let info = preview::row_info(r);
-                                if preview::can_view(&info) && crate::kit::secondary_tip(ui, "Preview", true, "See it here") {
-                                    view = Some(info);
-                                } else if self.pics.video_ok && preview::can_play(&info, false) && crate::kit::secondary_tip(ui, "Play", true, "Play it here") {
-                                    play = Some(info);
-                                }
-                                if public_link && crate::kit::secondary_tip(ui, "Copy public link", true, preview::LINK_HINT) {
-                                    link = Some(r.id.clone());
-                                }
-                                if crate::kit::secondary_tip(ui, "Save", true, "Save to your Downloads folder") {
-                                    act = Some((r.id.clone(), r.raw_name.clone(), false));
-                                }
-                                if crate::kit::secondary_tip(ui, "Save as…", true, "Choose where to save it") {
-                                    save_as = Some((r.id.clone(), r.raw_name.clone()));
-                                }
-                                if can_open(&r.raw_name) {
-                                    if crate::kit::secondary_tip(ui, "Open", true, "Open with the program your system uses for it") {
-                                        act = Some((r.id.clone(), r.raw_name.clone(), true));
-                                    }
-                                } else if is_risky(&r.raw_name) {
-                                    ui.label(RichText::new("program, only Save").size(11.0).color(pal().away)).on_hover_text("Programs, scripts and installers are never opened from here");
-                                }
-                            });
-                            row.text(ui, |ui| {
-                            let (rect, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
-                            ui.painter().rect_filled(rect, CornerRadius::same(6), pal().ground);
-                            if r.thumb && ui.is_rect_visible(rect) {
-                                self.pics.seen_files.borrow_mut().push(r.id.clone());
-                                match self.pics.files.get(&r.id) {
-                                    Some(PicState::Ready(t)) => {
-                                        let nat = t.resolution_vec2();
-                                        let k = (44.0 / nat.x.max(1.0)).min(44.0 / nat.y.max(1.0));
-                                        let shown = egui::Rect::from_center_size(rect.center(), nat * k);
-                                        ui.painter().image(t.id(), shown, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                                    }
-                                    None => self.pics.want_files.borrow_mut().push((r.id.clone(), Want::Picture)),
-                                    _ => {}
-                                }
-                            } else {
-                                icons::paint(ui.painter(), rect.shrink(12.0), Icon::File, pal().muted);
-                            }
-                            {
-                                ui.vertical(|ui| {
-                                    ui.add_space(8.0); // (a column starts at the top of the row: level with the picture)
-                                    ui.add(egui::Label::new(RichText::new(&r.name).color(pal().text)).truncate());
-                                    let who = if r.user_id.is_empty() { "someone".to_string() } else { self.names.get(&r.user_id).map_or_else(|| "…".to_string(), |n| clean_name(n)) };
-                                    let date = when(r.create_at).map(|d| crate::settings::format_date_time(&d, twelve, true)).unwrap_or_default();
-                                    ui.label(crate::kit::caption(&format!("{}  ·  {who}  ·  {date}", media::human_size(r.size))));
-                                });
-                            }
-                            });
-                        });
-                    }
-                    if dlg.more && crate::kit::secondary(ui, if dlg.loading { "Loading…" } else { "Load more" }, !dlg.loading) {
-                        more = true;
-                    }
-                    if dlg.cut {
-                        ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files.")));
-                    }
-                    crate::a11y::reveal(ui);
-                });
-                (show, close_note) = note_row(&self.fl, ui);
-            });
-        });
-        if !resp.close {
-            self.fl.dlg = Some(dlg);
-        }
-        if let Some((id, name, open)) = act {
-            self.file_action(&id, &name, open);
-        }
-        if let Some((id, name)) = save_as {
-            self.save_as(&id, &name);
-        }
-        if let Some(f) = view {
-            self.drop_still(&f);
-            self.media.viewer = Some(f);
-            ui.ctx().request_repaint();
-        }
-        if let Some(f) = play {
-            self.play_media(ui.ctx(), &f);
-        }
-        if let Some(id) = link {
-            self.copy_public_link(&id);
-        }
-        if more || retry {
-            self.fetch_files(retry);
-        }
-        self.note_clicks(show, close_note);
-    }
 }
+
+mod browser;
 
 #[cfg(test)]
 mod tests;
