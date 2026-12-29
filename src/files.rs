@@ -651,6 +651,9 @@ pub struct State {
     batch: Option<Batch>,
     /// Files of the window whose message is not known yet (file id, message id): nothing is done with them (`check_posts`).
     locked: HashMap<String, String>,
+    /// The message ids of them that are asked about now, and whether the last answer was an error ("Check again").
+    asked: HashSet<String>,
+    check_failed: bool,
     /// Grid or list, until the session ends.
     view: browser::View,
     pub note: Option<Note>,
@@ -680,6 +683,13 @@ impl State {
         let Some(d) = self.dlg.as_mut() else { return Vec::new() };
         d.look.stale = true;
         d.rows.extract_if(.., |r| posts.contains(&r.post)).map(|r| (r.post, r.id)).collect()
+    }
+
+    /// The locks of a window go with it.
+    fn unlock_window(&mut self) {
+        self.locked.clear();
+        self.asked.clear();
+        self.check_failed = false;
     }
 
     pub fn close(&mut self) {
@@ -963,7 +973,7 @@ impl App {
         let (Some(channel), Some(team)) = (self.current.clone(), self.team_id().map(str::to_string)) else { return };
         let (title, name) = self.channels.iter().find(|c| c.id == channel).map_or_else(|| ("this channel".to_string(), String::new()), |c| (clean_name(&self.label(c)), c.name.clone()));
         self.fl.seq += 1;
-        self.fl.locked.clear();
+        self.fl.unlock_window();
         self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), loading: true, ..Default::default() });
         self.cmd(Cmd::ChannelFiles { team, channel, name, words: String::new(), page: 0, seq: self.fl.seq });
     }
@@ -991,20 +1001,32 @@ impl App {
                 None => _ = self.fl.locked.insert(file.clone(), post.clone()),
             }
         }
-        // (all that are still locked: one that was not answered is asked for again)
-        let ids: HashSet<&String> = self.fl.locked.values().collect();
+        // (all that are still locked and not asked about already: one that was not answered is asked for again)
+        let ids: HashSet<&String> = self.fl.locked.values().filter(|p| !self.fl.asked.contains(*p)).collect();
         let ids: Vec<String> = ids.into_iter().take(POSTS_ASKED).cloned().collect();
         if !ids.is_empty() {
+            self.fl.asked.extend(ids.iter().cloned());
+            self.fl.check_failed = false;
             self.cmd(Cmd::PostKinds { ids, seq: self.fl.seq });
         }
     }
 
+    /// Burn on read came on while the window is open: what it lists is checked like a new page.
+    pub(crate) fn check_listed_posts(&mut self) {
+        let rows: Vec<(String, String)> = self.fl.dlg.iter().flat_map(|d| &d.rows).map(|r| (r.id.clone(), r.post.clone())).collect();
+        self.check_posts(&rows);
+    }
+
     /// The server's answer to `check_posts`. A message it leaves out, or an error, keeps the file locked.
-    pub fn on_post_kinds(&mut self, seq: u64, result: Result<Vec<Post>, String>) {
-        let Ok(posts) = result else { return };
+    pub fn on_post_kinds(&mut self, seq: u64, ids: &[String], result: Result<Vec<Post>, String>) {
         if seq != self.fl.seq {
             return;
         }
+        ids.iter().for_each(|id| _ = self.fl.asked.remove(id));
+        let Ok(posts) = result else {
+            self.fl.check_failed = true;
+            return;
+        };
         let burns: HashMap<&str, bool> = posts.iter().map(|p| (p.id.as_str(), crate::priority::is_burn(p))).collect();
         let mut burning = self.burn.files.borrow_mut();
         self.fl.locked.retain(|file, post| {

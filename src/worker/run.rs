@@ -256,9 +256,10 @@ pub(super) fn files(cmd: Cmd, session: &Session, out: &Out) {
             });
         }
         Cmd::PostKinds { ids, seq } => {
-            bg(c, out, fail!(; |e| Evt::PostKinds { seq, result: Err(e) }), move |c, out| {
+            let asked = ids.clone();
+            bg(c, out, fail!(asked; |e| Evt::PostKinds { seq, ids: asked, result: Err(e) }), move |c, out| {
                 let result = c.posts_by_ids(&ids).map_err(|e| e.to_string());
-                out.send(Evt::PostKinds { seq, result });
+                out.send(Evt::PostKinds { seq, ids, result });
             });
         }
         Cmd::FileText { id, life } => {

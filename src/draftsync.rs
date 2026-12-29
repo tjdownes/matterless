@@ -1007,6 +1007,7 @@ impl App {
 
     /// What the server says about burn-on-read. When that changed, what became of the drafts is asked again: a deletion means something else now.
     pub(crate) fn on_burn_offered(&mut self, on: bool, secs: u32) {
+        let came_on = on && !self.caps.burn;
         if self.caps.burn != on {
             self.drafts_stale();
             // every app hears of it at the same moment: spread their questions over ten seconds, by user
@@ -1015,6 +1016,9 @@ impl App {
             self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
         (self.caps.burn, self.caps.burn_secs, self.burn.secs) = (on, secs, secs);
+        if came_on {
+            self.check_listed_posts();
+        }
     }
 
     /// The connection came back: events may have been missed.

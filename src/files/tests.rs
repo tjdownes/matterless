@@ -203,10 +203,11 @@ fn a_file_is_locked_until_its_message_is_known_not_to_burn() {
     app.file_action("f-plain", "a.png", false);
     assert!(app.fl.busy.is_empty() && app.is_burn_file("f-plain"));
     let post = |id: &str, kind: &str| serde_json::from_value::<Post>(json!({"id": id, "user_id": "u", "channel_id": "c", "message": "", "type": kind})).unwrap();
-    app.on_post_kinds(app.fl.seq, Err("no".into()));
-    app.on_post_kinds(app.fl.seq + 1, Ok(vec![post("plain", "")]));
+    let all = asked;
+    app.on_post_kinds(app.fl.seq, &all, Err("no".into()));
+    app.on_post_kinds(app.fl.seq + 1, &all, Ok(vec![post("plain", "")]));
     assert!(app.is_burn_file("f-plain"), "an error or an old window's answer unlocks nothing");
-    app.on_post_kinds(app.fl.seq, Ok(vec![post("burns", "burn_on_read"), post("plain", "")]));
+    app.on_post_kinds(app.fl.seq, &all, Ok(vec![post("burns", "burn_on_read"), post("plain", "")]));
     assert_eq!(["f-burns", "f-plain", "f-unanswered"].map(|f| app.is_burn_file(f)), [true, false, true]);
     app.fl.close();
     demo::frame(&mut app, vec![]);

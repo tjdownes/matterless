@@ -440,7 +440,7 @@ pub(crate) enum Evt {
     Saved { saving: Arc<crate::files::Saving>, life: u64, result: Result<(std::path::PathBuf, bool), String> },
     ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
     /// The messages of files in the Files window, for their kind only.
-    PostKinds { seq: u64, result: Result<Vec<Post>, String> },
+    PostKinds { seq: u64, ids: Vec<String>, result: Result<Vec<Post>, String> },
     FilesFound { channel: String, seq: u64, result: Result<files::Page, String> },
     FileText { id: String, life: u64, result: Result<Vec<String>, String> },
     Pdf { id: String, life: u64, ask: crate::pdf::Ask, result: Result<crate::pdf::Answer, String> },

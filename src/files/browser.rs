@@ -176,6 +176,7 @@ struct Out {
     /// "Retry", "Load more", "Clear filters", "Clear selection", "Save N files", Cmd/Ctrl+A.
     retry: bool,
     research: bool,
+    recheck: bool,
     asked: bool,
     unfilter: bool,
     clear: bool,
@@ -564,7 +565,7 @@ impl App {
         let Some(mut dlg) = self.fl.dlg.take() else {
             // however the window closed. Those on their way stay: opened again, they count, so no more than a few are ever queued
             self.pics.tiles.retain(|_, t| matches!(t.0, PicState::Loading));
-            self.fl.locked.clear(); // (elsewhere a file is judged by its message, which is there)
+            self.fl.unlock_window(); // (elsewhere a file is judged by its message, which is there)
             return;
         };
         self.files_refresh(&mut dlg);
@@ -666,6 +667,9 @@ impl App {
             crate::a11y::live(&said, ui.ctx(), egui::accesskit::Live::Polite);
             if search && dlg.search_failed && !dlg.searching {
                 out.research = crate::kit::secondary(ui, "Retry search", true);
+            }
+            if self.fl.check_failed && !self.fl.locked.is_empty() {
+                out.recheck = crate::kit::secondary(ui, "Check again", true);
             }
             // (also while words are typed: the search takes only the server's first matches)
             if idle && (!unasked || (search && !dlg.search_failed)) {
@@ -820,6 +824,9 @@ impl App {
         }
         if look.picked.is_empty() {
             look.anchor = None; // (however the selection went: a later Shift+click starts a new one)
+        }
+        if out.recheck {
+            self.check_posts(&[]);
         }
         if out.research {
             dlg.sought.clear(); // (the same words are asked again)
@@ -1337,6 +1344,27 @@ mod tests {
         assert!(seen.iter().any(|(l, _)| l.contains("the server search failed")) && seen.iter().any(|(l, _)| l == "Load more"), "{seen:?}");
         click(&ctx, &mut app, "Retry search", Default::default());
         assert_eq!(asked().iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["planx"]);
+    }
+
+    #[test]
+    fn a_failed_check_of_the_messages_can_be_asked_again() {
+        let ctx = egui::Context::default();
+        let mut app = open(&ctx, vec![row("f-1", "a.png", true)]);
+        app.caps.burn = false;
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let asked = || sent.try_iter().filter_map(|c| match c { Cmd::PostKinds { ids, seq } => Some((ids, seq)), _ => None }).collect::<Vec<_>>();
+        assert!(!app.is_burn_file("f-1"), "not offered: nothing locked");
+        // offered while the window is open: what is listed is locked and asked about, once
+        app.on_burn_offered(true, 600);
+        app.check_listed_posts();
+        let calls = asked();
+        assert_eq!((calls.len(), app.is_burn_file("f-1")), (1, true));
+        let seen = frame(&ctx, &mut app, vec![], Default::default());
+        assert!(!seen.iter().any(|(l, _)| l == "Check again"), "not while it is asked");
+        app.on_post_kinds(calls[0].1, &calls[0].0, Err("no".into()));
+        click(&ctx, &mut app, "Check again", Default::default());
+        assert_eq!(asked(), calls);
     }
 
     #[test]
