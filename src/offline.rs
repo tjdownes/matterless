@@ -45,6 +45,9 @@ pub struct Saved {
     pub root: String,
     pub replies: i64,
     pub bot: bool,
+    /// A webhook wrote it, perhaps under another name than its owner's, which is the one shown here.
+    #[serde(default)]
+    pub webhook: bool,
     /// How many files and cards it had.
     pub left_out: usize,
 }
@@ -58,16 +61,17 @@ impl Saved {
             return None;
         }
         let left_out = p.metadata.files.len() + p.props.cards.len();
-        Some(Saved { id: p.id.clone(), user: p.user_id.clone(), text: p.message.clone(), at: p.create_at, edited: p.edit_at, updated: p.update_at, root: p.root_id.clone(), replies: p.reply_count, bot: p.props.bot.bot, left_out }).filter(Saved::valid) // (one bad id would make the whole file unreadable)
+        Some(Saved { id: p.id.clone(), user: p.user_id.clone(), text: p.message.clone(), at: p.create_at, edited: p.edit_at, updated: p.update_at, root: p.root_id.clone(), replies: p.reply_count, bot: p.props.bot.bot, webhook: p.props.bot.webhook, left_out }).filter(Saved::valid) // (one bad id would make the whole file unreadable)
     }
 
     /// Read like a message from the server, by the same code.
     pub fn post(&self, channel: &str) -> Option<Post> {
-        let note = match self.left_out {
-            0 => String::new(),
-            1 => "\n\n*(1 attachment, not in the saved copy)*".into(),
-            n => format!("\n\n*({n} attachments, not in the saved copy)*"),
-        };
+        let mut note = if self.webhook { "\n\n*(posted by a webhook)*".into() } else { String::new() };
+        match self.left_out {
+            0 => {}
+            1 => note += "\n\n*(1 attachment, not in the saved copy)*",
+            n => note += &format!("\n\n*({n} attachments, not in the saved copy)*"),
+        }
         let props = if self.bot { json!({"from_bot": "true"}) } else { json!({}) };
         let post = serde_json::from_value::<Post>(json!({"id": self.id, "user_id": self.user, "channel_id": channel, "message": format!("{}{note}", self.text).trim_start(), "create_at": self.at, "edit_at": self.edited, "update_at": self.updated, "root_id": self.root, "reply_count": self.replies, "props": props}));
         post.ok().map(|p| Post { saved_copy: true, ..p })
@@ -745,7 +749,7 @@ pub mod tests {
             assert!(!all.contains(never), "{never}: {all}");
         }
         let back = p.page("c1").unwrap().posts[0].post("c1").unwrap();
-        assert_eq!(back.message, "text of shown\n\n*(2 attachments, not in the saved copy)*");
+        assert_eq!(back.message, "text of shown\n\n*(posted by a webhook)*\n\n*(2 attachments, not in the saved copy)*");
         for kind in ["", "slack_attachment", "me", "system_auto_responder"] {
             assert!(Saved::of(&post("c1", "p1", 1, json!({"type": kind}))).is_some(), "{kind}");
         }
@@ -755,6 +759,14 @@ pub mod tests {
 
     #[test]
     fn a_message_comes_back_as_the_server_sent_it() {
+        let hook = post("c1", "w1", 1, json!({"props": {"from_webhook": "true", "override_username": "Builds", "attachments": [{"text": "x"}]}}));
+        let saved = Saved::of(&hook).unwrap();
+        let text = saved.post("c1").unwrap().message;
+        assert_eq!(text, "text of w1\n\n*(posted by a webhook)*\n\n*(1 attachment, not in the saved copy)*");
+        // a copy made before this was noted
+        let mut old = serde_json::to_value(&saved).unwrap();
+        old.as_object_mut().unwrap().remove("webhook");
+        assert!(!serde_json::from_value::<Saved>(old).unwrap().webhook);
         let hostile = json!({"message": "a\u{202e}b", "edit_at": 9, "update_at": 11, "root_id": "r1", "reply_count": 2});
         let (sent, p) = (post("c1", "p1", 5, hostile), mine(&place_for_copies("same")));
         p.save(open("c1", std::slice::from_ref(&sent), None));

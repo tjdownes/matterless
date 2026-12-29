@@ -6,12 +6,12 @@ Bead `mtl-ybrw`. This is the first time message text goes on the disk, so what i
 
 ## What the user sees
 - **Settings > Advanced > Keep recent messages on this computer for reading offline.** Off by default. Turning it off deletes every copy at once, of every server.
-- With no connection, at the start or after it dropped, a channel or thread opened before shows its saved copy, under the line **Offline: saved copy from <time>**. A file or card shows as a line of text that says it is not in the copy.
+- With no connection, at the start or after it dropped, a channel or thread opened before shows its saved copy, under the line **Offline: saved copy from <time>**. A file or card shows as a line of text that says it is not in the copy. A webhook's message is shown under its owner's name, marked *(posted by a webhook)*: the name it posted under is not kept.
 - Sending works as always without a connection: the message stays, marked **Not sent**, with **Retry**.
 - When the connection returns the channel is loaded as usual and takes the place of the copy.
 
 ## What is stored
-Per channel opened: its newest messages as loaded (id, author, text, times, reply count, when it last changed, whether a bot wrote it, how many files and cards it had) and the newest replies of the threads opened in it, with the user names of the authors. Per account: my id and user name, my teams' names, the channels that have a copy, and when the server last answered for the account. Private channels and direct messages are channels like any other here.
+Per channel opened: its newest messages as loaded (id, author, text, times, reply count, when it last changed, whether a bot or a webhook wrote it, how many files and cards it had) and the newest replies of the threads opened in it, with the user names of the authors. Per account: my id and user name, my teams' names, the channels that have a copy, and when the server last answered for the account. Private channels and direct messages are channels like any other here.
 
 | Bound | Value |
 |---|---|
