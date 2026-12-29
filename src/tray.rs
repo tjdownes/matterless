@@ -80,9 +80,11 @@ fn tray_shown() -> bool {
 /// shortcut: an icon without a name counts as shown, cut off or not, also when its name has left the bus. `ksni` takes none in a Flatpak or
 /// Snap, nor when a program from a Snap (a terminal, an editor) started the app; ask `tray-icon` for the icon's address once it tells.
 #[cfg(any(test, target_os = "linux"))]
-fn icon_answers(names: &[String], pid: u32, answers: impl FnOnce(&str) -> bool) -> bool {
-    let mine = format!("org.kde.StatusNotifierItem-{pid}-");
-    names.iter().any(|n| n == "org.kde.StatusNotifierWatcher") && names.iter().find(|n| n.starts_with(&mine)).is_none_or(|n| answers(n))
+fn icon_answers(names: &[String], pid: u32, mut answers: impl FnMut(&str) -> bool) -> bool {
+    let prefix = format!("org.kde.StatusNotifierItem-{pid}-");
+    // every one: a cut icon can keep its name on the bus beside the one made after it
+    let mut mine = names.iter().filter(|n| n.starts_with(&prefix)).peekable();
+    names.iter().any(|n| n == "org.kde.StatusNotifierWatcher") && (mine.peek().is_none() || mine.any(|n| answers(n)))
 }
 
 /// The app icon, with the taskbar badge (`taskbar_badge::overlay_bitmap`) over its bottom right quarter when something waits.
@@ -154,6 +156,16 @@ fn build(label: &str) -> Result<TrayIcon, String> {
 }
 
 impl App {
+    /// `tray_shown`, after one try at a new icon on Linux when the one there is does not show or answer (its connection was cut).
+    fn icon_usable(&mut self, ctx: &egui::Context) -> bool {
+        tray_shown()
+            || cfg!(target_os = "linux") && {
+                self.tray.icon = None;
+                self.sync_icon(ctx);
+                self.tray.icon.is_some() && tray_shown()
+            }
+    }
+
     pub(crate) fn show_window(&mut self, ctx: &egui::Context) {
         // nothing is read here: a link or a click may be about to open another channel (the console reads what it covers when it closes)
         if (std::mem::take(&mut self.tray.hidden) | std::mem::take(&mut self.tray.withheld)) && !self.admin_open() {
@@ -172,8 +184,9 @@ impl App {
         }
         let quit = self.tray.signals.quit.swap(false, Ordering::Relaxed);
         // shortcut: on Linux this asks the session bus on the UI thread, when the icon is made and at each click of the close button:
-        // two questions of at most 1 s each (the second only waits when the icon is cut off), and no limit on connecting, if nothing did before
-        if !quit && self.settings.tray && self.settings.close_to_tray && self.tray.icon.is_some() && can_hide_windows() && tray_shown() {
+        // two questions of at most 1 s each (the second only waits when the icon is cut off; then it makes a new one and asks again), and no
+        // limit on connecting, if nothing did before
+        if !quit && self.settings.tray && self.settings.close_to_tray && self.tray.icon.is_some() && can_hide_windows() && self.icon_usable(ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // hiding a full-screen window leaves an empty Space on a Mac: the first close only leaves full screen
             if ctx.input(|i| i.viewport().fullscreen == Some(true)) {
@@ -283,6 +296,11 @@ mod tests {
         assert!(shown(&[other, watcher], false), "no name of ours: started from a Snap");
         assert!(!shown(&[other, mine], true), "nothing shows it");
         assert!(!shown(&[], true), "the bus did not answer");
+        // a cut icon's name stays beside the new one's, whichever the bus lists first
+        let new = "org.kde.StatusNotifierItem-12-3".to_string();
+        for names in [vec![watcher.to_string(), mine.to_string(), new.clone()], vec![watcher.to_string(), new.clone(), mine.to_string()]] {
+            assert!(icon_answers(&names, 12, |item| item == new));
+        }
     }
 
     #[test]
