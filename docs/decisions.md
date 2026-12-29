@@ -419,6 +419,12 @@
 - **A second running app leaves the copies alone at its sign-in, not at its sign-out (mtl-ybrw):** a restart while the first is ending must not delete them; who signs out or switches it off wants them gone. Undo: `offline::elsewhere` in `claim_copies`.
 - **Settings are still written when their folder cannot be made owner-only (mtl-ybrw):** only the offline copy is refused then. The files themselves are 0600 in both cases, and on a disk without permissions the app would otherwise forget everything. Undo: make the failure an error in `store::write_private`.
 
+## 2026-12-28, file browser follow-ups
+
+- **Grid tiles use the preview decoded at 384 px (mtl-wzhg):** the server thumbnail is small, so it is only for the 32 pt list pictures.
+- **A click on a playable video plays it, like a sound file (mtl-p34s):** no click hands a file to another program, and no video is downloaded just to make a poster.
+- **Search text goes to the server's file search (mtl-jhw1):** words as prefixes, operators taken as text.
+- **A file of an unloaded message stays locked where burn-on-read is offered** until the server says the message is not burn-on-read: a server with a search engine lists files of burn-on-read messages.
 ## 2026-12-28, performance batch
 
 - **Channel details reload wait grows with the pages loaded (mtl-ifoo):** 3 s per page, up to 75 s, rather than applying join and leave events to the list. One line, one source of truth; the cost is a staler list in very large channels. Undo: drop `* d.pages` in `details_tick`.

@@ -8,11 +8,11 @@ use super::*;
 /// Which of the decoded pictures to drop: only `Ready` ones count against `max` (a picture that is loading or failed costs nothing and
 /// is kept, so it is never requested again and again), the least recently drawn go first, and nothing drawn in the last few frames or
 /// being viewed is dropped (otherwise a screen with more pictures than the limit would refetch them in a loop).
-pub fn pictures_to_evict(ready: &[(String, u64)], max: usize, frame: u64, viewing: Option<&str>) -> Vec<String> {
+pub fn pictures_to_evict<K: Clone + AsRef<str>>(ready: &[(K, u64)], max: usize, frame: u64, viewing: Option<&str>) -> Vec<K> {
     if ready.len() <= max {
         return vec![];
     }
-    let mut candidates: Vec<&(String, u64)> = ready.iter().filter(|(id, last)| Some(id.as_str()) != viewing && last + 3 < frame).collect();
+    let mut candidates: Vec<&(K, u64)> = ready.iter().filter(|(id, last)| Some(id.as_ref()) != viewing && last + 3 < frame).collect();
     candidates.sort_by_key(|(_, last)| *last);
     candidates.into_iter().take(ready.len() - max).map(|(id, _)| id.clone()).collect()
 }
@@ -30,12 +30,20 @@ pub const MAX_POSTERS: usize = 64;
 /// Webhook pictures kept as textures, apart from the attached ones: decoded at 96 px (36 KB each, about 9 MB in all).
 pub const MAX_ICONS: usize = 256;
 
+/// Tiles of the Files window kept as textures (at most 590 KB each, 47 MB in all), and how many are on their way at once: the rest are
+/// asked for when they are still drawn once one has arrived, so what was scrolled past is never fetched.
+pub const MAX_TILES: usize = 80;
+pub const TILES_IN_FLIGHT: usize = 4;
+
 /// What to fetch for a file that is shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Want {
     Picture,
     Video,
     Gif,
+    /// A grid tile, or a list line, of the Files window.
+    Tile,
+    Thumb,
 }
 
 /// A decoded animation: one texture per frame, how long each shows, and when it started (egui time) so it plays in a loop.
@@ -76,6 +84,8 @@ pub struct Pics {
     pub retry: HashMap<Key, (usize, f64)>,
     /// GIFs whose animation failed: from then on only their still preview is asked for.
     pub still_only: std::collections::HashSet<String>,
+    /// The Files window's pictures (`Key::Tile`, `Key::Thumb`), with the frame each was last drawn at: at most `MAX_TILES`, emptied when the window closes.
+    pub(crate) tiles: HashMap<Key, (PicState, u64)>,
     pub files_drawn: HashMap<String, u64>,
     /// Frame each sidebar avatar was last drawn at (for dropping the least recent textures).
     pub avatars_drawn: std::cell::RefCell<HashMap<String, u64>>,
@@ -117,6 +127,20 @@ impl App {
         }
     }
 
+    /// A tile is drawn: note it, or ask for it while fewer than `TILES_IN_FLIGHT` are on their way.
+    pub fn want_tile(&mut self, id: String, want: Want) {
+        let key = if want == Want::Thumb { Key::Thumb(id) } else { Key::Tile(id) };
+        if let Some(t) = self.pics.tiles.get_mut(&key) {
+            t.1 = self.frame;
+            return;
+        }
+        if self.pics.tiles.values().filter(|t| matches!(t.0, PicState::Loading)).count() >= TILES_IN_FLIGHT {
+            return;
+        }
+        self.pics.tiles.insert(key.clone(), (PicState::Loading, self.frame));
+        self.cmd(Cmd::Media(key));
+    }
+
     /// Keep at most `MAX_PICTURES` attached pictures, `MAX_POSTERS` video posters and `MAX_ICONS` webhook pictures decoded in memory (see
     /// `pictures_to_evict`).
     pub fn evict_pictures(&mut self) {
@@ -130,6 +154,10 @@ impl App {
         for id in gone {
             self.pics.files.remove(&id);
             self.pics.files_drawn.remove(&id);
+        }
+        let ready: Vec<(Key, u64)> = self.pics.tiles.iter().filter(|(_, t)| matches!(t.0, PicState::Ready(_))).map(|(k, t)| (k.clone(), t.1)).collect();
+        for key in pictures_to_evict(&ready, MAX_TILES, self.frame, None) {
+            self.pics.tiles.remove(&key);
         }
     }
 }

@@ -4,6 +4,11 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- The Files window keeps its own small pictures: it uses less memory and no longer fetches what you scrolled past.
+- Videos can be played from the Files window, and show their poster when the message list has already made one.
+- The Files window's search also asks your server, so older files are found without loading them all.
+- In the Files window, a burn-on-read file stays locked even on a server whose search engine lists it.
+- The file viewer keeps **Cancel all** and **Dismiss** inside a small window while files are saved.
 - Less waiting after a reconnect with thousands of channels: reading the channel list again takes 0.7 ms instead of 20 ms with 5,000 (mtl-i4nh), and the missed-message summary 0.4 ms instead of 57 ms with 8,500 (mtl-sgdn).
 - The first read of many long synced drafts is about a quarter faster (mtl-ttip).
 - With a screen reader on, custom status emoji pictures are fetched only for rows in view (mtl-2lzq).

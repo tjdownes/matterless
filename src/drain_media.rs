@@ -96,6 +96,7 @@ impl App {
                 Key::TeamIcon(id, stamp) if matches!(self.pics.team_icons.get(id), Some((s, PicState::Missing)) if s == stamp) => _ = self.pics.team_icons.remove(id),
                 Key::Emoji(id) => self.custom.forget_missing(id),
                 Key::Picture(id) if matches!(self.pics.files.get(id), Some(PicState::Missing)) => _ = self.pics.files.remove(id),
+                Key::Tile(_) | Key::Thumb(_) if matches!(self.pics.tiles.get(key), Some((PicState::Missing, _))) => _ = self.pics.tiles.remove(key),
                 _ => {} // shown meanwhile, or forgotten already (videos and animations are never tried again)
             }
         }
@@ -136,6 +137,12 @@ impl App {
                 self.custom.on_picture(id, t);
             }
             Key::Emoji(_) => {}
+            // (not asked for any more, or its message burned: dropped)
+            Key::Tile(_) | Key::Thumb(_) => {
+                if let Some(t) = self.pics.tiles.get_mut(&key) {
+                    t.0 = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("{key:?}"), p, &self.ctx)));
+                }
+            }
             Key::Picture(id) if matches!(self.pics.files.get(&id), Some(PicState::Animated(_))) => {}
             Key::Picture(id) | Key::Video(id) | Key::Gif(id) => {
                 let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("file-{id}"), p, &self.ctx)));

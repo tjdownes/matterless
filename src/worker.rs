@@ -776,7 +776,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             | Cmd::ThreadsList { .. } | Cmd::ThreadInfo { .. } | Cmd::ThreadFollow { .. } | Cmd::ThreadsReadAll(..) => run::unread(cmd, c, out)?,
         Cmd::SearchPosts { .. } | Cmd::Pin { .. } | Cmd::Flag { .. } | Cmd::PinnedList(..) | Cmd::SavedList { .. } | Cmd::DraftsFetch(..)
             | Cmd::DraftSave { .. } | Cmd::Flags => run::lists(cmd, c, out),
-        Cmd::Media(..) | Cmd::PlayVideo { .. } | Cmd::ForgetVideos(..) | Cmd::Pdf(..) | Cmd::SaveFile { .. } | Cmd::ChannelFiles { .. }
+        Cmd::Media(..) | Cmd::PlayVideo { .. } | Cmd::ForgetVideos(..) | Cmd::Pdf(..) | Cmd::SaveFile { .. } | Cmd::ChannelFiles { .. } | Cmd::PostKinds { .. }
             | Cmd::FileText { .. } | Cmd::PublicLink { .. } | Cmd::Upload { .. } => run::files(cmd, c, out),
         Cmd::Typing(..) | Cmd::Complete { .. } | Cmd::CommandList(..) | Cmd::Command { .. } | Cmd::PostAction(..) | Cmd::DialogSubmit { .. }
             | Cmd::DialogLookup { .. } | Cmd::DialogExecute { .. } => run::composing(cmd, c, out),
