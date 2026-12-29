@@ -35,6 +35,8 @@ A file read back is taken for hostile: at most its size limit is read, unknown f
 
 Before any work the folders above must be safe: the cache folder belongs to this user or root and nobody else may write to it (unless it is sticky, like `/tmp`), and `matterless` is a real folder of this user. If `matterless` is a link, or the cache folder is open to others, nothing is read, written or deleted there; the app says so when the switch is turned on, and at a sign-out if there is something it could not delete. A `matterless` folder of mine that others may write to is made owner-only.
 
+**On Windows owners and access rights are not checked** (`mine` and `closed` in `src/offline_dir.rs` say yes to everything): only that these are folders and, from `matterless` down, not links. What keeps other users out is the access list that `%LOCALAPPDATA%` has by default: the user, administrators and the system. If somebody has opened it to others, the app does not notice; they could delete the files, put older ones back, or swap a folder for a link just as the app deletes in it, but not read or forge the copy without the key. That is why the copy is not refused there.
+
 Then `offline`, the server's folder and the user's must each be a real folder that belongs to this user (Unix: the owner's id). A link in the place of one is unlinked, never followed. Files are opened without following a link or waiting for a pipe, and what they are is asked of the open file. If a folder cannot be made owner-only, nothing is written.
 
 ## Rules

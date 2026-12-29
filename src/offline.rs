@@ -575,8 +575,9 @@ pub fn trouble() -> Option<String> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::attach;
-    use crate::offline_dir::{HELD, above, hold, lock_file};
+    #[cfg(unix)]
+    use crate::offline_dir::above;
+    use crate::offline_dir::{HELD, hold, lock_file};
 
     /// A folder of this test's own, set as the place for copies on this thread.
     pub fn place_for_copies(name: &str) -> PathBuf {
@@ -606,14 +607,18 @@ pub mod tests {
         lock(&JOBS).iter().filter(|j| j.0.starts_with(root)).count()
     }
 
-    /// Everything written below `dir`, sealed or not, names of files included.
+    /// Everything written below `dir`, sealed or not, names of files included. With the files to itself: a thread may be deleting them.
     pub fn on_disk(dir: &Path) -> String {
-        let mut all = String::new();
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            all += &format!("{}\n", e.path().display());
-            all += &if e.path().is_dir() { on_disk(&e.path()) } else { text_of(&e.path()) };
+        fn all(dir: &Path) -> String {
+            let mut text = String::new();
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                text += &format!("{}\n", e.path().display());
+                text += &if e.path().is_dir() { all(&e.path()) } else { text_of(&e.path()) };
+            }
+            text
         }
-        all
+        let _disk = disk();
+        all(dir)
     }
 
     pub fn post(channel: &str, id: &str, at: i64, more: serde_json::Value) -> Post {
@@ -1051,7 +1056,7 @@ pub mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             let (p2, f2) = (p.clone(), file.clone());
             std::thread::spawn(move || {
-                let opened = attach::open_plain(&f2).map(|f| f.metadata().unwrap().is_file()); // (swapped in after the first look at it)
+                let opened = crate::attach::open_plain(&f2).map(|f| f.metadata().unwrap().is_file()); // (swapped in after the first look at it)
                 let _ = tx.send((opened.is_ok_and(|file| file), p2.page("c1").is_some()));
             });
             assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)), Ok((false, false)));

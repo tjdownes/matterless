@@ -75,6 +75,7 @@ pub fn make_base(root: &Path) -> bool {
 
 /// Make this one folder, owner only.
 pub fn make(dir: &Path) -> bool {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
