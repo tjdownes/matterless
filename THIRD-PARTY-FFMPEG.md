@@ -9,9 +9,8 @@ The macOS app (`matterless.app`, in the dmg) contains, in `Contents/Frameworks`,
 | Package (Homebrew formula) | Version | Licence (SPDX, as Homebrew declares it) | Upstream | Libraries in the app |
 |---|---|---|---|---|
 | dav1d | 1.5.5 | BSD-2-Clause | https://code.videolan.org/videolan/dav1d | libdav1d.7.dylib |
-| ffmpeg | 9.1_1 | GPL-3.0-or-later | https://ffmpeg.org/ | libavcodec.63.dylib, libavdevice.63.dylib, libavfilter.12.dylib, libavformat.63.dylib, libavutil.61.dylib, libswresample.7.dylib, libswscale.10.dylib |
+| ffmpeg | 9.1_1 | GPL-3.0-or-later | https://ffmpeg.org/ | libavcodec.63.dylib, libavformat.63.dylib, libavutil.61.dylib, libswresample.7.dylib, libswscale.10.dylib |
 | lame | 4.1 | LGPL-2.0-or-later | https://lame.sourceforge.io/ | libmp3lame.0.dylib |
-| libvmaf | 3.2.1 | BSD-2-Clause-Patent | https://github.com/Netflix/vmaf | libvmaf.3.dylib |
 | libvpx | 1.17.0 | BSD-3-Clause | https://www.webmproject.org/code/ | libvpx.12.dylib |
 | mpg123 | 1.34.1 | LGPL-2.1-only | https://www.mpg123.de/ | libmpg123.0.dylib |
 | openssl@4 | 4.1.1 | Apache-2.0 | https://openssl-library.org | libcrypto.4.dylib, libssl.4.dylib |
@@ -2418,55 +2417,6 @@ in this folder). The easiest way to do this is to:
 
 ### Text 9
 
-Used by: libvmaf (LICENSE)
-
-```text
-LICENSE - BSD+Patent
-SPDX short identifier: BSD-2-Clause-Patent
-
-Note: This license is designed to provide: a) a simple permissive license; b) that is compatible with the GNU General
-Public License (GPL), version 2; and c) which also has an express patent grant included.
-
-Copyright (c) 2020 Netflix, Inc.
-
-Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
-following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following
-disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following
-disclaimer in the documentation and/or other materials provided with the distribution.
-
-Subject to the terms and conditions of this license, each copyright holder and contributor hereby grants to those
-receiving rights under this license a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable (except
-for failure to satisfy the conditions of this license) patent license to make, have made, use, offer to sell, sell,
-import, and otherwise transfer this software, where such license applies only to those patent claims, already acquired
-or hereafter acquired, licensable by such copyright holder or contributor that are necessarily infringed by:
-
-(a) their Contribution(s) (the licensed copyrights of copyright holders and non-copyrightable additions of contributors,
-in source or binary form) alone; or
-
-(b) combination of their Contribution(s) with the work of authorship to which such Contribution(s) was added by such
-copyright holder or contributor, if, at the time the Contribution is added, such addition causes such combination to be
-necessarily infringed. The patent license shall not apply to any other combinations which include the Contribution.
-
-Except as expressly stated above, no rights or licenses from any copyright holder or contributor is granted under this
-license, whether expressly, by implication, estoppel or otherwise.
-
-DISCLAIMER
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
-INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
-WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-```
-
-### Text 10
-
 Used by: libvpx (LICENSE)
 
 ```text
@@ -2502,7 +2452,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 11
+### Text 10
 
 Used by: mpg123 (COPYING)
 
@@ -3281,7 +3231,7 @@ POSSIBILITY OF SUCH DAMAGES.
      END OF TERMS AND CONDITIONS
 ```
 
-### Text 12
+### Text 11
 
 Used by: openssl@4 (LICENSE.txt)
 
@@ -3464,7 +3414,7 @@ Used by: openssl@4 (LICENSE.txt)
    END OF TERMS AND CONDITIONS
 ```
 
-### Text 13
+### Text 12
 
 Used by: opus (COPYING)
 
@@ -3515,7 +3465,7 @@ Broadcom Corporation:
 https://datatracker.ietf.org/ipr/1526/
 ```
 
-### Text 14
+### Text 13
 
 Used by: svt-av1 (LICENSE-BSD2.md)
 
@@ -3548,7 +3498,7 @@ ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 15
+### Text 14
 
 Used by: svt-av1 (LICENSE.md)
 
@@ -3587,7 +3537,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 16
+### Text 15
 
 Used by: x264 (COPYING)
 
@@ -3934,7 +3884,7 @@ library.  If this is what you want to do, use the GNU Library General
 Public License instead of this License.
 ```
 
-### Text 17
+### Text 16
 
 Used by: x265 (COPYING)
 
@@ -4284,7 +4234,7 @@ This program is also available under a commercial proprietary license.
 For more information, contact us at license @ x265.com.
 ```
 
-### Text 18
+### Text 17
 
 Used by: xz (COPYING)
 
@@ -4359,7 +4309,7 @@ XZ Utils Licensing
     The contact information is in the README file.
 ```
 
-### Text 19
+### Text 18
 
 Used by: xz (COPYING.0BSD)
 
@@ -4377,7 +4327,7 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Text 20
+### Text 19
 
 Used by: xz (COPYING.GPLv2)
 
@@ -4722,7 +4672,7 @@ library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
 ```
 
-### Text 21
+### Text 20
 
 Used by: xz (COPYING.GPLv3)
 
@@ -5403,7 +5353,7 @@ Public License instead of this License.  But first, please read
 <https://www.gnu.org/licenses/why-not-lgpl.html>.
 ```
 
-### Text 22
+### Text 21
 
 Used by: xz (COPYING.LGPLv2.1)
 

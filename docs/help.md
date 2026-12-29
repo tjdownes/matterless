@@ -136,7 +136,7 @@ Starting the app with `MATTERLESS_TOKEN_FILE=1` stores the sign-in in `session.j
 - If your session has expired, you will see "Your session expired. Please log in again." with your server and username filled in.
 - Closing the app without signing out does not end the session on the server; it stays valid until it expires, so use **Sign out** on a shared computer. **Sign out** (the arrow at the bottom of the sidebar) removes the saved token and asks the server to end the session. If the server does not confirm it (for example you are offline), the sign-in screen says so: the server session may stay valid until it expires, and you can end it in Mattermost under **Profile > Security > View and Log Out of Active Sessions**.
 
-On a Mac, the first time you may be asked whether matterless can use the keychain. Choose **Always Allow**.
+On a Mac, the first time you may be asked whether matterless can use the keychain. Choose **Always Allow**. If it asks for the "login" keychain password at every start, usually twice, the saved sign-in was made by another copy of the app (one you built yourself, for example), and macOS only trusts the copy that made it. Remove it in Terminal with `security delete-generic-password -s matterless` (once per saved server, until it says the item could not be found), then sign in again. A copy you build yourself is signed differently each time: start it with `MATTERLESS_TOKEN_FILE=1` or `MATTERLESS_NO_KEYCHAIN=1` so that it leaves the keychain alone.
 
 ## Several servers
 
