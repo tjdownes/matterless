@@ -73,8 +73,10 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - Two tests use `mmctl --local` through `docker exec`: for `RestrictSystemAdmin`, which no administrator can take back, and to see that a secret was stored.
 - `compose.yaml` turns on the server's feature flag for weekly scheduled messages, which 12.2.1 leaves off.
 - Under emulation the server can crash or hang while Docker still calls it healthy (then every request times out). It holds its garbage
-  collector back because of that and grows by about 1.3 GiB per run, so `test` restarts it first. Only one
-  `test` runs at a time, whichever checkout it is started from.
+  collector back because of that: its memory climbs to the 8 GiB target within about 5 minutes of a run and stays there (the container's limit is
+  10 GiB), so `test` restarts it first. Only one `test` runs at a time, whichever checkout it is started from.
+- If runs start failing by timeout, a different test or two each time and no error from the app, restart Docker (Colima or Docker Desktop, or the
+  computer): on 2026-12-27 seven runs in a row failed so in a virtual machine that had been up for days, and after a reboot all 130 passed.
 
 ## Covered
 
