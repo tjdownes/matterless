@@ -666,3 +666,25 @@ fn the_sweep_removes_only_our_old_entries_and_never_follows_links() {
     assert!(!part.exists() && d.join(".matterless-x.part").exists() && d.join("matterless-12-345.part").exists());
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn every_message_of_a_long_list_is_asked_about_once() {
+    let ctx = egui::Context::default();
+    let mut app = demo::app(&ctx, "main");
+    demo::frame(&mut app, vec![]);
+    let (tx, sent) = std::sync::mpsc::channel();
+    app.tx = tx;
+    app.caps.burn = false;
+    let rows = (0..450).map(|n| Row { id: format!("f-{n}"), post: format!("unheld-{n}"), raw_name: "a.txt".into(), name: "a.txt".into(), size: 1, user_id: String::new(), create_at: 1, thumb: false, video: false }).collect();
+    app.open_files();
+    app.demo_files(rows);
+    let asked = || sent.try_iter().filter_map(|c| match c { Cmd::PostKinds { ids, seq } => Some((ids, seq)), _ => None }).collect::<Vec<_>>();
+    assert!(asked().is_empty(), "burn on read is not offered yet");
+    app.on_burn_offered(true, 600);
+    let calls = asked();
+    assert_eq!(calls.iter().map(|c| c.0.len()).collect::<Vec<_>>(), [200, 200, 50]);
+    assert_eq!(calls.iter().flat_map(|c| &c.0).collect::<std::collections::HashSet<_>>().len(), 450);
+    calls.iter().for_each(|(ids, seq)| app.on_post_kinds(*seq, ids, Ok(vec![])));
+    assert!(asked().is_empty(), "what the server leaves out is not asked for again by itself");
+    assert!(app.is_burn_file("f-449"));
+}

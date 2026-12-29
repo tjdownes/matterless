@@ -401,6 +401,12 @@ fn files_of_one_channel() {
     assert_eq!(there.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [elsewhere.as_str()]);
     let direct = bob.channel_files(&team, &dm.id, &dm.name, 0, "").unwrap();
     assert!(direct.rows.iter().any(|r| r.id == private), "a direct message's file was not found");
+    // the window's search (words as it sends them: the start of a name is enough), and the question about the messages of files
+    let found = bob.channel_files(&team, &channel.id, &channel.name, 0, "note").unwrap();
+    assert_eq!(found.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [text.as_str()]);
+    let asked = [private_post.clone(), "abcdefghijklmnopqrstuvwxyz".to_string()];
+    let posts = bob.posts_by_ids(&asked).unwrap();
+    assert_eq!(posts.iter().map(|p| (p.id.as_str(), crate::priority::is_burn(p))).collect::<Vec<_>>(), [(private_post.as_str(), false)]);
     alice.delete_post(&private_post).unwrap();
 }
 

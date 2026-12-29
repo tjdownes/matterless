@@ -21,7 +21,7 @@ const RAW_CHARS: usize = 300;
 pub const MAX_SAVE: u64 = 100 << 20;
 /// Files asked for per page of the channel list, and the most rows one window keeps (a row is a few hundred bytes; with the longest names a hostile server can send about 2.4 KB, 12 MB in all).
 const PER_PAGE: usize = 50;
-/// Messages whose kind is asked for at once (`check_posts`).
+/// Message ids in one request for their kinds (`check_posts`).
 const POSTS_ASKED: usize = 200;
 /// Files saved at once; "Save all" keeps the others waiting.
 const MAX_BUSY: usize = 4;
@@ -987,20 +987,25 @@ impl App {
         if !self.caps.burn {
             return;
         }
+        // (one pass over the loaded messages, however many files: not one search per file)
+        let wanted: HashSet<&str> = new.iter().map(|f| f.1.as_str()).collect();
+        let loaded = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter()));
+        let held: HashMap<&str, bool> = loaded.filter(|p| wanted.contains(p.id.as_str())).map(|p| (p.id.as_str(), crate::priority::is_burn(p))).collect();
         for (file, post) in new.iter().filter(|f| !f.1.is_empty()) {
-            match self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == *post) {
-                Some(p) if crate::priority::is_burn(p) => _ = self.burn.files.borrow_mut().insert(file.clone()),
-                Some(_) => {}
+            match held.get(post.as_str()) {
+                Some(true) => _ = self.burn.files.borrow_mut().insert(file.clone()),
+                Some(false) => {}
                 None => _ = self.fl.locked.insert(file.clone(), post.clone()),
             }
         }
         // (all that are still locked and not asked about already: one that was not answered is asked for again)
         let ids: HashSet<&String> = self.fl.locked.values().filter(|p| !self.fl.asked.contains(*p)).collect();
-        let ids: Vec<String> = ids.into_iter().take(POSTS_ASKED).cloned().collect();
-        if !ids.is_empty() {
+        let ids: Vec<String> = ids.into_iter().cloned().collect();
+        // (all of them now: asking again from the answer would loop on the messages the server leaves out)
+        for ids in ids.chunks(POSTS_ASKED) {
             self.fl.asked.extend(ids.iter().cloned());
             self.fl.check_failed = false;
-            self.cmd(Cmd::PostKinds { ids, seq: self.fl.seq });
+            self.cmd(Cmd::PostKinds { ids: ids.to_vec(), seq: self.fl.seq });
         }
     }
 
