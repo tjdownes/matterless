@@ -191,6 +191,7 @@ What it may never change, or 0.6.0 refuses the whole manifest or offers nothing:
 
 1. Make the new pair (`cargo run -p update-tool -- keygen <new folder>`) and put the new public key in `src/update_key.rs`. Leave the secret `UPDATE_SIGNING_KEY` as it is: this release is signed with the old key, which installed copies check with.
 2. Release it, and run `manifest.yml` with `verify_key` set to the OLD public key (by hand: `UPDATE_VERIFY_KEY=<old public key>`). Without it `tools/make-manifest.sh` checks against the new key and stops.
+(Copies that already have the new key fail the update check until the next release.)
 3. Once it is published, set `UPDATE_SIGNING_KEY` to the new private key. Later releases leave `verify_key` empty.
 
 Copies that skip the release in between can never verify a later manifest and have to be downloaded by hand, so publish the next release as late as you can.

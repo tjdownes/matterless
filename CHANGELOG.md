@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- A linked GIF, or a link card with one, is no longer offered to load and then refused.
+- Release tools: a release that changes the update signing key can be signed and checked with the old key.
 - The Files window keeps its own small pictures: it uses less memory and no longer fetches what you scrolled past.
 - Videos can be played from the Files window, and show their poster when the message list has already made one.
 - The Files window's search also asks your server, so older files are found without loading them all.
@@ -23,7 +25,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - The Files window is a file browser: a grid of pictures or a list, search, filters, sort, a menu per file, and saving several at once.
 - **Update check (Linux):** if the system says the downloaded program is busy ("text file busy"), the check tries again within its time limit instead of refusing the update. Seen, as far as we can tell, only in an automatic test.
 - **Security (Linux), known problem, now smaller:** a flaw in the D-Bus library (RUSTSEC-2026-0724) lets another program running as you cut the app's connections to the desktop until it is restarted. The launcher count, Away by idle time, the desktop's settings (motion, text size, clock) and notifications now use the fixed version (6.9.0). The tray icon, saved sign-ins and the screen reader can still stop working: their libraries need the older one. Nothing is exposed.
-- **Closing the window on Linux (X11) no longer hides it behind a tray icon that stopped answering:** the app asks its own icon first, and quits if it does not answer, as it does without an icon. Tried with a test program against a D-Bus daemon only, not in the whole app or on a real desktop.
+- **Closing the window on Linux (X11) no longer hides it behind a tray icon that stopped answering:** the app asks its own icon first; if it does not answer, the app makes it again once, and quits if that does not work, as it does without an icon. Tried with a test program against a D-Bus daemon only, not in the whole app or on a real desktop.
 
 ## 0.6.0 (2026-12-28)
 
