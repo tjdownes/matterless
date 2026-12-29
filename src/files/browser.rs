@@ -75,8 +75,9 @@ pub(crate) struct Filter {
 
 /// The rows that pass the filter, in the order asked for, as indexes into `rows` (which are newest first).
 pub(crate) fn arrange(rows: &[Row], f: &Filter) -> Vec<usize> {
-    let q = f.query.trim().to_lowercase();
-    let pass = |r: &Row| (q.is_empty() || r.name.to_lowercase().contains(&q)) && f.kind.is_none_or(|k| kind_of(r) == k) && (f.person.is_empty() || r.user_id == f.person);
+    let words = plain_words(&f.query).to_lowercase();
+    let named = |name: &str| words.split_whitespace().all(|w| name.contains(w));
+    let pass = |r: &Row| (words.is_empty() || named(&r.name.to_lowercase())) && f.kind.is_none_or(|k| kind_of(r) == k) && (f.person.is_empty() || r.user_id == f.person);
     let mut shown: Vec<usize> = (0..rows.len()).filter(|&i| pass(&rows[i])).collect();
     match f.sort {
         Sort::Newest => {}
@@ -174,6 +175,7 @@ struct Out {
     more: bool,
     /// "Retry", "Load more", "Clear filters", "Clear selection", "Save N files", Cmd/Ctrl+A.
     retry: bool,
+    research: bool,
     asked: bool,
     unfilter: bool,
     clear: bool,
@@ -241,7 +243,7 @@ fn one_line(ui: &egui::Ui, text: &str, size: f32, color: Color32, width: f32) ->
 
 impl Draw<'_> {
     fn burn(&self, id: &str) -> bool {
-        self.burning.contains(id) || self.app.burn.files.borrow().contains(id)
+        self.burning.contains(id) || self.app.burn.files.borrow().contains(id) || self.app.fl.locked.contains_key(id)
     }
 
     fn prim(&self, r: &Row) -> Primary {
@@ -306,7 +308,8 @@ impl Draw<'_> {
         let short = date.as_ref().map_or_else(String::new, |d| short_date(d, self.year));
         let full = || date.as_ref().map_or_else(String::new, |d| crate::settings::format_date_time(d, self.twelve, true)); // (only a tooltip or a screen reader asks)
         let size = media::human_size(r.size);
-        let note = if burn { ", burn-on-read: view it at its message" } else if risky { ", program or script: only Save" } else { "" };
+        let checking = self.app.fl.locked.contains_key(&r.id);
+        let note = if checking { ", its message is not checked yet" } else if burn { ", burn-on-read: view it at its message" } else if risky { ", program or script: only Save" } else { "" };
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, picked, format!("{}, {}, {size}, from {who}, {}{note}, {} of {}", r.name, kind_of(r).word(), full(), idx + 1, self.n)));
         if self.look.focus.as_deref() == Some(r.id.as_str()) {
             resp.request_focus();
@@ -372,7 +375,7 @@ impl Draw<'_> {
             ui.painter().rect_stroke(rect, 8, Stroke::new(1.0, p.accent), egui::StrokeKind::Inside);
         }
         // (who sent it is in the list view, the tooltip and the filter: a tile's line stays short enough never to be cut)
-        let flag = if burn { "burn-on-read" } else if risky { "only Save" } else { "" };
+        let flag = if checking { "checking…" } else if burn { "burn-on-read" } else if risky { "only Save" } else { "" };
         let flag_color = if risky && !burn { p.away } else { p.muted };
         let mark;
         if grid {
@@ -400,7 +403,7 @@ impl Draw<'_> {
             };
             let (who_w, date_w) = (132.0, 92.0);
             if burn {
-                cell(who_w + GAP + date_w, "burn-on-read: view it at its message", flag_color, false);
+                cell(who_w + GAP + date_w, if checking { "checking its message…" } else { "burn-on-read: view it at its message" }, flag_color, false);
             } else if risky {
                 cell(who_w + GAP + date_w, "program or script: only Save", flag_color, false);
             } else {
@@ -432,7 +435,7 @@ impl Draw<'_> {
         crate::kit::menu(ui);
         let note = |ui: &mut egui::Ui, text: &str| drop(ui.label(RichText::new(text).size(11.5).color(pal().away)));
         if burn {
-            note(ui, "Burn-on-read: view it at its message");
+            note(ui, if self.app.fl.locked.contains_key(&r.id) { "Not checked yet: view it at its message" } else { "Burn-on-read: view it at its message" });
         } else {
             match prim {
                 Primary::View if menu_item(ui, "Preview") => out.act = Some(Act::View(preview::row_info(r))),
@@ -559,7 +562,9 @@ impl App {
     /// The channel's files window.
     pub fn files_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut dlg) = self.fl.dlg.take() else {
-            self.pics.tiles.clear(); // (however the window closed)
+            // however the window closed. Those on their way stay: opened again, they count, so no more than a few are ever queued
+            self.pics.tiles.retain(|_, t| matches!(t.0, PicState::Loading));
+            self.fl.locked.clear(); // (elsewhere a file is judged by its message, which is there)
             return;
         };
         self.files_refresh(&mut dlg);
@@ -606,7 +611,7 @@ impl App {
         let idle = dlg.more && !dlg.loading && dlg.error.is_none();
         let unasked = dlg.grew && dlg.auto < AUTO_PAGES;
         // (with words in the box the server is asked for them: walking the pages is then only for a search that failed)
-        let words = look.filter.query.trim();
+        let words = plain_words(&look.filter.query);
         let search = words.chars().count() >= SEARCH_LEAST;
         let pending = search && (dlg.searching || words != dlg.sought);
         let may_more = idle && unasked && (!search || dlg.search_failed);
@@ -659,7 +664,11 @@ impl App {
             }
             said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &look.said));
             crate::a11y::live(&said, ui.ctx(), egui::accesskit::Live::Polite);
-            if idle && !unasked {
+            if search && dlg.search_failed && !dlg.searching {
+                out.research = crate::kit::secondary(ui, "Retry search", true);
+            }
+            // (also while words are typed: the search takes only the server's first matches)
+            if idle && (!unasked || (search && !dlg.search_failed)) {
                 out.asked = crate::kit::secondary(ui, "Load more", true);
             }
             if some > 0 {
@@ -753,7 +762,7 @@ impl App {
         let mut jump = None;
         // (one pass over the messages for a selection, not one per file)
         let selecting = out.all || matches!(out.act, Some(Act::Toggle(_) | Act::Range(_)));
-        let burn: HashSet<String> = if selecting { self.burn_files_shown().map(str::to_string).chain(self.burn.files.borrow().iter().cloned()).collect() } else { HashSet::new() };
+        let burn: HashSet<String> = if selecting { self.burn_files_shown().map(str::to_string).chain(self.burn.files.borrow().iter().cloned()).chain(self.fl.locked.keys().cloned()).collect() } else { HashSet::new() };
         match out.act {
             Some(Act::Toggle(i)) => {
                 if let Some(id) = id_at(look, i).filter(|id| !burn.contains(id)) {
@@ -812,14 +821,25 @@ impl App {
         if look.picked.is_empty() {
             look.anchor = None; // (however the selection went: a later Shift+click starts a new one)
         }
-        let words = dlg.look.filter.query.trim();
+        if out.research {
+            dlg.sought.clear(); // (the same words are asked again)
+        }
+        let words = plain_words(&dlg.look.filter.query);
         let mut search = None;
-        if words.chars().count() >= SEARCH_LEAST && !dlg.searching && words != dlg.sought {
+        if words.chars().count() < SEARCH_LEAST {
+            if !dlg.sought.is_empty() || !dlg.found.is_empty() {
+                dlg.rows.retain(|r| !dlg.found.contains(&r.id));
+                dlg.found.clear();
+                dlg.sought.clear();
+                (dlg.search_failed, dlg.look.stale) = (false, true);
+                ui.ctx().request_repaint();
+            }
+        } else if !dlg.searching && words != dlg.sought {
             let wait = dlg.look.typed + SEARCH_WAIT - ui.input(|i| i.time);
             if wait > 0.0 {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
             } else {
-                search = Some(words.to_string());
+                search = Some(words);
             }
         }
         if !close && jump.is_none() {
@@ -882,6 +902,9 @@ mod tests {
         let f = Filter::default();
         assert_eq!(ids(&f), "abcd", "newest first is the rows' own order");
         assert_eq!(ids(&Filter { query: " ZEBRA ".into(), ..f.clone() }), "ad");
+        // (the words as the server takes them: any order, operators and quotes as text)
+        assert_eq!(ids(&Filter { query: "\"notes\" zebra".into(), ..f.clone() }), "d");
+        assert_eq!(ids(&Filter { query: "-apple *".into(), ..f.clone() }), "b");
         assert_eq!(ids(&Filter { kind: Some(Kind::Document), ..f.clone() }), "bd");
         assert_eq!(ids(&Filter { person: "u-2".into(), ..f.clone() }), "d");
         assert_eq!(ids(&Filter { query: "zebra".into(), kind: Some(Kind::Picture), person: "u-2".into(), ..f.clone() }), "");
@@ -1285,6 +1308,24 @@ mod tests {
         let seen = run(&mut app);
         assert!(seen.iter().any(|(l, _)| l.contains(&format!("1 of {} files", PER_PAGE + 1))), "{seen:?}");
         assert!(asked().is_empty(), "and not asked again");
+        // the server's first matches are not all: older pages can still be loaded, and what only the search brought goes with the words
+        click(&ctx, &mut app, "Load more", Default::default());
+        let more = asked();
+        assert_eq!(more.iter().map(|c| (c.1.as_str(), c.2)).collect::<Vec<_>>(), [("", 1)]);
+        app.on_channel_files(more[0].0.clone(), 1, more[0].3, Ok(Page { sent: PER_PAGE, rows: vec![] })); // (there is more)
+        let held = |app: &App| app.fl.dlg.as_ref().unwrap().rows.iter().any(|r| r.id == "old");
+        app.fl.dlg.as_mut().unwrap().look.filter.query.clear();
+        app.fl.dlg.as_mut().unwrap().look.stale = true;
+        run(&mut app);
+        assert!(!held(&app) && app.fl.dlg.as_ref().unwrap().rows.len() == PER_PAGE);
+        // the same words are then asked again
+        click(&ctx, &mut app, "Search file names", Default::default());
+        frame(&ctx, &mut app, vec![egui::Event::Text("plan".into())], Default::default());
+        run(&mut app);
+        let calls = asked();
+        assert_eq!(calls.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["plan"]);
+        app.on_files_found(calls[0].0.clone(), calls[0].3, Ok(Page { sent: 1, rows: vec![row("old", "plan.pdf", false)] }));
+        assert!(held(&app));
         // an answer for a window since closed is dropped; a search that fails says so and walks the pages as before
         app.on_files_found(calls[0].0.clone(), calls[0].3 + 1, Ok(Page { sent: 1, rows: vec![row("x", "plan.txt", false)] }));
         frame(&ctx, &mut app, vec![egui::Event::Text("x".into())], Default::default());
@@ -1292,13 +1333,10 @@ mod tests {
         let calls = asked();
         assert_eq!(calls[0].1, "planx");
         app.on_files_found(calls[0].0.clone(), calls[0].3, Err("no".into()));
-        run(&mut app);
-        let pages = asked();
-        assert_eq!(pages.iter().map(|c| (c.1.as_str(), c.2)).collect::<Vec<_>>(), [("", 1)]);
-        app.on_channel_files(pages[0].0.clone(), 1, pages[0].3, Ok(Page::default()));
         let seen = run(&mut app);
-        assert!(seen.iter().any(|(l, _)| l.contains("the server search failed")), "{seen:?}");
-        assert_eq!(app.fl.dlg.as_ref().unwrap().rows.len(), PER_PAGE + 1);
+        assert!(seen.iter().any(|(l, _)| l.contains("the server search failed")) && seen.iter().any(|(l, _)| l == "Load more"), "{seen:?}");
+        click(&ctx, &mut app, "Retry search", Default::default());
+        assert_eq!(asked().iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["planx"]);
     }
 
     #[test]

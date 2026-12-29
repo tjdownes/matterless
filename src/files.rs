@@ -21,6 +21,8 @@ const RAW_CHARS: usize = 300;
 pub const MAX_SAVE: u64 = 100 << 20;
 /// Files asked for per page of the channel list, and the most rows one window keeps (a row is a few hundred bytes; with the longest names a hostile server can send about 2.4 KB, 12 MB in all).
 const PER_PAGE: usize = 50;
+/// Messages whose kind is asked for at once (`check_posts`).
+const POSTS_ASKED: usize = 200;
 /// Files saved at once; "Save all" keeps the others waiting.
 const MAX_BUSY: usize = 4;
 const MAX_ROWS: usize = 5000;
@@ -522,10 +524,15 @@ pub struct Page {
 /// So many words of the search box go to the server.
 const SEARCH_WORDS: usize = 10;
 
-/// What was typed, as the file search takes it: operators (`from:`, `-word`, quotes) are read as text, and each word matches from its start.
-pub fn search_words(typed: &str) -> String {
+/// The words of what was typed, for the server and for the filter here: operators (`from:`, `-word`, quotes) are read as text.
+pub fn plain_words(typed: &str) -> String {
     let plain = typed.replace([':', '"', '*'], " ");
-    plain.split_whitespace().map(|w| w.trim_start_matches('-')).filter(|w| !w.is_empty()).take(SEARCH_WORDS).map(|w| format!("{w}*")).collect::<Vec<_>>().join(" ")
+    plain.split_whitespace().map(|w| w.trim_start_matches('-')).filter(|w| !w.is_empty()).take(SEARCH_WORDS).collect::<Vec<_>>().join(" ")
+}
+
+/// `plain_words` as the file search takes them: each matches from its start.
+pub fn search_words(typed: &str) -> String {
+    plain_words(typed).split_whitespace().map(|w| format!("{w}*")).collect::<Vec<_>>().join(" ")
 }
 
 /// The request body: files in a channel (`channel_ids`, and the `in:` search operator for servers that only know that), newest
@@ -614,6 +621,8 @@ struct Dlg {
     sought: String,
     searching: bool,
     search_failed: bool,
+    /// Files only a search brought (no page had them): they go when the box is cleared, or the list would have gaps in its dates.
+    found: HashSet<String>,
     /// What of them is shown, and how (`browser.rs`).
     look: browser::Look,
 }
@@ -640,6 +649,8 @@ pub struct State {
     /// "Save all": the files still to start (id, name as the server wrote it), and the count so far.
     queue: std::collections::VecDeque<(String, String)>,
     batch: Option<Batch>,
+    /// Files of the window whose message is not known yet (file id, message id): nothing is done with them (`check_posts`).
+    locked: HashMap<String, String>,
     /// Grid or list, until the session ends.
     view: browser::View,
     pub note: Option<Note>,
@@ -791,7 +802,7 @@ impl App {
     /// Is this file attached to a burn-on-read post that is seen by this session (`BurnState::files`, which also covers the Files window, search and the lists) or on screen? Such files are view only: no Save, no
     /// Open, so no copy of one is ever written to Downloads or to the open folder.
     pub fn is_burn_file(&self, id: &str) -> bool {
-        self.burn.files.borrow().contains(id) || self.burn_files_shown().any(|f| f == id)
+        self.burn.files.borrow().contains(id) || self.fl.locked.contains_key(id) || self.burn_files_shown().any(|f| f == id)
     }
 
     /// Ids of the files of the burn-on-read posts loaded now.
@@ -952,6 +963,7 @@ impl App {
         let (Some(channel), Some(team)) = (self.current.clone(), self.team_id().map(str::to_string)) else { return };
         let (title, name) = self.channels.iter().find(|c| c.id == channel).map_or_else(|| ("this channel".to_string(), String::new()), |c| (clean_name(&self.label(c)), c.name.clone()));
         self.fl.seq += 1;
+        self.fl.locked.clear();
         self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), loading: true, ..Default::default() });
         self.cmd(Cmd::ChannelFiles { team, channel, name, words: String::new(), page: 0, seq: self.fl.seq });
     }
@@ -963,6 +975,45 @@ impl App {
             let seq = self.fl.seq;
             self.on_channel_files(c, 0, seq, Ok(Page { sent: rows.len(), rows }));
         }
+    }
+
+    /// A server with a search engine also lists the files of burn-on-read messages (its own database search does not), and nothing in a
+    /// file says so. So where the feature is offered, a file (file id, message id) of a message not held here is locked like one of them
+    /// until the server has said what its message is.
+    fn check_posts(&mut self, new: &[(String, String)]) {
+        if !self.caps.burn {
+            return;
+        }
+        for (file, post) in new.iter().filter(|f| !f.1.is_empty()) {
+            match self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).find(|p| p.id == *post) {
+                Some(p) if crate::priority::is_burn(p) => _ = self.burn.files.borrow_mut().insert(file.clone()),
+                Some(_) => {}
+                None => _ = self.fl.locked.insert(file.clone(), post.clone()),
+            }
+        }
+        // (all that are still locked: one that was not answered is asked for again)
+        let ids: HashSet<&String> = self.fl.locked.values().collect();
+        let ids: Vec<String> = ids.into_iter().take(POSTS_ASKED).cloned().collect();
+        if !ids.is_empty() {
+            self.cmd(Cmd::PostKinds { ids, seq: self.fl.seq });
+        }
+    }
+
+    /// The server's answer to `check_posts`. A message it leaves out, or an error, keeps the file locked.
+    pub fn on_post_kinds(&mut self, seq: u64, result: Result<Vec<Post>, String>) {
+        let Ok(posts) = result else { return };
+        if seq != self.fl.seq {
+            return;
+        }
+        let burns: HashMap<&str, bool> = posts.iter().map(|p| (p.id.as_str(), crate::priority::is_burn(p))).collect();
+        let mut burning = self.burn.files.borrow_mut();
+        self.fl.locked.retain(|file, post| {
+            let Some(&burn) = burns.get(post.as_str()) else { return true };
+            if burn {
+                burning.insert(file.clone());
+            }
+            false
+        });
     }
 
     /// The next page (`retry` false) or the page that failed, again (`retry` true; also the first page).
@@ -1004,23 +1055,30 @@ impl App {
         d.searching = false;
         match result {
             Err(_) => d.search_failed = true, // (the loaded files are still searched, and the window says so)
-            Ok(p) => self.add_files(p.rows),
+            Ok(p) => {
+                let known: HashSet<&str> = d.rows.iter().map(|r| r.id.as_str()).collect();
+                let new: Vec<String> = p.rows.iter().filter(|r| !known.contains(r.id.as_str())).map(|r| r.id.clone()).collect();
+                d.found.extend(new);
+                self.add_files(p.rows);
+            }
         }
     }
 
     /// Put rows into the open window, newest first: never a file twice, one that is gone, or more than `MAX_ROWS`.
     fn add_files(&mut self, rows: Vec<Row>) {
         let Some(d) = self.fl.dlg.as_mut() else { return };
-        let mut who = Vec::new();
+        let (mut who, mut new) = (Vec::new(), Vec::new());
         let known: HashSet<String> = d.rows.iter().map(|r| r.id.clone()).collect(); // (not a pass over the rows per new one)
         for r in rows {
             if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.dels.ids.contains(&r.post) && !known.contains(&r.id) {
                 who.push(r.user_id.clone());
+                new.push((r.id.clone(), r.post.clone()));
                 d.rows.push(r);
             }
         }
         d.rows.sort_by_key(|r| std::cmp::Reverse(r.create_at));
         d.look.stale = true;
+        self.check_posts(&new);
         for u in who.into_iter().filter(|u| !u.is_empty()) {
             self.lookup(&u);
         }
@@ -1040,6 +1098,7 @@ impl App {
                 d.error = None;
                 // more than was asked for: everything the server will ever list
                 d.cut |= p.sent >= UNPAGED;
+                p.rows.iter().for_each(|r| _ = d.found.remove(&r.id));
                 let (full, before) = (p.sent == PER_PAGE, d.rows.len());
                 self.add_files(p.rows);
                 if let Some(d) = self.fl.dlg.as_mut() {

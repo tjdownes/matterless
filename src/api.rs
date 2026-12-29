@@ -860,6 +860,11 @@ impl Client {
         Ok(deleted_in(&self.get(&format!("/channels/{}/posts?since={since}", safe_id(channel)?))?))
     }
 
+    /// The posts of these ids that I may read (at most 1,000).
+    pub fn posts_by_ids(&self, ids: &[String]) -> R<Vec<Post>> {
+        Ok(serde_json::from_value(self.post("/posts/ids", serde_json::json!(ids))?)?)
+    }
+
     /// One post by id (the server refuses with its own reason when I may not read its channel).
     pub fn post_by_id(&self, id: &str) -> R<Post> {
         Ok(serde_json::from_value(self.call("GET", &format!("/posts/{}", safe_id(id)?), None)?)?)

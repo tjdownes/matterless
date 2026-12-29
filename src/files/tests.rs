@@ -180,7 +180,37 @@ fn tiles_are_asked_for_a_few_at_a_time_and_kept_apart_from_the_pictures() {
     assert_eq!(app.pics.tiles.values().filter(|t| matches!(t.0, PicState::Ready(_))).count(), pics::MAX_TILES);
     app.fl.close();
     frame(&mut app);
-    assert!(app.pics.tiles.is_empty());
+    assert!(!app.pics.tiles.is_empty() && app.pics.tiles.values().all(|t| matches!(t.0, PicState::Loading)), "only those on their way");
+}
+
+/// A server with a search engine lists burn-on-read files like any other.
+#[test]
+fn a_file_is_locked_until_its_message_is_known_not_to_burn() {
+    let ctx = egui::Context::default();
+    let mut app = demo::app(&ctx, "main");
+    demo::frame(&mut app, vec![]);
+    app.caps.burn = true;
+    let (tx, sent) = std::sync::mpsc::channel();
+    app.tx = tx;
+    let rows = ["burns", "plain", "unanswered"].map(|p| Row { id: format!("f-{p}"), post: p.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true, video: false }).to_vec();
+    app.open_files();
+    app.demo_files(rows);
+    let mut asked: Vec<String> = sent.try_iter().find_map(|c| match c { Cmd::PostKinds { ids, .. } => Some(ids), _ => None }).unwrap();
+    asked.sort();
+    assert_eq!(asked, ["burns", "plain", "unanswered"]);
+    (0..3).for_each(|_| demo::frame(&mut app, vec![]));
+    assert!(app.pics.tiles.is_empty(), "no picture of a locked file");
+    app.file_action("f-plain", "a.png", false);
+    assert!(app.fl.busy.is_empty() && app.is_burn_file("f-plain"));
+    let post = |id: &str, kind: &str| serde_json::from_value::<Post>(json!({"id": id, "user_id": "u", "channel_id": "c", "message": "", "type": kind})).unwrap();
+    app.on_post_kinds(app.fl.seq, Err("no".into()));
+    app.on_post_kinds(app.fl.seq + 1, Ok(vec![post("plain", "")]));
+    assert!(app.is_burn_file("f-plain"), "an error or an old window's answer unlocks nothing");
+    app.on_post_kinds(app.fl.seq, Ok(vec![post("burns", "burn_on_read"), post("plain", "")]));
+    assert_eq!(["f-burns", "f-plain", "f-unanswered"].map(|f| app.is_burn_file(f)), [true, false, true]);
+    app.fl.close();
+    demo::frame(&mut app, vec![]);
+    assert_eq!(["f-burns", "f-unanswered"].map(|f| app.is_burn_file(f)), [true, false], "what is known to burn stays");
 }
 
 /// The message was never loaded here: only the row knows whose file it is.

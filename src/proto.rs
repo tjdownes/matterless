@@ -252,6 +252,7 @@ pub(crate) enum Cmd {
     SaveFile { saving: Arc<crate::files::Saving>, name: String, dir: Option<std::path::PathBuf>, ask: bool, life: u64 },
     /// One page of the files of a channel.
     ChannelFiles { team: String, channel: String, name: String, words: String, page: u32, seq: u64 },
+    PostKinds { ids: Vec<String>, seq: u64 },
     /// The text of a file for the preview, and its public link (`life`, `seq`: see `files::State`).
     FileText { id: String, life: u64 },
     /// Draw a page of the PDF in the viewer; `None`: the viewer closed.
@@ -438,6 +439,8 @@ pub(crate) enum Evt {
     /// A save or open of a file ended: the path it got, or the reason.
     Saved { saving: Arc<crate::files::Saving>, life: u64, result: Result<(std::path::PathBuf, bool), String> },
     ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
+    /// The messages of files in the Files window, for their kind only.
+    PostKinds { seq: u64, result: Result<Vec<Post>, String> },
     FilesFound { channel: String, seq: u64, result: Result<files::Page, String> },
     FileText { id: String, life: u64, result: Result<Vec<String>, String> },
     Pdf { id: String, life: u64, ask: crate::pdf::Ask, result: Result<crate::pdf::Answer, String> },

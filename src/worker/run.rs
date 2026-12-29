@@ -255,6 +255,12 @@ pub(super) fn files(cmd: Cmd, session: &Session, out: &Out) {
                 out.send(answer(channel, result));
             });
         }
+        Cmd::PostKinds { ids, seq } => {
+            bg(c, out, fail!(; |e| Evt::PostKinds { seq, result: Err(e) }), move |c, out| {
+                let result = c.posts_by_ids(&ids).map_err(|e| e.to_string());
+                out.send(Evt::PostKinds { seq, result });
+            });
+        }
         Cmd::FileText { id, life } => {
             bg(c, out, fail!(id; |e| Evt::FileText { id, life, result: Err(e) }), move |c, out| {
                 let result = c.file_bytes(&id, crate::preview::TEXT_MAX).map_err(|e| e.to_string()).and_then(|b| crate::preview::text_lines(&b));
