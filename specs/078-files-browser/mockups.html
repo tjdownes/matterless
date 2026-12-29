@@ -1,0 +1,30 @@
+<!doctype html><meta charset="utf-8"><title>Files browser: mock-ups (invented data)</title>
+<style>
+body{background:#0e1014;color:#e6e8ec;font:13px/1.3 Inter,system-ui,sans-serif;margin:24px;width:1500px}
+h2{font-size:15px;margin:0 0 8px}.row{display:flex;gap:24px}.m{background:#1b1e25;border:1px solid #2b2f39;border-radius:12px;padding:14px;width:470px;height:420px;box-sizing:border-box;overflow:hidden}
+.t{font-size:16px;margin-bottom:10px}.bar{display:flex;gap:6px;margin-bottom:10px}.in{flex:1;background:#12141a;border:1px solid #3a3f4b;border-radius:6px;padding:6px 8px;color:#8a909c}
+.chip{background:#272b35;border-radius:6px;padding:6px 8px;color:#aab}.on{background:#1f4a44;color:#e6e8ec}
+.li{display:flex;align-items:center;gap:8px;height:34px;color:#9aa0ab}.li b{color:#e6e8ec;font-weight:400;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ic{width:26px;height:26px;border-radius:5px;background:#12141a;flex:none}.p1{background:linear-gradient(135deg,#2a3bd0,#4a8ac0)!important}.p2{background:linear-gradient(135deg,#c0304a,#a060c0)!important}.p3{background:linear-gradient(135deg,#1c4a2e,#5a8a3a)!important}
+.g{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.tile div{height:84px;border-radius:6px;background:#12141a;display:flex;align-items:center;justify-content:center;color:#8a909c;font-size:11px}
+.tile b{display:block;font-weight:400;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tile i{font-style:normal;color:#9aa0ab;font-size:12px}
+.side{width:120px;border-right:1px solid #2b2f39;margin-right:10px;color:#9aa0ab}.det{width:130px;border-left:1px solid #2b2f39;padding-left:10px;color:#9aa0ab}.btn{background:#272b35;border-radius:6px;padding:5px 8px;margin-top:6px;color:#e6e8ec;text-align:center}
+</style>
+<div class="row">
+<div><h2>A. One-line list in today's window</h2><div class="m"><div class="t">Files in general</div><div class="bar"><div class="in">Search file names</div></div>
+<div class="li"><span class="ic p1"></span><b>image.png</b>1.2 MB &nbsp; montag &nbsp; Dec 25 &nbsp; ⋯</div>
+<div class="li"><span class="ic p2"></span><b>EAFBC7F8-CCB5-4341…9E4.jpeg</b>598 KB &nbsp; megan &nbsp; Dec 23 &nbsp; ⋯</div>
+<div class="li"><span class="ic"></span><b>release-notes.pdf</b>2.3 MB &nbsp; bob &nbsp; Dec 22 &nbsp; ⋯</div>
+<div class="li"><span class="ic p3"></span><b>image.png</b>86 KB &nbsp; tjdownes &nbsp; Dec 20 &nbsp; ⋯</div>
+<div class="li"><span class="ic"></span><b>installer.dmg</b>87 MB &nbsp; only Save &nbsp; ⋯</div>
+<div class="li"><span class="ic p1"></span><b>image.png</b>142 KB &nbsp; montag &nbsp; Dec 19 &nbsp; ⋯</div></div></div>
+<div><h2>B. Larger window: grid or list, filters, selection (chosen)</h2><div class="m"><div class="t">Files in general</div>
+<div class="bar"><div class="in">Search file names</div><div class="chip on">Grid</div><div class="chip">List</div></div>
+<div class="bar"><div class="chip on">All</div><div class="chip">Pictures</div><div class="chip">Video</div><div class="chip">Audio</div><div class="chip">Documents</div><div class="chip">From anyone ▾</div><div class="chip">Newest ▾</div></div>
+<div class="g"><div class="tile"><div class="p1"></div><b>image.png ⋯</b><i>1.2 MB · Dec 25</i></div><div class="tile"><div class="p2"></div><b>EAFBC7…9E4.jpeg ⋯</b><i>598 KB · Dec 23</i></div><div class="tile"><div>PDF</div><b>release-notes.pdf ⋯</b><i>2.3 MB · Dec 22</i></div>
+<div class="tile"><div class="p3"></div><b>image.png ⋯</b><i>86 KB · Dec 20</i></div><div class="tile"><div>DMG</div><b>installer.dmg ⋯</b><i style="color:#e0a030">87 MB · only Save</i></div><div class="tile"><div>MP4</div><b>demo.mp4 ⋯</b><i>46 MB · Dec 19</i></div></div>
+<div style="margin-top:10px;color:#9aa0ab">128 files · 3 selected (1.6 MB) &nbsp; <span class="chip">Clear selection</span> <span class="chip">Save 3 files</span></div></div></div>
+<div><h2>C. Main-screen view with a detail pane</h2><div class="m" style="display:flex"><div class="side">‹ Back to chat<br><br><span style="color:#e6e8ec">All files</span><br>Pictures<br>Video<br>Audio<br>Documents<br>Other<br><br>From…</div>
+<div style="flex:1"><div class="bar"><div class="in">Search</div></div><div class="g" style="grid-template-columns:repeat(2,1fr)"><div class="tile"><div class="p1"></div><b>image.png</b></div><div class="tile"><div class="p2"></div><b>EAFBC7….jpeg</b></div><div class="tile"><div>PDF</div><b>release-notes.pdf</b></div><div class="tile"><div class="p3"></div><b>image.png</b></div></div></div>
+<div class="det"><div class="ic p1" style="width:120px;height:80px"></div><br><span style="color:#e6e8ec">image.png</span><br>1.2 MB<br>montag<br>Dec 25, 11:52 AM<div class="btn">Preview</div><div class="btn">Save</div><div class="btn">Go to message</div></div></div></div>
+</div>

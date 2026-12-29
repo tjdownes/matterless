@@ -10,10 +10,12 @@ All notable changes. Newest first. Update this in every commit that changes beha
   - Deleted by turning the switch off, signing out, removing the server, a session the server ends, another user signing in on that server, and 14 days without the server. The app does that: as long as it is not started, the files stay.
   - The cache folder must be safe from other users of the computer, else nothing is kept and the app says so (on Windows the app does not check this: it relies on the access rights of your user profile). Of two running apps only the first has the copies.
   - Constitution 1.4.0: principle II said that the client keeps no copy of messages on disk. The owner agreed to one exception, because reading without a connection is not possible otherwise: an optional copy, off by default, encrypted with a key in the keychain, bounded, and deleted on sign-out and when switched off.
+- The Files window is a file browser: a grid of pictures or a list, search, filters, sort, a menu per file, and saving several at once.
+- **Update check (Linux):** if the system says the downloaded program is busy ("text file busy"), the check tries again within its time limit instead of refusing the update. Seen, as far as we can tell, only in an automatic test.
 - **Security (Linux), known problem, now smaller:** a flaw in the D-Bus library (RUSTSEC-2026-0724) lets another program running as you cut the app's connections to the desktop until it is restarted. The launcher count, Away by idle time, the desktop's settings (motion, text size, clock) and notifications now use the fixed version (6.9.0). The tray icon, saved sign-ins and the screen reader can still stop working: their libraries need the older one. Nothing is exposed.
 - **Closing the window on Linux (X11) no longer hides it behind a tray icon that stopped answering:** the app asks its own icon first, and quits if it does not answer, as it does without an icon. Tried with a test program against a D-Bus daemon only, not in the whole app or on a real desktop.
 
-## 0.6.0 (2026-12-27)
+## 0.6.0 (2026-12-28)
 
 - Several servers in one app: switch between them; unread counts and notifications of the others arrive live.
 - Drafts follow you to your other devices; scheduled messages, reminders, forwarding, search by keyboard.

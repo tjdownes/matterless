@@ -1,6 +1,6 @@
 # Releasing matterless
 
-Status (2026-12-26): 0.5.0 was released on 2026-12-21 with these workflows: `release.yml` (macOS), `package-windows.yml` and `package-linux.yml`. The signed update manifest has its own, `manifest.yml`, run by hand after them; it was not on `main` then and **has never run** (bead mtl-f5ec), so 0.6.0 is its first use. Nothing is published until a tag build succeeds and you publish the draft.
+Status (2026-12-28): 0.6.0 was released on 2026-12-28 with these workflows: `release.yml` (macOS), `package-windows.yml` and `package-linux.yml`, then `manifest.yml` by hand, which ran for the first time and attached the signed update manifest (`latest.json`, `latest.json.sig`). 0.5.0 (2026-12-21) has no update check, so its users install 0.6.0 by hand. The owner installed the released macOS copy and **Check for updates** answered "You have the newest version" (update information signed 2026-12-28), so the signature and the manifest address work; Windows and Linux copies were not tried. Nothing is published until a tag build succeeds and you publish the draft.
 
 Examples below use `X.Y.Z`; the tag is `vX.Y.Z`.
 
@@ -162,7 +162,7 @@ Homebrew's FFmpeg and the libraries it needs are bundled in the app. They are GP
 
 1. The notices match the release build. The bundle step warns "THIRD-PARTY-FFMPEG.md in the repository differs" when the runner's Homebrew versions are not the ones checked in. The dmg is right either way; to keep the About window and the repository in step, run `tools/ffmpeg-notices.sh` on a Mac with the same Homebrew versions, commit, and re-run.
 2. The recorded FFmpeg build is still what you accept: in the log or in `SOURCE-OFFER.md` the configuration must show `--enable-gpl --enable-version3` and no `--enable-nonfree` (the script stops on nonfree or when `ffmpeg -L` and the flags disagree).
-3. The source offer URLs still work: open the release page, the upstream links and the `Formula/...` paths in `SOURCE-OFFER.md`, and check the `.tar` is attached and complete (12 formulae, x264 as a git archive).
+3. The source offer URLs still work: open the release page, the upstream links and the `Formula/...` paths in `SOURCE-OFFER.md`, and check the `.tar` is attached and complete (11 formulae, x264 as a git archive).
 4. Keep the source tar for every published dmg (the offer, GPL-3.0 section 6(d)/6(b), promises it for as long as the dmg is distributed and at least three years): never delete it from a published release, and if a release is removed or recreated, re-attach the tar (download it first from the workflow run's `macos-dmg` artifact, kept 14 days, or keep your own copy of it with the release's `SHA256SUMS`). `SHA256SUMS` covers the dmg, `SOURCE-OFFER.md` and the tar; the publish job verifies all three. The tar also holds each Homebrew formula in `formulae/` (libvpx's carries a patch). This is engineering wording, not legal advice.
 5. The licence decision is still the owner's: this is an engineering review, not legal advice. Bead mtl-ff4v.12 (a decoder-only LGPL FFmpeg built from source) stays open as the later way to drop the GPL weight, the encoders and the size.
 

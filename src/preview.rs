@@ -182,7 +182,7 @@ impl App {
         let burn = self.is_burn_file(&f.id); // view only
         let near = if picture { self.picture_neighbours(&f.id) } else { None };
         let text = self.fl.preview.take();
-        let (mut act, mut link, mut show, mut dismiss): (Option<bool>, bool, bool, bool) = (None, false, false, false);
+        let (mut act, mut link, mut notes): (Option<bool>, bool, (bool, bool, bool)) = (None, false, Default::default());
         let mut save_as = false;
         let mut go: Option<FileInfo> = None;
         let mut close = false;
@@ -258,7 +258,7 @@ impl App {
                     }
                     link = self.caps.public_link && ui.button("Copy public link").on_hover_text(LINK_HINT).clicked();
                 });
-                (show, dismiss) = files::note_row(&self.fl, ui);
+                notes = files::note_row(&self.fl, ui);
                 let corner = ui.min_rect().right_top() + egui::vec2(-16.0, 16.0);
                 close = crate::kit::media_close(ui, corner).clicked();
             });
@@ -272,7 +272,7 @@ impl App {
         if link {
             self.copy_public_link(&f.id);
         }
-        self.note_clicks(show, dismiss);
+        self.note_clicks(notes);
         if close || resp.should_close() {
             self.media.viewer = None;
             self.fl.preview = None;
