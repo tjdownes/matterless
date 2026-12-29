@@ -205,6 +205,7 @@ const STATUS_H: f32 = crate::kit::CONTROL_H + 2.0 * crate::kit::sp::S2;
 
 /// A file name on one line of `width`: whole when it fits, else cut in the middle (the extension stays in sight).
 fn name_line(ui: &egui::Ui, name: &str, width: f32) -> Arc<egui::Galley> {
+    const LEAST: usize = 9; // four characters, "…" and the last four: narrow enough for every tile, and the extension shows
     let lay = |text: String| ui.painter().layout_no_wrap(text, FontId::proportional(13.5), pal().text);
     let (mut fit, mut line) = (name.chars().count(), lay(name.to_string()));
     // (guessed from the average width: once is enough for most names, a few times for wide letters at the ends; egui keeps the layouts)
@@ -212,10 +213,10 @@ fn name_line(ui: &egui::Ui, name: &str, width: f32) -> Arc<egui::Galley> {
         if line.size().x <= width {
             return line;
         }
-        fit = ((fit as f32 * width / line.size().x) as usize).saturating_sub(1);
+        fit = ((fit as f32 * width / line.size().x) as usize).saturating_sub(1).max(LEAST);
         line = lay(crate::kit::middle(name, fit));
     }
-    one_line(ui, &crate::kit::middle(name, fit), 13.5, pal().text, width)
+    one_line(ui, &crate::kit::middle(name, fit.min(LEAST)), 13.5, pal().text, width) // (a made-up name, such as wide letters among hundreds of marks without a width)
 }
 
 /// One line of text, cut with an ellipsis at `width`.
@@ -581,8 +582,7 @@ impl App {
                 let note_room = busy_room + self.fl.note.as_ref().map_or(0.0, |n| note_height(ui, n));
                 let height = (ui.available_height() - STATUS_H - cut_room - note_room).max(LIST_H);
                 if n == 0 {
-                    ui.allocate_ui(vec2(ui.available_width(), height), |ui| {
-                        ui.set_min_height(height);
+                    egui::ScrollArea::vertical().id_salt("files-none").min_scrolled_height(0.0).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
                         match (rows.is_empty(), dlg.loading || dlg.more) {
                             _ if dlg.error.is_some() => {}
                             (true, true) => drop(ui.label(crate::kit::muted("Loading…"))),
@@ -593,6 +593,7 @@ impl App {
                                 ui.vertical_centered(|ui| unfilter = crate::kit::secondary(ui, "Clear filters", true));
                             }
                         }
+                        crate::a11y::reveal(ui);
                     });
                     more = may_more; // nothing to scroll: go on looking
                 } else {
@@ -688,7 +689,8 @@ impl App {
                     ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files.")));
                 }
                 // (many saves and a long result in a small window: they scroll, so that every button can be reached)
-                // shortcut: about 11 pt are left for them in the smallest window with Extra large text while "Could not load the list" shows; scroll the whole body if that matters
+                // shortcut: about 11 pt are left for them in the smallest window with Extra large text while "Could not load the list" shows; scroll the whole body if that matters.
+                // And in a small window the list can shrink to 40 pt while files are saved: less than a grid tile (about 170 pt), so only a strip of it shows
                 egui::ScrollArea::vertical().id_salt("files-notes").min_scrolled_height(0.0).max_height(ui.available_height()).auto_shrink([false, true]).show(ui, |ui| {
                     notes = note_row(&self.fl, ui);
                     crate::a11y::reveal(ui);
@@ -714,8 +716,11 @@ impl App {
                 }
             }
             Some(Act::Range(i)) => {
-                let from = look.anchor.as_ref().and_then(|a| look.shown.iter().position(|&row| dlg.rows[row].id == *a)).unwrap_or(i);
-                look.anchor = look.anchor.take().or_else(|| id_at(look, i));
+                let from = look.anchor.as_ref().and_then(|a| look.shown.iter().position(|&row| dlg.rows[row].id == *a));
+                if from.is_none() {
+                    look.anchor = id_at(look, i); // (none yet, or its file is hidden or gone)
+                }
+                let from = from.unwrap_or(i);
                 for k in from.min(i)..=from.max(i) {
                     if let Some(id) = id_at(look, k).filter(|id| !burn.contains(id)) {
                         look.picked.insert(id);
@@ -1311,6 +1316,18 @@ mod tests {
         click(&ctx, &mut app, "doc 4.txt,", egui::Modifiers::SHIFT);
         assert_eq!(picked(&app), "f-0 f-2 f-3 f-4");
         click(&ctx, &mut app, "Clear selection", Default::default());
+        // a start that a filter hides counts no longer: the next Shift+click is the new one
+        let d = app.fl.dlg.as_mut().unwrap();
+        (d.rows[0].name, d.look.stale) = ("old.txt".into(), true);
+        click(&ctx, &mut app, "doc 1.txt,", egui::Modifiers::COMMAND);
+        click(&ctx, &mut app, "old.txt,", egui::Modifiers::COMMAND);
+        let l = &mut app.fl.dlg.as_mut().unwrap().look;
+        (l.filter.query, l.stale) = ("doc".into(), true);
+        click(&ctx, &mut app, "doc 3.txt,", egui::Modifiers::SHIFT);
+        assert_eq!(picked(&app), "f-1 f-3");
+        click(&ctx, &mut app, "doc 5.txt,", egui::Modifiers::SHIFT);
+        assert_eq!(picked(&app), "f-1 f-3 f-4 f-5");
+        click(&ctx, &mut app, "Clear selection", Default::default());
         for clear in ["Clear selection", "Save 3 files", "doc 1.txt,"] {
             click(&ctx, &mut app, "doc 1.txt,", egui::Modifiers::SHIFT);
             assert!(app.media.viewer.is_none() && picked(&app) == "f-1", "{clear}: {}", picked(&app));
@@ -1335,6 +1352,7 @@ mod tests {
         pick_again(app.fl.dlg.as_mut().unwrap(), &HashSet::from(["f-2".to_string()]));
         (0..3).for_each(|_| drop(frame(&ctx, &mut app, vec![], Default::default())));
         assert!(frame(&ctx, &mut app, vec![], Default::default()).iter().any(|(l, _)| l == "Save as…"));
+        assert_eq!(app.fl.dlg.as_ref().unwrap().look.picked, HashSet::from(["f-2".to_string()]));
     }
 
     #[test]
@@ -1386,12 +1404,20 @@ mod tests {
         app.file_action("f-1", &name, false);
         assert!(app.fl.busy[0].name.ends_with(".zip") && app.fl.busy[0].name.chars().count() == NAME_CHARS);
         // also with the widest letters where the cut leaves them
-        let wide = [format!("{}{}.zip", "W".repeat(60), "i".repeat(236)), format!("{}{}.zip", "i".repeat(236), "W".repeat(60)), format!("{}{}.zip", "漢".repeat(20), "i".repeat(270))];
+        let wide = [format!("{}{}.zip", "W".repeat(60), "i".repeat(236)), format!("{}{}.zip", "i".repeat(236), "W".repeat(60))];
+        ctx.set_fonts(crate::font_definitions());
+        // and with hundreds of marks that have no width between wide letters (`elided`: `text` is the whole text, also when its end is not drawn)
+        for (ends, width) in [4, 6, 11].into_iter().flat_map(|n| [100.0, 136.0, 200.0].map(|w| (n, w))) {
+            let marks = format!("{0}{1}{0}.zip", "W".repeat(ends), "\u{301}".repeat(280));
+            let mut lines = Vec::new();
+            ctx.run_ui(Default::default(), |ui| lines.push(name_line(ui, &marks, width))).textures_delta.clear();
+            assert!(!lines[0].elided && lines[0].text().ends_with(".zip") && lines[0].size().x <= width, "{ends}, {width}: {}", lines[0].text());
+        }
         for (name, width) in wide.iter().chain([&name]).flat_map(|n| [100.0, 144.0, 200.0, 500.0].map(|w| (n, w))) {
             let mut lines = Vec::new();
             ctx.run_ui(Default::default(), |ui| lines.push(name_line(ui, name, width))).textures_delta.clear();
             let line = &lines[0];
-            assert!(line.text().ends_with(".zip") && line.text().contains('…') && line.size().x <= width && line.size().x > width * 0.5, "{width}: {} of {}", line.size().x, line.text());
+            assert!(!line.elided && line.text().ends_with(".zip") && line.text().contains('…') && line.size().x <= width && line.size().x > width * 0.5, "{width}: {} of {}", line.size().x, line.text());
         }
     }
 
@@ -1428,8 +1454,21 @@ mod tests {
         let over = place(&seen, "Cancel all");
         assert!(over.bottom() <= last && place(&seen, "Dismiss").bottom() > last);
         let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
-        frame_at(window, &ctx, &mut app, vec![egui::Event::PointerMoved(over.center()), wheel], Default::default());
+        frame_at(window, &ctx, &mut app, vec![egui::Event::PointerMoved(over.center()), wheel.clone()], Default::default());
         (0..60).for_each(|_| seen = frame_at(window, &ctx, &mut app, vec![], Default::default()));
+        assert!(place(&seen, "Dismiss").bottom() <= last, "{:?}", place(&seen, "Dismiss"));
+        // Extra large text and a search with no match: its words scroll, and leave the save lines room to be scrolled to the last button
+        let z = 1.3;
+        ctx.set_zoom_factor(z);
+        app.note("Saved".into(), None);
+        let l = &mut app.fl.dlg.as_mut().unwrap().look;
+        (l.filter.query, l.stale) = ("nothing like it".into(), true);
+        (0..4).for_each(|_| seen = frame_at(window / z, &ctx, &mut app, vec![], Default::default()));
+        let last = (window.y - 20.0) / z - crate::kit::sp::S4;
+        let over = place(&seen, "Cancel");
+        assert!(over.bottom() <= last, "{over:?}");
+        frame_at(window / z, &ctx, &mut app, vec![egui::Event::PointerMoved(over.center()), wheel], Default::default());
+        (0..60).for_each(|_| seen = frame_at(window / z, &ctx, &mut app, vec![], Default::default()));
         assert!(place(&seen, "Dismiss").bottom() <= last, "{:?}", place(&seen, "Dismiss"));
     }
 }
