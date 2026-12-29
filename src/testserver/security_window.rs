@@ -26,7 +26,7 @@ fn sign_out(d: &mut Device, place: &str) {
 #[test]
 #[ignore = "needs the local test server"]
 fn another_place_is_signed_out_and_then_this_app() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let me = person(&s);
     let web = browser(&s, &me.name, &me.password);
     let mut all = [Device::new(&s.url, &me.c), Device::new(&s.url, &web)];

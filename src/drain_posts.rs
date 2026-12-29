@@ -146,9 +146,10 @@ impl App {
                 self.lookup(o);
             }
         }
+        let listed: HashSet<&str> = c.iter().map(|n| n.id.as_str()).collect(); // thousands on both sides: not a search each
         // a new conversation this answer does not list yet: ask again (throttled in `frame_start`), a few times
         for (id, left) in &mut self.chan.unknown {
-            if *left > 0 && !c.iter().any(|n| &n.id == id) {
+            if *left > 0 && !listed.contains(id.as_str()) {
                 *left -= 1;
                 self.chan.refresh = true;
             }
@@ -157,8 +158,8 @@ impl App {
         // list without being gone: its unsent text stays. A list that shows it as a channel ends that.
         self.chan.converting.retain(|id, _| !c.iter().any(|n| &n.id == id && n.kind == "P"));
         // Gone = in the last list the server gave, not in this one (a channel I just joined or opened is not yet in an older list).
-        let gone: Vec<String> = self.chan.server.iter().filter(|o| !self.chan.converting.contains_key(*o) && !c.iter().any(|n| &n.id == *o)).cloned().collect();
-        let local: Vec<Channel> = self.channels.iter().filter(|o| (!self.chan.server.contains(&o.id) || self.chan.converting.get(&o.id) == Some(&false)) && !c.iter().any(|n| n.id == o.id)).cloned().collect();
+        let gone: Vec<String> = self.chan.server.iter().filter(|o| !self.chan.converting.contains_key(*o) && !listed.contains(o.as_str())).cloned().collect();
+        let local: Vec<Channel> = self.channels.iter().filter(|o| (!self.chan.server.contains(&o.id) || self.chan.converting.get(&o.id) == Some(&false)) && !listed.contains(o.id.as_str())).cloned().collect();
         self.chan.server = c.iter().map(|n| n.id.clone()).collect();
         *self.channels = c;
         self.channels.extend(local); // joined or opened here, not in this (older) answer yet

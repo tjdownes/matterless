@@ -17,7 +17,7 @@ fn has(d: &Device, channel: &str) -> bool {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_channel_is_made_found_joined_left_archived_and_restored() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, me) = (s.login("admin"), person(&s));
     let mut d = [Device::new(&s.url, &admin), Device::new(&s.url, &me.c)];
     for private in [false, true] {
@@ -88,7 +88,7 @@ fn a_channel_is_made_found_joined_left_archived_and_restored() {
 #[test]
 #[ignore = "needs the local test server"]
 fn the_details_of_a_channel_change_for_everyone_in_it() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob, me) = (s.login("admin"), s.login("alice"), s.login("bob"), person(&s));
     let (_, channel) = room(&alice, &bob);
     let mut d = [Device::new(&s.url, &alice), Device::new(&s.url, &bob)];
@@ -166,7 +166,7 @@ fn the_details_of_a_channel_change_for_everyone_in_it() {
 #[test]
 #[ignore = "needs the local test server"]
 fn conversations_are_opened_closed_and_come_back() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let mut d = [Device::new(&s.url, &me.c), Device::new(&s.url, &me.c)];
     let ids = [alice.me().unwrap().id, bob.me().unwrap().id];
@@ -217,7 +217,7 @@ fn conversations_are_opened_closed_and_come_back() {
 #[test]
 #[ignore = "needs the local test server"]
 fn favorites_mutes_and_read_marks_follow_to_the_other_device() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
@@ -261,7 +261,7 @@ fn favorites_mutes_and_read_marks_follow_to_the_other_device() {
 #[test]
 #[ignore = "needs the local test server"]
 fn categories_are_made_filled_sorted_and_deleted_on_both_devices() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let rooms = [room(&alice, &bob).1, room(&alice, &bob).1];
     rooms.iter().for_each(|r| drop(me.c.join_channel(&r.id).unwrap()));
@@ -315,7 +315,7 @@ fn categories_are_made_filled_sorted_and_deleted_on_both_devices() {
 #[test]
 #[ignore = "needs the local test server"]
 fn everyone_in_a_big_channel_is_told_only_after_a_question() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let others = [person(&s), person(&s), person(&s)];
     let (team, channel) = room(&alice, &bob);

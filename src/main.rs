@@ -1535,6 +1535,7 @@ impl App {
         self.fl.drop_row(id);
         self.pics.files.remove(id);
         self.pics.files_drawn.remove(id);
+        self.pics.tiles.retain(|k, _| !matches!(k, Key::Tile(f) | Key::Thumb(f) if f == id));
         self.pics.video_len.remove(id);
         self.pics.seen_files.borrow_mut().retain(|x| x != id);
         self.pics.want_files.borrow_mut().retain(|(x, _)| x != id);

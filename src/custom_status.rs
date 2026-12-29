@@ -315,11 +315,30 @@ pub fn glyph(name: &str) -> &'static str {
 
 /// The server's picture for an emoji that is no standard one, at most `size` points high, once it is loaded (it is asked for the first time).
 pub fn picture(ui: &egui::Ui, name: &str, size: f32, custom: &custom_emoji::State) -> Option<egui::load::SizedTexture> {
+    // (not being in view here only stops the animation: the caller may paint somewhere else, like the sidebar's footer)
+    let visible = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(size, size)));
     let name = base_emoji(name).filter(|n| emoji::lookup(n).is_none())?;
-    let t = custom.texture_at(name, ui.input(|i| i.time), ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(size, size))))?;
+    Some(sized(custom.texture_at(name, ui.input(|i| i.time), visible)?, size))
+}
+
+/// Is any part of the sidebar row about to be allocated in view?
+pub fn row_in_view(ui: &egui::Ui) -> bool {
+    ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), crate::sidebar::ROW_H)))
+}
+
+/// `picture` for a sidebar row: one out of view asks for nothing and shows only what is already here.
+pub fn row_picture(ui: &egui::Ui, name: &str, size: f32, custom: &custom_emoji::State, in_view: bool) -> Option<egui::load::SizedTexture> {
+    if in_view {
+        return picture(ui, name, size, custom);
+    }
+    let name = base_emoji(name).filter(|n| emoji::lookup(n).is_none())?;
+    Some(sized(custom.loaded(name)?, size))
+}
+
+fn sized(t: &egui::TextureHandle, size: f32) -> egui::load::SizedTexture {
     let [w, h] = t.resolution();
     let (w, h) = crate::media::fit_size(w as i64, h as i64, size * 1.5, size);
-    Some(egui::load::SizedTexture::new(t.id(), vec2(w, h)))
+    egui::load::SizedTexture::new(t.id(), vec2(w, h))
 }
 
 /// The emoji as text: a character, or the name of a custom one.
