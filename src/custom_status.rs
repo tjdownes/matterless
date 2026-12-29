@@ -313,10 +313,12 @@ pub fn glyph(name: &str) -> &'static str {
     base_emoji(name).and_then(emoji::lookup).map_or("", |e| e.glyph.as_str())
 }
 
-/// The server's picture for an emoji that is no standard one, at most `size` points high, once it is loaded (it is asked for the first time).
+/// The server's picture for an emoji that is no standard one, at most `size` points high, once it is loaded (it is asked for the first time
+/// the place for it is in view).
 pub fn picture(ui: &egui::Ui, name: &str, size: f32, custom: &custom_emoji::State) -> Option<egui::load::SizedTexture> {
     let name = base_emoji(name).filter(|n| emoji::lookup(n).is_none())?;
-    let t = custom.texture_at(name, ui.input(|i| i.time), ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(size, size))))?;
+    let in_view = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(size, size)));
+    let t = if in_view { custom.texture_at(name, ui.input(|i| i.time), true) } else { custom.loaded(name) }?;
     let [w, h] = t.resolution();
     let (w, h) = crate::media::fit_size(w as i64, h as i64, size * 1.5, size);
     Some(egui::load::SizedTexture::new(t.id(), vec2(w, h)))

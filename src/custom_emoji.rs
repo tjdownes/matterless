@@ -261,6 +261,15 @@ impl State {
         self.repaint.take().map(|w| std::time::Duration::from_secs_f64(w.clamp(0.02, 5.0)))
     }
 
+    /// The picture if it is already here, for a row out of view: neither asked for nor counted as drawn, so it can be evicted.
+    pub fn loaded(&self, name: &str) -> Option<&egui::TextureHandle> {
+        match self.pics.get(self.id_of.get(name)?)? {
+            Pic::Ready(t) => Some(t),
+            Pic::Animated(frames, _) => frames.first(),
+            _ => None,
+        }
+    }
+
     pub fn texture(&self, name: &str) -> Option<&egui::TextureHandle> {
         let id = self.id_of.get(name)?;
         self.seen.borrow_mut().push(id.clone());
@@ -538,6 +547,7 @@ mod tests {
     fn unknown_or_unloaded_pictures_are_not_requested() {
         let s = list(&["party"]);
         assert!(s.texture("nope").is_none() && !s.has_wants());
+        assert!(s.loaded("party").is_none() && !s.has_wants()); // a row out of view asks for nothing
         assert!(s.texture("party").is_none() && s.has_wants()); // known name, no picture yet: wanted
         let mut s = s;
         assert_eq!(s.tick(1), ["id0"]);
