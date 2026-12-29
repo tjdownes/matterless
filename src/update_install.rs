@@ -231,8 +231,14 @@ fn check_signature(app: &Path, team: &str, id: &str) -> Result<(), String> {
 /// refused while the old one is still in place). Only ever run on a file that passed the checks above.
 fn self_check(program: &Path, version: &str, wait: Duration) -> Result<(), String> {
     let no = || "the new version did not start".to_string();
-    let mut child = Command::new(program).arg(SELF_CHECK).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| no())?;
     let end = Instant::now() + wait;
+    let mut child = loop {
+        match Command::new(program).arg(SELF_CHECK).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            // a process another thread started at that moment can still hold the just-written file open for writing ("text file busy")
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+            r => break r.map_err(|_| no())?,
+        }
+    };
     // read on another thread: a program the new one started can hold the pipe open after it has exited
     let (tx, rx) = std::sync::mpsc::channel();
     if let Some(out) = child.stdout.take() {
@@ -810,6 +816,15 @@ mod tests {
         assert!(self_check(&script("mute", "sleep 30 &"), "1.2.3", Duration::from_millis(300)).is_err());
         assert!(began.elapsed() < wait);
         assert!(self_check(&d.0.join("missing"), "1.2.3", wait).is_err());
+        // still open for writing for a moment (Linux: "text file busy"): tried again
+        let p = script("busy", "echo 1.2.3");
+        let held = fs::OpenOptions::new().append(true).open(&p).unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held)
+        });
+        assert_eq!(self_check(&p, "1.2.3", wait), Ok(()));
+        t.join().unwrap();
     }
 
     /// A real disk image: mounted, copied, detached. The signature check is stood in for (tests sign nothing).
