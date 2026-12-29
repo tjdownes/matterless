@@ -30,6 +30,10 @@ pub fn can_text(f: &FileInfo) -> bool {
     !is_picture(f) && (0..=TEXT_MAX as i64).contains(&f.size) && TEXT_EXT.contains(&files::ext_of(&files::safe_name(&f.name)).as_str())
 }
 
+/// The viewer's height that is not what is shown (margins, the close button, the name, the buttons), and the least that is shown.
+const VIEWER_CHROME: f32 = 150.0;
+const VIEWER_LEAST: f32 = 80.0;
+
 /// A row of the Files window as the viewer wants it (the list only tells us a picture has a preview).
 pub fn row_info(r: &files::Row) -> FileInfo {
     let gif = r.raw_name.to_ascii_lowercase().ends_with(".gif");
@@ -190,6 +194,9 @@ impl App {
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
                 crate::a11y::window(ui, &f.name);
+                // the save lines get their room below: what is shown shrinks for them, and they scroll when even that is not enough
+                let notes_room = files::notes_height(&self.fl, ui).min((screen.y - VIEWER_CHROME - VIEWER_LEAST).max(0.0));
+                let room = (screen.y - VIEWER_CHROME - notes_room).max(VIEWER_LEAST);
                 if picture {
                     let shown = match self.pics.files.get(&f.id) {
                         Some(PicState::Animated(a)) => {
@@ -205,7 +212,7 @@ impl App {
                     if let Some(t) = shown {
                         let natural = t.resolution_vec2();
                         // fit the window, enlarging a small picture by at most 2x
-                        let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75) / natural.y.max(1.0)).clamp(0.01, 2.0);
+                        let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75).min(room) / natural.y.max(1.0)).clamp(0.01, 2.0);
                         ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
                     } else {
                         let missing = matches!(self.pics.files.get(&f.id), Some(PicState::Missing));
@@ -218,13 +225,13 @@ impl App {
                     ui.set_width((screen.x * 0.8).min(900.0));
                     ui.add_space(crate::kit::CONTROL_H); // the close button must not cover the text's scroll bar
                     match text.as_ref().and_then(|t| t.lines.as_ref()) {
-                        _ if pdf => self.pdf_ui(ui, (screen.y * 0.7).min(screen.y - 210.0), burn),
+                        _ if pdf => self.pdf_ui(ui, (screen.y * 0.7).min(screen.y - 210.0 - notes_room).max(VIEWER_LEAST), burn),
                         None => drop(ui.label(RichText::new("Loading…").color(pal().muted))),
                         Some(Err(e)) => drop(ui.label(RichText::new(e).color(pal().muted))),
                         Some(Ok(lines)) if lines.is_empty() => drop(ui.label(RichText::new("The file is empty.").color(pal().muted))),
                         Some(Ok(lines)) => {
                             let row = ui.text_style_height(&egui::TextStyle::Monospace);
-                            egui::ScrollArea::both().id_salt(&f.id).max_height(screen.y * 0.7).auto_shrink([false, true]).show_rows(ui, row, lines.len(), |ui, range| {
+                            egui::ScrollArea::both().id_salt(&f.id).min_scrolled_height(0.0).max_height((screen.y * 0.7).min(room)).auto_shrink([false, true]).show_rows(ui, row, lines.len(), |ui, range| {
                                 for l in &lines[range] {
                                     ui.add(egui::Label::new(RichText::new(l).monospace().color(pal().text)).extend().selectable(!burn));
                                 }
@@ -258,7 +265,12 @@ impl App {
                     }
                     link = self.caps.public_link && ui.button("Copy public link").on_hover_text(LINK_HINT).clicked();
                 });
-                notes = files::note_row(&self.fl, ui);
+                if notes_room > 0.0 {
+                    egui::ScrollArea::vertical().id_salt("viewer-notes").min_scrolled_height(0.0).max_height(notes_room).auto_shrink([false, true]).show(ui, |ui| {
+                        notes = files::note_row(&self.fl, ui);
+                        crate::a11y::reveal(ui);
+                    });
+                }
                 let corner = ui.min_rect().right_top() + egui::vec2(-16.0, 16.0);
                 close = crate::kit::media_close(ui, corner).clicked();
             });

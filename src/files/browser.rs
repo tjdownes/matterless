@@ -560,7 +560,6 @@ impl App {
         let mut notes = (false, false, false);
         let twelve = self.settings.is_12h(&self.lang);
         let burning: HashSet<&str> = self.burn_files_shown().collect(); // one pass over the posts, not one per file
-        let busy_room = NOTE_H * (self.fl.busy.len() + usize::from(!self.fl.queue.is_empty())) as f32;
         let title = std::mem::take(&mut dlg.title);
         let resp = crate::dialog::Dialog::new("files-list", &title).size(crate::dialog::Size::Xl).show(ui, |ui, parts| {
             let first = parts.first_frame;
@@ -597,7 +596,7 @@ impl App {
                 let pending = search && (dlg.searching || words != dlg.sought);
                 let may_more = idle && unasked && (!search || dlg.search_failed);
                 let cut_room = if dlg.cut { 24.0 } else { 0.0 };
-                let note_room = busy_room + self.fl.note.as_ref().map_or(0.0, |n| note_height(ui, n));
+                let note_room = notes_height(&self.fl, ui);
                 let height = (ui.available_height() - STATUS_H - cut_room - note_room).max(LIST_H);
                 if n == 0 {
                     egui::ScrollArea::vertical().id_salt("files-none").min_scrolled_height(0.0).max_height(height).auto_shrink([false, false]).show(ui, |ui| {

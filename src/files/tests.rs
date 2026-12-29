@@ -442,6 +442,41 @@ fn the_open_folder_is_private_and_new() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// (the file viewer, spec 078's follow-up `mtl-uyp2`)
+#[test]
+fn the_viewer_keeps_the_buttons_of_many_saves_in_the_smallest_window() {
+    let window = osprefs::MIN_WINDOW;
+    for name in ["long.txt", "shot.png", "report.pdf"] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo::app(&ctx, "main");
+        demo::frame(&mut app, vec![]);
+        app.tx = std::sync::mpsc::channel().0;
+        app.media.viewer = Some(FileInfo { id: "v".into(), name: name.into(), size: 10, mime_type: "image/png".into(), has_preview_image: name == "shot.png", ..Default::default() });
+        if name == "shot.png" {
+            let t = ctx.load_texture("t", egui::ColorImage::new([40, 400], vec![egui::Color32::BLACK; 16_000]), Default::default());
+            app.pics.files.insert("v".into(), PicState::Ready(t));
+        }
+        app.save_all((0..9).map(|n| (format!("f-{n}"), "a.txt".into())).collect());
+        app.file_action("s-1", "one.txt", false);
+        app.note(format!("Saved to /{}", "folder with a long name/".repeat(12)), Some(PathBuf::from("/x")));
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            app.on_file_text("v".into(), app.fl.life, Ok(vec!["line".to_string(); 500])); // (taken once the viewer has asked)
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, window)), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.show_viewer(ui));
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+            seen = nodes.iter().filter_map(|(_, n)| Some((n.label()?.to_string(), n.bounds()?))).collect();
+        }
+        assert_eq!(app.fl.busy.len(), MAX_BUSY, "{name}");
+        for what in ["Cancel all", "Dismiss", "Save as…"] {
+            let at = seen.iter().find(|(l, _)| l == what).unwrap_or_else(|| panic!("{name}: no {what}: {seen:?}")).1;
+            assert!(at.y0 >= 0.0 && at.y1 <= f64::from(window.y), "{name}: {what} at {at:?}");
+        }
+    }
+}
+
 #[test]
 fn typed_words_cannot_change_what_is_searched() {
     assert_eq!(search_words("  Q4 report.pdf "), "Q4* report.pdf*");

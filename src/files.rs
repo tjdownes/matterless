@@ -697,6 +697,11 @@ fn note_height(ui: &egui::Ui, n: &Note) -> f32 {
     (text.size().y + 28.0).max(NOTE_H)
 }
 
+/// The room `note_row` asks for (a little more than it takes).
+pub(crate) fn notes_height(fl: &State, ui: &egui::Ui) -> f32 {
+    NOTE_H * (fl.busy.len() + usize::from(!fl.queue.is_empty())) as f32 + fl.note.as_ref().map_or(0.0, |n| note_height(ui, n))
+}
+
 /// Draw a line for each file being saved, one for those waiting, and the result line; returns (show in folder clicked, dismissed, "Cancel all" clicked).
 pub fn note_row(fl: &State, ui: &mut egui::Ui) -> (bool, bool, bool) {
     for s in &fl.busy {
