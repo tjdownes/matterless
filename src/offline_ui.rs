@@ -307,7 +307,9 @@ impl App {
         self.push_changes();
         self.save_copy();
         // Off the window's thread: it can read every file. A thread of its own, as the pool may be busy or full. At quit `on_exit` waits.
-        std::thread::spawn(offline::run);
+        if std::thread::Builder::new().spawn(offline::run).is_err() {
+            offline::run(); // no thread to be had: late is better than not at all
+        }
     }
 
     /// Without a connection, and nothing loaded yet: show the open channel's copy. Whether there is one.
@@ -1096,8 +1098,10 @@ mod tests {
         let (gone, text) = (format!("{c}-1"), format!("text of {c}-1\""));
         assert!(on_disk(&root).contains(&text));
         app.copy_gone(&HashSet::from([gone.clone()]));
+        app.lose_copy("left-channel".into());
         app.switch_server(servers::Act::Switch("https://b.test".into()));
         assert!(app.server != A && app.offline.gone.contains(&gone), "switched, and it is not shown even before the files are done");
+        assert!(app.offline.lost("left-channel") && !app.offline.flooded);
         // no `offline::run` here: the switch has seen to it
         let t = std::time::Instant::now();
         while on_disk(&root).contains(&text) {
@@ -1105,6 +1109,18 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert!(on_disk(&root).contains(&format!("text of {c}-2")));
+    }
+
+    #[test]
+    fn a_switch_of_servers_runs_what_waits_without_the_pool() {
+        let (mut app, _root, _rx) = app("switch-thread");
+        visit_two(&mut app);
+        app.servers.others = vec![store::Profile { server: "https://b.test".into(), ..Default::default() }];
+        // nothing to write at the switch, so the pool is not asked: only the switch's own thread can do this
+        let (tx, done) = channel();
+        offline::push(&app.copies().unwrap(), move |_| { let _ = tx.send(()); });
+        app.switch_server(servers::Act::Switch("https://b.test".into()));
+        assert!(done.recv_timeout(std::time::Duration::from_secs(20)).is_ok());
     }
 
     #[test]
