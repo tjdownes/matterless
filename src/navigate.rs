@@ -210,12 +210,12 @@ impl App {
         // not seen behind the Admin console (a link, or the open channel was archived): read on the way out
         let copy = latest && self.show_copy(); // (a copy is not read: that waits for the server's messages, see `on_posts`)
         let seen = latest && !copy && !self.chat_hidden();
-        if seen {
+        if seen && self.window_focused {
             self.unread.remove(&id);
         }
         self.unread_opened();
         if seen {
-            self.cmd(Cmd::Read(id.clone()));
+            self.auto_read(&id);
         }
         self.cmd(Cmd::Posts(id));
     }

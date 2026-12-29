@@ -999,11 +999,12 @@ impl App {
                 Some(l) => {
                     let (covered, was) = (self.admin_open(), self.current.clone());
                     if self.leave_admin(false) {
-                        self.open_link(l);
-                        // a link that stays in this channel (or fails) leaves it on screen: see `read_after_show`
+                        // a link that stays in this channel (or fails) leaves it on screen: see `read_after_show`. Set first: a channel the
+                        // link opens while the window is not active says itself that it waits (`read_later`).
                         if covered {
                             self.tray.back = Some(was);
                         }
+                        self.open_link(l);
                     }
                 }
                 None => match permalink::elsewhere(&self.servers.others, &url) {
@@ -1077,6 +1078,11 @@ impl App {
         notify::show(title, priority::alert_text(p).map_or_else(|| notify::preview(p.preview_text(), 120), String::from), self.settings.sound, move || out.send(Evt::OpenChannel { user, channel, root }));
     }
 
+    /// The window is active: focused and not minimised. While it is not, nothing is read.
+    fn see_window(&mut self, ctx: &egui::Context) {
+        self.window_focused = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+    }
+
     /// What goes on while no frame is drawn: the window is hidden, or the system does not ask for one and does not say why (Wayland, for a
     /// covered window). eframe then calls `logic` outside a pass, where egui's clock stands still. The events must be read there too, or the
     /// threads that wait for room in a full queue would wait until the window is seen again.
@@ -1087,9 +1093,10 @@ impl App {
         let hidden = hidden || self.tray.hidden;
         // (a second pass of a drawn frame, after `request_discard`, has the time of the first)
         let undrawn = std::mem::replace(&mut self.last_tick_at, at) == at && ctx.current_pass_index() == 0;
-        // a window that is said to be hidden keeps its rule: its open channel is read as messages come. One that was withheld before waits.
+        // withheld with nothing to say why: it counts as covered (`chat_hidden`) until a frame is drawn
         self.tray.withheld = undrawn && (!hidden || self.tray.withheld);
         if !hidden && !undrawn {
+            self.see_window(ctx); // before `tray_tick` reads what waited for this
             return;
         }
         self.now += dt; // egui's clock is that of the last drawn frame: keep the notification throttle moving
@@ -1102,7 +1109,7 @@ impl App {
     }
 
     fn hidden_tick(&mut self, ctx: &egui::Context) {
-        self.window_focused = false; // nobody is looking: notify even for the open channel
+        self.window_focused = false; // nobody is looking: read nothing, and notify even for the open channel
         self.drain();
         latex::tick(ctx, true);
         self.update_badge(ctx);

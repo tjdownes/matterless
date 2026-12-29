@@ -205,7 +205,7 @@ impl App {
     /// settled, and only if the same channel is still there. A channel that was opened instead has been read by opening it.
     fn read_after_show(&mut self) {
         use permalink::Jump;
-        if self.tray.withheld {
+        if self.tray.withheld || !self.window_focused {
             return;
         }
         if self.jump.as_ref().is_some_and(Jump::asking) || matches!(self.jump, Some(Jump::Switching { .. } | Jump::Finding { .. } | Jump::Joining { .. } | Jump::Resolving { .. })) {

@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Read behaviour changed: nothing is marked read while you are not looking.** A message in the open channel or thread was marked read on the server even with the window behind others or minimised, so there was no badge and your other devices lost the unread mark. Now, as in the official web and desktop apps, it is read only while the window is active (focused and not minimised). Until then it counts as unread (sidebar, Dock or taskbar), and it is read once when you come back. This also holds for a channel opened or reloaded while the window is not active.
 - A message takes up to 10 files (it was 5), as many as Mattermost allows.
 - **The tray and menu bar icon's menu has a Settings item** that brings the window up with Settings open.
 - **Reading offline**. New switch in Settings > Advanced, **off by default**: "Keep recent messages on this computer for reading offline". The channels and threads you open are then saved on this computer and shown, under a line that says from when they are, when there is no connection, also right after a start. When the connection is back the server's messages take their place.
