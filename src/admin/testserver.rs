@@ -909,6 +909,64 @@ fn connection_tests_and_database() {
     assert!(admin.me().is_ok() && admin.get_value("/config").unwrap() == before, "a test was saved");
 }
 
+/// A stand-in for S3 on this computer, which the server in the container calls: after `wait` it says the bucket is there, but only to a request
+/// signed with `secret` (AWS Signature Version 4). Its endpoint.
+fn s3(secret: &'static str, wait: std::time::Duration) -> String {
+    use aws_lc_rs::hmac::{HMAC_SHA256, Key, sign};
+    use sha2::{Digest, Sha256};
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let url = testhttp::serve(usize::MAX, move |r| {
+        std::thread::sleep(wait);
+        let header = |name: &str| r.head.iter().filter_map(|h| h.split_once(": ")).find(|h| h.0.eq_ignore_ascii_case(name)).map_or("", |h| h.1);
+        let auth = header("authorization");
+        let part = |name: &str| auth.split_once(name).and_then(|p| p.1.split(',').next()).unwrap_or("");
+        let (scope, signed) = (part("Credential=").split_once('/').map_or("", |c| c.1), part("SignedHeaders="));
+        let (method, target) = r.line.split_once(' ').unwrap_or_default();
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let headers: String = signed.split(';').map(|n| format!("{n}:{}\n", header(n))).collect();
+        let request = format!("{method}\n{path}\n{query}\n{headers}\n{signed}\n{}", header("x-amz-content-sha256"));
+        let key = scope.split('/').fold(format!("AWS4{secret}").into_bytes(), |k, part| sign(&Key::new(HMAC_SHA256, &k), part.as_bytes()).as_ref().to_vec());
+        let text = format!("AWS4-HMAC-SHA256\n{}\n{scope}\n{}", header("x-amz-date"), hex(&Sha256::digest(request)));
+        if part("Signature=") != hex(sign(&Key::new(HMAC_SHA256, &key), text.as_bytes()).as_ref()) {
+            return testhttp::answer(403, "<Error><Code>SignatureDoesNotMatch</Code></Error>");
+        }
+        testhttp::answer(200, if query.starts_with("location") { "<LocationConstraint>us-east-1</LocationConstraint>" } else { "" })
+    });
+    format!("{MAIL_HOST}:{}", url.rsplit(':').next().unwrap())
+}
+
+#[test]
+#[ignore = "needs the local test server"]
+fn a_file_storage_test_succeeds_with_the_typed_and_the_saved_secret_and_fails_after_30_s() {
+    use std::time::{Duration, Instant};
+    let s = Server::get();
+    let admin = s.login("admin");
+    let _one = global();
+    const KEY: &str = "FileSettings.AmazonS3SecretAccessKey";
+    let run = |endpoint: &str, secret: Option<&str>| {
+        let now = load(&admin).unwrap();
+        let mut set = vec![("FileSettings.DriverName", "amazons3"), ("FileSettings.AmazonS3Endpoint", endpoint), ("FileSettings.AmazonS3Bucket", "test"), ("FileSettings.AmazonS3AccessKeyId", "key"), ("FileSettings.AmazonS3SSL", "false")];
+        set.extend(secret.map(|to| (KEY, to)));
+        let changes = set.iter().flat_map(|(path, to)| typed(&now, path, to)).collect();
+        config::fetch(&admin, env_actions::ask("", Action::TestFiles, &now, changes)?.1).map(drop)
+    };
+    let quick = s3("typed-secret", Duration::ZERO);
+    run(&quick, Some("typed-secret")).unwrap();
+    assert!(run(&quick, Some("wrong")).is_err(), "the stand-in took any secret");
+
+    // the saved one: the page shows a mask, the test sends it, and the server puts its own back
+    assert_eq!(admin.get_value("/config").unwrap()["FileSettings"]["AmazonS3SecretAccessKey"], "", "a saved S3 secret would be lost");
+    let _undo = Undo(KEY, || admin.raw("PUT", "/config/patch", Some(json!({"FileSettings": {"AmazonS3SecretAccessKey": ""}}))).map(drop).map_err(|e| e.to_string()));
+    save(&admin, KEY, "saved-secret").unwrap();
+    assert_ne!(admin.get_value("/config").unwrap()["FileSettings"]["AmazonS3SecretAccessKey"], "saved-secret", "not masked");
+    run(&s3("saved-secret", Duration::ZERO), None).unwrap();
+
+    let slow = s3("saved-secret", Duration::from_secs(35));
+    let start = Instant::now();
+    let why = run(&slow, None).expect_err("a test that took too long passed");
+    assert!(why.contains("timeout") && (30..35).contains(&start.elapsed().as_secs()), "{why} after {:?}", start.elapsed());
+}
+
 #[test]
 #[ignore = "needs the local test server"]
 fn permission_defaults_and_reset() {

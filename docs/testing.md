@@ -59,7 +59,7 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   `tools/check-secrets.sh` refuses to commit files with those names, and the script's `curl` calls never use a proxy.
 - The tests need `MATTERLESS_TEST_SERVER` (`server.sh test` sets it): without it, one asked for with `--ignored` fails. They refuse any address other
   than `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files (see "What a test run may touch").
-- A run (130 tests: 129 need the server, the last, `only_this_computer_is_accepted`, only has a name the filter picks up) takes about 16 minutes; two of them are the wait for a refused sign-in to be believed.
+- A run (131 tests: 130 need the server, the last, `only_this_computer_is_accepted`, only has a name the filter picks up) takes about 16 minutes; two of them are the wait for a refused sign-in to be believed.
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
 - Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
   cannot be put back. Test channels (over 200 per run) and teams are archived and test users and
@@ -130,7 +130,9 @@ What each row of the parity matrices is checked by, one by one: [server-coverage
 - **Admin, teams and channels:** archive and restore, public and private, allowed domains, members and their admin role, from outside a private channel.
 - **Admin, settings:** saving one setting changes only that one, an old copy is refused, settings set by the environment are locked; purge caches,
   reload the configuration, invalidate invites (a pending one stops working), new public link salt (old links stop working), test the site URL,
-  the email test, the file storage test (on S3 only that it fails with the server's reason), recycle database connections; every setting the pages list exists, except
+  the email test, the file storage test (on S3 against a stand-in in
+  the test, which checks the request's signature: success with a typed and with the saved, masked secret; the server's reason when it fails; a test over
+  30 seconds shown as failed), recycle database connections; every setting the pages list exists, except
   three theme settings of newer servers; four theme and app version settings changed and put back; the two
   LaTeX settings reach the app, which draws a formula of a real message; the plugin switches, each alone; GitLab sign-in is
   offered when the server has it (the offer only).
@@ -184,7 +186,7 @@ Every "old copy" case above checks that the app refuses to write over a change m
 - A restart in the middle of a run. Tried once by hand (2026-12-26): the rate limit, the web server mode and the CORS settings work after a restart, and the metrics settings at once.
 - A cloud server (needs a cloud licence) and a server with no setting from its environment.
 - "Revoke everyone" was run once by hand (2026-12-25; it would sign the other tests out): refused for a plain user, and it ends every session.
-- Not run: a successful S3 test, how formulas look beside the web app, and a sign-in through a single sign-on service.
+- Not run: a test against a real S3 service, how formulas look beside the web app, and a sign-in through a single sign-on service.
 - Which entry of the sessions list is this app: the server does not say, and lists it as "Unknown/0.0", which the window shows as an unknown program (bead mtl-w0ka).
 - Forms: the web app itself was not run beside it (its source was read), nor a form by a plugin or one that answers with a link to open.
 - Two different servers at once (above it is one server under two names), notification clicks and the keychain.
