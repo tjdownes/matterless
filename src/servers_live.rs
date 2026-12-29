@@ -6,8 +6,9 @@
 //! deserve a desktop notification, and a channel or team that was lost (its saved copy goes, spec 079). No message, name or channel is kept,
 //! so nothing can reach another server's state.
 
+use crate::sync::lock;
 use crate::api::{self, Client, WsEvent};
-use crate::custom_status::{dnd_active, dnd_end_after, now_unix, silences};
+use crate::custom_status::{dnd_active, dnd_end_after, silences};
 use crate::notify::{self, ChannelProps, Incoming, Prefs};
 use crate::proto::Evt;
 use crate::settings::NotifyMode;
@@ -17,7 +18,7 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     net::{Shutdown, TcpStream},
-    sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, AtomicU8, Ordering}},
+    sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, Ordering}},
     thread,
     time::{Duration, Instant},
 };
@@ -58,7 +59,7 @@ impl Drop for Link {
 
 /// Close the connection. Also needed when it ended by itself: the socket kept here would stay open.
 fn hang_up(socket: &Mutex<Option<Arc<TcpStream>>>) {
-    if let Some(s) = socket.lock().unwrap_or_else(PoisonError::into_inner).take() {
+    if let Some(s) = lock(socket).take() {
         let _ = s.shutdown(Shutdown::Both);
     }
 }
@@ -186,7 +187,7 @@ impl Live {
     fn on(&mut self, e: WsEvent) {
         if let WsEvent::Socket(s) = e {
             // kept even when the link was just dropped: whoever comes second of this and `Link::drop` closes it
-            let mut slot = self.socket.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut slot = lock(&self.socket);
             if self.out.closed() {
                 let _ = s.shutdown(Shutdown::Both);
             } else {
@@ -329,7 +330,7 @@ impl Live {
         let (Some(before), true, Some((dnd, end))) = (self.before, self.told, self.dnd) else { return };
         self.before = None;
         let level = self.level.load(Ordering::Relaxed);
-        if level >= 2 || dnd_active(dnd, end, now_unix()) {
+        if level >= 2 || dnd_active(dnd, end, store::unix_now()) {
             return;
         }
         // (without an answer nothing is told: the messages may be in a muted channel)
@@ -435,7 +436,7 @@ impl Live {
             1 => v.desktop,
             _ => false,
         };
-        if !show || self.dnd.is_none_or(|(on, end)| dnd_active(on, end, now_unix())) {
+        if !show || self.dnd.is_none_or(|(on, end)| dnd_active(on, end, store::unix_now())) {
             return;
         }
         if let Some(b) = self.before.as_mut() {

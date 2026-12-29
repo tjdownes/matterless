@@ -8,7 +8,8 @@ use super::device::{Device, rest, until};
 use super::*;
 use crate::a11y::contrast;
 use crate::categories::CatAct;
-use crate::custom_status::{Clear, now_unix, set_body};
+use crate::custom_status::{Clear, set_body};
+use crate::store::unix_now;
 use crate::settings::{Settings, Theme, pal};
 use crate::store::Config;
 
@@ -30,7 +31,7 @@ fn a_custom_status_is_seen_everywhere_until_it_ends() {
     all[0].click("30 minutes");
     all[0].click("Set status");
     everywhere(&mut all, Some(&lunch));
-    let left = |d: &Device| shown(d).unwrap().expires.expect("an end") - now_unix();
+    let left = |d: &Device| shown(d).unwrap().expires.expect("an end") - unix_now();
     assert!(all.iter().all(|d| (1700..=1800).contains(&left(d))), "{:?}", all.iter().map(left).collect::<Vec<_>>());
     until(&mut all, "the window closed", |d| !d[0].app.cstat_modal()); // (the live event can come before the answer)
     assert!(all[0].app.status.is_empty(), "{}", all[0].app.status);
@@ -39,11 +40,11 @@ fn a_custom_status_is_seen_everywhere_until_it_ends() {
     assert!(crate::custom_status::from_props(&me.c.get_value("/users/me").unwrap()["props"]).is_none());
 
     // one that ends by itself: nobody tells the apps
-    let end = now_unix() + 8;
+    let end = unix_now() + 8;
     all[1].app.cmd(Cmd::SetCustom(set_body("calendar", &short, Clear::At(end), &crate::dates::now()).unwrap()));
     everywhere(&mut all, Some(&short));
     everywhere(&mut all, None);
-    assert!(now_unix() >= end);
+    assert!(unix_now() >= end);
 
     // the other device offers both again, the newest first, and so does one that starts now
     let recent = |d: &mut Device| {

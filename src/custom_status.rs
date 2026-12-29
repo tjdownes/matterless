@@ -278,7 +278,7 @@ impl State {
 
     /// Someone's status, as far as we know (expired ones do not show).
     pub fn of(&self, id: &str) -> Option<&CustomStatus> {
-        self.others.get(id)?.as_ref().filter(|c| c.active(now_unix()))
+        self.others.get(id)?.as_ref().filter(|c| c.active(crate::store::unix_now()))
     }
 
     /// My account's recent statuses, from the preferences at sign-in or live. A value that cannot be read changes nothing.
@@ -373,13 +373,9 @@ pub fn show_line(ui: &mut egui::Ui, emoji: &str, text: &str, font: f32, custom: 
     }
 }
 
-pub fn now_unix() -> i64 {
-    Timestamp::now().as_second()
-}
-
 /// `App::my_custom` for a caller that may only borrow `me`.
 pub fn shown_of(me: Option<&Me>) -> Option<&CustomStatus> {
-    me?.custom_status.as_ref().filter(|c| c.active(now_unix()))
+    me?.custom_status.as_ref().filter(|c| c.active(crate::store::unix_now()))
 }
 
 impl App {
@@ -398,7 +394,7 @@ impl App {
     }
 
     pub fn dnd_now(&self) -> bool {
-        self.cstat.away_office || dnd_active(self.who.presence.get(self.my_id()).copied() == Some(Presence::Dnd), self.cstat.dnd_until, now_unix())
+        self.cstat.away_office || dnd_active(self.who.presence.get(self.my_id()).copied() == Some(Presence::Dnd), self.cstat.dnd_until, crate::store::unix_now())
     }
 
     /// When my Do Not Disturb ends ("until 14:30"), if it is on and the end is known.

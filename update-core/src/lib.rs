@@ -93,6 +93,11 @@ pub struct Client<'a> {
     pub latest: &'a str,
 }
 
+/// Bytes as lowercase hex digits.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The key of a pair made by `keypair`, as base64 of the 32 raw bytes. All zeros is the placeholder the source ships with.
 pub fn is_placeholder(public_key: &str) -> bool {
     B64.decode(public_key.trim()).is_ok_and(|k| k.iter().all(|b| *b == 0))

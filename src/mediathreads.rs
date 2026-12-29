@@ -3,6 +3,7 @@
 
 //! The threads that fetch and decode pictures, emoji and videos for a session (one queue and thread per kind, a 3-thread pool for pictures from other sites, and the video player's download thread; see `worker::Session`).
 
+use crate::sync::lock;
 use crate::api::{self, *};
 use crate::proto::{Evt, Key};
 use crate::worker::Out;
@@ -32,7 +33,7 @@ pub(crate) struct Videos {
 
 /// These files' messages are gone: forget their videos.
 pub(crate) fn forget_videos(cache: &VideoCache, ids: Vec<String>) {
-    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = lock(cache);
     c.kept.retain(|(i, _)| !ids.contains(i));
     if c.gone.len() > 5000 {
         c.gone.clear(); // (it only needs to outlive a download in flight)
@@ -42,7 +43,7 @@ pub(crate) fn forget_videos(cache: &VideoCache, ids: Vec<String>) {
 
 /// Keep `bytes` for `id` (the newest `VIDEO_CACHE_LEN` are kept) and hand back the shared copy.
 fn cache_video(cache: &VideoCache, id: &str, b: Arc<Vec<u8>>) -> Arc<Vec<u8>> {
-    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = lock(cache);
     if c.gone.contains(id) {
         return b;
     }
@@ -71,7 +72,7 @@ pub(crate) fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cach
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).kept.iter().find(|(i, _)| *i == id).map(|(_, b)| b.clone());
+            let hit = lock(&cache).kept.iter().find(|(i, _)| *i == id).map(|(_, b)| b.clone());
             let media = match hit {
                 Some(b) => Ok(Media::Memory(b)),
                 None if closed.is_on() => continue,
@@ -102,7 +103,7 @@ pub(crate) fn spawn_direct_pool(out: Out, stop: Arc<AtomicBool>) -> Sender<Key> 
         let (rx, out, stop) = (rx.clone(), out.clone(), stop.clone());
         thread::spawn(move || {
             loop {
-                let next = rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv(); // (the lock is held only while waiting for the next key)
+                let next = lock(&rx).recv(); // (the lock is held only while waiting for the next key)
                 let Ok(key) = next else { break };
                 if stop.load(Ordering::Relaxed) {
                     break;

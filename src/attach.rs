@@ -4,6 +4,7 @@
 //! Attaching files to a message (spec 058): the checks shared by drag and drop, the Attach button and paste, the native file picker (on its
 //! own thread, because the dialog blocks) and turning a pasted image into a PNG file. (A child of the crate root, so it sees its constants.)
 
+use crate::sync::lock;
 use super::{MAX_ATTACH, MAX_UPLOAD, clean_name, media, upload_name};
 use eframe::egui;
 use std::fs::File;
@@ -199,7 +200,7 @@ pub fn spawn_thumbnail(name: &str, path: &Path, done: impl FnOnce(media::Rgba) +
         // shortcut: a queue of threads, and the file is read under the lock (reading first would hold up to `THUMB.max_bytes` per waiting
         // thread), so one slow cloud file delays the other thumbnails; use one decoding thread with a channel if that ever matters
         static DECODING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _one = DECODING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _one = lock(&DECODING);
         let work = move || {
             let mut bytes = Vec::with_capacity(len as usize);
             f.take(THUMB.max_bytes + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;

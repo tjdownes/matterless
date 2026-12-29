@@ -21,6 +21,7 @@
 // shortcut: a new version that starts and then crashes is not rolled back by itself (the .previous copy is there to restore by hand);
 // add a started-up marker if that happens. After a failed MSI nothing starts the old version again: the user does.
 
+use crate::sync::lock;
 use crate::update::Install;
 use crate::update_download::{self, TEMP, Verified, private_dir};
 use std::ffi::{OsStr, OsString};
@@ -503,7 +504,7 @@ static PENDING: Mutex<Option<Staged>> = Mutex::new(None);
 
 /// "Restart to update": install when the window has closed (`finish`).
 pub fn schedule(s: Staged) {
-    *PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(s);
+    *lock(&PENDING) = Some(s);
 }
 
 /// The last thing `main` does, after the window and the single-instance lock are gone.
@@ -511,7 +512,7 @@ pub fn finish() {
     if cfg!(test) {
         return; // a test run replaces no program
     }
-    let pending = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let pending = lock(&PENDING).take();
     if let Some(s) = pending {
         let done = apply(&s, check_again, start);
         if let Err(e) = &done {
@@ -554,7 +555,7 @@ mod tests {
 
     fn offer(kind: &str, bytes: &[u8]) -> Offer {
         use sha2::Digest;
-        let sha256 = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let sha256 = update_core::hex(&sha2::Sha256::digest(bytes));
         let url = "https://github.com/tjdownes/matterless/releases/download/v99.0.0/m".into();
         Offer { version: "99.0.0".into(), notes: String::new(), asset: Asset { os: "x".into(), arch: "x".into(), kind: kind.into(), url, sha256, size: bytes.len() as u64 } }
     }

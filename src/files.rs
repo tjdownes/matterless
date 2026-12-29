@@ -347,14 +347,7 @@ pub fn sweep_stale() {
 /// A new private (owner only) folder for files that are opened, removed at sign-out and exit.
 pub fn make_open_dir() -> io::Result<PathBuf> {
     let dir = crate::userdirs::temp().join(format!("matterless-open-{}", unique()));
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut b = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
-    }
-    b.create(&dir)?; // not recursive, and an existing folder is an error
+    crate::userdirs::make_private(&dir)?;
     Ok(dir)
 }
 

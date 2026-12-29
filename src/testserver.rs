@@ -19,6 +19,7 @@ mod reading;
 mod security_window;
 mod sign_out;
 
+use crate::sync::lock;
 use crate::admin::testserver::{new_user, off, password, revoke_sessions, set};
 use crate::api::{Channel, Client, THREAD_CAP, WsEvent, ws_loop};
 use crate::bookmarks::{Ans, Change, Req, perform};
@@ -31,7 +32,7 @@ use crate::servers_live::{Note, SIGNED_OUT, connect_with, unread_total};
 use crate::scheduled::{self, Ans as SchedAns, Item, Op};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Only plain http on this computer: the tests create, delete and change server settings.
@@ -57,7 +58,7 @@ impl Server {
     /// The session all tests share for `user`. Many sign-ins at once count as failed attempts on the server and lock the account.
     pub(crate) fn login(&self, user: &str) -> Client {
         static SHARED: Mutex<BTreeMap<String, Client>> = Mutex::new(BTreeMap::new());
-        SHARED.lock().unwrap_or_else(PoisonError::into_inner).entry(user.into()).or_insert_with(|| self.new_session(user)).clone()
+        lock(&SHARED).entry(user.into()).or_insert_with(|| self.new_session(user)).clone()
     }
 
     /// A session of its own, as from a second device.
@@ -69,7 +70,7 @@ impl Server {
 /// Held by a test that changes something server-wide (settings, roles): one at a time.
 pub(crate) fn global() -> MutexGuard<'static, ()> {
     static ONE: Mutex<()> = Mutex::new(());
-    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&ONE)
 }
 
 /// Puts something back (it is named for the message) when the test ends, also when it fails. The closure must not panic.

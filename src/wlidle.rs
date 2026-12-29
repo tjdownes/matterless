@@ -7,6 +7,7 @@
 //! already uses.
 //! shortcut: the first seat only, as it was when the app started; a desktop with several seats, or one unplugged, is not followed.
 
+use crate::sync::lock;
 use crate::away::FRESH;
 use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
@@ -48,7 +49,7 @@ pub fn idle() -> Option<Duration> {
         let listen = || Connection::connect_to_env().ok().map_or((), |c| watch(&c, &INPUT));
         let _ = std::thread::Builder::new().name("wayland-idle".into()).spawn(listen);
     });
-    let input = *INPUT.lock().unwrap_or_else(|e| e.into_inner());
+    let input = *lock(&INPUT);
     input.idle(Instant::now())
 }
 
@@ -56,7 +57,7 @@ struct Watch(&'static Mutex<Input>);
 
 impl Watch {
     fn set(&self, input: Input) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = input;
+        *lock(&self.0) = input;
     }
 }
 
@@ -81,7 +82,7 @@ fn listen(conn: &Connection, state: &mut Watch) -> Result<(), Box<dyn std::error
     // version 1 has only the kind that also takes a playing video for someone at the computer
     let _notification = if notifier.version() >= 2 { notifier.get_input_idle_notification(ms, &seat, &qh, ()) } else { notifier.get_idle_notification(ms, &seat, &qh, ()) };
     queue.roundtrip(state)?;
-    if *state.0.lock().unwrap_or_else(|e| e.into_inner()) == Input::Unknown {
+    if *lock(&state.0) == Input::Unknown {
         state.set(Input::Active); // it took the request, and tells only of changes
     }
     loop {

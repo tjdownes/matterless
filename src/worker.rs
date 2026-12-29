@@ -3,6 +3,7 @@
 
 //! The worker side: the thread that does the REST calls, the signed-in `Session`, the media threads and `handle`, the one place a `Cmd` becomes work (`run`).
 
+use crate::sync::lock;
 use crate::api::*;
 use crate::mediathreads::*;
 use crate::proto::{Cmd, Evt, Key};
@@ -307,10 +308,6 @@ struct Busy {
 struct Recent {
     pending: Option<(String, String)>,
     queued: bool,
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Frees the `queued` mark if the save job never finishes its loop (it panicked, was skipped at sign-out or was refused).

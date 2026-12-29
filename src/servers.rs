@@ -4,8 +4,9 @@
 //! Several Mattermost servers, one on screen at a time (spec 077; `servers_live` keeps the others connected). The current server's settings are the top-level fields of `Config`
 //! (as with one server); the others wait in `Config::others`. Switching builds a new `App`, so nothing of one server can reach the next.
 
+use crate::sync::lock;
 use super::*;
-use std::{collections::VecDeque, mem::{replace, take}, sync::{Mutex, PoisonError, atomic::{AtomicU8, Ordering}, mpsc}, time::Duration};
+use std::{collections::VecDeque, mem::{replace, take}, sync::{Mutex, atomic::{AtomicU8, Ordering}, mpsc}, time::Duration};
 use store::{Config, Profile};
 
 /// Seconds between two notifications about one channel of another server.
@@ -98,7 +99,7 @@ type Removed = (Result<Option<(String, bool)>, String>, Result<(), String>);
 type Failed = Arc<Mutex<Vec<(String, String)>>>;
 
 fn note_failed(failed: &Failed, ctx: &egui::Context, server: &str, why: &str) {
-    failed.lock().unwrap_or_else(|e| e.into_inner()).push((boot_host(server), why.to_string()));
+    lock(failed).push((boot_host(server), why.to_string()));
     ctx.request_repaint();
 }
 
@@ -225,7 +226,7 @@ impl App {
         if !self.login.busy && !self.boot.splash() {
             self.removal_answer();
             self.store_answers();
-            let (hosts, whys): (Vec<_>, Vec<_>) = take(&mut *self.servers.failed.lock().unwrap_or_else(|e| e.into_inner())).into_iter().unzip();
+            let (hosts, whys): (Vec<_>, Vec<_>) = take(&mut *lock(&self.servers.failed)).into_iter().unzip();
             if !hosts.is_empty() {
                 self.on_logout_failed(&format!("{}: {}", hosts.join(", "), whys.join("; "))); // the end may be cut: the reasons, not the servers
             }
@@ -280,7 +281,7 @@ impl App {
         if let Some((title, body)) = self.server_note(&n) {
             let (clicked, ctx) = (self.servers.clicked.clone(), self.ctx.clone());
             notify::show(title, body, self.settings.sound, move || {
-                *clicked.lock().unwrap_or_else(PoisonError::into_inner) = Some((n.server, n.post));
+                *lock(&clicked) = Some((n.server, n.post));
                 ctx.request_repaint();
             });
         }
@@ -306,7 +307,7 @@ impl App {
         if self.login.busy || (self.logged_in && self.server.is_empty()) || !self.servers.storing.is_empty() {
             return; // a sign-in is on its way, or is still being saved: the click waits for it
         }
-        let Some((server, post)) = self.servers.clicked.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+        let Some((server, post)) = lock(&self.servers.clicked).take() else { return };
         self.show_window(ctx);
         if self.current_server() != server {
             self.switch_server(Act::Switch(server.clone()));

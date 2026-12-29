@@ -40,13 +40,18 @@ fn scratch() -> &'static std::path::Path {
         }
         let d = temp.join(format!("{SCRATCH}{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d); // an earlier run with this process id
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut b = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        b.create(&d).unwrap(); // not recursive: a folder someone else put there is an error
+        make_private(&d).unwrap(); // a folder someone else put there is an error
         d
     })
+}
+
+/// Make this one folder, readable by the owner only. Not recursive: an existing folder or link is an error.
+pub fn make_private(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(dir)
 }
 
 #[cfg_attr(windows, allow(dead_code))] // (a login item is in the registry there, and files have no owner id)

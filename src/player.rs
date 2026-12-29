@@ -5,8 +5,9 @@
 //! decides which picture is on screen. Sound drives the clock (the position the sound device has reached); a video without sound, or whose
 //! sound ended or failed, runs on the wall clock. Of the pictures that are due the newest is shown and older ones are dropped.
 
+use crate::sync::lock;
 use crate::api::{Cancel, CancelOnDrop, FileInfo};
-use crate::audio::{self, AudioOut};
+use crate::audio::AudioOut;
 use crate::video::{Event, Media, Session, VFrame};
 use crate::media;
 use crate::settings::pal;
@@ -323,7 +324,7 @@ impl Player {
             self.wall.pause(now);
         }
         if let Some(a) = &self.audio {
-            audio::lock(&a.ring).set_paused(!on);
+            lock(&a.ring).set_paused(!on);
         }
         if let Some(s) = &self.sess {
             s.set_paused(!on);
@@ -337,7 +338,7 @@ impl Player {
         let audio = &self.audio;
         s.seek(ms, exact, |seq| {
             if let Some(a) = audio {
-                audio::lock(&a.ring).flush(seq, ms);
+                lock(&a.ring).flush(seq, ms);
             }
         });
         // the sound is the clock again after a seek, if it can be
@@ -354,14 +355,14 @@ impl Player {
 
     /// The helper decodes what comes before the spot, and neither its picture nor its sound is here yet.
     fn seeking(&self) -> bool {
-        self.queue.force && self.tex.is_some() && self.sess.as_ref().is_some_and(Session::working) && self.audio.as_ref().is_none_or(|a| audio::lock(&a.ring).buffered_frames() == 0)
+        self.queue.force && self.tex.is_some() && self.sess.as_ref().is_some_and(Session::working) && self.audio.as_ref().is_none_or(|a| lock(&a.ring).buffered_frames() == 0)
     }
 
     fn start_playing(&mut self, now: Instant) {
         self.playing = true;
         self.wall.resume(now);
         if let Some(a) = &self.audio {
-            audio::lock(&a.ring).set_paused(false);
+            lock(&a.ring).set_paused(false);
         }
         self.progress = (0, now);
     }
@@ -414,14 +415,14 @@ impl Player {
         if self.audio.as_ref().is_some_and(|a| a.failed()) && self.audio_clock {
             let pos = self.clock_ms(now);
             if let Some(a) = &self.audio {
-                audio::lock(&a.ring).set_discard();
+                lock(&a.ring).set_discard();
             }
             self.audio_clock = false;
             self.wall.seek(pos, now);
             self.note = Some("the sound device stopped working".into());
         }
         // the sound ended before the picture did: the wall clock takes over from where the sound stopped
-        if self.audio_clock && self.eof && self.audio.as_ref().is_some_and(|a| audio::lock(&a.ring).buffered_frames() == 0) {
+        if self.audio_clock && self.eof && self.audio.as_ref().is_some_and(|a| lock(&a.ring).buffered_frames() == 0) {
             let pos = self.clock_ms(now);
             self.audio_clock = false;
             self.wall.seek(pos, now);
@@ -454,12 +455,12 @@ impl Player {
         }
         // The sound ran dry while pictures wait (sound shorter than the picture, or starting late): the sound clock would stand still
         // for ever, so time carries on from the wall clock and the rest of the sound is dropped until the next seek.
-        if self.playing && self.audio_clock && next_due.is_some() && self.audio.as_ref().is_some_and(|a| audio::lock(&a.ring).buffered_frames() == 0) {
+        if self.playing && self.audio_clock && next_due.is_some() && self.audio.as_ref().is_some_and(|a| lock(&a.ring).buffered_frames() == 0) {
             if clock != self.audio_stall.0 {
                 self.audio_stall = (clock, now);
             } else if now.saturating_duration_since(self.audio_stall.1) > Duration::from_millis(300) {
                 if let Some(a) = &self.audio {
-                    audio::lock(&a.ring).flush(u32::MAX, clock);
+                    lock(&a.ring).flush(u32::MAX, clock);
                 }
                 self.audio_clock = false;
                 self.wall.seek(clock, now);
@@ -468,12 +469,12 @@ impl Player {
             self.audio_stall = (clock, now);
         }
         if self.playing && !self.ended {
-            if self.eof && next_due.is_none() && !self.queue.has_held() && (!self.audio_clock || self.audio.as_ref().is_none_or(|a| audio::lock(&a.ring).buffered_frames() == 0)) {
+            if self.eof && next_due.is_none() && !self.queue.has_held() && (!self.audio_clock || self.audio.as_ref().is_none_or(|a| lock(&a.ring).buffered_frames() == 0)) {
                 self.ended = true;
                 self.playing = false;
                 self.wall.pause(now);
                 if let Some(a) = &self.audio {
-                    audio::lock(&a.ring).set_paused(true);
+                    lock(&a.ring).set_paused(true);
                 }
                 if let Some(s) = &self.sess {
                     s.set_idle(true);

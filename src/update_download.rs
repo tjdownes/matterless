@@ -75,7 +75,7 @@ fn hash_to(from: impl Read, size: u64, to: &mut impl Write, cancel: &AtomicBool)
         to.write_all(&buf[..n]).map_err(|e| format!("cannot save the update: {e}"))?;
         len += n as u64;
     }
-    Ok((len, hash.finalize().iter().map(|b| format!("{b:02x}")).collect()))
+    Ok((len, update_core::hex(&hash.finalize())))
 }
 
 /// Fetch the offer's file into a new private folder under the temp folder. `offer` must come from `update::check` (signature verified).
@@ -131,11 +131,7 @@ pub(crate) fn private_dir(parent: &Path, prefix: &str) -> std::io::Result<PathBu
     let mut r = [0u8; 16];
     getrandom::fill(&mut r).map_err(std::io::Error::other)?;
     let dir = parent.join(format!("{prefix}{:032x}", u128::from_ne_bytes(r)));
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut b = fs::DirBuilder::new(); // not recursive: an existing folder or link is an error
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(&dir)?;
+    crate::userdirs::make_private(&dir)?;
     Ok(dir)
 }
 
