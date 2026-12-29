@@ -77,6 +77,7 @@ mod sidebar;
 mod serverprefs;
 mod servers;
 mod servers_live;
+mod missed;
 mod notifprefs;
 mod player;
 mod priority;
@@ -259,7 +260,7 @@ fn ev_kind(e: &Evt) -> boot::Ev {
     match e {
         Evt::Attempt(n) => boot::Ev::Attempt(*n),
         Evt::Stored(_) => boot::Ev::Stored,
-        Evt::Update { .. } | Evt::UpdateStaged(..) | Evt::ServerUnread(..) | Evt::ServerPost(_) | Evt::ServerEnded(..) | Evt::LogoutFailed(_) => boot::Ev::Always,
+        Evt::Update { .. } | Evt::UpdateStaged(..) | Evt::ServerUnread(..) | Evt::ServerPost(_) | Evt::ServerEnded(..) | Evt::ServerLost(..) | Evt::LogoutFailed(_) => boot::Ev::Always,
         Evt::Me(_) | Evt::Teams(_) | Evt::Offline { .. } | Evt::ResumeFailed { .. } | Evt::SsoOptions(_) | Evt::Err(_) => boot::Ev::Attempted,
         _ => boot::Ev::Other,
     }
@@ -439,8 +440,8 @@ struct App {
     drafts: drafts::State,
     /// What the server holds of my drafts (see `draftsync`).
     dsync: draftsync::SyncState,
-    /// When the connection came back, and the unread counts from when it dropped, to tell what arrived while it was down (`missed_starts`).
-    missed: Option<(f64, UnreadCounts)>,
+    /// To tell what arrived while the connection was down.
+    missed: missed::Missed,
     /// The pictures held, and what this frame asks for.
     pics: pics::Pics,
     /// What plays or is shown larger: the picture viewer, the video player and the YouTube one.
@@ -662,7 +663,7 @@ impl App {
             links: Default::default(),
             drafts: drafts::State { store: cfg.drafts, ..Default::default() },
             dsync: Default::default(),
-            missed: None,
+            missed: Default::default(),
             pics: pics::Pics { video_ok: video::helper_path().is_some(), ..Default::default() },
             media: Default::default(),
             edit: Default::default(),
@@ -1008,7 +1009,7 @@ impl App {
         self.drafts_stale(); // back in this team, its list is read again and every draft looked at
         self.close_channel();
         self.chan.unknown.clear();
-        (self.missed, self.notif.at_drop) = (None, None);
+        self.missed.team_left();
         self.close_notif_dialog_for(None); // its channel belongs to the team that is being left
         self.unread.clear(); // counted for the old team's channels; the new team's member list rebuilds it (other teams' counts are on the rail)
         self.find.open = None;
@@ -1261,11 +1262,11 @@ impl App {
         } else {
             self.on_screen(&p.channel_id)
         };
-        if !notify::should_show(v, self.alerts, open, self.window_focused, self.notif.status_known && self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
+        if !notify::should_show(v, self.alerts, open, self.window_focused, self.missed.status_known && self.dnd_now()) || self.now - self.last_notified.get(&p.channel_id).copied().unwrap_or(-100.0) < 3.0 {
             return;
         }
         self.last_notified.insert(p.channel_id.clone(), self.now);
-        if self.notif.status_known {
+        if self.missed.status_known {
             self.show_post(p, kind);
         } else {
             self.hold_post(p, kind); // the connection just came back: Do Not Disturb may have been switched on meanwhile

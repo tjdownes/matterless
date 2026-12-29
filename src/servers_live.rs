@@ -2,14 +2,16 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The live connection of a server that is not on screen (spec 077): one thread per server with a saved sign-in. It holds that server's
-//! client and a few small facts about me there, and tells the app two things, both tagged with the server's address: the unread totals,
-//! and a message that may deserve a desktop notification. No message, name or channel is kept, so nothing can reach another server's state.
+//! client and a few small facts about me there, and tells the app, tagged with the server's address: the unread totals, a message that may
+//! deserve a desktop notification, and a channel or team that was lost (its saved copy goes, spec 079). No message, name or channel is kept,
+//! so nothing can reach another server's state.
 
 use crate::api::{self, Client, WsEvent};
 use crate::custom_status::{dnd_active, dnd_end_after, now_unix, silences};
 use crate::notify::{self, ChannelProps, Incoming, Prefs};
 use crate::proto::Evt;
 use crate::settings::NotifyMode;
+use crate::teams::TeamEvent;
 use crate::{clean_to, priority, store, worker};
 use serde_json::Value;
 use std::{
@@ -88,6 +90,13 @@ pub(crate) fn connect_with(server: &str, token: impl FnOnce() -> Result<String, 
         }
     });
     link
+}
+
+/// What was lost on a server that is not on screen.
+#[derive(Debug, PartialEq)]
+pub enum Gone {
+    Channel(String),
+    Team(String),
 }
 
 /// A message on another server that may deserve a notification; the app's own switches decide (`wanted`).
@@ -231,8 +240,16 @@ impl Live {
                 self.dirty = true;
             }
             WsEvent::Post(p, kind, data) => self.posted(*p, &kind, &data),
+            // (whose copy it is, the app knows: an event sent only to me names nobody)
+            WsEvent::ChannelMember(user, _, Some(channel), true) => self.lost(user, Gone::Channel(channel)),
+            WsEvent::Team(TeamEvent::Left { team, user }) => self.lost(Some(user), Gone::Team(team)),
+            WsEvent::Team(TeamEvent::Deleted(team)) => self.lost(None, Gone::Team(team)),
             _ => {}
         }
+    }
+
+    fn lost(&self, user: Option<String>, gone: Gone) {
+        self.out.send(Evt::ServerLost(self.server.clone(), user, gone));
     }
 
     fn recount(&mut self) {
@@ -622,6 +639,24 @@ pub(crate) mod tests {
 
     fn message(user: &str, channel: &str, root: &str, text: &str) -> api::Post {
         serde_json::from_value(json!({"id": "p1", "user_id": user, "channel_id": channel, "root_id": root, "message": text})).unwrap()
+    }
+
+    #[test]
+    fn a_lost_channel_or_team_is_told() {
+        let (base, _) = fake(mpsc::channel().0, |_| None);
+        let (mut l, rx) = signed_in(&base);
+        let (c, u) = (|| Some("c1".to_string()), || Some("u1".to_string()));
+        for e in [
+            WsEvent::ChannelMember(None, None, c(), true),
+            WsEvent::ChannelMember(u(), None, c(), false), // added
+            WsEvent::ChannelMember(u(), None, None, true),
+            WsEvent::Team(TeamEvent::Left { team: "t1".into(), user: "u1".into() }),
+            WsEvent::Team(TeamEvent::Deleted("t2".into())),
+        ] {
+            l.on(e);
+        }
+        let told: Vec<_> = rx.try_iter().filter_map(|e| if let Evt::ServerLost(s, user, gone) = e { Some((s == base, user, gone)) } else { None }).collect();
+        assert_eq!(told, [(true, None, Gone::Channel("c1".into())), (true, u(), Gone::Team("t1".into())), (true, None, Gone::Team("t2".into()))]);
     }
 
     #[test]
