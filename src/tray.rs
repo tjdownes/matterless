@@ -15,6 +15,7 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 pub struct Signals {
     /// Bring the window up: tray "Open", a second launch, a Dock click.
     show: AtomicBool,
+    settings: AtomicBool,
     /// The next close request is a real quit, not the window's close button.
     quit: AtomicBool,
 }
@@ -26,6 +27,11 @@ impl Signals {
     }
 
     /// Quit the app. Every quit must come through here: a bare `Close` only hides the window when "close to tray" is on.
+    fn settings(&self, ctx: &egui::Context) {
+        self.settings.store(true, Ordering::Relaxed);
+        self.show(ctx);
+    }
+
     pub fn quit(&self, ctx: &egui::Context) {
         self.quit.store(true, Ordering::Relaxed);
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -117,6 +123,7 @@ fn listen(signals: Arc<Signals>, ctx: egui::Context) {
         let (s, c) = (signals.clone(), ctx.clone());
         MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| match e.id.0.as_str() {
             "open" => s.show(&c),
+            "settings" => s.settings(&c),
             "quit" => s.quit(&c),
             _ => {}
         })));
@@ -136,7 +143,7 @@ fn build(label: &str) -> Result<TrayIcon, String> {
         return Err("a test run shows no icon".into());
     }
     let menu = Menu::new();
-    for (id, text) in [("open", "Open matterless"), ("quit", "Quit matterless")] {
+    for (id, text) in [("open", "Open matterless"), ("settings", "Settings…"), ("quit", "Quit matterless")] {
         menu.append(&MenuItem::with_id(id, text, true, None)).map_err(|e| e.to_string())?;
     }
     let mut b = TrayIconBuilder::new().with_id("matterless").with_menu(Box::new(menu)).with_tooltip(desktop::window_title(label)).with_menu_on_left_click(cfg!(target_os = "macos"));
@@ -201,6 +208,10 @@ impl App {
     pub(crate) fn tray_tick(&mut self, ctx: &egui::Context) {
         if self.tray.signals.show.swap(false, Ordering::Relaxed) {
             self.show_window(ctx);
+        }
+        // signed out there is no Settings window: the item only brings the app up
+        if self.tray.signals.settings.swap(false, Ordering::Relaxed) && self.me.is_some() {
+            self.settings_open.get_or_insert_default();
         }
         self.sync_icon(ctx);
         self.read_after_show();
@@ -347,6 +358,19 @@ mod tests {
         app.open_channel(demo::MAIN.into());
         app.tray_tick(&ctx);
         assert_eq!(read(), [demo::MAIN.to_string()]);
+    }
+
+    #[test]
+    fn settings_from_the_icon_bring_the_window_up_with_settings_open() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        for signed_in in [false, true] {
+            app.me = signed_in.then(demo::me);
+            app.tray.hidden = true;
+            app.tray.signals.settings(&ctx);
+            app.tray_tick(&ctx);
+            assert_eq!((app.tray.hidden, app.settings_open.is_some()), (false, signed_in));
+        }
     }
 
     #[test]
