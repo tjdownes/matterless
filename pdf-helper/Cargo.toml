@@ -1,6 +1,6 @@
 [package]
 name = "pdf-helper"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 description = "Draws one page of an untrusted PDF for matterless (macOS and Linux: a separate, sandboxed process, not linked into the app)"
 license = "GPL-3.0-or-later"

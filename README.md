@@ -149,14 +149,14 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 ## The numbers
 
-Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-26 at commit `f3e8a66` (the macOS bundle earlier, lines and unit tests again on 2026-12-27). Run it to refresh them.
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-29 at commit `9f1eb339`. Run it to refresh them.
 
 | What | Value |
 |---|---|
-| Lines of Rust (all crates of the project) | 111,060 in 217 files |
-| Unit tests (`cargo test --workspace`) | 1,829 |
-| Commits | 1,413 |
-| Feature specs (`specs/`) | 77 |
+| Lines of Rust (all crates of the project) | 117,560 in 232 files |
+| Unit tests (`cargo test --workspace`) | 1,937 |
+| Commits | 1,551 |
+| Feature specs (`specs/`) | 79 |
 | Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 691 |
 | Release binary (`target/release/matterless`, stripped) | 25 MB |
 | macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
