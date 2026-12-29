@@ -54,6 +54,7 @@ impl App {
     /// Drop the held messages and what was measured of them: the list starts over.
     pub fn forget_history(&mut self) {
         self.posts.clear();
+        self.offline.channel = None;
         self.list.heights.clear();
         self.list.anchor.reset();
         self.list.at_bottom = true;

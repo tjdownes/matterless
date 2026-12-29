@@ -29,7 +29,7 @@ impl Device {
         let mut d = Device::start(cfg);
         // (the number of the newest sign-in is the process's: this one is never the older one)
         (d.app.login.stay, d.app.logged_in) = (true, true);
-        d.app.cmd(Cmd::Resume { url: url.into(), token: c.token().into(), pat: false, attempt: u64::MAX });
+        d.app.cmd(Cmd::Resume { url: url.into(), token: c.token().into(), pat: false, attempt: u64::MAX, offline: false });
         d.ready();
         d
     }

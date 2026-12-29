@@ -31,6 +31,7 @@ workspace = true
 demo = []
 
 [dependencies]
+aws-lc-rs = { version = "1.20", default-features = false } # seals the offline copy (src/offline_key.rs), and makes throwaway certificates in tests; already in the tree through rustls (ISC and Apache-2.0)
 base64 = "0.23" # the proxy password of the live connection (src/wsproxy.rs); already in the tree through ureq (MIT or Apache-2.0)
 cpal = "0.18.2" # sound output for the video player (Apache-2.0); no optional backends
 dirs = "7.0.0"
@@ -68,12 +69,12 @@ update-core = { path = "update-core" } # the signed update manifest rules, share
 # rules serve Windows, which has none, and other people's zones (src/dates.rs)
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-zoneinfo", "tzdb-bundle-always"] }
 rfd = "0.18"
+zeroize = "1" # the raw key of the offline copy leaves the memory after use (src/offline_key.rs); already in the tree through rustls (MIT or Apache-2.0)
 
 [build-dependencies]
 miniz_oxide = "0.9"
 
 [dev-dependencies]
-aws-lc-rs = { version = "1.20", default-features = false } # throwaway certificates (src/api/tls_test.rs); already in the tree through rustls
 # only the color-emoji test uses it directly (eframe brings it in for the app itself)
 egui_system_font_provider = "0.38"
 spellbook = "0.4" # the Linux spell checker's tests run everywhere (see the Linux table below)

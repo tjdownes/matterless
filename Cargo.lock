@@ -3206,6 +3206,7 @@ dependencies = [
  "wayland-protocols",
  "wry",
  "zbus 6.9.0",
+ "zeroize",
 ]
 
 [[package]]

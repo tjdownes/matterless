@@ -197,6 +197,7 @@ impl App {
         if self.in_past() {
             return; // the latest messages do not touch the ones shown
         }
+        let copy = self.drop_copy();
         // shortcut: with collapsed threads a page has no replies, so one that races the fetch is counted twice until the next load
         // The server's reply_count already includes the replies it sent us; don't count them again when they echo live.
         self.list.counted.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
@@ -224,7 +225,16 @@ impl App {
         let held = reconcile(std::mem::take(&mut self.posts), &p);
         self.posts = merge_posts(p, held, self.list.cap, self.me.as_ref().map_or("", |m| m.id.as_str()));
         self.list.more |= self.posts.len() >= self.list.cap; // the merge may have trimmed the oldest
-        self.unread_posts_in();
+        if let Some(ch) = self.current.clone().filter(|_| copy) {
+            // now the channel is seen, and read; the page after the answer to that places the "New messages" line
+            if self.on_screen(&ch) {
+                self.unread.remove(&ch);
+            }
+            self.auto_read(&ch);
+            self.cmd(Cmd::Posts(ch));
+        } else {
+            self.unread_posts_in();
+        }
         let me = self.my_id().to_string();
         let mine: Vec<String> = self.posts.iter().filter(|p| p.user_id == me && priority::is_burn(p)).map(|p| p.channel_id.clone()).take(1).collect();
         for channel in mine {
@@ -266,6 +276,9 @@ impl App {
 
     pub(crate) fn on_thread_posts(&mut self, root: String, cap: usize, fetch: crate::api::ThreadFetch) {
         // an answer for a smaller cap than the panel now asks for (a slow earlier request) must not replace a newer one
+        if self.thread.as_ref().is_some_and(|t| t.root == root && t.cap == cap) {
+            self.drop_thread_copy();
+        }
         if let Some(th) = self.thread.as_mut().filter(|t| t.root == root && t.cap == cap) {
             th.error.clear();
             (th.cut, th.newest_missing) = (fetch.cut, fetch.newest_missing);

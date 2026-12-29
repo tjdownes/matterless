@@ -550,6 +550,7 @@ impl App {
                 self.status = NO_TEAMS.into();
             }
         }
+        self.keep_team_copies();
         self.team_dlg_check();
         if self.status == NO_TEAMS && !self.teams.is_empty() {
             self.status.clear();

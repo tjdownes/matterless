@@ -1231,7 +1231,7 @@ mod tests {
         assert_eq!(asked(), 0);
         // the server's events: only the ones about this channel
         for (channel, want) in [(Some("another"), 0), (None, 0), (Some(ch.id.as_str()), 1)] {
-            app.on_window_event(Evt::ChannelsStale(None, None, channel.map(String::from)));
+            app.on_window_event(Evt::ChannelsStale(None, None, channel.map(String::from), false));
             app.details_tick();
             assert_eq!(asked(), want, "{channel:?}");
         }

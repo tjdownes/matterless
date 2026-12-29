@@ -31,6 +31,9 @@ pub struct Config {
     /// Whose searches those are (server and user id); for anyone else the list is dropped.
     #[serde(default)]
     pub recent_owner: String,
+    /// Who signed in last (user id): whose saved copy may be shown at a start without a connection (see `offline`).
+    #[serde(default)]
+    pub offline_user: String,
     #[serde(default, deserialize_with = "crate::settings::lenient")]
     pub settings: crate::settings::Settings,
     /// The update check (spec 072): when it last got an answer (seconds since 1970) and the version the user chose to skip.
@@ -75,6 +78,7 @@ pub struct Profile {
     pub drafts: Drafts,
     pub recent_searches: Vec<String>,
     pub recent_owner: String,
+    pub offline_user: String,
 }
 
 /// One unsent message: `key` is `c:<channel id>` for a channel's message box and `t:<thread root id>` for a thread's reply box.
@@ -229,7 +233,7 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default(), recent_searches: Vec::new(), recent_owner: String::new(), settings: Default::default(), drafts: Drafts::default(), last_check: 0, skipped_version: String::new(), update_seen: String::new(), name: String::new(), others: Vec::new() }
+        Self { server: String::new(), username: String::new(), stay_signed_in: true, notifications: true, token_login: false, last_team: String::new(), last_channels: Default::default(), recent_searches: Vec::new(), recent_owner: String::new(), offline_user: String::new(), settings: Default::default(), drafts: Drafts::default(), last_check: 0, skipped_version: String::new(), update_seen: String::new(), name: String::new(), others: Vec::new() }
     }
 }
 
@@ -591,6 +595,35 @@ pub fn token_clear(server: &str) -> Result<(), String> {
     }
 }
 
+/// The name of the key of the offline copies (`offline_key`) in the keychain; no server's, those are addresses.
+const COPY_KEY: &str = "offline copy key";
+pub const NO_KEY_PLACE: &str = "the key that encrypts them can only be kept in the keychain, which this run of the app does not use";
+
+/// Only ever in the keychain: with the sign-in in a file, or nowhere, there is no key and so no copy.
+fn copy_key<T>(what: &str, ask: impl FnOnce(keyring::Entry) -> keyring::Result<T>) -> Result<Option<T>, String> {
+    if storage() != Storage::Keychain {
+        return Err(NO_KEY_PLACE.into());
+    }
+    match entry(COPY_KEY).and_then(ask) {
+        Ok(v) => Ok(Some(v)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("could not {what} their key in the keychain: {e}")),
+    }
+}
+
+pub fn copy_key_get() -> Result<Option<Vec<u8>>, String> {
+    copy_key("read", |e| e.get_secret())
+}
+
+pub fn copy_key_set(key: &[u8]) -> Result<(), String> {
+    copy_key("save", |e| e.set_secret(key)).map(drop)
+}
+
+/// A missing entry counts as success, and so does a keychain that is not used.
+pub fn copy_key_clear() -> Result<(), String> {
+    if storage() == Storage::Keychain { copy_key("delete", |e| e.delete_credential()).map(drop).map_err(|e| format!("Messages saved for reading offline: the app {e}. It tries again at the next start")) } else { Ok(()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -717,7 +750,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matterless-test-{}", std::process::id()));
         let file = dir.join("nested").join("config.json");
         assert_eq!(Config::load_from(&file), Config::default()); // missing file
-        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000, channel: String::new(), plain: true }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into(), update_seen: "2026-12-21T10:00:00Z".into(), name: "Work".into(), others: vec![Profile { server: "https://other.example.com".into(), ..Default::default() }] };
+        let c = Config { server: "https://chat.example.com".into(), username: "tj".into(), stay_signed_in: false, notifications: false, token_login: true, last_team: "t1".into(), last_channels: [("t1".to_string(), "c1".to_string())].into(), recent_searches: vec!["from:ann hi".into()], recent_owner: "s|u".into(), offline_user: "u1".into(), settings: crate::settings::Settings { theme: crate::settings::Theme::Light, sound: true, ..Default::default() }, drafts: Drafts { owner: "https://chat.example.com\nu1".into(), items: vec![Draft { key: "c:c1".into(), text: "half a thought\nsecond line".into(), at: 1_700_000_000, channel: String::new(), plain: true }], ..Default::default() }, last_check: 1_800_000_000, skipped_version: "0.5.0".into(), update_seen: "2026-12-21T10:00:00Z".into(), name: "Work".into(), others: vec![Profile { server: "https://other.example.com".into(), ..Default::default() }] };
         c.save_to(&file).unwrap();
         assert_eq!(Config::load_from(&file), c);
         // a config written before notifications existed still loads, with alerts on

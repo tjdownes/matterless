@@ -281,14 +281,15 @@ impl App {
     /// The "connection lost" bar and the screen-reader announcement of the open channel.
     pub(crate) fn banners(&mut self, ui: &mut egui::Ui) {
         self.update_banner(ui);
-        if desktop::connection_lost(self.ws_fails) {
+        let copy = self.copy_line();
+        if copy.is_some() || self.offline.unverified || desktop::connection_lost(self.ws_fails) {
             egui::Panel::top("offline")
                 .exact_size(32.0)
                 .resizable(false)
                 .frame(egui::Frame::new().fill(pal().warn_bg).stroke(Stroke::new(1.0, pal().warn_border)))
                 .show(ui, |ui| {
                     ui.centered_and_justified(|ui| {
-                        let r = ui.label(RichText::new("Connection lost, retrying…").size(13.0).color(pal().warn_text));
+                        let r = ui.label(RichText::new(copy.as_deref().unwrap_or("Connection lost, retrying…")).size(13.0).color(pal().warn_text));
                         a11y::live(&r, ui.ctx(), egui::accesskit::Live::Assertive);
                     });
                 });

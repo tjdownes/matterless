@@ -635,6 +635,7 @@ impl App {
         self.attach.stash.remove(id);
         self.send.unsent.retain(|u| u.channel != id);
         self.visits.forget(id);
+        self.lose_copy(id.to_string());
         if self.chan.confirm.as_ref().is_some_and(|c| c.id == id) {
             self.chan.confirm = None;
         }

@@ -10,7 +10,7 @@ handler. Under `cfg!(test)` each of these is a scratch folder of the test proces
 | Home, config, cache, Downloads, runtime and swept temp folder | `matterless-testuser-<pid>` in the temp folder, owner only; the next run removes those over a day old | `src/userdirs.rs` |
 | Login item | written to the scratch folder; on Windows (registry) nothing | `autostart::set` |
 | Pasted pictures, single-instance lock and port, own word list on Linux | in the scratch folder | `attach`, `instance`, `spell` |
-| Settings file, keychain | nothing is read or saved | `Config::load`, `Config::save`, `store::storage` |
+| Settings file, keychain | nothing is read or saved; offline copies are sealed with a fixed key | `Config::load`, `Config::save`, `store::storage`, `offline_key::key` |
 | System spell checker | not built into a test | `spell::open` |
 | Clipboard | files on it are not read; a copy stays in egui's output (only eframe hands it on, and no test runs eframe) | `attach::clipboard_files` |
 | File dialogs | as if closed | `attach::pick`, `files::download_as` |
@@ -111,6 +111,9 @@ What each row of the parity matrices is checked by, one by one: [server-coverage
   on the server, a draft made or sent burn-on-read elsewhere (both orders of the events, a crossing write, a reply) is plain neither there nor in
   the settings file, except text typed on in a draft that was deleted first: that is held back (the line above the box says so); switched on by the
   administrator, it is known after a reconnect.
+- **Reading offline** (`src/testserver/offline.rs`, whole apps): with the connection cut a channel shows its saved copy, and the server's messages take
+  its place; what was deleted or burned meanwhile, live or unnoticed, is not in the files, nor is a channel I was removed from or anything after
+  signing out; a start without the server; another user sees nothing of the copy.
 - **Scheduled messages:** priority and burn-on-read are kept by the server's answer and by Send now, priority also by an edit, persistent notifications
   in a direct message; an edit of an old copy is refused; the burn-on-read message is opened and burned. An edit
   keeps a weekly repeat; Send now posts nothing when the message is gone, and once when two devices send the same one
@@ -183,4 +186,5 @@ Every "old copy" case above checks that the app refuses to write over a change m
 - Which entry of the sessions list is this app: the server does not say, and lists it as "Unknown/0.0", which the window shows as an unknown program (bead mtl-w0ka).
 - Forms: the web app itself was not run beside it (its source was read), nor a form by a plugin or one that answers with a link to open.
 - Two different servers at once (above it is one server under two names), notification clicks and the keychain.
+- The key of the offline copies in the real keychain: making, reading, refusing and deleting it is tested with stand-ins only, so it is on the list to try by hand in [releasing.md](releasing.md).
 - Delivery by the server's own schedule was checked once by hand, with priority and with burn-on-read: its job runs only every few minutes.

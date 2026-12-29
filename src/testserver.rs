@@ -13,6 +13,7 @@ mod everyday;
 mod finding;
 mod live;
 mod messages;
+mod offline;
 mod people;
 mod reading;
 mod security_window;
@@ -1070,7 +1071,7 @@ fn a_revoked_session_ends_the_server_on_screen() {
     let new = start(Client::from_token(&s.url, carol.c.token()).unwrap());
     // the saved sign-in at the next start
     let ((cmds, todo), (tx, rx)) = (mpsc::channel(), mpsc::sync_channel(64));
-    cmds.send(Cmd::Resume { url: s.url.clone(), token: carol.c.token().into(), pat: false, attempt: 0 }).unwrap();
+    cmds.send(Cmd::Resume { url: s.url.clone(), token: carol.c.token().into(), pat: false, attempt: 0, offline: false }).unwrap();
     drop(cmds);
     crate::worker::worker(todo, crate::worker::Out(tx, eframe::egui::Context::default(), None));
     assert!(rx.try_iter().any(|e| matches!(e, Evt::ResumeFailed { expired: true, .. })), "the saved session was not found to be over");
