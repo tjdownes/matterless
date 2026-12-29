@@ -438,3 +438,9 @@
 ## 2026-12-28, small fixes
 
 - **A cut tray icon is made again at the close button (mtl-a6r9):** one try, then closing quits as before; no regular bus polling.
+
+## 2026-12-29, owner decisions
+
+- **Ten files in one message (owner):** one constant for adding files and for drafts, as many as Mattermost allows.
+- **Offline copy on Windows keeps its documented limit (owner):** no owner or access-list check; no helper crate and no unmaintained library.
+- **The tray icon and "closing keeps the app running" stay off by default (owner).**
