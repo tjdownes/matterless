@@ -203,11 +203,10 @@ pub fn hold(file: &Path) -> Result<std::fs::File, Turn> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let f = open_plain(&mut o, file).map_err(|_| Turn::Nobodys)?;
-    if !f.metadata().is_ok_and(|m| is_lock(&m)) {
-        return Err(Turn::Nobodys);
-    }
+    // the lock first: a second name added to it while another app holds it must not make it nobody's, whose copies `tidy` may delete
     match f.try_lock() {
-        Ok(()) => Ok(f),
+        Ok(()) if f.metadata().is_ok_and(|m| is_lock(&m)) => Ok(f),
+        Ok(()) => Err(Turn::Nobodys),
         Err(std::fs::TryLockError::WouldBlock) => Err(Turn::Elsewhere),
         Err(_) => Err(Turn::Nobodys),
     }

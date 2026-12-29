@@ -1131,6 +1131,19 @@ pub mod tests {
             refused();
         }
         std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        refused();
+        std::fs::remove_dir(&file).unwrap();
+        #[cfg(unix)]
+        {
+            // a second name given to the lock while another app holds it: still that app's
+            let held = other_app(&root);
+            std::fs::hard_link(&file, file.with_extension("2")).unwrap();
+            assert_eq!(hold(&file).err(), Some(Turn::Elsewhere));
+            drop(held);
+            std::fs::remove_file(file.with_extension("2")).unwrap();
+            std::fs::remove_file(&file).unwrap();
+        }
         assert!(trouble().is_none() && !file.exists(), "looked at, not made");
     }
 
@@ -1173,20 +1186,23 @@ pub mod tests {
         let p = mine(&root);
         let thread = [post("c1", "r", 1, json!({})), post("c1", "secret", 2, json!({"root_id": "r"}))];
         p.save(open("c1", &plain("c1", 10..12), Some(("r", &thread))));
-        p.save(open("c2", &plain("c2", 10..12), None));
-        let stuck = Stuck::new(p.file("c1").unwrap());
+        p.save(open("c2", &plain("c2", 10..12), Some(("r", &thread))));
+        // the one that the folder lists first gets stuck, so that the other comes after it, whatever order that is
+        let listed = entries(&p.dir);
+        let (a, b) = if listed.iter().position(|f| Some(f) == p.file("c1").as_ref()) < listed.iter().position(|f| Some(f) == p.file("c2").as_ref()) { ("c1", "c2") } else { ("c2", "c1") };
+        let stuck = Stuck::new(p.file(a).unwrap());
         now(&p, HashMap::from([("secret".to_string(), (String::new(), None))]));
-        assert!(p.file("c1").unwrap().exists() && !p.index_file().exists());
-        assert!(!p.file("c2").unwrap().exists(), "the files after the stuck one go too");
+        assert!(p.file(a).unwrap().exists() && !p.index_file().exists());
+        assert!(!p.file(b).unwrap().exists(), "the files after the stuck one go too");
         assert!(p.index().is_none() && p.page("c1").is_none() && p.page("c2").is_none());
         run();
         // what is written meanwhile does not take it up again
-        p.save(open("c1", &plain("c1", 10..12), None));
-        p.save(open("c2", &plain("c2", 10..12), None));
-        assert!(p.page("c1").is_none() && p.page("c2").is_some());
+        p.save(open(a, &plain(a, 10..12), None));
+        p.save(open(b, &plain(b, 10..12), None));
+        assert!(p.page(a).is_none() && p.page(b).is_some());
         drop(stuck);
-        p.save(open("c1", &plain("c1", 10..12), None));
-        assert!(p.page("c1").is_some_and(|page| page.threads.is_empty()) && !on_disk(&root).contains("secret"));
+        p.save(open(a, &plain(a, 10..12), None));
+        assert!(p.page(a).is_some_and(|page| page.threads.is_empty()) && !on_disk(&root).contains("secret"));
     }
 
     #[cfg(unix)]
