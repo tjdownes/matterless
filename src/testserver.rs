@@ -45,16 +45,13 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    /// None (the test does nothing) when the variable is not set.
-    pub(crate) fn get() -> Option<Server> {
-        let Ok(url) = std::env::var("MATTERLESS_TEST_SERVER") else {
-            eprintln!("skipped: MATTERLESS_TEST_SERVER is not set");
-            return None;
-        };
+    /// Panics when the variable is not set: a test asked for with `--ignored` must not pass without having run.
+    pub(crate) fn get() -> Server {
+        let url = std::env::var("MATTERLESS_TEST_SERVER").expect("MATTERLESS_TEST_SERVER is not set (tools/testserver/server.sh test)");
         assert!(local(&url), "MATTERLESS_TEST_SERVER must be http://localhost or http://127.0.0.1");
         let home = std::env::var("HOME").expect("HOME");
         let seed = std::fs::read_to_string(format!("{home}/.matterless-testserver/seed.json")).expect("no seed.json: run tools/testserver/server.sh up");
-        Some(Server { url, passwords: serde_json::from_str(&seed).expect("unreadable seed.json") })
+        Server { url, passwords: serde_json::from_str(&seed).expect("unreadable seed.json") }
     }
 
     /// The session all tests share for `user`. Many sign-ins at once count as failed attempts on the server and lock the account.
@@ -264,7 +261,7 @@ fn only_this_computer_is_accepted() {
 #[test]
 #[ignore = "needs the local test server"]
 fn posts_threads_and_unread_counts() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.new_session("alice"), s.new_session("bob")); // signed out below
     let me = bob.me().unwrap();
     assert_eq!(me.username, "bob");
@@ -290,7 +287,7 @@ fn posts_threads_and_unread_counts() {
 #[test]
 #[ignore = "needs the local test server"]
 fn direct_message_draft_sync_and_scheduled_post() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (team, channel) = room(&alice, &bob);
 
@@ -328,7 +325,7 @@ fn wait(rx: &mpsc::Receiver<WsEvent>, what: &str, pick: impl Fn(&WsEvent) -> boo
 #[test]
 #[ignore = "needs the local test server"]
 fn websocket_events() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     let (tx, rx) = mpsc::channel();
@@ -356,7 +353,7 @@ fn websocket_events() {
 #[test]
 #[ignore = "needs the local test server"]
 fn config_roles_and_moderation() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
 
@@ -379,7 +376,7 @@ fn config_roles_and_moderation() {
 #[test]
 #[ignore = "needs the local test server"]
 fn files_of_one_channel() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (team, channel) = room(&alice, &bob);
     let (_, other) = room(&alice, &bob);
@@ -409,7 +406,7 @@ fn files_of_one_channel() {
 #[test]
 #[ignore = "needs the local test server"]
 fn many_files_of_a_private_channel_and_archived() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let team = alice.teams().unwrap().into_iter().find(|t| t.name == "test").expect("team").id;
     let channel = Room(alice.clone(), alice.create_channel(&team, &unique(), "Private integration test", "", true).unwrap());
@@ -435,7 +432,7 @@ fn many_files_of_a_private_channel_and_archived() {
 #[test]
 #[ignore = "needs the local test server"]
 fn team_windows_and_archived_channels() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let run = |c: &Client, team: &str, req: TeamReq| crate::teamdlg::run(c, team, &req);
     let team = run(&alice, "", TeamReq::Create(json!({"name": unique(), "display_name": "Team windows", "type": "O"}))).unwrap()["id"].as_str().unwrap().to_string();
@@ -490,7 +487,7 @@ fn team_windows_and_archived_channels() {
 #[test]
 #[ignore = "needs the local test server"]
 fn channel_management_and_a_group_message_made_a_channel() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, carol) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
     let bobs = bob.me().unwrap().id;
@@ -546,7 +543,7 @@ fn channel_management_and_a_group_message_made_a_channel() {
 #[test]
 #[ignore = "needs the local test server"]
 fn thread_unread_counts_and_marks() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (team, channel) = room(&alice, &bob);
     let root = send(&bob, &channel.id, "", "a question");
@@ -573,7 +570,7 @@ fn thread_unread_counts_and_marks() {
 #[test]
 #[ignore = "needs the local test server"]
 fn drafts_of_a_channel_and_a_thread() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global(); // another test switches burn-on-read off
     let (alice, bob, second) = (s.login("alice"), s.login("bob"), s.new_session("bob"));
     let (team, channel) = room(&alice, &bob);
@@ -610,7 +607,7 @@ fn drafts_of_a_channel_and_a_thread() {
 #[test]
 #[ignore = "needs the local test server"]
 fn two_devices_typing_one_draft() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (team, channel) = room(&alice, &bob);
     let mut devices = [s.new_session("bob"), s.new_session("bob")].map(|c| {
@@ -664,7 +661,7 @@ fn two_devices_typing_one_draft() {
 #[test]
 #[ignore = "needs the local test server"]
 fn custom_emoji() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     let (me, name) = (alice.me().unwrap().id, unique());
@@ -700,7 +697,7 @@ fn custom_emoji() {
 #[test]
 #[ignore = "needs the local test server"]
 fn channel_bookmarks() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     let list = || match perform(&bob, &channel.id, Req::List) {
@@ -744,7 +741,7 @@ fn channel_bookmarks() {
 #[test]
 #[ignore = "needs the local test server"]
 fn scheduled_posts_keep_priority_and_burn_on_read() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global(); // another test switches burn-on-read off
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (team, channel) = room(&alice, &bob);
@@ -822,7 +819,7 @@ fn scheduled_posts_keep_priority_and_burn_on_read() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_scheduled_message_can_start_and_stop_repeating_every_week() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (team, channel) = room(&alice, &bob);
     assert!(bob.caps().weekly, "the server's feature flag is off (tools/testserver/compose.yaml)");
@@ -892,7 +889,7 @@ fn live(server: &Server, token: &str) -> (crate::servers_live::Link, mpsc::Recei
 #[test]
 #[ignore = "needs the local test server"]
 fn live_connection_of_another_server() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global(); // another test switches statuses off for everyone
     let (alice, bob, carol) = (s.login("alice"), s.login("bob"), person(&s));
     let (team, channel) = room(&alice, &bob);
@@ -973,7 +970,7 @@ fn live_connection_of_another_server() {
 #[test]
 #[ignore = "needs the local test server"]
 fn only_the_reader_is_told_what_was_read_and_a_new_account_has_no_lists() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (reader, other, alice) = (person(&s), person(&s), s.login("alice"));
     assert_eq!(reader.c.teams_order().unwrap(), "");
     assert!(reader.c.recent_emojis().unwrap().is_empty() && reader.c.favorite_ids().unwrap().is_empty() && reader.c.flagged_ids().unwrap().is_empty());
@@ -1011,7 +1008,7 @@ fn only_the_reader_is_told_what_was_read_and_a_new_account_has_no_lists() {
 #[test]
 #[ignore = "needs the local test server"]
 fn live_connections_of_two_servers() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global(); // another test switches statuses off for everyone
     let (alice, people) = (s.login("alice"), [person(&s), person(&s)]);
     let port = url::Url::parse(&s.url).unwrap().port().expect("a port");
@@ -1055,7 +1052,7 @@ fn live_connections_of_two_servers() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_revoked_session_ends_the_server_on_screen() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, carol) = (s.login("admin"), person(&s));
     // (each ends by itself; should the test fail, with the process)
     let start = |c: Client| {
@@ -1089,7 +1086,7 @@ fn a_revoked_session_ends_the_server_on_screen() {
 #[test]
 #[ignore = "needs the local test server"]
 fn thread_preference_and_statuses_off() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, carol) = (s.login("admin"), s.login("alice"), person(&s));
     let me = &carol.c;
     let _one = global();
@@ -1134,7 +1131,7 @@ fn thread_preference_and_statuses_off() {
 #[test]
 #[ignore = "needs the local test server"]
 fn live_connection_with_a_wrong_token() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (_link, rx) = live(&s, &"x".repeat(26));
     assert!(told(&rx, "end", |e| matches!(e, Evt::ServerEnded(_, SIGNED_OUT))).0.is_empty());
 }
@@ -1142,7 +1139,7 @@ fn live_connection_with_a_wrong_token() {
 #[test]
 #[ignore = "needs the local test server"]
 fn what_was_deleted_and_edited_while_offline() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     let (root, gone, edited) = (send(&alice, &channel.id, "", "root"), send(&alice, &channel.id, "", "gone"), send(&alice, &channel.id, "", "one"));
@@ -1176,7 +1173,7 @@ fn what_was_deleted_and_edited_while_offline() {
 #[test]
 #[ignore = "needs the local test server"]
 fn my_username_password_and_email() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global(); // another test asks for verified email addresses
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let login = |name: &str, password: &str| Client::login(&s.url, name, password, "");
@@ -1217,7 +1214,7 @@ fn my_username_password_and_email() {
 #[test]
 #[ignore = "needs the local test server"]
 fn image_links_with_the_image_proxy_on() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let _one = global();
     let _undo = patch(&admin, "ImageProxySettings", json!({"Enable": true, "ImageProxyType": "local"}));
