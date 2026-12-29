@@ -121,7 +121,7 @@ fn a_burned_file_leaves_the_window_and_is_not_asked_for_again() {
     frame(&mut app); // the demo's sign-in
     let (tx, sent) = std::sync::mpsc::channel();
     app.tx = tx;
-    let asked = |id: &str| sent.try_iter().filter(|c| matches!(c, Cmd::Media(Key::Picture(x)) if x == id)).count();
+    let asked = |id: &str| sent.try_iter().filter(|c| matches!(c, Cmd::Media(Key::Tile(x)) if x == id)).count();
     let rows = || ["f-1", "f-2"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
     app.open_files();
     app.demo_files(rows());
@@ -136,12 +136,51 @@ fn a_burned_file_leaves_the_window_and_is_not_asked_for_again() {
             app.demo_files(rows());
         }
         assert_eq!(app.fl.dlg.as_ref().unwrap().rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["f-2"]);
-        app.pics.want_files.borrow_mut().push(("f-1".into(), Want::Picture)); // whatever else may list it
+        app.pics.want_files.borrow_mut().push(("f-1".into(), Want::Tile)); // whatever else may list it
         (0..3).for_each(|_| frame(&mut app));
         assert_eq!(asked("f-1"), 0);
-        app.on_picture(Key::Picture("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
-        assert!(!app.pics.files.contains_key("f-1") && app.pics.files.contains_key("f-2"));
+        app.on_picture(Key::Tile("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
+        assert!(!app.pics.tiles.contains_key(&Key::Tile("f-1".into())) && app.pics.tiles.contains_key(&Key::Tile("f-2".into())));
     }
+}
+
+#[test]
+fn tiles_are_asked_for_a_few_at_a_time_and_kept_apart_from_the_pictures() {
+    let ctx = egui::Context::default();
+    let mut app = demo::app(&ctx, "main");
+    let frame = |app: &mut App| demo::frame(app, vec![]);
+    frame(&mut app);
+    let (tx, sent) = std::sync::mpsc::channel();
+    app.tx = tx;
+    let asked = || sent.try_iter().filter_map(|c| match c { Cmd::Media(k @ (Key::Tile(_) | Key::Thumb(_))) => Some(k), _ => None }).collect::<Vec<_>>();
+    let rows = (0..12).map(|i| Row { id: format!("f-{i}"), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 100 - i, thumb: true }).collect();
+    app.open_files();
+    app.demo_files(rows);
+    (0..4).for_each(|_| frame(&mut app));
+    let first = asked();
+    assert_eq!(first.len(), pics::TILES_IN_FLIGHT, "no more until one arrives");
+    assert!(first.iter().all(|k| matches!(k, Key::Tile(_))));
+    app.on_picture(first[0].clone(), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
+    (0..2).for_each(|_| frame(&mut app));
+    assert_eq!(asked().len(), 1);
+    assert!(matches!(app.pics.tiles[&first[0]].0, PicState::Ready(_)) && !app.pics.files.contains_key("f-0"));
+    app.demo_files_look(true, &[]);
+    app.pics.tiles.clear();
+    app.pics.want_files.borrow_mut().clear(); // (what the grid's last frame said)
+    (0..3).for_each(|_| frame(&mut app));
+    let list = asked();
+    assert!(list.iter().any(|k| matches!(k, Key::Thumb(_))), "the list's small pictures are the server's thumbnails: {list:?}");
+    // the least recently drawn go when there are too many, and all of them with the window
+    let t = ctx.load_texture("t", egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK]), Default::default());
+    for i in 0..pics::MAX_TILES + 5 {
+        app.pics.tiles.insert(Key::Tile(format!("old{i}")), (PicState::Ready(t.clone()), 0));
+    }
+    app.frame += 10;
+    app.evict_pictures();
+    assert_eq!(app.pics.tiles.values().filter(|t| matches!(t.0, PicState::Ready(_))).count(), pics::MAX_TILES);
+    app.fl.close();
+    frame(&mut app);
+    assert!(app.pics.tiles.is_empty());
 }
 
 /// The message was never loaded here: only the row knows whose file it is.

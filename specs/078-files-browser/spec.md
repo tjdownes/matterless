@@ -89,7 +89,8 @@ Loading ("Loading…"), empty channel ("No files in this channel"), nothing pass
 - Measured (`perf_lists` in `src/perfbench.rs`, release build, Apple M-class, 2026-12-26): the open window with 5,000 rows costs about 0.08 ms a frame over the closed one (0.286 against 0.205 ms with 500 messages loaded, 0.356 against 0.277 ms with 3,000).
 - What passes the filter is worked out once per change (`arrange`: rows, filter, sort, or a name that arrived), not per frame.
 - Only the lines in view are laid out (`ScrollArea::show_rows`); a file's widget id is made from its file id, so focus stays with the file while lines come and go.
-- A picture is asked for only for a tile in sight and only while the list stands still (a list being scrolled passes pictures nobody looks at). They are the pictures the message list and the viewer use, in the same cache with the same limit (16 kept beyond what is on screen), so a click shows the larger view at once.
+- A picture is asked for only for a tile in sight and only while the list stands still (a list being scrolled passes pictures nobody looks at), and at most 4 are on their way at once: what is scrolled past before its turn is never fetched.
+- The window's pictures have a cache of their own (`Pics::tiles`, beads `mtl-wzhg`, `mtl-rn2r`), apart from the message list's and the viewer's: a grid tile is the server's preview shrunk to 384 px (at most 590 KB), a list line the server's thumbnail (`/files/{id}/thumbnail`, 120 x 100: enough for 32 pt, too small for a tile). The 80 drawn last are kept (47 MB at most), and all go when the window closes. A click therefore fetches the preview again for the viewer.
 - Filter and search work on the files loaded so far. With a filter that matches little, the end is in view: three pages are fetched unasked, then **Load more** asks (and fetches up to three more after its own). The count starts again when the filter changes or the view fills.
 
 ### Security (unchanged, and tested)
@@ -98,11 +99,10 @@ Loading ("Loading…"), empty channel ("No files in this channel"), nothing pass
 - Names: `Row::name` is cleaned when the answer is read (`parse_page`) and kept whole, up to 300 characters like `raw_name`; it is cut in the middle only where it is drawn on one line; every painted name, tooltip and screen-reader name uses it; the saved name still goes through `safe_name`.
 - Burn-on-read: such a file offers only **Go to message** (no preview, Open, Save, link or selection); `file_start` refuses it whatever asks; its row leaves with its message (`drop_row`, `drop_rows_of`), and a selection or filter result is rebuilt then.
 - Saves: every save, also each of a "Save all", has its line with Cancel; **Cancel all** drops the waiting ones and ends the running ones; sign-out and quit clear the queue.
-- Pictures come only through the existing `Key::Picture` path (the signed-in server's `/files/{id}/preview`), which already refuses files of burned messages.
+- Pictures come only from the signed-in server's `/files/{id}/preview` and `/files/{id}/thumbnail` (`Key::Tile`, `Key::Thumb`), with the same checks as the message list's: a burned message's file is not asked for, its tiles are dropped and a late answer is ignored.
 
 ## Left out (follow-ups)
 
-- **Server thumbnails with their own cache.** shortcut: tiles show the viewer's preview picture (up to 1024 px, about 4 MB decoded each); a screen of twenty tiles can hold 80 MB of textures, and scrolling back fetches again. Upgrade to `/files/{id}/thumbnail` under its own key and limit if memory or refetching matters; the key must go through the same burn checks.
 - **Video posters and Play for video.** A poster costs a download of up to 16 MB per video, so tiles show the kind icon; and the list does not keep the type, so video only has Open in its menu. Keeping `mime_type` in `Row` would give Play.
 - **Search on the server.** The box filters what is loaded; the server's file search could take the words instead.
 - The view choice is not saved across restarts; no sort by clicking a list heading; no Page Up / Page Down.

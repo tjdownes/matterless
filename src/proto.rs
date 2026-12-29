@@ -534,6 +534,15 @@ pub(crate) enum Evt {
     Err(String),
 }
 
+/// The id or address a key is for.
+impl AsRef<str> for Key {
+    fn as_ref(&self) -> &str {
+        match self {
+            Key::Avatar(s) | Key::TeamIcon(s, _) | Key::Picture(s) | Key::Tile(s) | Key::Thumb(s) | Key::Emoji(s) | Key::Video(s) | Key::Gif(s) => s,
+        }
+    }
+}
+
 /// A picture we may fetch from the signed-in server.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Key {
@@ -543,6 +552,10 @@ pub(crate) enum Key {
     TeamIcon(String, i64),
     /// The preview of an attached image (by file id).
     Picture(String),
+    /// A grid tile of the Files window (by file id): the preview, decoded small and kept apart (`Pics::tiles`).
+    Tile(String),
+    /// A list line's picture in the Files window (by file id): the server's thumbnail, kept with the tiles.
+    Thumb(String),
     /// A custom emoji's picture (by emoji id).
     Emoji(String),
     /// The poster frame of an attached video (by file id): fetched whole, decoded in the sandboxed helper process.

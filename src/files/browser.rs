@@ -245,18 +245,13 @@ impl Draw<'_> {
         ui.painter().rect_filled(rect, CornerRadius::same(6), p.ground);
         if r.thumb && !burn {
             let pics = &self.app.pics;
-            pics.seen_files.borrow_mut().push(r.id.clone());
-            let tex = match pics.files.get(&r.id) {
-                Some(PicState::Ready(t)) => Some(t),
-                Some(PicState::Animated(a)) => a.frames.first(),
-                // a list that is moving passes pictures nobody will look at
-                None if self.look.still => {
-                    pics.want_files.borrow_mut().push((r.id.clone(), Want::Picture));
-                    None
-                }
-                _ => None,
-            };
-            if let Some(t) = tex {
+            let small = self.view == View::List;
+            let held = pics.tiles.get(&if small { Key::Thumb(r.id.clone()) } else { Key::Tile(r.id.clone()) });
+            // (said every frame it is drawn, so it is kept; a list that is moving passes pictures nobody will look at: none is asked for)
+            if held.is_some() || self.look.still {
+                pics.want_files.borrow_mut().push((r.id.clone(), if small { Want::Thumb } else { Want::Tile }));
+            }
+            if let Some((PicState::Ready(t), _)) = held {
                 egui::Image::new((t.id(), rect.size())).uv(cover(t.resolution_vec2(), rect.aspect_ratio())).corner_radius(6).paint_at(ui, rect);
                 return;
             }
@@ -537,7 +532,10 @@ impl App {
 
     /// The channel's files window.
     pub fn files_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(mut dlg) = self.fl.dlg.take() else { return };
+        let Some(mut dlg) = self.fl.dlg.take() else {
+            self.pics.tiles.clear(); // (however the window closed)
+            return;
+        };
         self.files_refresh(&mut dlg);
         let mut view = self.fl.view;
         let mut out = Out::default();

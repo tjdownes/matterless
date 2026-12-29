@@ -220,6 +220,13 @@ pub(crate) fn load_picture(c: &Client, out: &Out, key: Key) {
             let picture = decode_fetched(fetched, |b| embeds::decode_for(id, b));
             answer(out, key, picture, later);
         }
+        Key::Tile(id) | Key::Thumb(id) => {
+            let small = matches!(key, Key::Thumb(_));
+            let fetched = with_retry(true, || out.closed(), || if small { c.file_thumbnail(id) } else { c.file_preview(id) });
+            let later = may_pass(&fetched);
+            let picture = decode_fetched(fetched, |b| media::decode(b, if small { &media::THUMB } else { &media::TILE }));
+            answer(out, key, picture, later);
+        }
         Key::Gif(id) => {
             // the original file, all frames; any failure falls back to the still preview (see `Evt::Animation`)
             let anim = with_retry(false, || out.closed(), || c.file_bytes(id, media::GIF_MAX_BYTES)).map_err(|e| format!("download failed: {e}")).and_then(|b| guarded("the decoder crashed", || media::decode_gif(&b)));
