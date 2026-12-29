@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The tray (menu bar) icon and "closing the window hides it there" (spec 076). Both are off by default. The icon shows the same unread
-//! and mention state as the taskbar badge, and offers Open and Quit. The platform code is `tray-icon` (on Linux its StatusNotifierItem
+//! and mention state as the taskbar badge, and offers Open, Settings and Quit. The platform code is `tray-icon` (on Linux its StatusNotifierItem
 //! backend over D-Bus, so no GTK).
 
 use super::*;
@@ -26,12 +26,12 @@ impl Signals {
         ctx.request_repaint(); // wakes an idle or hidden app so `logic` runs
     }
 
-    /// Quit the app. Every quit must come through here: a bare `Close` only hides the window when "close to tray" is on.
     fn settings(&self, ctx: &egui::Context) {
         self.settings.store(true, Ordering::Relaxed);
         self.show(ctx);
     }
 
+    /// Quit the app. Every quit must come through here: a bare `Close` only hides the window when "close to tray" is on.
     pub fn quit(&self, ctx: &egui::Context) {
         self.quit.store(true, Ordering::Relaxed);
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -209,8 +209,8 @@ impl App {
         if self.tray.signals.show.swap(false, Ordering::Relaxed) {
             self.show_window(ctx);
         }
-        // signed out there is no Settings window: the item only brings the app up
-        if self.tray.signals.settings.swap(false, Ordering::Relaxed) && self.me.is_some() {
+        // signed out or with a dialog open (which Settings could discard), the item only brings the app up
+        if self.tray.signals.settings.swap(false, Ordering::Relaxed) && self.me.is_some() && !self.over_admin() {
             self.settings_open.get_or_insert_default();
         }
         self.sync_icon(ctx);
@@ -371,6 +371,10 @@ mod tests {
             app.tray_tick(&ctx);
             assert_eq!((app.tray.hidden, app.settings_open.is_some()), (false, signed_in));
         }
+        (app.settings_open, app.about) = (None, true);
+        app.tray.signals.settings(&ctx);
+        app.tray_tick(&ctx);
+        assert!(app.settings_open.is_none());
     }
 
     #[test]
