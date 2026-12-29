@@ -392,7 +392,7 @@
 - **The KaTeX fonts may be bundled (owner, 2026-12-27):** OFL-1.1, embedded as data like Inter and Noto Emoji (`docs/licence-audit.md`). Undo: leave `matterless-latex` out of the packages; formulas then stay as typed.
 - **Drafts keep syncing in channels that offer burn-on-read (owner, 2026-12-27; mtl-c0gk):** text typed with Burn on read on is still never synced; text typed before it is switched on may be. Undo: `HOLD_BACK_WHERE_BURN_IS_OFFERED` in `src/draftsync.rs`.
 - **The `DANGEROUS` list and the start-up sweep in `src/files.rs` both stay (owner, 2026-12-27):** the list decides which files are offered for saving with a warning (what is on neither list is not opened either), and the sweep removes opened copies over an hour old and half-written downloads over a day old that a crash left. Undo: remove either.
-- **Opening a file in another program from the file browser stays a labelled menu click (owner, 2026-12-27; spec 078, not merged yet):** never a plain click on the file. Undo: change it in that spec before the merge.
+- **Opening a file in another program from the file browser stays a labelled menu click (owner, 2026-12-27; spec 078):** never a plain click on the file. Undo: change it in that spec.
 - **The constitution may allow a message cache that is optional, encrypted and off by default (owner, 2026-12-27):** the change to the constitution is made with the cache, on its own branch. Undo: leave that branch unmerged.
 
 ## The offline message cache (after 0.6.0)

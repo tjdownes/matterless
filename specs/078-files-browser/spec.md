@@ -1,6 +1,6 @@
 # Feature Specification: The channel's file browser
 
-**Status**: Built on `claude/files-redesign-f79aa2` (option B below; bead `mtl-tzyx`). Four hostile reviews so far (one before the first commit, three after); their findings are fixed and tested.
+**Status**: Merged into `next` (PR 169), not yet released (option B below; bead `mtl-tzyx`). Four hostile reviews so far (one before the first commit, three after); their findings are fixed and tested.
 **Amends**: spec 054 (received files), only the "Files in <channel>" window. Saving, opening, the allow-list, the `DANGEROUS` list, the content check and burn-on-read rules of 054 and 071 stand unchanged.
 **Pictures** (invented data): [before.png](before.png) (today's window, demo scene `files`), [mockups.png](mockups.png) (three options; source [mockups.html](mockups.html)), [chosen-grid.png](chosen-grid.png), [chosen-list.png](chosen-list.png), [chosen-selection.png](chosen-selection.png) (the built window, demo scenes `files`, `fileslist`, `filespick`).
 
