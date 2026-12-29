@@ -54,21 +54,29 @@ pub fn can_hide_windows() -> bool {
     !(cfg!(target_os = "linux") && ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().any(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty())))
 }
 
-/// Whether something on this desktop shows tray icons. Linux only has one if a StatusNotifierWatcher runs (stock GNOME has none), and
-/// hiding the window without one would leave no way back.
+/// Whether something on this desktop shows tray icons, and ours still answers. Linux only has one if a StatusNotifierWatcher runs (stock
+/// GNOME has none), and hiding the window without one would leave no way back; nor would an icon whose own connection was cut
+/// (RUSTSEC-2026-0724): it stays on screen, but nothing it is asked arrives.
 fn tray_shown() -> bool {
     #[cfg(target_os = "linux")]
     {
-        launcher::bus().is_some_and(|bus| {
-            bus.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "NameHasOwner", &("org.kde.StatusNotifierWatcher",))
-                .and_then(|m| m.body().deserialize::<bool>())
-                .unwrap_or(false)
-        })
+        use launcher::ask;
+        let names: Vec<String> = ask("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames", &()).unwrap_or_default();
+        icon_answers(&names, std::process::id(), |item| ask::<()>(item, "/StatusNotifierItem", "org.freedesktop.DBus.Peer", "Ping", &()).is_some())
     }
     #[cfg(not(target_os = "linux"))]
     {
         true
     }
+}
+
+/// Whether something on the session bus shows tray icons and this process's own, if it has a name there, `answers`.
+/// shortcut: an icon without a name counts as shown, cut off or not, also when its name has left the bus. `ksni` takes none in a Flatpak or
+/// Snap, nor when a program from a Snap (a terminal, an editor) started the app; ask `tray-icon` for the icon's address once it tells.
+#[cfg(any(test, target_os = "linux"))]
+fn icon_answers(names: &[String], pid: u32, answers: impl FnOnce(&str) -> bool) -> bool {
+    let mine = format!("org.kde.StatusNotifierItem-{pid}-");
+    names.iter().any(|n| n == "org.kde.StatusNotifierWatcher") && names.iter().find(|n| n.starts_with(&mine)).is_none_or(|n| answers(n))
 }
 
 /// The app icon, with the taskbar badge (`taskbar_badge::overlay_bitmap`) over its bottom right quarter when something waits.
@@ -156,7 +164,8 @@ impl App {
             return;
         }
         let quit = self.tray.signals.quit.swap(false, Ordering::Relaxed);
-        // shortcut: on Linux this asks the session bus on the UI thread, once per click of the close button
+        // shortcut: on Linux this asks the session bus on the UI thread, when the icon is made and at each click of the close button:
+        // two questions of at most 1 s each (the second only waits when the icon is cut off), and no limit on connecting, if nothing did before
         if !quit && self.settings.tray && self.settings.close_to_tray && self.tray.icon.is_some() && can_hide_windows() && tray_shown() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // hiding a full-screen window leaves an empty Space on a Mac: the first close only leaves full screen
@@ -218,7 +227,7 @@ impl App {
                     Ok(icon) => {
                         (self.tray.icon, self.tray.shown) = (Some(icon), self.badge.clone());
                         if !tray_shown() {
-                            self.status = "This desktop shows no tray icons (GNOME needs an AppIndicator extension), so closing the window quits.".into();
+                            self.status = "This desktop shows no tray icons (GNOME needs an AppIndicator extension) or the icon does not answer, so closing the window quits.".into();
                         }
                     }
                     Err(e) => {
@@ -246,6 +255,23 @@ mod tests {
         assert_eq!(at(31, 48), [0, 0, 0, 0], "left of the badge");
         assert_eq!(at(48, 48), [255, 255, 255, 255], "the dot, RGBA");
         assert_eq!(at(48, 34), [0xDD, 0x33, 0x33, 255], "red, not blue");
+    }
+
+    #[test]
+    fn closing_hides_unless_nothing_shows_icons_or_ours_does_not_answer() {
+        let (watcher, other, mine) = ("org.kde.StatusNotifierWatcher", "org.kde.StatusNotifierItem-123-1", "org.kde.StatusNotifierItem-12-2");
+        let shown = |names: &[&str], alive: bool| {
+            let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+            icon_answers(&names, 12, |item| {
+                assert_eq!(item, mine, "only this process's icon is asked");
+                alive
+            })
+        };
+        assert!(shown(&[":1.5", other, mine, watcher], true));
+        assert!(!shown(&[":1.5", other, mine, watcher], false), "cut off");
+        assert!(shown(&[other, watcher], false), "no name of ours: started from a Snap");
+        assert!(!shown(&[other, mine], true), "nothing shows it");
+        assert!(!shown(&[], true), "the bus did not answer");
     }
 
     #[test]
