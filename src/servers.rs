@@ -447,7 +447,10 @@ impl App {
         // a sign-in that is not kept could never be used again: end it on the server
         let keep = self.keeps_session();
         self.cmd(if keep { Cmd::Abandon } else { Cmd::Logout });
+        // (until the thread of `finish_copies` is done, a file may still have them)
+        let gone = take(&mut self.offline.gone);
         self.start_over(cfg);
+        self.offline.gone = gone;
         self.ctx.request_repaint();
     }
 

@@ -299,14 +299,15 @@ impl App {
         self.write_copies();
     }
 
-    /// Before the app ends or goes to another server: what waits is written now. Without a key it cannot be: the files would keep what is gone.
+    /// Before the app ends or goes to another server: what waits is started now. Without a key it cannot be: the files would keep what is gone.
     pub(crate) fn finish_copies(&mut self) {
         if self.offline.waits() && offline_key::state() != Key::Ready && self.keeps_copies() && offline::root().is_some() {
             return self.forfeit_copies();
         }
         self.push_changes();
         self.save_copy();
-        offline::run();
+        // Off the window's thread: it can read every file. A thread of its own, as the pool may be busy or full. At quit `on_exit` waits.
+        std::thread::spawn(offline::run);
     }
 
     /// Without a connection, and nothing loaded yet: show the open channel's copy. Whether there is one.
@@ -629,6 +630,7 @@ mod tests {
             app.drop_post(format!("{c}-1"), String::new());
             hear(&mut app, vec![]);
             app.finish_copies();
+            offline::run();
             assert_eq!(on_disk(&root).is_empty(), case != "all on", "{case}");
             offline_key::TEST.set(Key::Ready);
         }
@@ -1064,6 +1066,7 @@ mod tests {
         app.on_retry(1);
         app.offline.dirty = true;
         app.finish_copies();
+        offline::run();
         assert!(!there());
         // added again: the server's list says so
         app.on_retry(0);
@@ -1086,6 +1089,25 @@ mod tests {
     }
 
     #[test]
+    fn a_deletion_that_waits_at_a_switch_of_servers_is_carried_out() {
+        let (mut app, root, _rx) = app("switch-waiting");
+        let (_, c) = visit_two(&mut app);
+        app.servers.others = vec![store::Profile { server: "https://b.test".into(), ..Default::default() }];
+        let (gone, text) = (format!("{c}-1"), format!("text of {c}-1\""));
+        assert!(on_disk(&root).contains(&text));
+        app.copy_gone(&HashSet::from([gone.clone()]));
+        app.switch_server(servers::Act::Switch("https://b.test".into()));
+        assert!(app.server != A && app.offline.gone.contains(&gone), "switched, and it is not shown even before the files are done");
+        // no `offline::run` here: the switch has seen to it
+        let t = std::time::Instant::now();
+        while on_disk(&root).contains(&text) {
+            assert!(t.elapsed().as_secs() < 20, "never deleted");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(on_disk(&root).contains(&format!("text of {c}-2")));
+    }
+
+    #[test]
     fn a_page_before_the_account_is_known_deletes_no_copy() {
         let (mut old, root, _rx) = app("early-page");
         let (one, two) = visit_two(&mut old);
@@ -1096,6 +1118,7 @@ mod tests {
         let both = || [&one, &two].map(|c| app_page(&old, c));
         hear(&mut app, vec![Evt::Retry(0), Evt::Posts(two.clone(), page(&two, 0..7))]);
         app.finish_copies();
+        offline::run();
         assert_eq!(both(), [Some(5), Some(5)], "nothing written, nothing lost");
         hear(&mut app, vec![Evt::Me(old.me.clone().unwrap()), Evt::Teams(old.teams.clone())]);
         hear(&mut app, vec![Evt::Posts(two.clone(), page(&two, 0..7))]);
