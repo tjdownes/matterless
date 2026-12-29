@@ -143,7 +143,8 @@ pub struct RowState {
 /// Write numbers never repeat in a run, also across sign-outs, so a late answer of an earlier session cannot match a new write.
 static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// How long my unconfirmed change outranks the server's word (a lost answer must not pin the state for good).
-// shortcut: a timer, not "the first list requested after the write"; fine while the list is read at sign-in only, revisit if it is re-read.
+// shortcut: a timer, not "the first list requested after the write"; a list (read at sign-in and after a reconnect) that was asked for before the
+// write and arrives later than this would undo it; tie the change to the request if that happens.
 const WANT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl RowState {

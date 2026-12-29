@@ -294,7 +294,7 @@ impl State {
     }
 
     /// Whose status to ask for after a reconnect: everyone known to have one, then the people of my direct messages.
-    /// shortcut: someone else's first status set meanwhile shows with their next change; ask for everyone on screen if that is missed.
+    /// shortcut: someone else's first status set meanwhile shows with their next change; add everyone on screen to this request if that is missed.
     pub fn reread<'a>(&'a self, partners: impl Iterator<Item = &'a str>) -> Vec<String> {
         let mut seen = std::collections::HashSet::new();
         let known = self.others.iter().filter(|o| o.1.is_some()).map(|o| o.0.as_str());

@@ -6,7 +6,7 @@
 //! nothing is retried. Just before writing, the worker reads the target again: if it changed since it was shown, nothing is sent. Archiving is
 //! always the server's soft delete (never `permanent=true`).
 //! Routes and permissions were read in the server source (`channels/api4/team.go`, `channel.go`); the server has the last word.
-//! shortcut: a member is added by typing the exact username (the search box is for the members only); offer people by name if that is asked for.
+//! shortcut: a member is added by typing the exact username (the search box is for the members only); offer people by name (`/users/search`, as `teamadd` does) if asked.
 use super::confirm::Confirm;
 use super::list::{self, PER_PAGE, cl, friendly, title};
 use super::{channels, teams};
