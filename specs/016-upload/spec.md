@@ -10,7 +10,7 @@
 Dropping files on the window adds them above the message box; **Send** uploads them and posts the message with them. A file chip can be clicked to remove it.
 
 **Acceptance Scenarios**:
-1. **Given** a channel is open, **When** I drop a file, **Then** a chip with its name and size appears; dropping more adds up to 5; the same file twice is added once.
+1. **Given** a channel is open, **When** I drop a file, **Then** a chip with its name and size appears; dropping more adds up to 10; the same file twice is added once.
 2. **When** I press Send (or Enter) with text, files, or both, **Then** the files upload one after another, then the message is posted with them; an empty message with files is allowed.
 3. **Given** a folder, a file over 50 MB, or a sixth file, **Then** it is refused with a short note.
 4. **Given** an upload or the post fails, **Then** the text and the files come back to the message box and the reason is shown.
@@ -19,7 +19,7 @@ Dropping files on the window adds them above the message box; **Send** uploads t
 ## Requirements
 
 - **FR-001**: Upload with the raw-body form `POST /files?channel_id=&filename=` (query values URL-encoded), one file per request; the id from `file_infos[0].id` is checked with `safe_id`; the post carries `file_ids`.
-- **FR-002**: Size is checked before reading and again while reading (a file may grow); at most 50 MiB per file, 5 files; the whole file is held in memory while it uploads.
+- **FR-002**: Size is checked before reading and again while reading (a file may grow); at most 50 MiB per file, 10 files; the whole file is held in memory while it uploads.
 - **FR-003**: Only the file's last path part is sent as its name; shown names pass `clean_name`.
 - **FR-004**: The upload request has a 600 s limit; a failure stops the batch and nothing is posted.
 

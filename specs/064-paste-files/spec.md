@@ -5,7 +5,7 @@
 
 ## User Scenarios & Testing
 1. **Given** files copied in Finder (macOS only), **When** Cmd+V in a message box (or with no focus), **Then** they are attached like dropped files and the file name text is not pasted. Files win over text.
-2. **Given** a folder, link, huge file or more than 5 files, **Then** `attach::add` refuses it with its usual note.
+2. **Given** a folder, link, huge file or more than 10 files, **Then** `attach::add` refuses it with its usual note.
 3. **Given** a modal is open or another field has focus, **Then** nothing changes.
 
 ## Requirements
