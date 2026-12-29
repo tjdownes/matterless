@@ -1245,9 +1245,11 @@ impl App {
         });
         let blocked = self.menus_blocked();
         let status = dm_other(&c.name, self.my_id()).filter(|_| c.kind == "D").and_then(|u| if u == self.my_id() { self.my_custom() } else { self.custom_of(u) });
-        let status_pic = status.and_then(|s| crate::custom_status::picture(ui, &s.emoji, 15.0, &self.custom));
+        let in_view = crate::custom_status::row_in_view(ui); // (with a screen reader, rows out of view are drawn too)
+        let status_pic = status.and_then(|s| crate::custom_status::row_picture(ui, &s.emoji, 15.0, &self.custom, in_view));
         let (r, hot) = crate::sidebar::sidebar_row_hot(ui, label, g, self.current.as_deref() == Some(&c.id), n > 0, m, RowFlags { muted: self.fav.muted.contains(&c.id), draft: self.current.as_deref() != Some(c.id.as_str()) && (self.drafts.others.get(&c.id).is_some_and(|d| !d.trim().is_empty()) || self.has_failed(&c.id)), art, more: !blocked, drag: cat.is_some() && !blocked, status: match status {
-            Some(s) if status_pic.is_some() => &s.emoji,
+            // the row's spoken name keeps a custom emoji whose picture is not asked for
+            Some(s) if status_pic.is_some() || !in_view && self.custom.id(&s.emoji).is_some() => &s.emoji,
             s => s.map_or("", |s| crate::custom_status::glyph(&s.emoji)),
         }, status_pic });
         let r = match status {
