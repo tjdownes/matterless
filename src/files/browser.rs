@@ -170,6 +170,17 @@ struct Out {
     focused: bool,
     /// The index of the file whose menu is open.
     menu: Option<usize>,
+    /// The end of the list is in view (or nothing is listed): the next page is wanted.
+    more: bool,
+    /// "Retry", "Load more", "Clear filters", "Clear selection", "Save N files", Cmd/Ctrl+A.
+    retry: bool,
+    asked: bool,
+    unfilter: bool,
+    clear: bool,
+    save_all: bool,
+    all: bool,
+    /// What was clicked in the save lines.
+    notes: (bool, bool, bool),
 }
 
 enum Act {
@@ -554,180 +565,194 @@ impl App {
         self.files_refresh(&mut dlg);
         let mut view = self.fl.view;
         let mut out = Out::default();
-        let (mut more, mut retry, mut save_all, mut clear, mut unfilter, mut all) = (false, false, false, false, false, false);
-        // the view has more lines than fit; "Load more" was clicked
-        let (mut full, mut asked) = (false, false);
-        let mut notes = (false, false, false);
-        let twelve = self.settings.is_12h(&self.lang);
         let burning: HashSet<&str> = self.burn_files_shown().collect(); // one pass over the posts, not one per file
         let title = std::mem::take(&mut dlg.title);
         let resp = crate::dialog::Dialog::new("files-list", &title).size(crate::dialog::Size::Xl).show(ui, |ui, parts| {
             let first = parts.first_frame;
-            parts.body(ui, |ui, _| {
-                // under another window (the viewer, the player) nothing here keeps the keyboard: egui's Tab cannot leave a widget under a modal, and typing
-                // would land in it (`a11y::keep_focus` in the dialog gives it back when that window closes)
-                // (any window: the link dialogs open over this one too)
-                let over = self.media.viewer.is_some() || self.media.player.is_some() || ui.memory(|m| m.top_modal_layer()).is_some_and(|l| l != ui.layer_id());
-                if over && let Some(id) = ui.memory(|m| m.focused()).filter(|id| ui.ctx().read_response(*id).is_some_and(|r| r.layer_id == ui.layer_id())) {
-                    ui.memory_mut(|m| m.surrender_focus(id));
-                }
-                let Dlg { rows, look, auto, .. } = &mut dlg;
-                if Self::files_toolbar(ui, look, &mut view, first, over) {
-                    rearrange(rows, look);
-                    look.typed = ui.input(|i| i.time);
-                    *auto = 0;
-                }
-                if let Some(e) = &dlg.error {
-                    ui.horizontal(|ui| {
-                        let w = ui.available_width() - 80.0; // (the button and the gap)
-                        ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the list: {e}")));
-                        retry = crate::kit::secondary(ui, "Retry", true);
-                    });
-                }
-                let (rows, look) = (&dlg.rows, &mut dlg.look);
-                let n = look.shown.len();
-                // (a page that added nothing is not followed by another unasked: a server that repeats itself would be asked for ever;
-                // nor are more than a few that leave the view unfilled: a search with few matches would walk the whole list)
-                let idle = dlg.more && !dlg.loading && dlg.error.is_none();
-                let unasked = dlg.grew && dlg.auto < AUTO_PAGES;
-                // (with words in the box the server is asked for them: walking the pages is then only for a search that failed)
-                let words = look.filter.query.trim();
-                let search = words.chars().count() >= SEARCH_LEAST;
-                let pending = search && (dlg.searching || words != dlg.sought);
-                let may_more = idle && unasked && (!search || dlg.search_failed);
-                let cut_room = if dlg.cut { 24.0 } else { 0.0 };
-                let note_room = notes_height(&self.fl, ui);
-                let height = (ui.available_height() - STATUS_H - cut_room - note_room).max(LIST_H);
-                if n == 0 {
-                    egui::ScrollArea::vertical().id_salt("files-none").min_scrolled_height(0.0).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
-                        match (rows.is_empty(), dlg.loading || dlg.more) {
-                            _ if dlg.error.is_some() => {}
-                            (true, true) => drop(ui.label(crate::kit::muted("Loading…"))),
-                            (true, false) => crate::kit::empty_state(ui, Icon::File, "No files in this channel"),
-                            (false, older) => {
-                                let looking = dlg.loading || may_more;
-                                let what = if pending { "No files match yet. Searching…" } else if looking { "No files match yet. Looking through older files…" } else if older { "No files match among those loaded so far" } else { "No files match" };
-                                crate::kit::empty_state(ui, Icon::Search, what);
-                                ui.vertical_centered(|ui| unfilter = crate::kit::secondary(ui, "Clear filters", true));
-                            }
-                        }
-                        crate::a11y::reveal(ui);
-                    });
-                    more = may_more; // nothing to scroll: go on looking
-                } else {
-                    let width = ui.available_width() - ui.spacing().scroll.allocated_width();
-                    let cols = if view == View::Grid { (((width + GAP) / (TILE_MIN + GAP)).floor() as usize).max(1) } else { 1 };
-                    let tile_w = (width - GAP * (cols - 1) as f32) / cols as f32;
-                    let (line_h, gap) = if view == View::Grid { (tile_w * 0.66 + TILE_TEXT, GAP) } else { (LIST_H, 2.0) };
-                    let lines = n.div_ceil(cols);
-                    let draw = Draw { app: self, look, burning: &burning, view, twelve, year: crate::dates::now().year(), n, popup: egui::Popup::is_any_open(ui.ctx()) };
-                    let mut go: Option<usize> = None;
-                    let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, gap);
-                    let area = crate::kit::scroll_top(egui::ScrollArea::vertical().id_salt("files-items").min_scrolled_height(0.0).max_height(height).auto_shrink([false, false]), first).show_rows(ui, line_h, lines, |ui, range| {
-                        let top = ui.max_rect().top();
-                        let (left, start) = (ui.max_rect().left(), range.start);
-                        let line_rect = |line: usize| egui::Rect::from_min_size(egui::pos2(left, top + (line as f32 - start as f32) * (line_h + gap)), vec2(width, line_h));
-                        more = may_more && range.end >= lines;
-                        full = range.end < lines;
-                        for line in range.clone() {
-                            let (rect, _) = ui.allocate_exact_size(vec2(width, line_h), Sense::hover());
-                            for col in 0..cols {
-                                let Some(&row) = look.shown.get(line * cols + col) else { break };
-                                let tile = egui::Rect::from_min_size(rect.min + vec2(col as f32 * (tile_w + GAP), 0.0), vec2(tile_w, line_h));
-                                draw.item(ui, tile, line * cols + col, &rows[row], &mut out);
-                            }
-                        }
-                        // the keyboard: arrows, Home and End move by the list's order; the line they reach is scrolled to and drawn next
-                        if let Some(at) = out.at.filter(|_| !over) {
-                            let key = ui.input(|i| [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Home, egui::Key::End].into_iter().find(|k| i.key_pressed(*k)));
-                            let to = key.map_or(at, |k| step(at, n, cols, k));
-                            if to != at {
-                                ui.scroll_to_rect_animation(line_rect(to / cols), None, egui::style::ScrollAnimation::none());
-                                go = Some(to);
-                            }
-                            all = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A));
-                        }
-                        crate::a11y::reveal(ui);
-                    });
-                    ui.spacing_mut().item_spacing.y = spacing;
-                    if full {
-                        dlg.auto = 0;
-                    }
-                    ui.add_space(spacing - gap); // (the area was followed by the lines' gap, not the body's)
-                    if out.focused {
-                        look.focus = None;
-                    }
-                    // (Esc takes the focus from everything, a line picked with Enter or Space takes it along: the search box would have it next)
-                    if let Some(i) = out.menu.filter(|_| ui.input(|i| [egui::Key::Escape, egui::Key::Enter, egui::Key::Space].into_iter().any(|k| i.key_pressed(k)))) {
-                        look.focus = look.shown.get(i).map(|&row| rows[row].id.clone());
-                        ui.ctx().request_repaint();
-                    }
-                    if let Some(to) = go {
-                        look.focus = Some(rows[look.shown[to]].id.clone());
-                        ui.ctx().request_repaint();
-                    }
-                    let offset = area.state.clamped_offset().y;
-                    (look.still, look.offset) = (offset == look.offset, offset);
-                    if !look.still {
-                        ui.ctx().request_repaint(); // the pictures of where it stops
-                    }
-                }
-                ui.horizontal(|ui| {
-                    ui.set_height(crate::kit::CONTROL_H);
-                    let picked = rows.iter().filter(|r| look.picked.contains(&r.id));
-                    // (nothing selected: no pass over the rows)
-                    let (some, bytes) = if look.picked.is_empty() { (0, 0) } else { picked.fold((0, 0), |(n, b), r| (n + 1, i64::saturating_add(b, r.size))) };
-                    let mut text = if n == rows.len() { count(n) } else { format!("{n} of {}", count(rows.len())) };
-                    if dlg.loading && !rows.is_empty() {
-                        text += "  ·  loading more…";
-                    }
-                    if pending {
-                        text += "  ·  searching…";
-                    } else if search && dlg.search_failed {
-                        text += "  ·  the server search failed";
-                    }
-                    if some > 0 {
-                        text += &format!("  ·  {some} selected ({})", media::human_size(bytes));
-                    }
-                    // (painted, and told to a screen reader when it has settled: not for every page on its way)
-                    let line = one_line(ui, &text, crate::kit::CAPTION, pal().muted, ui.available_width());
-                    let (rect, said) = ui.allocate_exact_size(line.size(), Sense::hover());
-                    ui.painter().galley(rect.min, line, pal().muted);
-                    if !dlg.loading && !more && !pending {
-                        look.said = text;
-                    }
-                    said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &look.said));
-                    crate::a11y::live(&said, ui.ctx(), egui::accesskit::Live::Polite);
-                    if idle && !unasked {
-                        asked = crate::kit::secondary(ui, "Load more", true);
-                    }
-                    if some > 0 {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            save_all = crate::kit::secondary_tip(ui, &format!("Save {}", count(some)), true, "Save them to your Downloads folder");
-                            clear = crate::kit::secondary(ui, "Clear selection", true);
-                        });
-                    }
-                });
-                if dlg.cut {
-                    ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files.")));
-                }
-                // (many saves and a long result in a small window: they scroll, so that every button can be reached)
-                // shortcut: about 11 pt are left for them in the smallest window with Extra large text while "Could not load the list" shows; scroll the whole body if that matters.
-                // And in a small window the list can shrink to 40 pt while files are saved: less than a grid tile (about 170 pt), so only a strip of it shows
-                egui::ScrollArea::vertical().id_salt("files-notes").min_scrolled_height(0.0).max_height(ui.available_height()).auto_shrink([false, true]).show(ui, |ui| {
-                    notes = note_row(&self.fl, ui);
-                    crate::a11y::reveal(ui);
-                });
-            });
+            parts.body(ui, |ui, _| self.files_body(ui, &mut dlg, &mut view, first, &burning, &mut out));
         });
         drop(burning);
         dlg.title = title;
         self.fl.view = view;
+        self.files_apply(ui, dlg, out, resp.close);
+    }
+
+    /// Inside the window: the toolbar, the files or why there are none, the status line and the save lines.
+    fn files_body(&self, ui: &mut egui::Ui, dlg: &mut Dlg, view: &mut View, first: bool, burning: &HashSet<&str>, out: &mut Out) {
+        // under another window (the viewer, the player) nothing here keeps the keyboard: egui's Tab cannot leave a widget under a modal, and typing
+        // would land in it (`a11y::keep_focus` in the dialog gives it back when that window closes)
+        // (any window: the link dialogs open over this one too)
+        let over = self.media.viewer.is_some() || self.media.player.is_some() || ui.memory(|m| m.top_modal_layer()).is_some_and(|l| l != ui.layer_id());
+        if over && let Some(id) = ui.memory(|m| m.focused()).filter(|id| ui.ctx().read_response(*id).is_some_and(|r| r.layer_id == ui.layer_id())) {
+            ui.memory_mut(|m| m.surrender_focus(id));
+        }
+        let Dlg { rows, look, auto, .. } = &mut *dlg;
+        if Self::files_toolbar(ui, look, view, first, over) {
+            rearrange(rows, look);
+            look.typed = ui.input(|i| i.time);
+            *auto = 0;
+        }
+        if let Some(e) = &dlg.error {
+            ui.horizontal(|ui| {
+                let w = ui.available_width() - 80.0; // (the button and the gap)
+                ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| crate::kit::banner(ui, crate::kit::Tone::Error, &format!("Could not load the list: {e}")));
+                out.retry = crate::kit::secondary(ui, "Retry", true);
+            });
+        }
+        let (rows, look) = (&dlg.rows, &mut dlg.look);
+        let n = look.shown.len();
+        // (a page that added nothing is not followed by another unasked: a server that repeats itself would be asked for ever;
+        // nor are more than a few that leave the view unfilled: a search with few matches would walk the whole list)
+        let idle = dlg.more && !dlg.loading && dlg.error.is_none();
+        let unasked = dlg.grew && dlg.auto < AUTO_PAGES;
+        // (with words in the box the server is asked for them: walking the pages is then only for a search that failed)
+        let words = look.filter.query.trim();
+        let search = words.chars().count() >= SEARCH_LEAST;
+        let pending = search && (dlg.searching || words != dlg.sought);
+        let may_more = idle && unasked && (!search || dlg.search_failed);
+        let cut_room = if dlg.cut { 24.0 } else { 0.0 };
+        let note_room = notes_height(&self.fl, ui);
+        let height = (ui.available_height() - STATUS_H - cut_room - note_room).max(LIST_H);
+        if n == 0 {
+            egui::ScrollArea::vertical().id_salt("files-none").min_scrolled_height(0.0).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+                match (rows.is_empty(), dlg.loading || dlg.more) {
+                    _ if dlg.error.is_some() => {}
+                    (true, true) => drop(ui.label(crate::kit::muted("Loading…"))),
+                    (true, false) => crate::kit::empty_state(ui, Icon::File, "No files in this channel"),
+                    (false, older) => {
+                        let looking = dlg.loading || may_more;
+                        let what = if pending { "No files match yet. Searching…" } else if looking { "No files match yet. Looking through older files…" } else if older { "No files match among those loaded so far" } else { "No files match" };
+                        crate::kit::empty_state(ui, Icon::Search, what);
+                        ui.vertical_centered(|ui| out.unfilter = crate::kit::secondary(ui, "Clear filters", true));
+                    }
+                }
+                crate::a11y::reveal(ui);
+            });
+            out.more = may_more; // nothing to scroll: go on looking
+        } else {
+            self.files_list(ui, dlg, (*view, first, over), (height, may_more), burning, out);
+        }
+        let (rows, look) = (&dlg.rows, &mut dlg.look); // (again: the list had the window's state)
+        ui.horizontal(|ui| {
+            ui.set_height(crate::kit::CONTROL_H);
+            let picked = rows.iter().filter(|r| look.picked.contains(&r.id));
+            // (nothing selected: no pass over the rows)
+            let (some, bytes) = if look.picked.is_empty() { (0, 0) } else { picked.fold((0, 0), |(n, b), r| (n + 1, i64::saturating_add(b, r.size))) };
+            let mut text = if n == rows.len() { count(n) } else { format!("{n} of {}", count(rows.len())) };
+            if dlg.loading && !rows.is_empty() {
+                text += "  ·  loading more…";
+            }
+            if pending {
+                text += "  ·  searching…";
+            } else if search && dlg.search_failed {
+                text += "  ·  the server search failed";
+            }
+            if some > 0 {
+                text += &format!("  ·  {some} selected ({})", media::human_size(bytes));
+            }
+            // (painted, and told to a screen reader when it has settled: not for every page on its way)
+            let line = one_line(ui, &text, crate::kit::CAPTION, pal().muted, ui.available_width());
+            let (rect, said) = ui.allocate_exact_size(line.size(), Sense::hover());
+            ui.painter().galley(rect.min, line, pal().muted);
+            if !dlg.loading && !out.more && !pending {
+                look.said = text;
+            }
+            said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &look.said));
+            crate::a11y::live(&said, ui.ctx(), egui::accesskit::Live::Polite);
+            if idle && !unasked {
+                out.asked = crate::kit::secondary(ui, "Load more", true);
+            }
+            if some > 0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    out.save_all = crate::kit::secondary_tip(ui, &format!("Save {}", count(some)), true, "Save them to your Downloads folder");
+                    out.clear = crate::kit::secondary(ui, "Clear selection", true);
+                });
+            }
+        });
+        if dlg.cut {
+            ui.label(crate::kit::muted(&format!("This server lists only the newest {UNPAGED} files.")));
+        }
+        // (many saves and a long result in a small window: they scroll, so that every button can be reached)
+        // shortcut: about 11 pt are left for them in the smallest window with Extra large text while "Could not load the list" shows; scroll the whole body if that matters.
+        // And in a small window the list can shrink to 40 pt while files are saved: less than a grid tile (about 170 pt), so only a strip of it shows
+        egui::ScrollArea::vertical().id_salt("files-notes").min_scrolled_height(0.0).max_height(ui.available_height()).auto_shrink([false, true]).show(ui, |ui| {
+            out.notes = note_row(&self.fl, ui);
+            crate::a11y::reveal(ui);
+        });
+    }
+
+    /// The lines of files in view, and the keys that move among them. `how`: the view, the window's first frame, another window over this one.
+    fn files_list(&self, ui: &mut egui::Ui, dlg: &mut Dlg, how: (View, bool, bool), room: (f32, bool), burning: &HashSet<&str>, out: &mut Out) {
+        let ((view, first, over), (height, may_more)) = (how, room);
+        let twelve = self.settings.is_12h(&self.lang);
+        let (rows, look) = (&dlg.rows, &mut dlg.look);
+        let n = look.shown.len();
+        let mut full = false; // (the view has more lines than fit)
+        let width = ui.available_width() - ui.spacing().scroll.allocated_width();
+        let cols = if view == View::Grid { (((width + GAP) / (TILE_MIN + GAP)).floor() as usize).max(1) } else { 1 };
+        let tile_w = (width - GAP * (cols - 1) as f32) / cols as f32;
+        let (line_h, gap) = if view == View::Grid { (tile_w * 0.66 + TILE_TEXT, GAP) } else { (LIST_H, 2.0) };
+        let lines = n.div_ceil(cols);
+        let draw = Draw { app: self, look, burning, view, twelve, year: crate::dates::now().year(), n, popup: egui::Popup::is_any_open(ui.ctx()) };
+        let mut go: Option<usize> = None;
+        let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, gap);
+        let area = crate::kit::scroll_top(egui::ScrollArea::vertical().id_salt("files-items").min_scrolled_height(0.0).max_height(height).auto_shrink([false, false]), first).show_rows(ui, line_h, lines, |ui, range| {
+            let top = ui.max_rect().top();
+            let (left, start) = (ui.max_rect().left(), range.start);
+            let line_rect = |line: usize| egui::Rect::from_min_size(egui::pos2(left, top + (line as f32 - start as f32) * (line_h + gap)), vec2(width, line_h));
+            out.more = may_more && range.end >= lines;
+            full = range.end < lines;
+            for line in range.clone() {
+                let (rect, _) = ui.allocate_exact_size(vec2(width, line_h), Sense::hover());
+                for col in 0..cols {
+                    let Some(&row) = look.shown.get(line * cols + col) else { break };
+                    let tile = egui::Rect::from_min_size(rect.min + vec2(col as f32 * (tile_w + GAP), 0.0), vec2(tile_w, line_h));
+                    draw.item(ui, tile, line * cols + col, &rows[row], out);
+                }
+            }
+            // the keyboard: arrows, Home and End move by the list's order; the line they reach is scrolled to and drawn next
+            if let Some(at) = out.at.filter(|_| !over) {
+                let key = ui.input(|i| [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Home, egui::Key::End].into_iter().find(|k| i.key_pressed(*k)));
+                let to = key.map_or(at, |k| step(at, n, cols, k));
+                if to != at {
+                    ui.scroll_to_rect_animation(line_rect(to / cols), None, egui::style::ScrollAnimation::none());
+                    go = Some(to);
+                }
+                out.all = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A));
+            }
+            crate::a11y::reveal(ui);
+        });
+        ui.spacing_mut().item_spacing.y = spacing;
+        if full {
+            dlg.auto = 0;
+        }
+        ui.add_space(spacing - gap); // (the area was followed by the lines' gap, not the body's)
+        if out.focused {
+            look.focus = None;
+        }
+        // (Esc takes the focus from everything, a line picked with Enter or Space takes it along: the search box would have it next)
+        if let Some(i) = out.menu.filter(|_| ui.input(|i| [egui::Key::Escape, egui::Key::Enter, egui::Key::Space].into_iter().any(|k| i.key_pressed(k)))) {
+            look.focus = look.shown.get(i).map(|&row| rows[row].id.clone());
+            ui.ctx().request_repaint();
+        }
+        if let Some(to) = go {
+            look.focus = Some(rows[look.shown[to]].id.clone());
+            ui.ctx().request_repaint();
+        }
+        let offset = area.state.clamped_offset().y;
+        (look.still, look.offset) = (offset == look.offset, offset);
+        if !look.still {
+            ui.ctx().request_repaint(); // the pictures of where it stops
+        }
+    }
+
+    /// Do what the frame asked for, then keep the window or close it.
+    fn files_apply(&mut self, ui: &mut egui::Ui, mut dlg: Dlg, out: Out, close: bool) {
         let look = &mut dlg.look;
         let id_at = |look: &Look, i: usize| look.shown.get(i).and_then(|&row| dlg.rows.get(row)).map(|r| r.id.clone());
         let mut jump = None;
         // (one pass over the messages for a selection, not one per file)
-        let selecting = all || matches!(out.act, Some(Act::Toggle(_) | Act::Range(_)));
+        let selecting = out.all || matches!(out.act, Some(Act::Toggle(_) | Act::Range(_)));
         let burn: HashSet<String> = if selecting { self.burn_files_shown().map(str::to_string).chain(self.burn.files.borrow().iter().cloned()).collect() } else { HashSet::new() };
         match out.act {
             Some(Act::Toggle(i)) => {
@@ -768,18 +793,18 @@ impl App {
             Some(Act::Jump(post)) => jump = Some(post),
             None => {}
         }
-        if all {
+        if out.all {
             let ids: Vec<String> = look.shown.iter().map(|&row| dlg.rows[row].id.clone()).filter(|id| !burn.contains(id)).collect();
             look.picked.extend(ids);
         }
-        if unfilter {
+        if out.unfilter {
             (look.filter, look.stale) = (Filter { sort: look.filter.sort, ..Default::default() }, true);
         }
-        dlg.auto = if asked || unfilter { 0 } else { dlg.auto + u8::from(more) };
-        if clear {
+        dlg.auto = if out.asked || out.unfilter { 0 } else { dlg.auto + u8::from(out.more) };
+        if out.clear {
             look.picked.clear();
         }
-        if save_all {
+        if out.save_all {
             let files = dlg.rows.iter().filter(|r| look.picked.contains(&r.id)).map(|r| (r.id.clone(), r.raw_name.clone())).collect();
             look.picked.clear();
             self.save_all(files);
@@ -797,7 +822,7 @@ impl App {
                 search = Some(words.to_string());
             }
         }
-        if !resp.close && jump.is_none() {
+        if !close && jump.is_none() {
             self.fl.dlg = Some(dlg);
         } else {
             self.fl.seq += 1; // a page on its way belongs to no window
@@ -805,13 +830,13 @@ impl App {
         if let Some(post) = jump {
             self.jump_to(post);
         }
-        if more || asked || retry {
-            self.fetch_files(retry);
+        if out.more || out.asked || out.retry {
+            self.fetch_files(out.retry);
         }
         if let Some(words) = search {
             self.search_files(words);
         }
-        self.note_clicks(notes);
+        self.note_clicks(out.notes);
     }
 }
 
