@@ -4,6 +4,16 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- The Files window keeps its own small pictures: it uses less memory and no longer fetches what you scrolled past.
+- Videos can be played from the Files window, and show their poster when the message list has already made one.
+- The Files window's search also asks your server, so older files are found without loading them all.
+- In the Files window, a burn-on-read file stays locked even on a server whose search engine lists it.
+- The file viewer keeps **Cancel all** and **Dismiss** inside a small window while files are saved.
+- Less waiting after a reconnect with thousands of channels: reading the channel list again takes 0.7 ms instead of 20 ms with 5,000 (mtl-i4nh), and the missed-message summary 0.4 ms instead of 57 ms with 8,500 (mtl-sgdn).
+- The first read of many long synced drafts is about a quarter faster (mtl-ttip).
+- With a screen reader on, custom status emoji pictures are fetched only for rows in view (mtl-2lzq).
+- Channel details reads a large member list again less often: 3 s for each 200 members loaded (mtl-ifoo).
+- **The tray and menu bar icon's menu has a Settings item** that brings the window up with Settings open.
 - **Reading offline** (bead mtl-ybrw, spec 079). New switch in Settings > Advanced, **off by default**: "Keep recent messages on this computer for reading offline". The channels and threads you open are then saved on this computer and shown, under a line that says from when they are, when there is no connection, also right after a start. When the connection is back the server's messages take their place.
   - The copy is **encrypted** (AES-256-GCM) with a key that is only in your system's keychain, in files that only your user account can read (mode 0600 in 0700 folders on macOS and Linux, your profile folder on Windows). Turning the switch off deletes the key (tried again at the next start if your system refuses); signing out does not. Without the keychain (`MATTERLESS_NO_KEYCHAIN=1`, `MATTERLESS_TOKEN_FILE=1`, or you refuse) nothing is kept. Bounds: 200 messages and 5 threads per channel, 1 MiB per channel, 50 channels per account.
   - Never saved: burn-on-read messages, files, pictures, cards, notices, drafts and the sign-in. Deleted and burned messages leave the copy with the event, or when the channel is loaded again; channels you leave are deleted.

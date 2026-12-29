@@ -447,7 +447,10 @@ impl App {
         // a sign-in that is not kept could never be used again: end it on the server
         let keep = self.keeps_session();
         self.cmd(if keep { Cmd::Abandon } else { Cmd::Logout });
+        // (until the thread of `finish_copies` is done, a file may still have them; not `flooded`, which the next list ends)
+        let (gone, lost) = (take(&mut self.offline.gone), take(&mut self.offline.lost));
         self.start_over(cfg);
+        (self.offline.gone, self.offline.lost) = (gone, lost);
         self.ctx.request_repaint();
     }
 
@@ -884,7 +887,7 @@ mod tests {
         part("send", fields!(priority::SendState of &app.send => opts, kept, in_flight, echo_warn, unsent, next_id));
         part("burn", fields!(priority::BurnState of &app.burn => burns, opened, gone_files, burned, act_busy, members, asked, skew, secs, unburned, files));
         part("comp", fields!(autocomplete::State of &app.comp => open, dismissed, remote, sent, due, seq, click, rect));
-        part("pics", fields!(pics::Pics of &app.pics => avatars, team_icons, files, retry, still_only, files_drawn, avatars_drawn, want_avatars, want_files, seen_files, video_len, video_ok, preview_ok));
+        part("pics", fields!(pics::Pics of &app.pics => avatars, team_icons, files, retry, still_only, tiles, files_drawn, avatars_drawn, want_avatars, want_files, seen_files, video_len, video_ok, preview_ok));
         part("login", fields!(ui_login::Form of &app.login => url, user, pass, mfa, pat, stay, use_token, busy, sso));
         part("links", fields!(linkguard::Links of &app.links => known, known_key, known_at, known_gen, guard, ask, ok));
         part("recent", fields!(recent::State of &app.recent => list, top, loaded, dirty, saved_at));

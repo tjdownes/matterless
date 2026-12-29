@@ -229,6 +229,11 @@ impl Client {
         self.bytes(&format!("/files/{}/preview", safe_id(file)?), USUAL, crate::media::PICTURE.max_bytes)
     }
 
+    /// The server-made thumbnail (a JPEG, about 120 x 100) of an attached image.
+    pub fn file_thumbnail(&self, file: &str) -> R<Vec<u8>> {
+        self.bytes(&format!("/files/{}/thumbnail", safe_id(file)?), USUAL, crate::media::THUMB.max_bytes)
+    }
+
     /// A picture from a link, fetched BY THE SERVER through its image proxy (the other site never sees us); at most `PICTURE.max_bytes`.
     /// A server with the proxy switched off answers with a redirect: reported as an error, never followed, so the token never leaves this server.
     pub fn proxied_image(&self, url: &str) -> R<Vec<u8>> {

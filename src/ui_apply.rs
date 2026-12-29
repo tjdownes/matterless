@@ -172,9 +172,14 @@ impl App {
         }
         self.evict_avatars();
         self.ask_team_icons();
-        for (id, want) in std::mem::take(&mut *self.pics.want_files.borrow_mut()) {
+        let wanted = std::mem::take(&mut *self.pics.want_files.borrow_mut());
+        for (id, want) in wanted {
             if self.burn.gone_files.contains(&id) {
                 continue; // whatever still lists it: its message burned
+            }
+            if matches!(want, Want::Tile | Want::Thumb) {
+                self.want_tile(id, want);
+                continue;
             }
             if let std::collections::hash_map::Entry::Vacant(e) = self.pics.files.entry(id.clone()) {
                 e.insert(PicState::Loading);
@@ -182,7 +187,7 @@ impl App {
                 self.cmd(Cmd::Media(match want {
                     Want::Video => Key::Video(id),
                     Want::Gif if !self.pics.still_only.contains(&id) => Key::Gif(id),
-                    Want::Gif | Want::Picture => Key::Picture(id),
+                    Want::Gif | Want::Picture | Want::Tile | Want::Thumb => Key::Picture(id),
                 }));
             }
         }

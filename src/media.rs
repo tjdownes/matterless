@@ -33,6 +33,11 @@ pub struct Limits {
 pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true, gif: false, webp: false };
 pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false, gif: false, webp: true };
 
+/// A tile of the Files window: the server's preview, kept small (a grid tile is under 200 pt wide).
+pub const TILE: Limits = Limits { out_side: 384, ..PICTURE };
+/// The server's own thumbnail of an attached image (120 x 100), for the 32 pt pictures of the Files window's list.
+pub const THUMB: Limits = Limits { max_bytes: 1 << 20, max_side: 1024, max_alloc: 16 << 20, webp: false, ..TILE };
+
 /// A webhook's picture: fetched like a link picture, kept at avatar size.
 pub const ICON: Limits = Limits { out_side: 96, square: true, ..PICTURE };
 
