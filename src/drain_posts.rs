@@ -673,8 +673,11 @@ impl App {
         };
         if p.is_system() {
             // a notice, not a message: shown in the open channel, never announced or notified
+            // the server counts these as unread (join and leave notices it does not)
             if !p.is_join_leave() && self.on_screen(&p.channel_id) {
-                self.read_open_channel(&p.channel_id); // the server counts these as unread (join and leave notices it does not)
+                self.read_open_channel(&p.channel_id);
+            } else if !p.is_join_leave() && !self.window_focused && self.current.as_deref() == Some(&p.channel_id) {
+                self.read_later();
             }
             if self.current.as_deref() == Some(&p.channel_id) && !self.in_past() && !self.posts.iter().any(|x| x.id == p.id) {
                 let at = self.posts.partition_point(|x| x.create_at <= p.create_at);
@@ -701,7 +704,7 @@ impl App {
         self.counted_live(&p.channel_id, total, i64::from(v.mention));
         // with collapsed reply threads a reply is no channel message: not listed there, not counted, not a reason to mark the channel read
         let threaded = self.caps.crt && !p.root_id.is_empty();
-        if threaded && !mine && channel_type.is_some() && (self.chat_hidden() || self.thread.as_ref().is_none_or(|t| t.root != p.root_id)) {
+        if threaded && !mine && channel_type.is_some() && (self.chat_hidden() || !self.window_focused || self.thread.as_ref().is_none_or(|t| t.root != p.root_id)) {
             self.threads.counted_live(&p.root_id, v.mention); // (one in the open thread is read)
         }
         if !p.root_id.is_empty() {
@@ -709,10 +712,18 @@ impl App {
         }
         if self.current.as_deref() == Some(&p.channel_id) {
             if !mine && !threaded {
+                if !self.window_focused && !self.unread_state.hold && self.list.window.is_none() {
+                    // "New messages" goes before the first one that came while I was away
+                    if self.unread_state.line.is_none() || self.tray.back.is_none() {
+                        self.unread_state.line = Some(unread::Line { boundary: p.create_at - 1, mine: false });
+                    }
+                    self.read_later();
+                }
                 if self.on_screen(&p.channel_id) {
                     self.read_open_channel(&p.channel_id);
                 } else if v.unread {
-                    // the Admin console covers it, or the list shows the past: counted like any other channel, and read on return
+                    // not seen (the window is not active, the Admin console covers it, or the list shows the past): counted like any other
+                    // channel, and read on return
                     let e = self.unread.entry(p.channel_id.clone()).or_default();
                     e.0 = e.0.saturating_add(1);
                     e.1 += i64::from(v.mention);
@@ -720,7 +731,7 @@ impl App {
             }
             let hidden_in_thread = threaded || !p.root_id.is_empty() && self.posts.iter().any(|x| x.id == p.root_id);
             if !hidden_in_thread && !self.posts.iter().any(|x| x.id == p.id) {
-                if !mine && self.on_screen(&p.channel_id) {
+                if !mine && self.shows_latest(&p.channel_id) {
                     let who = self.names.get(&p.user_id).map_or_else(|| "Someone".to_string(), |n| clean_to(n, 40));
                     self.announce_flip = !self.announce_flip;
                     // the zero-width mark makes two identical messages in a row different text, so both are read

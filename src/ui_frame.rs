@@ -93,7 +93,7 @@ impl App {
     pub(crate) fn frame_start(&mut self, ui: &mut egui::Ui) {
         self.frame += 1;
         self.now = ui.input(|i| i.time);
-        self.window_focused = ui.input(|i| i.focused);
+        self.see_window(ui.ctx());
         self.drain();
         self.chan_refetch_tick(ui.ctx());
         self.refresh_known();
@@ -294,7 +294,7 @@ impl App {
                     });
                 });
         }
-        if self.on_screen(&self.announce.0) {
+        if self.shows_latest(&self.announce.0) {
             a11y::announce(ui, &self.announce.1); // (only for the channel that is open: a stale line is never read after a switch)
         }
     }

@@ -421,7 +421,9 @@ impl App {
         self.threads.hold = None;
         self.threads.fresh = self.threads.rows.iter().find(|r| r.id == root && r.unread > 0).map(|r| (r.id.clone(), r.unread));
         // with collapsed threads the channel view no longer reads threads, and one may not be in the loaded rows
-        if self.threads.mark_row_read(root) || self.caps.crt {
+        if !self.window_focused {
+            self.read_later();
+        } else if self.threads.mark_row_read(root) || self.caps.crt {
             if let Some((_, other, at)) = self.threads.due_read.take().filter(|d| d.1 != root) {
                 self.send_read(other, at); // the thread I just left
             }
@@ -455,6 +457,9 @@ impl App {
     pub fn thread_seen(&mut self, root: &str) {
         if self.chat_hidden() || self.threads.hold.as_deref() == Some(root) || self.threads.disabled || safe_id(root).is_err() {
             return;
+        }
+        if !self.window_focused {
+            return self.read_later();
         }
         self.threads.mark_row_read(root);
         let at = self.read_at(root);

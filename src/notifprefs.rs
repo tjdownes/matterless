@@ -283,7 +283,7 @@ impl App {
         let channels: HashMap<&str, &Channel> = self.channels.iter().map(|c| (c.id.as_str(), c)).collect();
         let found = ms
             .iter()
-            .filter(|m| !(self.window_focused && self.on_screen(&m.channel_id)))
+            .filter(|m| !self.on_screen(&m.channel_id))
             .filter_map(|m| {
                 let c = channels.get(m.channel_id.as_str())?;
                 let n = self.missed_in(&m.channel_id, &c.kind, (c.total_msg_count, m.msg_count, m.mention_count), since, &before);

@@ -134,6 +134,9 @@ impl App {
 
     /// The open channel and thread are on screen again: read, unless marked unread by hand (or the list shows the past).
     pub fn read_shown(&mut self) {
+        if !self.window_focused {
+            return self.read_later();
+        }
         if let Some(channel) = self.current.clone()
             && !self.unread_state.hold
             && self.list.window.is_none()
