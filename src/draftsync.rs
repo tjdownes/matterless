@@ -84,11 +84,16 @@ pub struct Base {
 
 impl From<&Remote> for Base {
     fn from(r: &Remote) -> Base {
-        Base { text: hash(&r.text), full: Some(r.text.clone()), prio: r.prio, files: r.files.clone(), ..Default::default() }
+        Base::hashed(hash(&r.text), r)
     }
 }
 
 impl Base {
+    /// `from` with the hash of its text already worked out: a long text is not read again.
+    fn hashed(text: u64, r: &Remote) -> Base {
+        Base { text, full: Some(r.text.clone()), prio: r.prio, files: r.files.clone(), ..Default::default() }
+    }
+
     /// This version, stored after `old`.
     /// With too many the second oldest goes, never the oldest: that is the start all may have in common.
     fn after(self, mut old: Base) -> Base {
@@ -895,7 +900,7 @@ impl App {
         if !self.box_text(&key).is_empty() {
             self.merge_files(&key, &start.files, &theirs);
         }
-        let new = Base { at: theirs.at, ..Base::from(c) };
+        let new = Base { at: theirs.at, ..Base::hashed(words, c) };
         if late {
             // the server holds my version; this one has been dealt with
             if let Some(b) = self.dsync.base.get_mut(&key) {
