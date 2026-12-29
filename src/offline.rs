@@ -414,7 +414,7 @@ impl Place {
         self.sweep(&ix);
         let changes = Arc::new(changes);
         let mut jobs = lock(&JOBS);
-        for c in ix.channels.into_iter().rev().filter(|c| changes.values().any(|(channel, _)| channel.is_empty() || *channel == c.id)) {
+        for c in ix.channels.into_iter().filter(|c| changes.values().any(|(channel, _)| channel.is_empty() || *channel == c.id)) {
             let (place, changes) = (self.clone(), changes.clone());
             jobs.push_front((self.dir.clone(), Box::new(move || place.change_page(&c.id, &changes))));
         }
@@ -1364,11 +1364,11 @@ pub mod tests {
             push(&p, |p| p.change(HashMap::from([("p199".to_string(), (String::new(), None))])));
             let worker = std::thread::spawn(run);
             let has = |n: usize| text_of(&p.file(&format!("c{n}")).unwrap()).contains("\"p199\"");
-            while has(0) {
+            while has(CHANNELS - 1) {
                 std::thread::yield_now();
             }
             let disk = disk_now();
-            let early = has(CHANNELS - 1);
+            let early = has(0);
             drop(disk);
             wipe(&root, Some("https://a.test")).unwrap();
             worker.join().unwrap();
