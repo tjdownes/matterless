@@ -7,7 +7,7 @@
 
 use crate::api::{Channel, Me, Post, Team, safe_id};
 pub use crate::offline_dir::{elsewhere, end_use, may_have_key};
-use crate::offline_dir::{Turn, base, entries, first, lock, make, make_base, ours, private, read, remove, to_delete, unsafe_place};
+use crate::offline_dir::{Turn, base, entries, first, lock, make, make_base, ours, private, read, remove, remove_listed, to_delete, unsafe_place};
 use crate::{offline_key, store, text};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -321,8 +321,17 @@ impl Place {
 
     fn write_index(&self, ix: &Index) {
         let done = self.prepare() && serde_json::to_vec(ix).ok().filter(|b| b.len() + offline_key::EXTRA <= INDEX_MAX).is_some_and(|b| write(&self.index_file(), b));
-        if !done && self.usable() {
-            let _ = remove(&self.dir); // rather no copy than one that lists what is gone
+        if !done {
+            self.give_up(); // rather no copy than one that lists what is gone
+        }
+    }
+
+    /// Delete the account's copy. The list goes first: what cannot be deleted now (on Windows, because another program has it open) is then not
+    /// shown, and is tried again with the next look, write or start.
+    fn give_up(&self) {
+        if self.usable() {
+            let _ = remove(&self.index_file());
+            let _ = remove(&self.dir);
         }
     }
 
@@ -350,7 +359,7 @@ impl Place {
     /// is edited, deleted or added, and with collapsed threads nothing else tells of it.
     pub fn save(&self, open: Open) {
         let mut ix = self.read_index().unwrap_or_default();
-        let old = self.read_page(&open.entry.id);
+        let old = ix.channels.iter().any(|c| c.id == open.entry.id).then(|| self.read_page(&open.entry.id)).flatten(); // (else a left-over)
         let mut page = Page { server: self.server.clone(), owner: self.user.clone(), channel: open.entry.id.clone(), at: open.at, names: open.names, posts: open.posts, threads: vec![] };
         if let Some(old) = old {
             let now: HashMap<&str, &Saved> = page.posts.iter().map(|p| (p.id.as_str(), p)).collect();
@@ -411,7 +420,9 @@ impl Place {
 
     fn change_page(&self, id: &str, changes: &HashMap<String, Change>) {
         let here = |channel: &str| channel.is_empty() || channel == id;
-        let Some(mut page) = self.read_page(id) else { return };
+        // neither read, nor written, nor deleted: it may still have what is gone
+        let stuck = || if self.file(id).is_some_and(|f| f.symlink_metadata().is_ok()) { self.give_up() };
+        let Some(mut page) = self.read_page(id) else { return stuck() };
         let gone = |id: &str| changes.get(id).is_some_and(|(channel, new)| here(channel) && new.is_none());
         let threads = page.threads.len();
         page.threads.retain(|t| !gone(&t.0));
@@ -426,8 +437,8 @@ impl Place {
                 }
             }
         }
-        if changed {
-            self.write_page(&mut page);
+        if changed && !self.write_page(&mut page) {
+            stuck();
         }
     }
 
@@ -435,7 +446,7 @@ impl Place {
     fn sweep(&self, ix: &Index) {
         let keep: HashSet<PathBuf> = ix.channels.iter().filter_map(|c| self.file(&c.id)).chain([self.index_file()]).collect();
         if self.usable() {
-            entries(&self.dir).iter().filter(|e| !keep.contains(*e)).for_each(|e| drop(remove(e)));
+            entries(&self.dir).iter().filter(|e| !keep.contains(*e)).for_each(|e| drop(remove_listed(e)));
         }
     }
 }
@@ -510,7 +521,7 @@ pub fn claim(root: &Path, server: &str, user: Option<&str>) -> Result<(), String
     if !to_delete(root)? {
         return Ok(());
     }
-    entries(&mine.home).iter().filter(|p| **p != mine.dir || !ours(p)).try_for_each(|p| remove(p)).map_err(|e| format!("Messages that somebody else saved for reading offline could not be deleted: {e}. They are in {}", mine.home.display()))
+    entries(&mine.home).iter().filter(|p| **p != mine.dir || !ours(p)).try_for_each(|p| remove_listed(p)).map_err(|e| format!("Messages that somebody else saved for reading offline could not be deleted: {e}. They are in {}", mine.home.display()))
 }
 
 /// At the start: only the copies of these users on these servers stay, unless they are too old. The rest is what a crash or a failed deletion
@@ -523,7 +534,7 @@ pub fn tidy(root: &Path, keep: &[(String, String)]) {
     let drop_others = |dir: &Path, stays: &dyn Fn(&PathBuf) -> bool| {
         for e in entries(dir).iter().filter(|e| !stays(e)) {
             let _disk = disk();
-            let _ = remove(e);
+            let _ = remove_listed(e);
         }
     };
     drop_others(root, &|e| keep.iter().any(|p| p.home == *e));
@@ -576,8 +587,8 @@ pub fn trouble() -> Option<String> {
 pub mod tests {
     use super::*;
     #[cfg(unix)]
-    use crate::offline_dir::above;
-    use crate::offline_dir::{HELD, hold, lock_file};
+    use crate::offline_dir::open_plain;
+    use crate::offline_dir::{HELD, above, hold, lock_file};
 
     /// A folder of this test's own, set as the place for copies on this thread.
     pub fn place_for_copies(name: &str) -> PathBuf {
@@ -1042,6 +1053,113 @@ pub mod tests {
     }
 
     #[cfg(unix)]
+    fn link_folder(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// A junction: anybody may make one.
+    #[cfg(windows)]
+    fn link_folder(target: &Path, link: &Path) {
+        let path = |p: &Path| p.components().collect::<PathBuf>(); // (`mklink` takes a / for a switch)
+        let out = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([path(link), path(target)]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
+    fn the_clean_up_unlinks_a_link_to_a_folder_and_leaves_what_is_behind_it() {
+        let root = place_for_copies("junction");
+        let p = mine(&root);
+        let target = above(&root).unwrap().1.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("thesis.txt"), "mine").unwrap();
+        let works: [(&Path, &dyn Fn()); 4] = [
+            (&root.join("photos"), &|| tidy(&root, &[])),
+            (&p.home, &|| tidy(&root, &[("https://a.test".into(), "me1".into())])),
+            (&root, &|| tidy(&root, &[])),
+            (&root, &|| remove_listed(&root.join("thesis.txt")).unwrap()), // (listed, and then the folder was swapped)
+        ];
+        for (n, (link, work)) in works.into_iter().enumerate() {
+            p.save(open("c1", &plain("c1", 0..2), None));
+            remove(link).unwrap();
+            link_folder(&target, link);
+            work();
+            assert!(link.symlink_metadata().is_err(), "{n}: the link stays");
+            assert_eq!(std::fs::read_to_string(target.join("thesis.txt")).unwrap(), "mine", "{n}");
+        }
+    }
+
+    #[test]
+    fn a_link_in_the_place_of_the_lock_is_not_written_through() {
+        let root = place_for_copies("lock-link");
+        let (file, target) = (lock_file(&root), above(&root).unwrap().1.join("thesis.txt"));
+        std::fs::write(&target, "mine").unwrap();
+        #[cfg(unix)]
+        {
+            assert_eq!(hold(Path::new("/dev/null")).err(), Some(Turn::Nobodys), "no ordinary file");
+            std::os::unix::fs::symlink(&target, &file).unwrap();
+        }
+        #[cfg(windows)]
+        if let Err(e) = std::os::windows::fs::symlink_file(&target, &file) {
+            return println!("not tested, this account may not make links: {e}");
+        }
+        may_have_key(&root);
+        assert_eq!((first(&root), super::root()), (Turn::Nobodys, None));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+    }
+
+    /// Until this is dropped the file can be neither replaced nor deleted (on Windows not read either).
+    #[cfg(target_os = "macos")]
+    struct Stuck(PathBuf);
+
+    #[cfg(target_os = "macos")]
+    impl Stuck {
+        fn new(file: PathBuf) -> Stuck {
+            assert!(std::process::Command::new("chflags").arg("uchg").arg(&file).status().unwrap().success());
+            Stuck(file)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Stuck {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("chflags").arg("nouchg").arg(&self.0).status();
+        }
+    }
+
+    #[cfg(windows)]
+    struct Stuck(#[allow(dead_code)] std::fs::File);
+
+    #[cfg(windows)]
+    impl Stuck {
+        fn new(file: PathBuf) -> Stuck {
+            Stuck(std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(file).unwrap())
+        }
+    }
+
+    /// (Linux: only root can make a file like that.)
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_file_that_can_be_neither_changed_nor_deleted_is_not_shown_again() {
+        let root = place_for_copies("stuck");
+        let p = mine(&root);
+        let thread = [post("c1", "r", 1, json!({})), post("c1", "secret", 2, json!({"root_id": "r"}))];
+        p.save(open("c1", &plain("c1", 10..12), Some(("r", &thread))));
+        p.save(open("c2", &plain("c2", 10..12), None));
+        let stuck = Stuck::new(p.file("c1").unwrap());
+        now(&p, HashMap::from([("secret".to_string(), (String::new(), None))]));
+        assert!(p.file("c1").unwrap().exists() && !p.index_file().exists());
+        assert!(p.index().is_none() && p.page("c1").is_none() && p.page("c2").is_none());
+        run();
+        // what is written meanwhile does not take it up again
+        p.save(open("c1", &plain("c1", 10..12), None));
+        p.save(open("c2", &plain("c2", 10..12), None));
+        assert!(p.page("c1").is_none() && p.page("c2").is_some());
+        drop(stuck);
+        p.save(open("c1", &plain("c1", 10..12), None));
+        assert!(p.page("c1").is_some_and(|page| page.threads.is_empty()) && !on_disk(&root).contains("secret"));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_pipe_in_the_place_of_a_file_holds_nobody_up() {
         let root = place_for_copies("pipe");
@@ -1056,8 +1174,8 @@ pub mod tests {
             let (tx, rx) = std::sync::mpsc::channel();
             let (p2, f2) = (p.clone(), file.clone());
             std::thread::spawn(move || {
-                let opened = crate::attach::open_plain(&f2).map(|f| f.metadata().unwrap().is_file()); // (swapped in after the first look at it)
-                let _ = tx.send((opened.is_ok_and(|file| file), p2.page("c1").is_some()));
+                let opened = open_plain(std::fs::OpenOptions::new().read(true), &f2); // (swapped in after the first look at it)
+                let _ = tx.send((opened.is_ok(), p2.page("c1").is_some()));
             });
             assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)), Ok((false, false)));
             run();

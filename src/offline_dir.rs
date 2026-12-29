@@ -4,7 +4,7 @@
 //! The folders of the saved copies (`offline`): whether they can be trusted, the few things that are done to files in them, and which of the
 //! running apps has them.
 
-use crate::{attach, offline_key};
+use crate::offline_key;
 use serde::de::DeserializeOwned;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ fn mine(m: &std::fs::Metadata) -> bool {
     crate::userdirs::home().and_then(|h| std::fs::metadata(h).ok()).is_some_and(|h| h.uid() == m.uid())
 }
 
-/// (Windows: the access list of the user's profile keeps others out.)
+/// (Windows: not checked. The access list that the user's profile has by default keeps others out.)
 #[cfg(not(unix))]
 fn mine(_: &std::fs::Metadata) -> bool {
     true
@@ -55,7 +55,8 @@ fn cache_is_safe(cache: &Path) -> bool {
     std::fs::metadata(cache).is_ok_and(|m| m.is_dir() && (mine(&m) || roots(&m)) && closed(&m, true))
 }
 
-/// Whether the folders above `root` can be trusted, asked before any work in it: nobody else can have put a link there, or can now. The app's
+/// Whether the folders above `root` can be trusted, asked before any work in it: nobody else can have put a link there, or can now (on Windows
+/// only that there is none: `mine` and `closed` check nothing). The app's
 /// must be a real folder of mine; if others could write to it (made by a paste, with loose defaults), that ends here. A link in its place stays:
 /// it may be there on purpose, and other parts of the app use it.
 pub fn base(root: &Path) -> bool {
@@ -96,7 +97,8 @@ pub fn unsafe_place(root: &Path) -> String {
 
 /// Whether `dir`, in a folder that `base` or this has accepted, is a real folder of mine: asked before anything in it is listed, read, written
 /// or deleted. A link (or a file) in its place is unlinked, never followed. shortcut: between this and the use it could be swapped, but only by
-/// a program that runs as me, since nobody else can write to any folder on the way from the cache folder down.
+/// a program that runs as me, since nobody else can write to any folder on the way from the cache folder down. (On Windows that is not checked: by
+/// anybody who was given access to the cache folder.)
 pub fn ours(dir: &Path) -> bool {
     match std::fs::symlink_metadata(dir) {
         Ok(m) if m.is_dir() => mine(&m),
@@ -132,15 +134,35 @@ pub fn remove(p: &Path) -> std::io::Result<()> {
     gone.or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) })
 }
 
-/// What was sealed into an ordinary file of mine of at most `max` bytes, read strictly. What it is, is asked of the open file; a link is not followed and a pipe
-/// not waited for.
+/// Delete `p`, which was found in a folder of mine, if that still is one: it may have been swapped for a link since it was listed. The link is
+/// unlinked then, and nothing behind it touched. shortcut: narrows the race that `ours` tells of, does not close it
+pub fn remove_listed(p: &Path) -> std::io::Result<()> {
+    let Some(dir) = p.parent() else { return Err(ErrorKind::InvalidInput.into()) };
+    if ours(dir) {
+        return remove(p);
+    }
+    if std::fs::symlink_metadata(dir).is_err() { Ok(()) } else { Err(std::io::Error::other("their folder is not yours")) }
+}
+
+/// Open an ordinary file: a link is not followed and a pipe not waited for, and what it is, is asked of the open file.
+/// (Not for files to upload: on Windows OneDrive and deduplication use such points too, and what is read of the point itself may not be the file.)
+pub fn open_plain(o: &mut std::fs::OpenOptions, file: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(o, libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(o, 0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT: the link itself, which is no file
+    let f = o.open(file)?;
+    if f.metadata()?.is_file() { Ok(f) } else { Err(std::io::Error::other("not an ordinary file")) }
+}
+
+/// What was sealed into an ordinary file of mine of at most `max` bytes, read strictly.
 pub fn read<T: DeserializeOwned>(file: &Path, max: usize) -> Option<T> {
     if !std::fs::symlink_metadata(file).ok()?.is_file() {
         return None;
     }
-    let f = attach::open_plain(file).ok()?;
+    let f = open_plain(std::fs::OpenOptions::new().read(true), file).ok()?;
     let m = f.metadata().ok()?;
-    if !m.is_file() || !mine(&m) || m.len() > max as u64 {
+    if !mine(&m) || m.len() > max as u64 {
         return None;
     }
     let mut data = Vec::new();
@@ -158,16 +180,13 @@ pub enum Turn {
     Nobodys,
 }
 
-/// Take the lock that one running app holds until it ends (the system drops it).
+/// Take the lock that one running app holds until it ends (the system drops it). Its length is changed later, so it must be the file itself.
 pub fn hold(file: &Path) -> Result<std::fs::File, Turn> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(false);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    let f = o.open(file).map_err(|_| Turn::Nobodys)?;
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let f = open_plain(&mut o, file).map_err(|_| Turn::Nobodys)?;
     match f.try_lock() {
         Ok(()) => Ok(f),
         Err(std::fs::TryLockError::WouldBlock) => Err(Turn::Elsewhere),

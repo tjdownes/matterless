@@ -35,9 +35,15 @@ A file read back is taken for hostile: at most its size limit is read, unknown f
 
 Before any work the folders above must be safe: the cache folder belongs to this user or root and nobody else may write to it (unless it is sticky, like `/tmp`), and `matterless` is a real folder of this user. If `matterless` is a link, or the cache folder is open to others, nothing is read, written or deleted there; the app says so when the switch is turned on, and at a sign-out if there is something it could not delete. A `matterless` folder of mine that others may write to is made owner-only.
 
-**On Windows owners and access rights are not checked** (`mine` and `closed` in `src/offline_dir.rs` say yes to everything): only that these are folders and, from `matterless` down, not links. What keeps other users out is the access list that `%LOCALAPPDATA%` has by default: the user, administrators and the system. If somebody has opened it to others, the app does not notice; they could delete the files, put older ones back, or swap a folder for a link just as the app deletes in it, but not read or forge the copy without the key. That is why the copy is not refused there.
+**On Windows owners and access rights are not checked** (`mine` and `closed` in `src/offline_dir.rs` say yes to everything): only that these are folders and, from `matterless` down, not links. What keeps other users out is the access list that `%LOCALAPPDATA%` has by default: the user, administrators and the system. If somebody else can write to that folder, the app does not notice, and they can:
+- **make the app's own clean-up delete files of the user elsewhere.** It lists a folder and then deletes what it found, one by one. If the folder is swapped for a junction meanwhile, the names are looked up behind the junction. Right before each deletion the app checks again that the folder is not a link (`remove_listed`), which makes that moment short; it does not close it;
+- delete the copy, and put back older files of it.
 
-Then `offline`, the server's folder and the user's must each be a real folder that belongs to this user (Unix: the owner's id). A link in the place of one is unlinked, never followed. Files are opened without following a link or waiting for a pipe, and what they are is asked of the open file. If a folder cannot be made owner-only, nothing is written.
+They cannot read or forge messages without the key.
+
+The copy is not refused on Windows all the same (decided 2026-12-28), because the installer puts the program itself into `%LOCALAPPDATA%\Programs\matterless`: who can write to all of `%LOCALAPPDATA%` can already replace the program. What remains is a cache folder that alone was opened to others, and a profile that was moved to a drive with looser rights. A real check of the owner and the access list is still to be made.
+
+Then `offline`, the server's folder and the user's must each be a real folder that belongs to this user (Unix: the owner's id). A link in the place of one is unlinked, never followed. The files of the copy and `offline.lock` are opened without following a link (Windows: the link itself is opened, and refused) or waiting for a pipe, and what they are is asked of the open file; a lock that is no ordinary file means no copy. If a folder cannot be made owner-only, nothing is written.
 
 ## Rules
 1. Nothing is written unless the switch is on, **Stay signed in** is on, and the keychain has given the key (not in the demo).
@@ -58,6 +64,7 @@ Then `offline`, the server's folder and the user's must each be a real folder th
 If the saved sign-in cannot be tried because the server is unreachable (not: refused), and there is a copy, the session starts anyway with the unverified token. It behaves like a session whose connection dropped: the live connection is tried again by itself, commands fail in their usual ways, and a server that answers "session over" twice ends it. Once the connection is up the account is read as at a sign-in. If it is not the copy's user, everything shown is dropped.
 
 ## Known limits
+- A channel's file that can be neither changed nor deleted (on Windows, while another program has it open) may still hold a deleted message. The account's list is deleted then, with all else that can be, so none of it is shown; the file goes with the next write, look or start that can delete it.
 - A message deleted or edited while this app was not connected to its server, or while another server was on screen, stays in the copy of a channel until that channel is loaded again, or its copy is evicted.
 - A reply that was deleted or edited unnoticed stays, in its old text, if neither it nor its thread's first message is among the messages loaded (a thread that began long ago): until the thread is opened again, five others of the channel are, or the copy ends.
 - After a reload only what was loaded since is in the copy: often the last 60 messages, not 200.
