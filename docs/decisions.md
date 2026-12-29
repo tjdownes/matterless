@@ -418,3 +418,10 @@
 - **An unsafe cache folder means no offline copy, and no deletion either (mtl-ybrw):** if others can write to it, or `matterless` in it is a link, a deletion could hit files that are not ours. The app says so. `matterless` itself, when it is ours but open to others (loose defaults of the system), is closed and used. **Not on Windows (2026-12-28):** owners and access rights are not checked there, only links, and the copy is not refused for that. When installed with the installer, the program itself is under `%LOCALAPPDATA%\Programs\matterless`, so who can write to all of `%LOCALAPPDATA%` can already replace the program (the portable zip can be anywhere). The gap that remains is a cache folder that alone was opened to others, or a profile moved to a drive with looser rights; there others could make the app delete files elsewhere (spec 079). A real check is a task of its own. Undo: `base` in `src/offline_dir.rs`.
 - **A second running app leaves the copies alone at its sign-in, not at its sign-out (mtl-ybrw):** a restart while the first is ending must not delete them; who signs out or switches it off wants them gone. Undo: `offline::elsewhere` in `claim_copies`.
 - **Settings are still written when their folder cannot be made owner-only (mtl-ybrw):** only the offline copy is refused then. The files themselves are 0600 in both cases, and on a disk without permissions the app would otherwise forget everything. Undo: make the failure an error in `store::write_private`.
+
+## 2026-12-28, file browser follow-ups
+
+- **Grid tiles use the preview decoded at 384 px (mtl-wzhg):** the server thumbnail is small, so it is only for the 32 pt list pictures.
+- **A click on a playable video plays it, like a sound file (mtl-p34s):** no click hands a file to another program, and no video is downloaded just to make a poster.
+- **Search text goes to the server's file search (mtl-jhw1):** words as prefixes, operators taken as text.
+- **A file of an unloaded message stays locked where burn-on-read is offered** until the server says the message is not burn-on-read: a server with a search engine lists files of burn-on-read messages.

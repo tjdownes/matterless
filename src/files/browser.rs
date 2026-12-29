@@ -1357,7 +1357,6 @@ mod tests {
         assert!(!app.is_burn_file("f-1"), "not offered: nothing locked");
         // offered while the window is open: what is listed is locked and asked about, once
         app.on_burn_offered(true, 600);
-        app.check_listed_posts();
         let calls = asked();
         assert_eq!((calls.len(), app.is_burn_file("f-1")), (1, true));
         let seen = frame(&ctx, &mut app, vec![], Default::default());
