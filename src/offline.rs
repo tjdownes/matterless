@@ -7,7 +7,7 @@
 
 use crate::api::{Channel, Me, Post, Team, safe_id};
 pub use crate::offline_dir::{elsewhere, end_use, may_have_key};
-use crate::offline_dir::{Turn, base, entries, first, lock, make, make_base, ours, private, read, remove, remove_listed, to_delete, unsafe_place};
+use crate::offline_dir::{Turn, bad_lock, base, entries, first, lock, make, make_base, ours, private, read, remove, remove_listed, to_delete, unsafe_place};
 use crate::{offline_key, store, text};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -305,8 +305,8 @@ impl Place {
 
     fn read_index(&self) -> Option<Index> {
         let ix = self.look();
-        if ix.is_none() && self.usable() {
-            let _ = remove(&self.dir);
+        if ix.is_none() {
+            self.give_up();
         }
         ix
     }
@@ -326,11 +326,13 @@ impl Place {
         }
     }
 
-    /// Delete the account's copy. The list goes first: what cannot be deleted now (on Windows, because another program has it open) is then not
-    /// shown, and is tried again with the next look, write or start.
+    /// Delete the account's copy, one by one: `remove` ends at the first file that it cannot delete. The list goes first: what cannot be deleted
+    /// now (on Windows, because another program has it open) is then not shown, and is tried again with the next look, write or start. If the
+    /// list cannot be deleted either, it and the files that stayed count again once that program lets go.
     fn give_up(&self) {
         if self.usable() {
             let _ = remove(&self.index_file());
+            self.sweep(&Index::default());
             let _ = remove(&self.dir);
         }
     }
@@ -576,10 +578,17 @@ pub fn root() -> Option<PathBuf> {
     allowed().filter(|root| first(root) == Turn::Mine)
 }
 
-/// Why nothing can be kept although it is switched on: there is no place for the key, or the folder cannot be trusted.
+/// Why nothing can be kept although it is switched on: there is no place for the key, or the folder or the lock in it cannot be trusted.
+/// (The lock is looked at, not taken.)
 pub fn trouble() -> Option<String> {
     let folder = folder()?;
-    let why = if allowed().is_none() { store::NO_KEY_PLACE.into() } else if !make_base(&folder) { unsafe_place(&folder) } else { return None };
+    let why = if allowed().is_none() {
+        store::NO_KEY_PLACE.into()
+    } else if !make_base(&folder) {
+        unsafe_place(&folder)
+    } else {
+        bad_lock(&folder)?
+    };
     Some(format!("Messages are not kept for reading offline: {why}"))
 }
 
@@ -1102,9 +1111,21 @@ pub mod tests {
         if let Err(e) = std::os::windows::fs::symlink_file(&target, &file) {
             return println!("not tested, this account may not make links: {e}");
         }
-        may_have_key(&root);
-        assert_eq!((first(&root), super::root()), (Turn::Nobodys, None));
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+        let refused = || {
+            may_have_key(&root);
+            assert_eq!((first(&root), super::root()), (Turn::Nobodys, None));
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+            assert!(trouble().is_some_and(|t| t.contains("offline.lock")));
+        };
+        refused();
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&file).unwrap();
+            std::fs::hard_link(&target, &file).unwrap();
+            refused();
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert!(trouble().is_none() && !file.exists(), "looked at, not made");
     }
 
     /// Until this is dropped the file can be neither replaced nor deleted (on Windows not read either).
@@ -1132,7 +1153,9 @@ pub mod tests {
     #[cfg(windows)]
     impl Stuck {
         fn new(file: PathBuf) -> Stuck {
-            Stuck(std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(file).unwrap())
+            // (tried again: a virus scanner may have the new file open for a moment)
+            let open = || std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(&file).ok();
+            Stuck((0..200).find_map(|_| open().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(10)); None })).expect("somebody else has the file open"))
         }
     }
 
@@ -1148,6 +1171,7 @@ pub mod tests {
         let stuck = Stuck::new(p.file("c1").unwrap());
         now(&p, HashMap::from([("secret".to_string(), (String::new(), None))]));
         assert!(p.file("c1").unwrap().exists() && !p.index_file().exists());
+        assert!(!p.file("c2").unwrap().exists(), "the files after the stuck one go too");
         assert!(p.index().is_none() && p.page("c1").is_none() && p.page("c2").is_none());
         run();
         // what is written meanwhile does not take it up again

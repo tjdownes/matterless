@@ -180,13 +180,32 @@ pub enum Turn {
     Nobodys,
 }
 
+/// What may be the lock: a file, and on Unix not a second name of another one.
+fn is_lock(m: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    return m.is_file() && std::os::unix::fs::MetadataExt::nlink(m) == 1;
+    #[cfg(not(unix))]
+    return m.is_file();
+}
+
+/// Why nobody can have the lock, if something else is in its place.
+pub fn bad_lock(root: &Path) -> Option<String> {
+    let file = lock_file(root);
+    std::fs::symlink_metadata(&file).is_ok_and(|m| !is_lock(&m)).then(|| format!("{} is a link or a folder, not the app's own file. Delete it, then turn this on again", file.display()))
+}
+
 /// Take the lock that one running app holds until it ends (the system drops it). Its length is changed later, so it must be the file itself.
+/// shortcut: on Windows a hard link in its place is taken for it, and `set_len` changes the file it leads to. That needs somebody who can write
+/// to the folder; refuse it when the access list is checked (std has no stable count of links there)
 pub fn hold(file: &Path) -> Result<std::fs::File, Turn> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(false);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let f = open_plain(&mut o, file).map_err(|_| Turn::Nobodys)?;
+    if !f.metadata().is_ok_and(|m| is_lock(&m)) {
+        return Err(Turn::Nobodys);
+    }
     match f.try_lock() {
         Ok(()) => Ok(f),
         Err(std::fs::TryLockError::WouldBlock) => Err(Turn::Elsewhere),
