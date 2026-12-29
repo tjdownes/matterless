@@ -429,7 +429,7 @@
 - **Grid tiles use the preview decoded at 384 px (mtl-wzhg):** the server thumbnail is small, so it is only for the 32 pt list pictures.
 - **A click on a playable video plays it, like a sound file (mtl-p34s):** no click hands a file to another program, and no video is downloaded just to make a poster.
 - **Search text goes to the server's file search (mtl-jhw1):** words as prefixes, operators taken as text.
-- **A file of an unloaded message stays locked where burn-on-read is offered** until the server says the message is not burn-on-read: a server with a search engine lists files of burn-on-read messages.
+- **A file of an unloaded message stays locked where burn-on-read is offered** until the server says the message is not burn-on-read (fail closed: a file says nothing about its message).
 
 ## 2026-12-28, performance batch
 
