@@ -10,7 +10,7 @@ use crate::custom_status::{Clear, set_body};
 #[test]
 #[ignore = "needs the local test server"]
 fn people_who_come_and_go_show_in_the_open_details_window() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me, guest) = (s.login("alice"), s.login("bob"), person(&s), person(&s));
     let (_, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();
@@ -43,7 +43,7 @@ fn people_who_come_and_go_show_in_the_open_details_window() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_status_with_the_servers_own_emoji_is_drawn_as_its_picture() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, me, friend) = (s.login("alice"), person(&s), person(&s));
     let (by, name) = (alice.me().unwrap().id, unique());
     let emoji = crate::custom_emoji::parse_one(&alice.create_emoji(&by, &name, "png", &png()).unwrap()).unwrap();
@@ -65,7 +65,7 @@ fn a_status_with_the_servers_own_emoji_is_drawn_as_its_picture() {
 #[test]
 #[ignore = "needs the local test server"]
 fn the_servers_categories_are_the_sidebar_unless_switched_off() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let me = person(&s);
     let team = me.c.teams().unwrap().into_iter().find(|t| t.name == "test").expect("team").id;
     let off = crate::settings::Settings { server_categories: Some(false), ..Default::default() };

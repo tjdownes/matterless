@@ -45,6 +45,10 @@ pub struct Saved {
     pub root: String,
     pub replies: i64,
     pub bot: bool,
+    /// A webhook wrote it, perhaps under another name than its owner's, which is the one shown here.
+    // (written only when set: an older version refuses a field it does not know, and would delete the page)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub webhook: bool,
     /// How many files and cards it had.
     pub left_out: usize,
 }
@@ -58,16 +62,17 @@ impl Saved {
             return None;
         }
         let left_out = p.metadata.files.len() + p.props.cards.len();
-        Some(Saved { id: p.id.clone(), user: p.user_id.clone(), text: p.message.clone(), at: p.create_at, edited: p.edit_at, updated: p.update_at, root: p.root_id.clone(), replies: p.reply_count, bot: p.props.bot.bot, left_out }).filter(Saved::valid) // (one bad id would make the whole file unreadable)
+        Some(Saved { id: p.id.clone(), user: p.user_id.clone(), text: p.message.clone(), at: p.create_at, edited: p.edit_at, updated: p.update_at, root: p.root_id.clone(), replies: p.reply_count, bot: p.props.bot.bot, webhook: p.props.bot.webhook, left_out }).filter(Saved::valid) // (one bad id would make the whole file unreadable)
     }
 
     /// Read like a message from the server, by the same code.
     pub fn post(&self, channel: &str) -> Option<Post> {
-        let note = match self.left_out {
-            0 => String::new(),
-            1 => "\n\n*(1 attachment, not in the saved copy)*".into(),
-            n => format!("\n\n*({n} attachments, not in the saved copy)*"),
-        };
+        let mut note = if self.webhook { "\n\n*(posted by a webhook)*".into() } else { String::new() };
+        match self.left_out {
+            0 => {}
+            1 => note += "\n\n*(1 attachment, not in the saved copy)*",
+            n => note += &format!("\n\n*({n} attachments, not in the saved copy)*"),
+        }
         let props = if self.bot { json!({"from_bot": "true"}) } else { json!({}) };
         let post = serde_json::from_value::<Post>(json!({"id": self.id, "user_id": self.user, "channel_id": channel, "message": format!("{}{note}", self.text).trim_start(), "create_at": self.at, "edit_at": self.edited, "update_at": self.updated, "root_id": self.root, "reply_count": self.replies, "props": props}));
         post.ok().map(|p| Post { saved_copy: true, ..p })
@@ -608,11 +613,17 @@ pub mod tests {
         root
     }
 
+    /// This process lets go of the lock of `root`, as if it had not started yet. Unlocked before it is closed: a program that another test
+    /// starts at this moment shares the open file until it runs, and would hold the lock for that long.
+    pub fn let_go(root: &Path) {
+        lock(&HELD).retain(|h| h.0 != lock_file(root) || h.1.unlock().is_err());
+    }
+
     /// Another running app has the copies in `root`, until this is dropped.
     pub fn other_app(root: &Path) -> std::fs::File {
-        lock(&HELD).retain(|h| h.0 != lock_file(root));
+        let_go(root);
         assert!(make_base(root));
-        // (a program that another test starts at this moment shares the open file until it runs)
+        // (the one before may have been closed only, and be shared like that)
         (0..2000).find_map(|_| hold(&lock_file(root)).ok().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(5)); None })).unwrap()
     }
 
@@ -739,7 +750,7 @@ pub mod tests {
             assert!(!all.contains(never), "{never}: {all}");
         }
         let back = p.page("c1").unwrap().posts[0].post("c1").unwrap();
-        assert_eq!(back.message, "text of shown\n\n*(2 attachments, not in the saved copy)*");
+        assert_eq!(back.message, "text of shown\n\n*(posted by a webhook)*\n\n*(2 attachments, not in the saved copy)*");
         for kind in ["", "slack_attachment", "me", "system_auto_responder"] {
             assert!(Saved::of(&post("c1", "p1", 1, json!({"type": kind}))).is_some(), "{kind}");
         }
@@ -749,6 +760,14 @@ pub mod tests {
 
     #[test]
     fn a_message_comes_back_as_the_server_sent_it() {
+        let hook = post("c1", "w1", 1, json!({"props": {"from_webhook": "true", "override_username": "Builds", "attachments": [{"text": "x"}]}}));
+        let saved = Saved::of(&hook).unwrap();
+        let text = saved.post("c1").unwrap().message;
+        assert_eq!(text, "text of w1\n\n*(posted by a webhook)*\n\n*(1 attachment, not in the saved copy)*");
+        // a copy made before this was noted
+        let mut old = serde_json::to_value(&saved).unwrap();
+        old.as_object_mut().unwrap().remove("webhook");
+        assert!(!serde_json::from_value::<Saved>(old).unwrap().webhook);
         let hostile = json!({"message": "a\u{202e}b", "edit_at": 9, "update_at": 11, "root_id": "r1", "reply_count": 2});
         let (sent, p) = (post("c1", "p1", 5, hostile), mine(&place_for_copies("same")));
         p.save(open("c1", std::slice::from_ref(&sent), None));
@@ -991,7 +1010,7 @@ pub mod tests {
         assert!(lock_file(&root).exists() && lock(&HELD).iter().any(|h| h.0 == lock_file(&root)));
         // another running app has it
         may_have_key(&root);
-        lock(&HELD).retain(|h| h.0 != lock_file(&root));
+        let_go(&root);
         let _other = other_app(&root);
         assert!(!asked(Ok(()), false), "not mine to delete");
     }
@@ -1043,7 +1062,7 @@ pub mod tests {
                     std::fs::write(target.join(f), "mine").unwrap();
                 }
                 let before = on_disk(&target);
-                lock(&HELD).retain(|h| h.0 != lock_file(&root)); // (as at a start)
+                let_go(&root); // (as at a start)
                 std::os::unix::fs::symlink(&target, &link).unwrap();
                 let (what, work) = all_work(&root).swap_remove(n);
                 work();
@@ -1125,6 +1144,19 @@ pub mod tests {
             refused();
         }
         std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        refused();
+        std::fs::remove_dir(&file).unwrap();
+        #[cfg(unix)]
+        {
+            // a second name given to the lock while another app holds it: still that app's
+            let held = other_app(&root);
+            std::fs::hard_link(&file, file.with_extension("2")).unwrap();
+            assert_eq!(hold(&file).err(), Some(Turn::Elsewhere));
+            drop(held);
+            std::fs::remove_file(file.with_extension("2")).unwrap();
+            std::fs::remove_file(&file).unwrap();
+        }
         assert!(trouble().is_none() && !file.exists(), "looked at, not made");
     }
 
@@ -1167,20 +1199,23 @@ pub mod tests {
         let p = mine(&root);
         let thread = [post("c1", "r", 1, json!({})), post("c1", "secret", 2, json!({"root_id": "r"}))];
         p.save(open("c1", &plain("c1", 10..12), Some(("r", &thread))));
-        p.save(open("c2", &plain("c2", 10..12), None));
-        let stuck = Stuck::new(p.file("c1").unwrap());
+        p.save(open("c2", &plain("c2", 10..12), Some(("r", &thread))));
+        // the one that the folder lists first gets stuck, so that the other comes after it, whatever order that is
+        let listed = entries(&p.dir);
+        let (a, b) = if listed.iter().position(|f| Some(f) == p.file("c1").as_ref()) < listed.iter().position(|f| Some(f) == p.file("c2").as_ref()) { ("c1", "c2") } else { ("c2", "c1") };
+        let stuck = Stuck::new(p.file(a).unwrap());
         now(&p, HashMap::from([("secret".to_string(), (String::new(), None))]));
-        assert!(p.file("c1").unwrap().exists() && !p.index_file().exists());
-        assert!(!p.file("c2").unwrap().exists(), "the files after the stuck one go too");
+        assert!(p.file(a).unwrap().exists() && !p.index_file().exists());
+        assert!(!p.file(b).unwrap().exists(), "the files after the stuck one go too");
         assert!(p.index().is_none() && p.page("c1").is_none() && p.page("c2").is_none());
         run();
         // what is written meanwhile does not take it up again
-        p.save(open("c1", &plain("c1", 10..12), None));
-        p.save(open("c2", &plain("c2", 10..12), None));
-        assert!(p.page("c1").is_none() && p.page("c2").is_some());
+        p.save(open(a, &plain(a, 10..12), None));
+        p.save(open(b, &plain(b, 10..12), None));
+        assert!(p.page(a).is_none() && p.page(b).is_some());
         drop(stuck);
-        p.save(open("c1", &plain("c1", 10..12), None));
-        assert!(p.page("c1").is_some_and(|page| page.threads.is_empty()) && !on_disk(&root).contains("secret"));
+        p.save(open(a, &plain(a, 10..12), None));
+        assert!(p.page(a).is_some_and(|page| page.threads.is_empty()) && !on_disk(&root).contains("secret"));
     }
 
     #[cfg(unix)]

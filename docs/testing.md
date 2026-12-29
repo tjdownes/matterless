@@ -57,9 +57,9 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - Seeded: `admin` (system admin), `alice`, `bob`, team `test`, channel `project`, three posts. Their random passwords are in
   `~/.matterless-testserver/seed.json`, the database's in `~/.matterless-testserver/env`: outside every checkout, because the one server is shared by all of them.
   `tools/check-secrets.sh` refuses to commit files with those names, and the script's `curl` calls never use a proxy.
-- The tests run only with `MATTERLESS_TEST_SERVER` set (`server.sh test` sets it) and refuse any address other than
-  `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files (see "What a test run may touch").
-- A run (130 tests: 129 need the server, the last, `only_this_computer_is_accepted`, only has a name the filter picks up) takes about 16 minutes; two of them are the wait for a refused sign-in to be believed.
+- The tests need `MATTERLESS_TEST_SERVER` (`server.sh test` sets it): without it, one asked for with `--ignored` fails. They refuse any address other
+  than `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files (see "What a test run may touch").
+- A run (133 tests: 132 need the server, the last, `only_this_computer_is_accepted`, only has a name the filter picks up) takes about 16 minutes; two of them are the wait for a refused sign-in to be believed.
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
 - Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
   cannot be put back. Test channels (over 200 per run) and teams are archived and test users and
@@ -73,8 +73,10 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - Two tests use `mmctl --local` through `docker exec`: for `RestrictSystemAdmin`, which no administrator can take back, and to see that a secret was stored.
 - `compose.yaml` turns on the server's feature flag for weekly scheduled messages, which 12.2.1 leaves off.
 - Under emulation the server can crash or hang while Docker still calls it healthy (then every request times out). It holds its garbage
-  collector back because of that and grows by about 1.3 GiB per run, so `test` restarts it first. Only one
-  `test` runs at a time, whichever checkout it is started from.
+  collector back because of that: its memory climbs to the 8 GiB target within about 5 minutes of a run and stays there (the container's limit is
+  10 GiB), so `test` restarts it first. Only one `test` runs at a time, whichever checkout it is started from.
+- If runs start failing by timeout, a different test or two each time and no error from the app, restart Docker (Colima or Docker Desktop, or the
+  computer): on 2026-12-27 seven runs in a row failed so in a virtual machine that had been up for days, and after a reboot all 130 passed.
 
 ## Covered
 
@@ -128,7 +130,9 @@ What each row of the parity matrices is checked by, one by one: [server-coverage
 - **Admin, teams and channels:** archive and restore, public and private, allowed domains, members and their admin role, from outside a private channel.
 - **Admin, settings:** saving one setting changes only that one, an old copy is refused, settings set by the environment are locked; purge caches,
   reload the configuration, invalidate invites (a pending one stops working), new public link salt (old links stop working), test the site URL,
-  the email test, the file storage test (on S3 only that it fails with the server's reason), recycle database connections; every setting the pages list exists, except
+  the email test, the file storage test (on S3 against a stand-in in
+  the test, which checks the request's signature: success with a typed and with the saved, masked secret; the server's reason when it fails; a test over
+  30 seconds shown as failed), recycle database connections; every setting the pages list exists, except
   three theme settings of newer servers; four theme and app version settings changed and put back; the two
   LaTeX settings reach the app, which draws a formula of a real message; the plugin switches, each alone; GitLab sign-in is
   offered when the server has it (the offer only).
@@ -182,7 +186,7 @@ Every "old copy" case above checks that the app refuses to write over a change m
 - A restart in the middle of a run. Tried once by hand (2026-12-26): the rate limit, the web server mode and the CORS settings work after a restart, and the metrics settings at once.
 - A cloud server (needs a cloud licence) and a server with no setting from its environment.
 - "Revoke everyone" was run once by hand (2026-12-25; it would sign the other tests out): refused for a plain user, and it ends every session.
-- Not run: a successful S3 test, how formulas look beside the web app, and a sign-in through a single sign-on service.
+- Not run: a test against a real S3 service, how formulas look beside the web app, and a sign-in through a single sign-on service.
 - Which entry of the sessions list is this app: the server does not say, and lists it as "Unknown/0.0", which the window shows as an unknown program (bead mtl-w0ka).
 - Forms: the web app itself was not run beside it (its source was read), nor a form by a plugin or one that answers with a link to open.
 - Two different servers at once (above it is one server under two names), notification clicks and the keychain.

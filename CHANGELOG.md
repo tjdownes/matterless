@@ -6,6 +6,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 - A linked GIF, or a link card with one, is no longer offered to load and then refused.
 - Release tools: a release that changes the update signing key can be signed and checked with the old key.
+- The offline copy drops channels and teams you lose on a server that is not on screen, while its connection is up.
+- A webhook's message in the offline copy says it was posted by a webhook.
+- A second hard link to the offline lock file no longer lets a second running app delete copies in use.
 - The Files window keeps its own small pictures: it uses less memory and no longer fetches what you scrolled past.
 - Videos can be played from the Files window, and show their poster when the message list has already made one.
 - The Files window's search also asks your server, so older files are found without loading them all.

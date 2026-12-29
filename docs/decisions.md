@@ -71,7 +71,7 @@
 - **Suggestions stay on the UI thread on macOS and Windows (mtl-b6ku)**: AppKit's checker belongs to the main thread, and the Windows one to the thread that opened it; Linux uses the background pool. A pool full of stuck server calls holds suggestions up. Undo: `Checker::suggest` in `mod hunspell`.
 - **Custom emoji after a reconnect: at most every 10 minutes**, the first one at once; a read that is owed is done when its time comes. Why: up to 10 requests each time, and a bad line reconnects often. Undo: set `REREAD_SECS` to 0.
 - **Integration tests share one session per user and run four at a time.** Why: many sign-ins at once lock the test account, and the emulated server is slow. Undo: `Server::login` in `src/testserver.rs`, `--test-threads` in `tools/testserver/server.sh`.
-- **The test server's garbage collector is off until 8 GiB (`GOGC=off`, `GOMEMLIMIT`).** Why: under Colima's QEMU 7.0 the server crashed with a corrupted heap about every ten minutes of tests; neither `GODEBUG=asyncpreemptoff=1` nor a single core helped. Rosetta in Colima would probably be the real fix, but it restarts the owner's virtual machine. It grows by about 1.3 GiB per test run and is slow at the limit, so `server.sh test` restarts it first. Undo: the two lines in `tools/testserver/compose.yaml` and the restart in `server.sh`.
+- **The test server's garbage collector is off until 8 GiB (`GOGC=off`, `GOMEMLIMIT`).** Why: under Colima's QEMU 7.0 the server crashed with a corrupted heap about every ten minutes of tests; neither `GODEBUG=asyncpreemptoff=1` nor a single core helped. Rosetta in Colima would probably be the real fix, but it restarts the owner's virtual machine. Its memory reaches the 8 GiB target within about 5 minutes of a run and stays there, so `server.sh test` restarts it first. Undo: the two lines in `tools/testserver/compose.yaml` and the restart in `server.sh`.
 - **`server.sh test` takes a lock (`test.lock` beside the passwords) and the container may use at most 10 GiB.** Why: checkouts share one server, and it shares the virtual machine with the CI runners. A killed run leaves the lock; the message says how to remove it. Undo: the `mkdir` lines in `server.sh`, `mem_limit` in `compose.yaml`.
 - **The Admin console's integration tests are in `src/admin/testserver.rs`.** Why: they use that module's private types, which a test elsewhere could reach only by widening them for the whole app. Undo: delete the file and its `mod` line.
 - **Reset to defaults uses the server's role definitions, not the web console's list (mtl-b37.32).** The web console resets from a list in its own code (`DefaultRolePermissions`, `webapp/`, Apache-2.0). `DEFAULTS` in `src/admin/schemes_edit.rs` was derived from what a new server really has: `MakeDefaultRoles` (`server/public/model/role.go`, Apache-2.0) plus the permission migrations run on the first start (`server/channels/app/`, AGPL-3.0). Only the permission names were taken as facts, no code. Same result for 12.2.1 and master. Why: the server decides, and the web list differs (it gives members `invite_guest`). Undo: edit `DEFAULTS`.
@@ -419,12 +419,17 @@
 - **A second running app leaves the copies alone at its sign-in, not at its sign-out (mtl-ybrw):** a restart while the first is ending must not delete them; who signs out or switches it off wants them gone. Undo: `offline::elsewhere` in `claim_copies`.
 - **Settings are still written when their folder cannot be made owner-only (mtl-ybrw):** only the offline copy is refused then. The files themselves are 0600 in both cases, and on a disk without permissions the app would otherwise forget everything. Undo: make the failure an error in `store::write_private`.
 
+## 2026-12-28, offline follow-ups
+
+- **Offline copy on Windows has no owner or access-list check (mtl-1yky):** no maintained, safe, GPL-compatible crate was found. Adding one, or a small crate of our own with `unsafe`, is the owner's decision; until then the documented limit stays. (`back_at` and `away_from` of the missed-message summary are now in `src/missed.rs`.)
+
 ## 2026-12-28, file browser follow-ups
 
 - **Grid tiles use the preview decoded at 384 px (mtl-wzhg):** the server thumbnail is small, so it is only for the 32 pt list pictures.
 - **A click on a playable video plays it, like a sound file (mtl-p34s):** no click hands a file to another program, and no video is downloaded just to make a poster.
 - **Search text goes to the server's file search (mtl-jhw1):** words as prefixes, operators taken as text.
 - **A file of an unloaded message stays locked where burn-on-read is offered** until the server says the message is not burn-on-read: a server with a search engine lists files of burn-on-read messages.
+
 ## 2026-12-28, performance batch
 
 - **Channel details reload wait grows with the pages loaded (mtl-ifoo):** 3 s per page, up to 75 s, rather than applying join and leave events to the list. One line, one source of truth; the cost is a staler list in very large channels. Undo: drop `* d.pages` in `details_tick`.

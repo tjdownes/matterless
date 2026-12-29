@@ -34,7 +34,7 @@ impl Drop for Folder {
 #[test]
 #[ignore = "needs the local test server"]
 fn files_are_sent_looked_at_and_saved_unchanged() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob) = (s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     let mut d = [Device::new(&s.url, &alice), Device::new(&s.url, &bob)];
@@ -72,7 +72,7 @@ fn files_are_sent_looked_at_and_saved_unchanged() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_file_the_server_refuses_says_why_and_can_be_tried_again() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     let dir = Folder::new();
@@ -100,7 +100,7 @@ fn a_file_the_server_refuses_says_why_and_can_be_tried_again() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_public_link_works_without_an_account_only_while_it_is_allowed() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob) = (s.login("admin"), s.login("alice"), s.login("bob"));
     let (_, channel) = room(&alice, &bob);
     let file = alice.upload(&channel.id, "open.txt", &b"for all"[..], 7).unwrap();
@@ -138,7 +138,7 @@ fn search(d: &mut [Device], query: &str, all: bool) -> Vec<String> {
 #[test]
 #[ignore = "needs the local test server"]
 fn the_search_understands_its_operators() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let rooms = [room(&alice, &bob).1, room(&alice, &bob).1];
     rooms.iter().for_each(|r| drop(me.c.join_channel(&r.id).unwrap()));
@@ -182,7 +182,7 @@ fn the_search_understands_its_operators() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_day_in_the_search_is_my_day() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, alice, bob, me) = (s.login("admin"), s.login("alice"), s.login("bob"), person(&s));
     let (_, channel) = room(&alice, &bob);
     [&admin, &me.c].iter().for_each(|c| drop(c.join_channel(&channel.id).unwrap()));
@@ -207,7 +207,7 @@ fn a_day_in_the_search_is_my_day() {
 #[test]
 #[ignore = "needs the local test server"]
 fn recent_mentions_list_what_names_me() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
     let (_, channel) = room(&alice, &bob);
     me.c.join_channel(&channel.id).unwrap();

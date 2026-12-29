@@ -3,7 +3,7 @@
 
 //! The Admin console's lists, figures and settings, used in the whole app as an administrator does.
 
-use super::console::{click, console, shows};
+use super::console::{click, console};
 use super::*;
 use crate::testserver::device::{Device, rest, until};
 use eframe::egui;
@@ -13,10 +13,10 @@ fn open_row(d: &mut [Device; 1], hint: &str, term: &str, one: &str, row: &str) {
     click(d, hint);
     d[0].replace(term);
     click(d, "Search");
-    shows(d, one);
+    d[0].wait_for(one);
     click(d, row);
-    shows(d, "‹ Back to");
-    shows(d, "Actions");
+    d[0].wait_for("‹ Back to");
+    d[0].wait_for("Actions");
 }
 
 /// Types into the box to the right of this label (the console's own boxes have no other name on screen).
@@ -46,7 +46,7 @@ fn on_row(d: &mut [Device; 1], name: &str, button: &str) {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_user_is_found_and_changed_on_the_users_page() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, me) = (s.login("admin"), person(&s));
     let user = || admin.get_value(&format!("/users/{}", me.id)).unwrap();
     let is = |d: &mut [Device; 1], what: &str, ok: &dyn Fn(&Value) -> bool| {
@@ -63,7 +63,7 @@ fn a_user_is_found_and_changed_on_the_users_page() {
     click(&mut d, "Deactivate…");
     click(&mut d, "Deactivate");
     is(&mut d, "a deactivated user", &|u| u["delete_at"].as_i64() > Some(0));
-    shows(&mut d, "Deactivated.");
+    d[0].wait_for("Deactivated.");
     assert!(refused(me.c.me(), "401"));
     click(&mut d, "Activate…");
     click(&mut d, "Activate");
@@ -74,13 +74,13 @@ fn a_user_is_found_and_changed_on_the_users_page() {
     click(&mut d, "Set password…");
     d[0].type_in(&format!("Type {} to confirm", me.name), &me.name);
     click(&mut d, "Set password");
-    shows(&mut d, "Password set.");
+    d[0].wait_for("Password set.");
     let now = Client::login(&s.url, &me.name, &second, "").expect("the new password");
     assert!(refused(Client::login(&s.url, &me.name, &me.password, ""), "401"));
 
     click(&mut d, "Revoke all sessions…");
     click(&mut d, "Revoke sessions");
-    shows(&mut d, "Sessions revoked.");
+    d[0].wait_for("Sessions revoked.");
     assert!(refused(now.me(), "401"));
 
     // a role: only with the name typed
@@ -103,7 +103,7 @@ fn a_user_is_found_and_changed_on_the_users_page() {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_team_and_a_channel_are_changed_on_their_pages() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let (admin, me) = (s.login("admin"), person(&s));
     let name = unique();
     let team = admin.raw("POST", "/teams", Some(json!({"name": name, "display_name": format!("Team {name}"), "type": "I"}))).unwrap()["id"].as_str().unwrap().to_string();
@@ -149,7 +149,7 @@ fn a_team_and_a_channel_are_changed_on_their_pages() {
         click(&mut d, "Add member…");
         click(&mut d, "Add");
         is_member(&mut d, "a member", &|| member("scheme_user") == Some(json!(true)));
-        shows(&mut d, &format!("@{}", me.name));
+        d[0].wait_for(&format!("@{}", me.name));
         on_row(&mut d, &me.name, "Make admin…");
         click(&mut d, "Make admin");
         rest(&mut d, 1.0);
@@ -185,7 +185,7 @@ fn figure(d: &mut [Device; 1], name: &str) -> i64 {
 #[test]
 #[ignore = "needs the local test server"]
 fn the_figures_and_the_log_are_the_servers() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let seen = || {
         let v = admin.get_value("/analytics/old?name=standard").unwrap();
@@ -194,16 +194,16 @@ fn the_figures_and_the_log_are_the_servers() {
     // other tests make and archive some meanwhile: between the counts before and after, but for what was made and archived in between
     let low = seen();
     let mut d = console(&s, "site_stats");
-    shows(&mut d, "Public channels");
+    d[0].wait_for("Public channels");
     let shown = [figure(&mut d, "Public channels"), figure(&mut d, "Teams")];
     let high = seen();
     for i in 0..2 {
         assert!((low[i].min(high[i]) - 3..=low[i].max(high[i]) + 3).contains(&shown[i]), "{low:?} {shown:?} {high:?}");
     }
     click(&mut d, "Load advanced statistics");
-    shows(&mut d, "Incoming webhooks");
+    d[0].wait_for("Incoming webhooks");
     click(&mut d, "Load charts");
-    shows(&mut d, "Posts per day");
+    d[0].wait_for("Posts per day");
 
     // a team nobody else writes in: two channels of its own and mine. The page opens on the first one by name: later runs sort before earlier ones
     let (name, title) = (unique(), format!("{:020}", u64::MAX - now_ms() as u64));
@@ -213,25 +213,25 @@ fn the_figures_and_the_log_are_the_servers() {
         admin.create_channel(&team, &format!("{n}-{name}"), n, "", private).unwrap();
     }
     d[0].app.admin.open = Some("team_stats");
-    shows(&mut d, "Newest users");
-    shows(&mut d, &title);
+    d[0].wait_for("Newest users");
+    d[0].wait_for(&title);
     assert_eq!([figure(&mut d, "Public channels"), figure(&mut d, "Private channels")], [3, 3]);
-    shows(&mut d, "1 (1 active)");
+    d[0].wait_for("1 (1 active)");
 
     d[0].app.admin.open = Some("edition");
     let version = admin.get_value("/config/client?format=old").unwrap()["Version"].as_str().unwrap().to_string();
-    shows(&mut d, &version);
+    d[0].wait_for(&version);
     d[0].app.admin.open = Some("workspace");
-    shows(&mut d, "Refresh");
+    d[0].wait_for("Refresh");
     let flag = admin.get_value("/config").unwrap()["FeatureFlags"].as_object().unwrap().keys().next().unwrap().clone();
     d[0].app.admin.open = Some("flags");
-    shows(&mut d, &flag);
+    d[0].wait_for(&flag);
 
     // a line I cause is found in the log, by its words and its level
     let word = unique();
     admin.raw("POST", "/logs", Some(json!({"level": "ERROR", "message": format!("test {word}")}))).unwrap();
     d[0].app.admin.open = Some("logs");
-    shows(&mut d, "Level");
+    d[0].wait_for("Level");
     let line = format!("test {word}");
     let start = std::time::Instant::now();
     // (the server writes its log a moment later)
@@ -286,7 +286,7 @@ const HARMLESS: &[(&str, &[(&str, &str)])] = &[
 #[test]
 #[ignore = "needs the local test server"]
 fn settings_of_every_page_are_saved_and_read_back() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let admin = s.login("admin");
     let _one = global();
     let whole = || admin.get_value("/config").unwrap();
