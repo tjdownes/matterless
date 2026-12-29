@@ -46,7 +46,8 @@ pub struct Saved {
     pub replies: i64,
     pub bot: bool,
     /// A webhook wrote it, perhaps under another name than its owner's, which is the one shown here.
-    #[serde(default)]
+    // (written only when set: an older version refuses a field it does not know, and would delete the page)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub webhook: bool,
     /// How many files and cards it had.
     pub left_out: usize,
