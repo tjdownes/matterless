@@ -566,7 +566,8 @@ pub fn focus_open(ui: &egui::Ui, r: &Response, first: bool) {
             }
         });
         r.request_focus();
-    } else if ui.memory(|m| m.focused().is_none()) && !r.lost_focus() {
+    } else if ui.memory(|m| m.focused().is_none() && m.allows_interaction(ui.layer_id())) && !r.lost_focus() {
+        // (not from under another dialog, whose question would then have typed text land here)
         r.request_focus(); // not in the frame it was left: that would hide the Enter from `lost_focus()`
     }
 }

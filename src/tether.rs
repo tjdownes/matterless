@@ -73,8 +73,18 @@ pub fn want(ctx: &egui::Context, key: Id, own: LayerId) -> Option<Rect> {
         ctx.request_discard("tether target"); // the rows are drawn before the dialog: run the frame again so they can answer
     }
     let s = ctx.data(|d| d.get_temp::<Seen>(seen_id())).filter(|s| s.key == key && s.pass == pass)?;
-    // shortcut: our own card over the target hides what is under it; it takes a third window to get that wrong
-    ctx.layer_id_at(s.rect.center()).is_none_or(|l| l == s.layer || l == own || l.order == Order::Background).then_some(s.rect)
+    (!covered(ctx, s.rect.center(), own, s.layer)).then_some(s.rect)
+}
+
+/// A window other than `own` stands over `at`, above the target's layer. (`Memory::layer_id_at` cannot say: below the top modal it
+/// answers with the modal.)
+// shortcut: only the middle of the target is tried; a window over one end of it leaves it lit
+fn covered(ctx: &egui::Context, at: Pos2, own: LayerId, target: LayerId) -> bool {
+    ctx.memory(|m| {
+        let over = |l: LayerId| l != own && !matches!(l.order, Order::Background | Order::Tooltip) && m.areas().is_visible(&l) && m.area_rect(l.id).is_some_and(|r| r.contains(at));
+        // back to front: what was under the target's layer is forgotten on reaching it
+        m.layer_ids().fold(false, |hit, l| l != target && (hit || over(l)))
+    })
 }
 
 /// Where the card goes, the line's two ends (target, card) and which corner points at the target.
@@ -270,6 +280,25 @@ mod tests {
                     sound(t, s, p);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_target_under_another_window_is_not_lit() {
+        for (row_at, lit) in [(pos2(640.0, 400.0), false), (pos2(100.0, 100.0), true)] {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput { screen_rect: Some(screen(1280.0, 800.0)), ..Default::default() };
+            for _ in 0..6 {
+                crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+                ctx.run_ui(input.clone(), |ui| {
+                    mark(ui, "post", "p", Rect::from_min_size(row_at - vec2(10.0, 10.0), vec2(20.0, 20.0)));
+                    crate::dialog::Dialog::new("under", "Under").height(400.0).show(ui, |ui, d| d.body(ui, |_, _| {}));
+                    crate::dialog::Dialog::new("top", "Top").height(200.0).target(key("post", "p")).show(ui, |ui, d| d.body(ui, |_, _| {}));
+                })
+                .textures_delta
+                .clear();
+            }
+            assert_eq!(crate::icons::SEEN.with(|s| s.borrow().iter().any(|(n, _)| n == "lit top")), lit, "row at {row_at:?}");
         }
     }
 
