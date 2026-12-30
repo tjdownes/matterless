@@ -273,20 +273,25 @@ impl App {
             };
             ui.label(RichText::new(shown).size(12.5).color(pal().body));
         });
+        let step = u.step().filter(|_| !u.checking); // its title says what "matterless X is available." says
+        let busy = matches!(u.install, Install::Busy(_));
         ui.horizontal(|ui| {
             check = crate::kit::secondary(ui, "Check for updates", !u.checking);
-            if !u.line.is_empty() {
+            if step.is_none() && !u.line.is_empty() {
                 ui.label(RichText::new(&u.line).size(12.5).color(pal().body));
             }
         });
-        if let Some((title, Some((label, act)))) = u.step() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).size(12.5).color(pal().body));
-                if crate::kit::primary(ui, label, true) {
-                    self.do_update_act(ui.ctx(), act);
-                }
-            });
-        }
+        let Some((title, button)) = step else { return check };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(title).size(12.5).color(pal().body));
+            let act = match button {
+                Some((label, act)) => crate::kit::primary(ui, label, true).then_some(act),
+                None => (busy && crate::kit::secondary(ui, "Cancel", true)).then_some(Act::Cancel),
+            };
+            if let Some(act) = act {
+                self.do_update_act(ui.ctx(), act);
+            }
+        });
         check
     }
 }
@@ -311,6 +316,21 @@ mod tests {
 
     fn app() -> App {
         demo::app(&egui::Context::default(), "main")
+    }
+
+    #[test]
+    fn step_names_the_line_and_the_button_of_each_state() {
+        let mut a = app();
+        assert!(a.update.step().is_none());
+        a.update.found = Some(offer("0.9.0"));
+        let (t, b) = a.update.step().unwrap();
+        assert!(t.contains("0.9.0") && b.is_some());
+        a.update.install = Install::Failed("no room".into());
+        assert!(a.update.step().is_some_and(|(t, b)| t.contains("no room") && matches!(b, Some((_, Act::Download)))));
+        a.update.found = None;
+        assert!(a.update.step().is_some_and(|(_, b)| b.is_none()));
+        a.update.install = Install::Busy(Default::default());
+        assert!(a.update.step().is_some_and(|(_, b)| b.is_none()));
     }
 
     #[test]
