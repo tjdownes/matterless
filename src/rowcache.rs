@@ -79,7 +79,6 @@ impl Heights {
         self.culled(h, top, clip, margin).then_some(h)
     }
 
-    #[cfg(test)]
     pub fn get(&self, id: &str) -> Option<f32> {
         self.map.get(&Id::NULL.with(id)).copied()
     }
@@ -180,6 +179,8 @@ pub struct Anchor {
     pub hold: Option<String>,
     /// The scroll offset to apply at the start of the next frame.
     pub fix: Option<f32>,
+    /// Rows arrived above since the last frame: a correction is applied in that same frame (a second pass).
+    pub arrived: bool,
 }
 
 impl Anchor {
@@ -195,7 +196,23 @@ impl Anchor {
 
     /// Rows are about to appear above the anchor row: it stays the anchor while they are measured, also when one of them turns out to reach
     /// into the view.
-    pub fn keep(&mut self) {
+    /// `oldest` are the rows as they are before that: the first of them may gain or lose its day divider and header, so when it is the
+    /// anchor the next one takes over. A reply whose thread starts in `incoming` leaves the list, so it cannot.
+    pub fn keep(&mut self, oldest: &[&crate::api::Post], height: impl Fn(&str) -> Option<f32>, incoming: &[crate::api::Post]) {
+        if let (Some((id, y)), Some((first, rest))) = (&mut self.at, oldest.split_first())
+            && *id == first.id
+        {
+            let mut below = height(&first.id); // how far under the anchor `next` starts
+            for next in rest {
+                let Some(off) = below else { break };
+                if !incoming.iter().any(|p| p.id == next.root_id) {
+                    (*id, *y) = (next.id.clone(), *y + off);
+                    break;
+                }
+                below = height(&next.id).map(|h| off + h);
+            }
+        }
+        self.arrived = true;
         self.hold = self.at.as_ref().map(|(id, _)| id.clone());
     }
 
@@ -258,6 +275,15 @@ mod tests {
         let mut a = Anchor::default();
         a.set("x", 100.0);
         assert_eq!(a.shift("x", 130.0), Some(30.0));
+        let post = |id: &str| -> crate::api::Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "u", "channel_id": "c", "message": "x", "create_at": 1})).unwrap() };
+        let (x, z) = (post("x"), post("z"));
+        a.keep(&[&x, &z], |_| Some(50.0), &[]);
+        assert_eq!((a.shift("z", 150.0), a.hold.as_deref()), (Some(0.0), Some("z")), "the oldest row changes, the next one holds");
+        let reply = crate::api::Post { root_id: "r".into(), ..post("y") };
+        a.set("x", 100.0);
+        a.keep(&[&x, &reply, &z], |_| Some(50.0), &[post("r")]);
+        assert_eq!(a.shift("z", 200.0), Some(0.0), "a reply that is about to leave the list is passed over");
+        a.set("x", 100.0);
         assert_eq!(a.shift("y", 130.0), None);
     }
 }

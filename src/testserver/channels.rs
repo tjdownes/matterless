@@ -14,6 +14,19 @@ fn has(d: &Device, channel: &str) -> bool {
     d.app.channels.iter().any(|c| c.id == channel)
 }
 
+/// Waits until the `n`th window's channel list is down to the one searched for: the rows from before stay for a moment, and a click would
+/// go to another channel's button. One button and the name once: its row (the text in the search box is not counted).
+#[track_caller]
+fn searched(d: &mut [Device], n: usize, button: &str, name: &str) {
+    for _ in 0..300 {
+        if d[n].all(button).len() == 1 && d[n].all(name).len() == 1 {
+            return;
+        }
+        rest(d, 0.1);
+    }
+    panic!("the channel list never came down to {name}: {} {button} buttons, the name {} times", d[n].all(button).len(), d[n].all(name).len());
+}
+
 #[test]
 #[ignore = "needs the local test server"]
 fn a_channel_is_made_found_joined_left_archived_and_restored() {
@@ -46,12 +59,7 @@ fn a_channel_is_made_found_joined_left_archived_and_restored() {
             until(&mut d, "the end of the channel here", |d| !has(&d[0], &id));
             continue;
         }
-        for _ in 0..300 {
-            if d[1].all("Join").len() == 1 && d[1].all(&name).len() == 2 {
-                break;
-            }
-            rest(&mut d, 0.1); // (the list from before the search is still there)
-        }
+        searched(&mut d, 1, "Join", &name);
         d[1].click("Join");
         until(&mut d, "the joined channel", |d| d[1].app.current.as_deref() == Some(id.as_str()));
         assert_eq!(admin.member_count(&id).unwrap().0, 2);
@@ -76,7 +84,7 @@ fn a_channel_is_made_found_joined_left_archived_and_restored() {
         rest(&mut d, 0.3);
         d[0].click("Archived");
         d[0].type_in("Search channels", &name);
-        shown(&mut d, 0, "Restore…");
+        searched(&mut d, 0, "Restore…", &name);
         d[0].click("Restore…");
         d[0].click("Restore");
         until(&mut d, "the restored channel", |d| d.iter().all(|d| d.app.channels.iter().any(|c| c.id == id && c.delete_at == 0)));
