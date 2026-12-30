@@ -1074,3 +1074,15 @@ fn dm_other_picks_the_other_user() {
     assert_eq!(dm_other("aaa__aaa", "aaa"), Some("aaa")); // note to self
     assert_eq!(dm_other("not-a-dm", "aaa"), None);
 }
+
+#[test]
+fn a_window_that_has_the_keyboard_is_focused_even_if_no_event_said_so() {
+    let ctx = egui::Context::default();
+    let mut app = demo::app(&ctx, "main");
+    for (window, event, want) in [(Some(true), false, true), (Some(false), false, false), (None, true, true)] {
+        let mut raw = egui::RawInput { focused: event, ..Default::default() };
+        raw.viewports.entry(raw.viewport_id).or_default().focused = window;
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
+        assert_eq!(raw.focused, want, "window: {window:?}, event: {event}");
+    }
+}

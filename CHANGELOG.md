@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Windows: the text cursor shows from the start.** After opening the app, message boxes had no cursor, and new messages in the open channel stayed unread, until you switched to another window and back.
 - **Security (Linux):** updated the D-Bus libraries for two flaws published on 2026-12-29 (RUSTSEC-2026-0740, -0741): another program on the desktop bus could cut the app off from it, use up its memory or make it panic. 0.6.1 is affected by both.
 
 ## 0.6.1 (2026-12-29)
