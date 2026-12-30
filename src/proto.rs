@@ -52,6 +52,8 @@ pub(crate) enum Cmd {
     Around { channel: String, post: String },
     Newer { channel: String, after: String },
     Media(Key),
+    /// The viewer's sharp copy of the picture it shows (`Evt::Sharp`).
+    Sharp(crate::mediathreads::Sharp),
     /// Fetch the whole video or sound file (or take it from the cache) for the player.
     PlayVideo { id: String, size: u64, burn: bool, closed: Arc<crate::api::Cancel> },
     /// The messages of these files burned or were deleted: forget their videos.
@@ -251,7 +253,8 @@ pub(crate) enum Cmd {
     /// Download a file (into `dir`, else Downloads) under a safe name; `open` says the caller opens it afterwards.
     SaveFile { saving: Arc<crate::files::Saving>, name: String, dir: Option<std::path::PathBuf>, ask: bool, life: u64 },
     /// One page of the files of a channel.
-    ChannelFiles { team: String, channel: String, name: String, page: u32, seq: u64 },
+    ChannelFiles { team: String, channel: String, name: String, words: String, page: u32, seq: u64 },
+    PostKinds { ids: Vec<String>, seq: u64 },
     /// The text of a file for the preview, and its public link (`life`, `seq`: see `files::State`).
     FileText { id: String, life: u64 },
     /// Draw a page of the PDF in the viewer; `None`: the viewer closed.
@@ -263,6 +266,8 @@ pub(crate) enum Cmd {
 pub(crate) type CompRows = Vec<(String, String)>;
 
 pub(crate) enum Evt {
+    /// The sharp copy of the viewer's picture, by file id; None: there is none.
+    Sharp(String, Option<eframe::egui::ColorImage>),
     /// The update check ended (spec 072): `manual` when the user asked from About. Needs no sign-in.
     Update { manual: bool, result: Result<update_core::Answer, String> },
     /// The download and checks of an update ended; the flag says which request (a cancelled one's answer is dropped).
@@ -272,6 +277,8 @@ pub(crate) enum Evt {
     ServerUnread(String, (bool, i64)),
     /// Another server's connection ended for good, and why (a few words for the list).
     ServerEnded(String, &'static str),
+    /// A channel or team that was lost on another server: its address, whom the event names (`None`: me, or everybody), and what.
+    ServerLost(String, Option<String>, crate::servers_live::Gone),
     /// A message on another server that may deserve a notification.
     ServerPost(Box<crate::servers_live::Note>),
     /// The server's address as used, and its browser sign-in services.
@@ -438,6 +445,9 @@ pub(crate) enum Evt {
     /// A save or open of a file ended: the path it got, or the reason.
     Saved { saving: Arc<crate::files::Saving>, life: u64, result: Result<(std::path::PathBuf, bool), String> },
     ChannelFiles { channel: String, page: u32, seq: u64, result: Result<files::Page, String> },
+    /// The messages of files in the Files window, for their kind only.
+    PostKinds { seq: u64, ids: Vec<String>, result: Result<Vec<Post>, String> },
+    FilesFound { channel: String, seq: u64, result: Result<files::Page, String> },
     FileText { id: String, life: u64, result: Result<Vec<String>, String> },
     Pdf { id: String, life: u64, ask: crate::pdf::Ask, result: Result<crate::pdf::Answer, String> },
     PublicLink { life: u64, seq: u64, result: Result<String, String> },
@@ -534,6 +544,15 @@ pub(crate) enum Evt {
     Err(String),
 }
 
+/// The id or address a key is for.
+impl AsRef<str> for Key {
+    fn as_ref(&self) -> &str {
+        match self {
+            Key::Avatar(s) | Key::TeamIcon(s, _) | Key::Picture(s) | Key::Tile(s) | Key::Thumb(s) | Key::Emoji(s) | Key::Video(s) | Key::Gif(s) => s,
+        }
+    }
+}
+
 /// A picture we may fetch from the signed-in server.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Key {
@@ -543,6 +562,10 @@ pub(crate) enum Key {
     TeamIcon(String, i64),
     /// The preview of an attached image (by file id).
     Picture(String),
+    /// A grid tile of the Files window (by file id): the preview, decoded small and kept apart (`Pics::tiles`).
+    Tile(String),
+    /// A list line's picture in the Files window (by file id): the server's thumbnail, kept with the tiles.
+    Thumb(String),
     /// A custom emoji's picture (by emoji id).
     Emoji(String),
     /// The poster frame of an attached video (by file id): fetched whole, decoded in the sandboxed helper process.

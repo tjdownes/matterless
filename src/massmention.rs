@@ -3,14 +3,15 @@
 
 //! "Confirm before @all / @channel / @here in a big channel" (server setting `EnableConfirmNotificationsToChannel`, as the web app).
 //! The text stays in its box while asking; a confirmation only lets the box's own send path (and all its checks) run once more.
-//! shortcut: the `use_channel_mentions` permission is not read, so someone without it is asked too; read roles if that bothers anyone.
+//! shortcut: the `use_channel_mentions` permission is not read, so someone without it is asked too; if that
+//! bothers anyone, ask `admin::perms::Access` (it reads system roles only so far: channel and team roles are needed too).
 
 use super::*;
 
 /// The web app asks when a channel has more members than this.
 const NOTIFY_ALL_MEMBERS: i64 = 5;
-/// shortcut: a count this old is still believed, so a channel that just grew past five is not asked about; follow membership events if
-/// that matters.
+/// shortcut: a count this old is still believed, so a channel that just grew past five is not asked about; drop the count on
+/// `user_added` (followed for the channel list only, see `WsEvent::ChannelMember`) if that matters.
 const COUNT_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 const COUNTS_MAX: usize = 200;
 

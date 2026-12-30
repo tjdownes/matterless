@@ -1,6 +1,6 @@
 # Feature Specification: The channel's file browser
 
-**Status**: Built on `claude/files-redesign-f79aa2` (option B below; bead `mtl-tzyx`). Four hostile reviews so far (one before the first commit, three after); their findings are fixed and tested.
+**Status**: Merged into `next` (PR 169), not yet released (option B below; bead `mtl-tzyx`). Four hostile reviews so far (one before the first commit, three after); their findings are fixed and tested.
 **Amends**: spec 054 (received files), only the "Files in <channel>" window. Saving, opening, the allow-list, the `DANGEROUS` list, the content check and burn-on-read rules of 054 and 071 stand unchanged.
 **Pictures** (invented data): [before.png](before.png) (today's window, demo scene `files`), [mockups.png](mockups.png) (three options; source [mockups.html](mockups.html)), [chosen-grid.png](chosen-grid.png), [chosen-list.png](chosen-list.png), [chosen-selection.png](chosen-selection.png) (the built window, demo scenes `files`, `fileslist`, `filespick`).
 
@@ -22,7 +22,7 @@ Also found while reading (not visible in a screenshot):
 
 - Every row is laid out every frame, in view or not (500 rows: `perfbench` has the number), and a picture is asked for the moment its row is in sight, also while the list is being scrolled past it.
 - A burn-on-read file's row says "view only" but offers no way to view it.
-- A video is never offered **Play** here: the list does not keep the file's type, and `preview::can_play` wants `video/…`. (Not changed by this spec; see "Left out".)
+- A video is never offered **Play** here: the list does not keep the file's type, and `preview::can_play` wants `video/…`. (Added later, bead `mtl-p34s`.)
 
 ## What others do (from memory; not checked against a running copy)
 
@@ -60,8 +60,8 @@ What I could not verify: the exact menu wording and filter list of the current r
 | File | Click, Enter or Space | Menu ("⋯", right-click) |
 |---|---|---|
 | Picture, text or code, PDF | Preview (the viewer) | Preview, Open*, Save, Save as…, Go to message, Copy public link**, Select |
-| Sound (where the player runs) | Play | Play, Open*, Save, … |
-| Other type on the Open allow-list (`.docx`, video, …) | opens the menu | Open, Save, … |
+| Sound, and video (by the server's type), up to the size in Settings, where the player runs | Play | Play, Open*, Save, … |
+| Other type on the Open allow-list (`.docx`, a video too large to play, …) | opens the menu | Open, Save, … |
 | Anything else (archives, old Office formats) | opens the menu | Save, Save as…, Go to message, … |
 | Program, script, installer (`DANGEROUS`) | opens the menu | Save, Save as…, a warning line, … (never Open) |
 | Burn-on-read file | opens the menu | a line saying where to view it, Go to message |
@@ -89,22 +89,23 @@ Loading ("Loading…"), empty channel ("No files in this channel"), nothing pass
 - Measured (`perf_lists` in `src/perfbench.rs`, release build, Apple M-class, 2026-12-26): the open window with 5,000 rows costs about 0.08 ms a frame over the closed one (0.286 against 0.205 ms with 500 messages loaded, 0.356 against 0.277 ms with 3,000).
 - What passes the filter is worked out once per change (`arrange`: rows, filter, sort, or a name that arrived), not per frame.
 - Only the lines in view are laid out (`ScrollArea::show_rows`); a file's widget id is made from its file id, so focus stays with the file while lines come and go.
-- A picture is asked for only for a tile in sight and only while the list stands still (a list being scrolled passes pictures nobody looks at). They are the pictures the message list and the viewer use, in the same cache with the same limit (16 kept beyond what is on screen), so a click shows the larger view at once.
-- Filter and search work on the files loaded so far. With a filter that matches little, the end is in view: three pages are fetched unasked, then **Load more** asks (and fetches up to three more after its own). The count starts again when the filter changes or the view fills.
+- A picture is asked for only for a tile in sight and only while the list stands still (a list being scrolled passes pictures nobody looks at), and at most 4 are on their way at once: what is scrolled past before its turn is never fetched.
+- The window's pictures have a cache of their own (`Pics::tiles`, beads `mtl-wzhg`, `mtl-rn2r`), apart from the message list's and the viewer's: a grid tile is the server's preview shrunk to 384 px (at most 590 KB), a list line the server's thumbnail (`/files/{id}/thumbnail`, 120 x 100: enough for 32 pt, too small for a tile). The 80 drawn last are kept (47 MB at most), and all go when the window closes. A click therefore fetches the preview again for the viewer.
+- The kind, sender and sort filters work on the files loaded so far. A search of two characters or more is also asked of the server (`files/search` with the words as `word*`, operators taken as text; 0.4 s after the last change, one request at a time, its first page only): its files join the loaded rows, and the box still shows those whose name contains the text. No pages are walked unasked for a search, unless the server's search failed (the count line says so, with **Retry search**); **Load more** stays for older files. The box filters by the same words as the server takes (every word, anywhere in the name). Rows only a search brought leave when the box is cleared. With a filter that matches little, the end is in view: three pages are fetched unasked, then **Load more** asks (and fetches up to three more after its own). The count starts again when the filter changes or the view fills.
 
 ### Security (unchanged, and tested)
 
 - Nothing is opened that `can_open` refuses: no click opens anything (`primary` has no Open), the menu has no Open line for it, and `file_start` and `open_with_system` still check for themselves.
 - Names: `Row::name` is cleaned when the answer is read (`parse_page`) and kept whole, up to 300 characters like `raw_name`; it is cut in the middle only where it is drawn on one line; every painted name, tooltip and screen-reader name uses it; the saved name still goes through `safe_name`.
+- Burn-on-read: a file says nothing about its message. Where the feature is offered, a row whose message is not held is locked like a burn-on-read one until `POST /posts/ids` has said it is not (`check_posts`); one the answer leaves out stays locked. A failed request shows **Check again**; an id already asked about is not sent twice.
 - Burn-on-read: such a file offers only **Go to message** (no preview, Open, Save, link or selection); `file_start` refuses it whatever asks; its row leaves with its message (`drop_row`, `drop_rows_of`), and a selection or filter result is rebuilt then.
 - Saves: every save, also each of a "Save all", has its line with Cancel; **Cancel all** drops the waiting ones and ends the running ones; sign-out and quit clear the queue.
-- Pictures come only through the existing `Key::Picture` path (the signed-in server's `/files/{id}/preview`), which already refuses files of burned messages.
+- Pictures come only from the signed-in server's `/files/{id}/preview` and `/files/{id}/thumbnail` (`Key::Tile`, `Key::Thumb`), with the same checks as the message list's: a burned message's file is not asked for, its tiles are dropped and a late answer is ignored.
 
 ## Left out (follow-ups)
 
-- **Server thumbnails with their own cache.** shortcut: tiles show the viewer's preview picture (up to 1024 px, about 4 MB decoded each); a screen of twenty tiles can hold 80 MB of textures, and scrolling back fetches again. Upgrade to `/files/{id}/thumbnail` under its own key and limit if memory or refetching matters; the key must go through the same burn checks.
-- **Video posters and Play for video.** A poster costs a download of up to 16 MB per video, so tiles show the kind icon; and the list does not keep the type, so video only has Open in its menu. Keeping `mime_type` in `Row` would give Play.
-- **Search on the server.** The box filters what is loaded; the server's file search could take the words instead.
+- **Making video posters.** A poster costs a download of up to 16 MB per video, so the window shows one only when the message list has made it already (`mtl-p34s`); otherwise the tile has the kind icon.
+- Further pages of the server's search matches (only the first is taken).
 - The view choice is not saved across restarts; no sort by clicking a list heading; no Page Up / Page Down.
 
 ## Tests

@@ -47,7 +47,7 @@ fn channel_intro(ui: &mut egui::Ui, c: &Channel, name: &str, view: &PostView) ->
 }
 
 /// The member count button beside the title (a people icon and the number, once known).
-// shortcut: the number is up to 5 minutes old (`BurnState`), follow member events if that matters.
+// shortcut: the number is up to 5 minutes old (`BurnState`), drop it on `WsEvent::ChannelMember` if that matters.
 fn member_button(ui: &mut egui::Ui, count: &str, width: f32) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(width, HEADER_BTN), Sense::click());
     let label = if count.is_empty() { "Members".to_string() } else { format!("{count} members") };

@@ -278,7 +278,7 @@ impl State {
 
     /// Someone's status, as far as we know (expired ones do not show).
     pub fn of(&self, id: &str) -> Option<&CustomStatus> {
-        self.others.get(id)?.as_ref().filter(|c| c.active(now_unix()))
+        self.others.get(id)?.as_ref().filter(|c| c.active(crate::store::unix_now()))
     }
 
     /// My account's recent statuses, from the preferences at sign-in or live. A value that cannot be read changes nothing.
@@ -294,7 +294,7 @@ impl State {
     }
 
     /// Whose status to ask for after a reconnect: everyone known to have one, then the people of my direct messages.
-    /// shortcut: someone else's first status set meanwhile shows with their next change; ask for everyone on screen if that is missed.
+    /// shortcut: someone else's first status set meanwhile shows with their next change; add everyone on screen to this request if that is missed.
     pub fn reread<'a>(&'a self, partners: impl Iterator<Item = &'a str>) -> Vec<String> {
         let mut seen = std::collections::HashSet::new();
         let known = self.others.iter().filter(|o| o.1.is_some()).map(|o| o.0.as_str());
@@ -315,11 +315,30 @@ pub fn glyph(name: &str) -> &'static str {
 
 /// The server's picture for an emoji that is no standard one, at most `size` points high, once it is loaded (it is asked for the first time).
 pub fn picture(ui: &egui::Ui, name: &str, size: f32, custom: &custom_emoji::State) -> Option<egui::load::SizedTexture> {
+    // (not being in view here only stops the animation: the caller may paint somewhere else, like the sidebar's footer)
+    let visible = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(size, size)));
     let name = base_emoji(name).filter(|n| emoji::lookup(n).is_none())?;
-    let t = custom.texture_at(name, ui.input(|i| i.time), ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(size, size))))?;
+    Some(sized(custom.texture_at(name, ui.input(|i| i.time), visible)?, size))
+}
+
+/// Is any part of the sidebar row about to be allocated in view?
+pub fn row_in_view(ui: &egui::Ui) -> bool {
+    ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), crate::sidebar::ROW_H)))
+}
+
+/// `picture` for a sidebar row: one out of view asks for nothing and shows only what is already here.
+pub fn row_picture(ui: &egui::Ui, name: &str, size: f32, custom: &custom_emoji::State, in_view: bool) -> Option<egui::load::SizedTexture> {
+    if in_view {
+        return picture(ui, name, size, custom);
+    }
+    let name = base_emoji(name).filter(|n| emoji::lookup(n).is_none())?;
+    Some(sized(custom.loaded(name)?, size))
+}
+
+fn sized(t: &egui::TextureHandle, size: f32) -> egui::load::SizedTexture {
     let [w, h] = t.resolution();
     let (w, h) = crate::media::fit_size(w as i64, h as i64, size * 1.5, size);
-    Some(egui::load::SizedTexture::new(t.id(), vec2(w, h)))
+    egui::load::SizedTexture::new(t.id(), vec2(w, h))
 }
 
 /// The emoji as text: a character, or the name of a custom one.
@@ -354,13 +373,9 @@ pub fn show_line(ui: &mut egui::Ui, emoji: &str, text: &str, font: f32, custom: 
     }
 }
 
-pub fn now_unix() -> i64 {
-    Timestamp::now().as_second()
-}
-
 /// `App::my_custom` for a caller that may only borrow `me`.
 pub fn shown_of(me: Option<&Me>) -> Option<&CustomStatus> {
-    me?.custom_status.as_ref().filter(|c| c.active(now_unix()))
+    me?.custom_status.as_ref().filter(|c| c.active(crate::store::unix_now()))
 }
 
 impl App {
@@ -379,7 +394,7 @@ impl App {
     }
 
     pub fn dnd_now(&self) -> bool {
-        self.cstat.away_office || dnd_active(self.who.presence.get(self.my_id()).copied() == Some(Presence::Dnd), self.cstat.dnd_until, now_unix())
+        self.cstat.away_office || dnd_active(self.who.presence.get(self.my_id()).copied() == Some(Presence::Dnd), self.cstat.dnd_until, crate::store::unix_now())
     }
 
     /// When my Do Not Disturb ends ("until 14:30"), if it is on and the end is known.

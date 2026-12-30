@@ -96,12 +96,25 @@ impl App {
                 Key::TeamIcon(id, stamp) if matches!(self.pics.team_icons.get(id), Some((s, PicState::Missing)) if s == stamp) => _ = self.pics.team_icons.remove(id),
                 Key::Emoji(id) => self.custom.forget_missing(id),
                 Key::Picture(id) if matches!(self.pics.files.get(id), Some(PicState::Missing)) => _ = self.pics.files.remove(id),
+                Key::Tile(_) | Key::Thumb(_) if matches!(self.pics.tiles.get(key), Some((PicState::Missing, _))) => _ = self.pics.tiles.remove(key),
                 _ => {} // shown meanwhile, or forgotten already (videos and animations are never tried again)
             }
         }
         if next.is_finite() {
             self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(next - self.now));
         }
+    }
+
+    pub(crate) fn on_sharp(&mut self, id: String, picture: Option<egui::ColorImage>) {
+        // only for the file the viewer is still on
+        let Some(f) = self.media.viewer.as_ref().filter(|f| f.id == id && self.fl.zoom.id == id) else { return };
+        // nobody told the picture's size, so it is this copy's from now on: a zoomed picture stays as large as it is on the screen
+        if f.width <= 0
+            && let (Some(large), Some(PicState::Ready(small))) = (&picture, self.pics.files.get(&id))
+        {
+            self.fl.zoom.rescale(small.resolution_vec2().max_elem() / large.width().max(large.height()) as f32);
+        }
+        self.fl.zoom.large = Some(picture.map_or(PicState::Missing, |p| PicState::Ready(self.ctx.load_texture("viewer-large", p, egui::TextureOptions::LINEAR))));
     }
 
     pub(crate) fn on_picture(&mut self, key: Key, picture: Result<media::Rgba, String>) {
@@ -136,6 +149,12 @@ impl App {
                 self.custom.on_picture(id, t);
             }
             Key::Emoji(_) => {}
+            // (not asked for any more, or its message burned: dropped)
+            Key::Tile(_) | Key::Thumb(_) => {
+                if let Some(t) = self.pics.tiles.get_mut(&key) {
+                    t.0 = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("{key:?}"), p, &self.ctx)));
+                }
+            }
             Key::Picture(id) if matches!(self.pics.files.get(&id), Some(PicState::Animated(_))) => {}
             Key::Picture(id) | Key::Video(id) | Key::Gif(id) => {
                 let state = picture.map_or(PicState::Missing, |p| PicState::Ready(texture(format!("file-{id}"), p, &self.ctx)));

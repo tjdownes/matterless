@@ -4,11 +4,12 @@
 //! The folders of the saved copies (`offline`): whether they can be trusted, the few things that are done to files in them, and which of the
 //! running apps has them.
 
+use crate::sync::lock;
 use crate::offline_key;
 use serde::de::DeserializeOwned;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 /// Who owns this file or folder is who runs the app. (As the owner of the home folder: asking the system for my own id needs `unsafe`.)
 #[cfg(unix)]
@@ -76,11 +77,7 @@ pub fn make_base(root: &Path) -> bool {
 
 /// Make this one folder, owner only.
 pub fn make(dir: &Path) -> bool {
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut b = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(dir).is_ok()
+    crate::userdirs::make_private(dir).is_ok()
 }
 
 /// Whether there is something to delete in `root`; an error if there may be but it cannot be trusted.
@@ -203,11 +200,10 @@ pub fn hold(file: &Path) -> Result<std::fs::File, Turn> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let f = open_plain(&mut o, file).map_err(|_| Turn::Nobodys)?;
-    if !f.metadata().is_ok_and(|m| is_lock(&m)) {
-        return Err(Turn::Nobodys);
-    }
+    // the lock first: a second name added to it while another app holds it must not make it nobody's, whose copies `tidy` may delete
     match f.try_lock() {
-        Ok(()) => Ok(f),
+        Ok(()) if f.metadata().is_ok_and(|m| is_lock(&m)) => Ok(f),
+        Ok(()) => Err(Turn::Nobodys),
         Err(std::fs::TryLockError::WouldBlock) => Err(Turn::Elsewhere),
         Err(_) => Err(Turn::Nobodys),
     }
@@ -266,8 +262,4 @@ pub fn end_use(root: &Path, settle: impl FnOnce() -> Result<(), String>, wanted:
     if base(root) && may_be() && first(root) == Turn::Mine && settle().is_ok() {
         set_key_deleted(root, wanted, true); // (not if the switch was used meanwhile)
     }
-}
-
-pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }

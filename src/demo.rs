@@ -330,7 +330,7 @@ impl crate::App {
                     p.message = "The vault passphrase is on the sticky note, bottom drawer.".into();
                 }
                 // the author's view: the channel has 4 members, the server clock agrees with this one, and the deadlines are relative to now
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+                let now = crate::store::unix_ms();
                 (self.burn.skew, self.burn.members, self.burn.asked) = (Some(0), [(MAIN.to_string(), 4)].into(), [(MAIN.to_string(), std::time::Instant::now())].into());
                 for (id, unread, all) in [("q-6", (6 * 24 + 18) * 3_600_000, 0), ("q-7", 0, 4 * 60_000 + 32_000)] {
                     if let Some(p) = self.posts.iter_mut().find(|p| p.id == id) {
@@ -380,7 +380,7 @@ impl crate::App {
             ("aboutupdate", false) => {
                 self.about = true;
                 self.update.active = true;
-                (self.update.last_check, self.update.found) = (crate::update::now() - 3 * 3600, Some(demo_offer()));
+                (self.update.last_check, self.update.found) = (crate::store::unix_now() - 3 * 3600, Some(demo_offer()));
                 self.update.line = "matterless 0.5.0 is available.".into();
             }
             ("confirmburn", false) => self.edit.confirm = Some(("q-6".into(), None)),
@@ -431,10 +431,12 @@ impl crate::App {
                 for (n, f) in files.iter().enumerate().filter(|(_, f)| f.5) {
                     let mut p = if n % 2 == 0 { chart() } else { team_icon() };
                     p.data.as_chunks_mut::<4>().0.iter_mut().for_each(|c| c.rotate_left(n % 3)); // (the same two pictures in other colours)
-                    self.pics.files.insert(f.0.into(), crate::PicState::Loading);
-                    self.on_picture(Key::Picture(f.0.into()), Ok(p));
+                    for key in [Key::Tile(f.0.into()), Key::Thumb(f.0.into())] {
+                        self.pics.tiles.insert(key.clone(), (crate::PicState::Loading, 0));
+                        self.on_picture(key, Ok(crate::media::Rgba { width: p.width, height: p.height, data: p.data.clone() }));
+                    }
                 }
-                self.demo_files(files.map(|(id, name, size, user, days, thumb)| crate::files::Row { id: id.into(), post: "p-9".into(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - days * DAY - 40 * MIN, thumb }).into());
+                self.demo_files(files.map(|(id, name, size, user, days, thumb)| crate::files::Row { id: id.into(), post: "p-9".into(), raw_name: name.into(), name: name.into(), size, user_id: uid(user), create_at: BASE - days * DAY - 40 * MIN, thumb, video: name.ends_with(".mp4") }).into());
                 self.demo_files_look(scene == "fileslist", if scene == "filespick" { &["f1", "f4", "f8"] } else { &[] });
             }
             ("pdf" | "pdfzoom", false) => {

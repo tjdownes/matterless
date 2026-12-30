@@ -16,6 +16,8 @@ impl App {
             Evt::PinnedList { channel, result } => self.on_pinned_list(channel, result),
             Evt::Saved { saving, life, result } => self.on_saved(&saving, life, result),
             Evt::ChannelFiles { channel, page, seq, result } => self.on_channel_files(channel, page, seq, result),
+            Evt::FilesFound { channel, seq, result } => self.on_files_found(channel, seq, result),
+            Evt::PostKinds { seq, ids, result } => self.on_post_kinds(seq, &ids, result),
             Evt::FileText { id, life, result } => self.on_file_text(id, life, result),
             Evt::Pdf { id, life, ask, result } => self.on_pdf(&id, life, ask, result),
             Evt::PublicLink { life, seq, result } => self.on_public_link(life, seq, result),

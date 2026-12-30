@@ -7,6 +7,7 @@
 use super::*;
 use offline::{Change, Entry, Name, Open, Place, Saved};
 use offline_key::State as Key;
+use servers_live::Gone;
 
 /// Seconds between two writes of the open channel.
 const EVERY: f64 = 5.0;
@@ -41,6 +42,8 @@ pub struct State {
     /// The open channel is not as it was written.
     pub dirty: bool,
     pub saved_at: Option<f64>,
+    /// Channels and teams lost on servers that are not on screen, still to be taken out of their files: by server.
+    pub away: HashMap<String, Vec<Gone>>,
     /// Deleted and edited messages, by id, still to be taken out of the files.
     pub changes: HashMap<String, Change>,
     /// Whose names come from a copy: they are looked up again.
@@ -186,6 +189,33 @@ impl App {
         }
     }
 
+    /// The same on a server that is not on screen, told by its own connection (`servers_live`). `user`: whom the event names.
+    pub(crate) fn lose_away_copy(&mut self, server: String, user: Option<String>, gone: Gone) {
+        let mine = |p: &store::Profile| p.server == server && !p.offline_user.is_empty() && user.as_ref().is_none_or(|u| *u == p.offline_user);
+        if self.settings.offline_copy && self.servers.others.iter().any(mine) {
+            self.offline.away.entry(server).or_default().push(gone);
+        }
+    }
+
+    /// One job for each server, whatever the number of events of the frame. Without the key that server's copies cannot be changed: all go.
+    fn drop_away_copies(&mut self) {
+        for (server, gone) in std::mem::take(&mut self.offline.away) {
+            let Some(user) = self.servers.others.iter().find(|p| p.server == server).map(|p| p.offline_user.clone()) else { continue };
+            let Some(folder) = offline::root() else { continue }; // none are kept, or another running app has them
+            if offline_key::state() != Key::Ready {
+                self.wipe_copies(&server);
+            } else if let Some(place) = Place::new(&folder, &server, &user) {
+                offline::push(&place, move |p| {
+                    p.retain(|c| !gone.iter().any(|g| match g {
+                        Gone::Channel(id) => c.id == *id,
+                        Gone::Team(id) => c.team == *id,
+                    }))
+                });
+                self.write_copies();
+            }
+        }
+    }
+
     /// What is to be taken out of this account's files cannot be: all of them go, for which no key is needed.
     fn forfeit_copies(&mut self) {
         self.offline.forget_waiting();
@@ -234,6 +264,9 @@ impl App {
                 self.cmd(Cmd::Account);
             }
             self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(ASK_AGAIN));
+        }
+        if !self.offline.away.is_empty() {
+            self.drop_away_copies();
         }
         if !self.offline.dirty && !self.offline.waits() {
             return;
@@ -299,14 +332,17 @@ impl App {
         self.write_copies();
     }
 
-    /// Before the app ends or goes to another server: what waits is written now. Without a key it cannot be: the files would keep what is gone.
+    /// Before the app ends or goes to another server: what waits is started now. Without a key it cannot be: the files would keep what is gone.
     pub(crate) fn finish_copies(&mut self) {
         if self.offline.waits() && offline_key::state() != Key::Ready && self.keeps_copies() && offline::root().is_some() {
             return self.forfeit_copies();
         }
         self.push_changes();
         self.save_copy();
-        offline::run();
+        // Off the window's thread: it can read every file. A thread of its own, as the pool may be busy or full. At quit `on_exit` waits.
+        if std::thread::Builder::new().spawn(offline::run).is_err() {
+            offline::run(); // no thread to be had: late is better than not at all
+        }
     }
 
     /// Without a connection, and nothing loaded yet: show the open channel's copy. Whether there is one.
@@ -429,7 +465,7 @@ impl App {
         self.set_teams(teams);
         self.account_confirmed();
         self.on_resync();
-        self.missed = None; // the copy has no counts: what waited before the start is unread, not "missed"
+        self.missed.here.waiting = None; // the copy has no counts: what waited before the start is unread, not "missed"
     }
 
     /// Signed in: nobody else's copies stay on this server.
@@ -629,6 +665,7 @@ mod tests {
             app.drop_post(format!("{c}-1"), String::new());
             hear(&mut app, vec![]);
             app.finish_copies();
+            offline::run();
             assert_eq!(on_disk(&root).is_empty(), case != "all on", "{case}");
             offline_key::TEST.set(Key::Ready);
         }
@@ -727,6 +764,39 @@ mod tests {
         let (team, list) = (app.team_id().unwrap().to_string(), app.channels.clone());
         hear(&mut app, vec![Evt::Channels(team, list), live("late2")]);
         assert!(!app.offline.flooded && on_disk(&root).contains("late2"));
+    }
+
+    #[test]
+    fn what_is_lost_on_a_server_that_is_not_on_screen_leaves_its_copy() {
+        for how in ["channel", "somebody else", "switch off", "team", "no key"] {
+            let (mut app, root, _rx) = app("away-lost");
+            let (one, two) = visit_two(&mut app);
+            let me = app.my_id().to_string();
+            let team = app.team_id().unwrap().to_string();
+            app.servers.others = vec![store::Profile { server: A.into(), stay_signed_in: true, offline_user: me.clone(), ..Default::default() }];
+            (app.server, app.login.url) = ("https://b.test".into(), "https://b.test".into());
+            app.login.stay = false; // (the server on screen keeps none, the other still does)
+            let lost = |user: Option<&str>, gone| Evt::ServerLost(A.into(), user.map(String::from), gone);
+            let event = match how {
+                "somebody else" => lost(Some("u9"), Gone::Channel(one.clone())),
+                "team" => lost(Some(&me), Gone::Team(team.clone())),
+                _ => lost(None, Gone::Channel(one.clone())),
+            };
+            app.settings.offline_copy = how != "switch off";
+            if how == "no key" {
+                offline_key::TEST.set(Key::Pending);
+            }
+            hear(&mut app, vec![event]);
+            offline_key::TEST.set(Key::Ready);
+            let there = |c: &str| on_disk(&root).contains(&format!("c-{c}"));
+            let left = match how {
+                "channel" => (false, true),
+                "team" | "no key" => (false, false),
+                _ => (true, true),
+            };
+            assert_eq!((there(&one), there(&two)), left, "{how}");
+            assert!(app.offline.away.is_empty(), "{how}");
+        }
     }
 
     #[test]
@@ -972,7 +1042,7 @@ mod tests {
         hear(&mut app, vec![Evt::Retry(0), Evt::Resync]);
         assert!(matches!(&asked(&rx)[..], [Cmd::Account]));
         hear(&mut app, vec![Evt::Me(old.me.clone().unwrap()), Evt::Teams(old.teams.clone())]);
-        assert!(!app.offline.unverified && app.missed.is_none());
+        assert!(!app.offline.unverified && app.missed.here.waiting.is_none());
         assert_eq!((app.current.as_ref(), app.posts.len()), (Some(&two), 5), "no jump");
         let wants = asked(&rx);
         assert!(wants.iter().any(|c| matches!(c, Cmd::Channels(t) if *t == team)) && wants.iter().any(|c| matches!(c, Cmd::Posts(c) if *c == two)) && wants.iter().any(|c| matches!(c, Cmd::CommandList(_))));
@@ -1064,6 +1134,7 @@ mod tests {
         app.on_retry(1);
         app.offline.dirty = true;
         app.finish_copies();
+        offline::run();
         assert!(!there());
         // added again: the server's list says so
         app.on_retry(0);
@@ -1086,6 +1157,39 @@ mod tests {
     }
 
     #[test]
+    fn a_deletion_that_waits_at_a_switch_of_servers_is_carried_out() {
+        let (mut app, root, _rx) = app("switch-waiting");
+        let (_, c) = visit_two(&mut app);
+        app.servers.others = vec![store::Profile { server: "https://b.test".into(), ..Default::default() }];
+        let (gone, text) = (format!("{c}-1"), format!("text of {c}-1\""));
+        assert!(on_disk(&root).contains(&text));
+        app.copy_gone(&HashSet::from([gone.clone()]));
+        app.lose_copy("left-channel".into());
+        app.switch_server(servers::Act::Switch("https://b.test".into()));
+        assert!(app.server != A && app.offline.gone.contains(&gone), "switched, and it is not shown even before the files are done");
+        assert!(app.offline.lost("left-channel") && !app.offline.flooded);
+        // no `offline::run` here: the switch has seen to it
+        let t = std::time::Instant::now();
+        while on_disk(&root).contains(&text) {
+            assert!(t.elapsed().as_secs() < 20, "never deleted");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(on_disk(&root).contains(&format!("text of {c}-2")));
+    }
+
+    #[test]
+    fn a_switch_of_servers_runs_what_waits_without_the_pool() {
+        let (mut app, _root, _rx) = app("switch-thread");
+        visit_two(&mut app);
+        app.servers.others = vec![store::Profile { server: "https://b.test".into(), ..Default::default() }];
+        // nothing to write at the switch, so the pool is not asked: only the switch's own thread can do this
+        let (tx, done) = channel();
+        offline::push(&app.copies().unwrap(), move |_| { let _ = tx.send(()); });
+        app.switch_server(servers::Act::Switch("https://b.test".into()));
+        assert!(done.recv_timeout(std::time::Duration::from_secs(20)).is_ok());
+    }
+
+    #[test]
     fn a_page_before_the_account_is_known_deletes_no_copy() {
         let (mut old, root, _rx) = app("early-page");
         let (one, two) = visit_two(&mut old);
@@ -1096,6 +1200,7 @@ mod tests {
         let both = || [&one, &two].map(|c| app_page(&old, c));
         hear(&mut app, vec![Evt::Retry(0), Evt::Posts(two.clone(), page(&two, 0..7))]);
         app.finish_copies();
+        offline::run();
         assert_eq!(both(), [Some(5), Some(5)], "nothing written, nothing lost");
         hear(&mut app, vec![Evt::Me(old.me.clone().unwrap()), Evt::Teams(old.teams.clone())]);
         hear(&mut app, vec![Evt::Posts(two.clone(), page(&two, 0..7))]);

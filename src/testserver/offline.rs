@@ -39,7 +39,7 @@ fn visited(relay: &Relay, c: &Client, root: &Path, channels: &[&str]) -> Device 
 #[test]
 #[ignore = "needs the local test server"]
 fn without_a_connection_a_channel_shows_its_copy_until_it_can_be_loaded() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let _one = global(); // another test switches burn-on-read off
     let root = place_for_copies("server-cut");
     let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
@@ -104,7 +104,7 @@ fn restarted(relay: &Relay, c: &Client, cfg: Config) -> Device {
 #[test]
 #[ignore = "needs the local test server"]
 fn a_start_without_the_server_shows_the_copy_and_only_to_its_user() {
-    let Some(s) = Server::get() else { return };
+    let s = Server::get();
     let root = place_for_copies("server-start");
     let (alice, bob, me, other) = (s.login("alice"), s.login("bob"), person(&s), person(&s));
     let (_, room) = room(&alice, &bob);

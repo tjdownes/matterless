@@ -1,6 +1,6 @@
 # Releasing matterless
 
-Status (2026-12-28): 0.6.0 was released on 2026-12-28 with these workflows: `release.yml` (macOS), `package-windows.yml` and `package-linux.yml`, then `manifest.yml` by hand, which ran for the first time and attached the signed update manifest (`latest.json`, `latest.json.sig`). 0.5.0 (2026-12-21) has no update check, so its users install 0.6.0 by hand. The owner installed the released macOS copy and **Check for updates** answered "You have the newest version" (update information signed 2026-12-28), so the signature and the manifest address work; Windows and Linux copies were not tried. Nothing is published until a tag build succeeds and you publish the draft.
+Status (2026-12-29): 0.6.1 was released on 2026-12-29 with these workflows: `release.yml` (macOS), `package-windows.yml` and `package-linux.yml`, then `manifest.yml` by hand, which attached the signed update manifest (`latest.json`, `latest.json.sig`). The by-hand keychain check of the offline copies (below) was not reported done for this release, and no installed 0.6.1 copy had been tried when it was published. 0.5.0 has no update check, so its users install the current release by hand. Nothing is published until a tag build succeeds and you publish the draft.
 
 Examples below use `X.Y.Z`; the tag is `vX.Y.Z`.
 
@@ -187,7 +187,25 @@ What it may never change, or 0.6.0 refuses the whole manifest or offers nothing:
 - `schema` stays 1; `version` is `X.Y.Z` or `X.Y.Z-prerelease`; `published_at` has the form `YYYY-MM-DDTHH:MM:SSZ`; `release_notes` has at most 8,000 characters. There are 1 to 32 entries, skipped ones included, and the file has at most 64 KiB.
 - The two files keep their names, their place on the newest release and the way they are signed.
 
-**A new signing key is not supported by the tools yet** (bead mtl-1hvs). The plan in spec 072 ("Key rotation") is a release that carries the new public key but whose manifest is signed with the old one. `tools/make-manifest.sh`, which `manifest.yml` runs, checks the signature against the key in `src/update_key.rs`, the new one, and would stop. It would have to check against the old key for that release; `UPDATE_SIGNING_KEY` changes only after it.
+**A new signing key** (spec 072, "Key rotation") takes one release in between, and only works while you still hold the old private key:
+
+1. Make the new pair (`cargo run -p update-tool -- keygen <new folder>`) and put the new public key in `src/update_key.rs`. Leave the secret `UPDATE_SIGNING_KEY` as it is: this release is signed with the old key, which installed copies check with.
+2. Before releasing it, check that the new private key and the value in `src/update_key.rs` are a pair: nothing else does, because this release is verified with the old key, and a wrong value would leave every copy that takes it unable to verify any later manifest. On your own computer, from the checkout to be released, sign a copy of the published manifest with the new key and verify it:
+
+   ```sh
+   d=$(mktemp -d)
+   gh release download --repo tjdownes/matterless --pattern latest.json --dir "$d"
+   cargo run -q -p update-tool -- sign "$d/latest.json" --key <new folder>/update-signing.key
+   cargo run -q -p update-tool -- verify "$d/latest.json" --pub "$(sed -n 's/^pub const UPDATE_PUBLIC_KEY: &str = "\(.*\)";.*/\1/p' src/update_key.rs)"
+   rm -r "$d"
+   ```
+
+   If `verify` fails, do not release. The private key stays where `keygen` put it: never copy it into the checkout or paste it anywhere.
+3. Release it, and run `manifest.yml` with `verify_key` set to the OLD public key (by hand: `UPDATE_VERIFY_KEY=<old public key>`). Without it `tools/make-manifest.sh` checks against the new key and stops.
+   (Copies that already have the new key fail the update check until the next release.)
+4. Once it is published, set `UPDATE_SIGNING_KEY` to the new private key. Later releases leave `verify_key` empty.
+
+Copies that skip the release in between can never verify a later manifest and have to be downloaded by hand, so publish the next release as late as you can.
 
 What CI cannot show, so try it once by hand from one published release to the next: on Windows, that matterless closes before msiexec needs its files, that no "files in use" window appears, that the new version opens, and that Cancel in the progress window leaves the old version; on Ubuntu and Debian, that the package opens in the software centre and installs over the running copy.
 

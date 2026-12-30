@@ -5,8 +5,9 @@
 //! decides which picture is on screen. Sound drives the clock (the position the sound device has reached); a video without sound, or whose
 //! sound ended or failed, runs on the wall clock. Of the pictures that are due the newest is shown and older ones are dropped.
 
+use crate::sync::lock;
 use crate::api::{Cancel, CancelOnDrop, FileInfo};
-use crate::audio::{self, AudioOut};
+use crate::audio::AudioOut;
 use crate::video::{Event, Media, Session, VFrame};
 use crate::media;
 use crate::settings::pal;
@@ -36,6 +37,8 @@ const NO_PROGRESS: Duration = Duration::from_secs(20);
 const SKIP_MS: i64 = 5000;
 /// The skip buttons jump this far (the arrow keys use `SKIP_MS`).
 const SKIP_BUTTON_MS: i64 = 10_000;
+/// The height under the picture: the seek bar, the buttons and the title.
+const UNDER_H: f32 = 100.0;
 
 // ---- pure logic ----
 
@@ -323,7 +326,7 @@ impl Player {
             self.wall.pause(now);
         }
         if let Some(a) = &self.audio {
-            audio::lock(&a.ring).set_paused(!on);
+            lock(&a.ring).set_paused(!on);
         }
         if let Some(s) = &self.sess {
             s.set_paused(!on);
@@ -337,7 +340,7 @@ impl Player {
         let audio = &self.audio;
         s.seek(ms, exact, |seq| {
             if let Some(a) = audio {
-                audio::lock(&a.ring).flush(seq, ms);
+                lock(&a.ring).flush(seq, ms);
             }
         });
         // the sound is the clock again after a seek, if it can be
@@ -354,14 +357,14 @@ impl Player {
 
     /// The helper decodes what comes before the spot, and neither its picture nor its sound is here yet.
     fn seeking(&self) -> bool {
-        self.queue.force && self.tex.is_some() && self.sess.as_ref().is_some_and(Session::working) && self.audio.as_ref().is_none_or(|a| audio::lock(&a.ring).buffered_frames() == 0)
+        self.queue.force && self.tex.is_some() && self.sess.as_ref().is_some_and(Session::working) && self.audio.as_ref().is_none_or(|a| lock(&a.ring).buffered_frames() == 0)
     }
 
     fn start_playing(&mut self, now: Instant) {
         self.playing = true;
         self.wall.resume(now);
         if let Some(a) = &self.audio {
-            audio::lock(&a.ring).set_paused(false);
+            lock(&a.ring).set_paused(false);
         }
         self.progress = (0, now);
     }
@@ -414,14 +417,14 @@ impl Player {
         if self.audio.as_ref().is_some_and(|a| a.failed()) && self.audio_clock {
             let pos = self.clock_ms(now);
             if let Some(a) = &self.audio {
-                audio::lock(&a.ring).set_discard();
+                lock(&a.ring).set_discard();
             }
             self.audio_clock = false;
             self.wall.seek(pos, now);
             self.note = Some("the sound device stopped working".into());
         }
         // the sound ended before the picture did: the wall clock takes over from where the sound stopped
-        if self.audio_clock && self.eof && self.audio.as_ref().is_some_and(|a| audio::lock(&a.ring).buffered_frames() == 0) {
+        if self.audio_clock && self.eof && self.audio.as_ref().is_some_and(|a| lock(&a.ring).buffered_frames() == 0) {
             let pos = self.clock_ms(now);
             self.audio_clock = false;
             self.wall.seek(pos, now);
@@ -454,12 +457,12 @@ impl Player {
         }
         // The sound ran dry while pictures wait (sound shorter than the picture, or starting late): the sound clock would stand still
         // for ever, so time carries on from the wall clock and the rest of the sound is dropped until the next seek.
-        if self.playing && self.audio_clock && next_due.is_some() && self.audio.as_ref().is_some_and(|a| audio::lock(&a.ring).buffered_frames() == 0) {
+        if self.playing && self.audio_clock && next_due.is_some() && self.audio.as_ref().is_some_and(|a| lock(&a.ring).buffered_frames() == 0) {
             if clock != self.audio_stall.0 {
                 self.audio_stall = (clock, now);
             } else if now.saturating_duration_since(self.audio_stall.1) > Duration::from_millis(300) {
                 if let Some(a) = &self.audio {
-                    audio::lock(&a.ring).flush(u32::MAX, clock);
+                    lock(&a.ring).flush(u32::MAX, clock);
                 }
                 self.audio_clock = false;
                 self.wall.seek(clock, now);
@@ -468,12 +471,12 @@ impl Player {
             self.audio_stall = (clock, now);
         }
         if self.playing && !self.ended {
-            if self.eof && next_due.is_none() && !self.queue.has_held() && (!self.audio_clock || self.audio.as_ref().is_none_or(|a| audio::lock(&a.ring).buffered_frames() == 0)) {
+            if self.eof && next_due.is_none() && !self.queue.has_held() && (!self.audio_clock || self.audio.as_ref().is_none_or(|a| lock(&a.ring).buffered_frames() == 0)) {
                 self.ended = true;
                 self.playing = false;
                 self.wall.pause(now);
                 if let Some(a) = &self.audio {
-                    audio::lock(&a.ring).set_paused(true);
+                    lock(&a.ring).set_paused(true);
                 }
                 if let Some(s) = &self.sess {
                     s.set_idle(true);
@@ -565,12 +568,14 @@ impl Player {
     }
 
     fn body(&mut self, ui: &mut egui::Ui, prefs: &mut VideoPrefs, screen: egui::Vec2, now: Instant) {
-        let max = if self.sound { vec2(460.0, 90.0) } else if self.fullscreen { vec2((screen.x - 40.0).max(360.0), (screen.y - 150.0).max(200.0)) } else { vec2((screen.x * 0.82).max(360.0), (screen.y * 0.66).max(200.0)) };
-        let size = if self.sound { max } else { fit_box(self.frame_aspect.unwrap_or(self.hint_aspect), max) };
-        let width = size.x.max(380.0);
+        // as large as the file viewer, whatever plays and however far along it is: the controls have their room from the start
+        let size = if self.fullscreen { (screen - vec2(40.0, 40.0)).max(vec2(360.0, 240.0)) } else { crate::preview::modal_size(screen) };
+        let width = size.x;
         ui.set_width(width);
         // a click on the picture plays or pauses; no Tab stop, the buttons under it are
-        let (rect, video) = ui.allocate_exact_size(vec2(width, size.y), Sense::CLICK);
+        let (rect, video) = ui.allocate_exact_size(vec2(width, size.y - UNDER_H), Sense::CLICK);
+        #[cfg(test)]
+        crate::icons::SEEN.with(|s| s.borrow_mut().push(("player picture".into(), rect)));
         ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::BLACK);
         if self.meta && matches!(self.state, State::Open) {
             // like every player: a click on the picture plays or pauses, a double click goes full screen
@@ -586,7 +591,7 @@ impl Player {
                 self.set_playing(on, now);
             }
         }
-        let shown = egui::Rect::from_center_size(rect.center(), size);
+        let shown = egui::Rect::from_center_size(rect.center(), fit_box(self.frame_aspect.unwrap_or(self.hint_aspect), rect.size()));
         if let Some(t) = self.tex.as_ref().filter(|_| !self.sound) {
             ui.painter().image(t.id(), shown, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
@@ -614,6 +619,8 @@ impl Player {
         if crate::kit::media_close(ui, rect.right_top() + vec2(-20.0, 20.0)).clicked() {
             self.close_clicked = true;
         }
+        let mut under = crate::preview::slot(ui, vec2(width, UNDER_H - ui.spacing().item_spacing.y), Layout::top_down(Align::Min));
+        let ui = &mut under;
         ui.add_space(8.0);
         if self.meta && matches!(self.state, State::Open) {
             self.seek_bar(ui, width, now);
@@ -625,7 +632,7 @@ impl Player {
         if let Some(n) = &self.note {
             line.push_str(&format!(" · No sound: {n}."));
         }
-        ui.label(RichText::new(line).size(12.0).color(pal().muted));
+        ui.add(egui::Label::new(RichText::new(line).size(12.0).color(pal().muted)).truncate());
     }
 
     fn controls(&mut self, ui: &mut egui::Ui, prefs: &mut VideoPrefs, width: f32, now: Instant) {

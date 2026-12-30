@@ -34,6 +34,10 @@ pub struct UnreadState {
     prev: Option<i64>,
     posts_in: bool,
     settled: bool,
+    /// The read for this open waits for an active window: so does the line.
+    later: bool,
+    /// The line was put there by a message of this absence (the window not active): later ones leave it.
+    pub away_line: bool,
     /// The post the line was last drawn before (when it changes, cached row heights are dropped).
     pub line_id: Option<String>,
     /// Scroll to the line the next time it is drawn.
@@ -57,7 +61,7 @@ impl UnreadState {
 
     /// The answer to marking the channel read: where my read mark stood before. Only the one for the open itself counts (`wait`).
     pub fn viewed(&mut self, prev: Option<i64>) {
-        if self.wait && self.prev.is_none() && !self.posts_in {
+        if self.wait && self.prev.is_none() && (!self.posts_in || self.later) {
             self.prev = Some(prev.unwrap_or(0));
         }
     }
@@ -74,13 +78,13 @@ impl UnreadState {
     pub fn posts_in(&mut self) {
         if self.wait {
             self.posts_in = true;
-            self.wait = self.prev.is_some();
+            self.wait = self.prev.is_some() || self.later;
         }
     }
 
     /// Show the line if the read answer and the posts are both in and something is unread; returns whether a line was set now.
     pub fn settle(&mut self, shown: &[&Post], me: &str) -> bool {
-        if !self.posts_in || self.settled {
+        if !self.posts_in || self.settled || self.later && self.prev.is_none() {
             return false;
         }
         self.settled = true;
@@ -212,16 +216,31 @@ impl App {
         }
     }
 
-    /// The channel's latest messages are shown: what arrives there is seen (not under the console or in the tray, and not while the list
-    /// is a window on the past, see `around`).
-    pub(crate) fn on_screen(&self, channel: &str) -> bool {
+    /// The channel's latest messages are drawn (not under the console or in the tray, and not while the list is a window on the past,
+    /// see `around`).
+    pub(crate) fn shows_latest(&self, channel: &str) -> bool {
         !self.chat_hidden() && self.list.window.is_none() && self.current.as_deref() == Some(channel)
     }
 
-    /// Mark the channel read, unless I marked it unread and have not left it, or its latest messages are not shown.
+    /// And the window is active: what arrives there is seen, so it is read.
+    pub(crate) fn on_screen(&self, channel: &str) -> bool {
+        self.window_focused && self.shows_latest(channel)
+    }
+
+    /// The window is not active: what is open is read once it is (`read_after_show`).
+    pub(crate) fn read_later(&mut self) {
+        self.tray.back = Some(self.current.clone());
+    }
+
+    /// Mark the channel read (the open one), unless I marked it unread and have not left it, or its latest messages are not shown. While
+    /// the window is not active it waits.
     pub fn auto_read(&mut self, channel: &str) {
         if self.chat_hidden() || (self.unread_state.hold || self.list.window.is_some()) && self.current.as_deref() == Some(channel) {
             return;
+        }
+        if !self.window_focused {
+            self.unread_state.later = true;
+            return self.read_later();
         }
         self.cmd(Cmd::Read(channel.to_string()));
     }
@@ -239,6 +258,109 @@ mod tests {
         assert!(app.on_screen("c") && !app.on_screen("d"));
         app.tray.hidden = true;
         assert!(!app.on_screen("c"), "`chat_hidden` (the Admin console, too: see its tests)");
+    }
+
+    #[test]
+    fn nothing_is_read_while_the_window_is_not_active() {
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "main");
+        crate::demo::frame(&mut app, vec![]);
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let ch = app.current.clone().unwrap();
+        app.unread.remove(&ch);
+        app.unread_state.line = None;
+        let reads = || sent.try_iter().filter(|c| matches!(c, Cmd::Read(_))).count();
+        let arrives = |app: &mut App, id: &str, at: i64, kind: &str| {
+            let p = serde_json::json!({"id": id, "user_id": "u", "channel_id": ch, "message": id, "create_at": at, "type": kind});
+            app.on_posted(serde_json::from_value(p).unwrap(), Some("D".into()));
+        };
+        // as `logic` does it, with and without a pass
+        let tick = |app: &mut App, focused: bool, minimized: bool| {
+            let mut input = egui::RawInput { focused, ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().minimized = Some(minimized);
+            let logic = |app: &mut App| {
+                app.unseen_tick(&ctx);
+                app.tray_tick(&ctx);
+            };
+            if minimized {
+                let _ = ctx.run_logic(&input, |_| logic(app));
+            } else {
+                ctx.run_ui(input, |_| logic(app)).textures_delta.clear();
+            }
+        };
+        for (n, minimized) in [false, true].into_iter().enumerate() {
+            let at = 9_000_000_000_000 + n as i64 * 10;
+            tick(&mut app, minimized, minimized); // not focused, or focused but minimised
+            arrives(&mut app, &format!("a{n}"), at, "");
+            arrives(&mut app, &format!("b{n}"), at + 1, "");
+            arrives(&mut app, &format!("s{n}"), at + 2, "system_header_change");
+            app.auto_read(&ch);
+            app.read_shown();
+            tick(&mut app, minimized, minimized);
+            assert_eq!((reads(), app.unread.get(&ch).map(|u| u.0)), (0, Some(2)), "minimised: {minimized}");
+            assert_eq!(app.unread_state.line.map(|l| l.boundary), Some(at - 1), "before the first of this absence");
+            tick(&mut app, true, false);
+            assert_eq!((reads(), app.unread.get(&ch)), (1, None));
+            tick(&mut app, true, false);
+            assert_eq!(reads(), 0, "once");
+        }
+        // a line from before is moved, also when something else began the waiting
+        app.unread_state.line = Some(Line { boundary: 1, mine: false });
+        tick(&mut app, false, false);
+        arrives(&mut app, "s9", 9_000_000_000_050, "system_header_change");
+        arrives(&mut app, "m1", 9_000_000_000_060, "");
+        arrives(&mut app, "m2", 9_000_000_000_070, "");
+        assert_eq!(app.unread_state.line.map(|l| l.boundary), Some(9_000_000_000_059));
+        tick(&mut app, true, false);
+        reads();
+        // marked unread by hand: coming back does not read it
+        tick(&mut app, false, false);
+        app.unread_state.hold = true;
+        arrives(&mut app, "c", 9_000_000_000_100, "");
+        tick(&mut app, true, false);
+        assert_eq!((reads(), app.unread.get(&ch).map(|u| u.0)), (0, Some(1)));
+    }
+
+    #[test]
+    fn a_reply_in_the_open_thread_waits_for_an_active_window() {
+        for crt in [true, false] {
+            let mut app = crate::demo::app(&egui::Context::default(), "main");
+            app.teams = crate::demo::teams();
+            crate::demo::frame(&mut app, vec![]);
+            let ch = app.current.clone().unwrap();
+            app.caps.crt = crt;
+            app.open_thread("root".into());
+            let (tx, sent) = std::sync::mpsc::channel();
+            app.tx = tx;
+            app.window_focused = false;
+            let p = serde_json::json!({"id": "r", "user_id": "u", "channel_id": ch, "root_id": "root", "message": "hi", "create_at": 9_000_000_000_000_i64});
+            app.on_posted(serde_json::from_value(p).unwrap(), Some("O".into()));
+            let reads = || {
+                let all: Vec<Cmd> = sent.try_iter().collect();
+                (all.iter().filter(|c| matches!(c, Cmd::Read(_))).count(), all.iter().filter(|c| matches!(c, Cmd::ThreadRead { .. })).count())
+            };
+            assert_eq!(reads(), (0, 0), "crt {crt}");
+            app.open_thread("root".into()); // again, still away: opening reads nothing either
+            assert_eq!(reads(), (0, 0), "crt {crt}");
+            app.window_focused = true;
+            app.now += 60.0; // past the pause between two reads of a thread
+            app.tray_tick(&app.ctx.clone());
+            assert_eq!(reads(), (1, usize::from(crt)), "crt {crt}");
+        }
+    }
+
+    #[test]
+    fn a_channel_opened_while_the_window_is_not_active_gets_its_line_when_it_is_read() {
+        let posts = [post("a", "u", 10), post("b", "u", 30)];
+        let mut st = UnreadState::default();
+        st.reset(true);
+        st.later = true;
+        st.posts_in();
+        assert!(!st.settle(&posts.iter().collect::<Vec<_>>(), "me"));
+        st.viewed(Some(20));
+        assert!(st.settle(&posts.iter().collect::<Vec<_>>(), "me"));
+        assert_eq!(st.line.map(|l| l.boundary), Some(20));
     }
 
     #[test]

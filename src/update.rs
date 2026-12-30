@@ -66,10 +66,6 @@ pub enum Install {
     Failed(String),
 }
 
-pub fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
-
 /// Whether this build has a real update key. With the placeholder every check is off (`MATTERLESS_DEBUG` says so once).
 pub fn enabled() -> bool {
     let on = !update_core::is_placeholder(crate::update_key::UPDATE_PUBLIC_KEY);

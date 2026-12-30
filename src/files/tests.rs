@@ -102,7 +102,7 @@ fn the_window_offers_no_save_for_a_burn_file_loaded_or_only_recorded() {
     (app.me, *app.channels, app.teams) = (Some(demo::me()), demo::channels(), demo::teams());
     app.current = Some(app.channels[0].id.clone());
     app.open_files();
-    app.demo_files(["f-1", "f-2", "f-3"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: false }).into());
+    app.demo_files(["f-1", "f-2", "f-3"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: false, video: false }).into());
     assert_eq!((frame(&mut app), frame(&mut app)), (0, 0));
     app.posts = vec![serde_json::from_value(json!({"id": "p", "user_id": "u", "channel_id": "c", "message": "x", "type": "burn_on_read", "metadata": {"files": [{"id": "f-1", "name": "a.png"}]}})).unwrap()];
     assert_eq!(frame(&mut app), 1);
@@ -121,8 +121,8 @@ fn a_burned_file_leaves_the_window_and_is_not_asked_for_again() {
     frame(&mut app); // the demo's sign-in
     let (tx, sent) = std::sync::mpsc::channel();
     app.tx = tx;
-    let asked = |id: &str| sent.try_iter().filter(|c| matches!(c, Cmd::Media(Key::Picture(x)) if x == id)).count();
-    let rows = || ["f-1", "f-2"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
+    let asked = |id: &str| sent.try_iter().filter(|c| matches!(c, Cmd::Media(Key::Tile(x)) if x == id)).count();
+    let rows = || ["f-1", "f-2"].map(|id| Row { id: id.into(), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true, video: false }).to_vec();
     app.open_files();
     app.demo_files(rows());
     (0..3).for_each(|_| frame(&mut app));
@@ -136,12 +136,82 @@ fn a_burned_file_leaves_the_window_and_is_not_asked_for_again() {
             app.demo_files(rows());
         }
         assert_eq!(app.fl.dlg.as_ref().unwrap().rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["f-2"]);
-        app.pics.want_files.borrow_mut().push(("f-1".into(), Want::Picture)); // whatever else may list it
+        app.pics.want_files.borrow_mut().push(("f-1".into(), Want::Tile)); // whatever else may list it
         (0..3).for_each(|_| frame(&mut app));
         assert_eq!(asked("f-1"), 0);
-        app.on_picture(Key::Picture("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
-        assert!(!app.pics.files.contains_key("f-1") && app.pics.files.contains_key("f-2"));
+        app.on_picture(Key::Tile("f-1".into()), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
+        assert!(!app.pics.tiles.contains_key(&Key::Tile("f-1".into())) && app.pics.tiles.contains_key(&Key::Tile("f-2".into())));
     }
+}
+
+#[test]
+fn tiles_are_asked_for_a_few_at_a_time_and_kept_apart_from_the_pictures() {
+    let ctx = egui::Context::default();
+    let mut app = demo::app(&ctx, "main");
+    let frame = |app: &mut App| demo::frame(app, vec![]);
+    frame(&mut app);
+    let (tx, sent) = std::sync::mpsc::channel();
+    app.tx = tx;
+    let asked = || sent.try_iter().filter_map(|c| match c { Cmd::Media(k @ (Key::Tile(_) | Key::Thumb(_))) => Some(k), _ => None }).collect::<Vec<_>>();
+    let rows = (0..12).map(|i| Row { id: format!("f-{i}"), post: String::new(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 100 - i, thumb: true, video: false }).collect();
+    app.open_files();
+    app.demo_files(rows);
+    (0..4).for_each(|_| frame(&mut app));
+    let first = asked();
+    assert_eq!(first.len(), pics::TILES_IN_FLIGHT, "no more until one arrives");
+    assert!(first.iter().all(|k| matches!(k, Key::Tile(_))));
+    app.on_picture(first[0].clone(), Ok(media::Rgba { width: 1, height: 1, data: vec![9; 4] }));
+    (0..2).for_each(|_| frame(&mut app));
+    assert_eq!(asked().len(), 1);
+    assert!(matches!(app.pics.tiles[&first[0]].0, PicState::Ready(_)) && !app.pics.files.contains_key("f-0"));
+    app.demo_files_look(true, &[]);
+    app.pics.tiles.clear();
+    app.pics.want_files.borrow_mut().clear(); // (what the grid's last frame said)
+    (0..3).for_each(|_| frame(&mut app));
+    let list = asked();
+    assert!(list.iter().any(|k| matches!(k, Key::Thumb(_))), "the list's small pictures are the server's thumbnails: {list:?}");
+    // the least recently drawn go when there are too many, and all of them with the window
+    let t = ctx.load_texture("t", egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK]), Default::default());
+    for i in 0..pics::MAX_TILES + 5 {
+        app.pics.tiles.insert(Key::Tile(format!("old{i}")), (PicState::Ready(t.clone()), 0));
+    }
+    app.frame += 10;
+    app.evict_pictures();
+    assert_eq!(app.pics.tiles.values().filter(|t| matches!(t.0, PicState::Ready(_))).count(), pics::MAX_TILES);
+    app.fl.close();
+    frame(&mut app);
+    assert!(!app.pics.tiles.is_empty() && app.pics.tiles.values().all(|t| matches!(t.0, PicState::Loading)), "only those on their way");
+}
+
+/// A listed file whose message is not held stays locked until the server has said what the message is.
+#[test]
+fn a_file_is_locked_until_its_message_is_known_not_to_burn() {
+    let ctx = egui::Context::default();
+    let mut app = demo::app(&ctx, "main");
+    demo::frame(&mut app, vec![]);
+    app.caps.burn = true;
+    let (tx, sent) = std::sync::mpsc::channel();
+    app.tx = tx;
+    let rows = ["burns", "plain", "unanswered"].map(|p| Row { id: format!("f-{p}"), post: p.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true, video: false }).to_vec();
+    app.open_files();
+    app.demo_files(rows);
+    let mut asked: Vec<String> = sent.try_iter().find_map(|c| match c { Cmd::PostKinds { ids, .. } => Some(ids), _ => None }).unwrap();
+    asked.sort();
+    assert_eq!(asked, ["burns", "plain", "unanswered"]);
+    (0..3).for_each(|_| demo::frame(&mut app, vec![]));
+    assert!(app.pics.tiles.is_empty(), "no picture of a locked file");
+    app.file_action("f-plain", "a.png", false);
+    assert!(app.fl.busy.is_empty() && app.is_burn_file("f-plain"));
+    let post = |id: &str, kind: &str| serde_json::from_value::<Post>(json!({"id": id, "user_id": "u", "channel_id": "c", "message": "", "type": kind})).unwrap();
+    let all = asked;
+    app.on_post_kinds(app.fl.seq, &all, Err("no".into()));
+    app.on_post_kinds(app.fl.seq + 1, &all, Ok(vec![post("plain", "")]));
+    assert!(app.is_burn_file("f-plain"), "an error or an old window's answer unlocks nothing");
+    app.on_post_kinds(app.fl.seq, &all, Ok(vec![post("burns", "burn_on_read"), post("plain", "")]));
+    assert_eq!(["f-burns", "f-plain", "f-unanswered"].map(|f| app.is_burn_file(f)), [true, false, true]);
+    app.fl.close();
+    demo::frame(&mut app, vec![]);
+    assert_eq!(["f-burns", "f-unanswered"].map(|f| app.is_burn_file(f)), [true, false], "what is known to burn stays");
 }
 
 /// The message was never loaded here: only the row knows whose file it is.
@@ -159,7 +229,7 @@ fn a_file_leaves_the_window_with_a_message_that_was_never_loaded() {
             assert!(p.metadata.files.is_empty());
             app.posts.push(p);
         }
-        let rows = || [("f-1", "gone"), ("f-2", "kept"), ("f-3", "")].map(|(id, post)| Row { id: id.into(), post: post.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true }).to_vec();
+        let rows = || [("f-1", "gone"), ("f-2", "kept"), ("f-3", "")].map(|(id, post)| Row { id: id.into(), post: post.into(), raw_name: "a.png".into(), name: "a.png".into(), size: 1, user_id: String::new(), create_at: 1, thumb: true, video: false }).to_vec();
         app.open_files();
         app.demo_files(rows());
         for id in ["f-1", "f-2"] {
@@ -403,14 +473,58 @@ fn the_open_folder_is_private_and_new() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// (the file viewer, spec 078's follow-up `mtl-uyp2`)
+#[test]
+fn the_viewer_keeps_the_buttons_of_many_saves_in_the_smallest_window() {
+    let window = osprefs::MIN_WINDOW;
+    for name in ["long.txt", "shot.png", "report.pdf"] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo::app(&ctx, "main");
+        demo::frame(&mut app, vec![]);
+        app.tx = std::sync::mpsc::channel().0;
+        app.media.viewer = Some(FileInfo { id: "v".into(), name: name.into(), size: 10, mime_type: "image/png".into(), has_preview_image: name == "shot.png", ..Default::default() });
+        if name == "shot.png" {
+            let t = ctx.load_texture("t", egui::ColorImage::new([40, 400], vec![egui::Color32::BLACK; 16_000]), Default::default());
+            app.pics.files.insert("v".into(), PicState::Ready(t));
+        }
+        app.save_all((0..9).map(|n| (format!("f-{n}"), "a.txt".into())).collect());
+        app.file_action("s-1", "one.txt", false);
+        app.note(format!("Saved to /{}", "folder with a long name/".repeat(12)), Some(PathBuf::from("/x")));
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            app.on_file_text("v".into(), app.fl.life, Ok(vec!["line".to_string(); 500])); // (taken once the viewer has asked)
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, window)), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.show_viewer(ui));
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+            seen = nodes.iter().filter_map(|(_, n)| Some((n.label()?.to_string(), n.bounds()?))).collect();
+        }
+        assert_eq!(app.fl.busy.len(), MAX_BUSY, "{name}");
+        for what in ["Cancel all", "Dismiss", "Save as…"] {
+            let at = seen.iter().find(|(l, _)| l == what).unwrap_or_else(|| panic!("{name}: no {what}: {seen:?}")).1;
+            assert!(at.y0 >= 0.0 && at.y1 <= f64::from(window.y), "{name}: {what} at {at:?}");
+        }
+    }
+}
+
+#[test]
+fn typed_words_cannot_change_what_is_searched() {
+    assert_eq!(search_words("  Q4 report.pdf "), "Q4* report.pdf*");
+    assert_eq!(search_words("in:secret -from:bob \"a b\" *"), "in* secret* from* bob* a* b*");
+    assert_eq!(search_words(&"a ".repeat(50)).split(' ').count(), 10);
+    assert_eq!(search_body("c", "town-square", 0, "plan")["terms"], "in:town-square plan*");
+    assert_eq!(search_body("c", "Bad Name", 0, "plan")["terms"], "plan*");
+}
+
 #[test]
 fn the_request_asks_for_one_channel_and_a_safe_in_term() {
-    let b = search_body("chan1", "town-square", 2);
+    let b = search_body("chan1", "town-square", 2, "");
     assert_eq!((b["terms"].as_str(), b["channel_ids"][0].as_str(), b["page"].as_u64(), b["per_page"].as_u64()), (Some("in:town-square"), Some("chan1"), Some(2), Some(50)));
     assert_eq!(b["is_or_search"], false);
     // a name with other characters (a term could carry operators) is not put into the terms
     for n in ["", "a b", "x from:bob", "Upper", "q\"r", "a".repeat(65).as_str()] {
-        assert_eq!(search_body("c", n, 0)["terms"], "", "{n}");
+        assert_eq!(search_body("c", n, 0, "")["terms"], "", "{n}");
     }
 }
 
@@ -551,4 +665,26 @@ fn the_sweep_removes_only_our_old_entries_and_never_follows_links() {
     assert_eq!(sweep(&d, false, std::time::Duration::ZERO, None), 1);
     assert!(!part.exists() && d.join(".matterless-x.part").exists() && d.join("matterless-12-345.part").exists());
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn every_message_of_a_long_list_is_asked_about_once() {
+    let ctx = egui::Context::default();
+    let mut app = demo::app(&ctx, "main");
+    demo::frame(&mut app, vec![]);
+    let (tx, sent) = std::sync::mpsc::channel();
+    app.tx = tx;
+    app.caps.burn = false;
+    let rows = (0..450).map(|n| Row { id: format!("f-{n}"), post: format!("unheld-{n}"), raw_name: "a.txt".into(), name: "a.txt".into(), size: 1, user_id: String::new(), create_at: 1, thumb: false, video: false }).collect();
+    app.open_files();
+    app.demo_files(rows);
+    let asked = || sent.try_iter().filter_map(|c| match c { Cmd::PostKinds { ids, seq } => Some((ids, seq)), _ => None }).collect::<Vec<_>>();
+    assert!(asked().is_empty(), "burn on read is not offered yet");
+    app.on_burn_offered(true, 600);
+    let calls = asked();
+    assert_eq!(calls.iter().map(|c| c.0.len()).collect::<Vec<_>>(), [200, 200, 50]);
+    assert_eq!(calls.iter().flat_map(|c| &c.0).collect::<std::collections::HashSet<_>>().len(), 450);
+    calls.iter().for_each(|(ids, seq)| app.on_post_kinds(*seq, ids, Ok(vec![])));
+    assert!(asked().is_empty(), "what the server leaves out is not asked for again by itself");
+    assert!(app.is_burn_file("f-449"));
 }

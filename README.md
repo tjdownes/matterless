@@ -99,7 +99,7 @@ Features newer than the last release are listed under Unreleased in the changelo
 - Pictures, WebP, animated GIFs and emoji, link preview cards (X links are looked up from your computer), YouTube cards that play in place (macOS).
 - Video posters and playback with sound, and sound files (MP3, M4A, AAC, Ogg, Opus, WAV, FLAC), in a sandboxed helper process (macOS, needs FFmpeg).
 - PDF pages in the app with zoom, search and copying text, drawn on request by a separate sandboxed program (macOS, Linux).
-- Save and Open received files with an allow-list of types and a content check, with progress and Cancel; preview pictures (next and previous) and text files in the app; copy public links where the server allows them.
+- Save and Open received files with an allow-list of types and a content check, with progress and Cancel; preview pictures (zoom; arrow keys for next and previous) and text files in the app; copy public links where the server allows them.
 - A file browser per channel: a grid of pictures or a one-line list, search by name, filters by kind and sender, sort, a menu per file with **Go to message**, and saving several at once.
 
 **You**
@@ -149,19 +149,19 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 ## The numbers
 
-Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-26 at commit `f3e8a66` (the macOS bundle earlier, lines and unit tests again on 2026-12-27). Run it to refresh them.
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-29 at commit `9f1eb339`. Run it to refresh them.
 
 | What | Value |
 |---|---|
-| Lines of Rust (all crates of the project) | 111,060 in 217 files |
-| Unit tests (`cargo test --workspace`) | 1,829 |
-| Commits | 1,413 |
-| Feature specs (`specs/`) | 77 |
+| Lines of Rust (all crates of the project) | 117,560 in 232 files |
+| Unit tests (`cargo test --workspace`) | 1,937 |
+| Commits | 1,551 |
+| Feature specs (`specs/`) | 79 |
 | Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 691 |
 | Release binary (`target/release/matterless`, stripped) | 25 MB |
 | macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
 | Screenshots (`docs/screenshots/`) | 34 |
-| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | 1 on Linux, accepted for now (RUSTSEC-2026-0724, see the [changelog](CHANGELOG.md)); 4 "unmaintained" notices; see [docs/audits](docs/audits/) |
+| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | none; 4 "unmaintained" notices (0.6.0 has one more on Linux, RUSTSEC-2026-0724, see the [changelog](CHANGELOG.md)); see [docs/audits](docs/audits/) |
 
 ## Security and privacy
 
@@ -204,9 +204,10 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 
 | Path | What it is |
 |---|---|
-| `src/main.rs` | The window: the `App` state (most of it in one struct per topic, kept in the topic's file: `App::comp`, `App::pics`, `App::drafts`…), start-up and sign-out, the shared helpers, `main_ui` (a short orchestrator of one frame) and the tests |
+| `src/main.rs` | The window: the `App` state (most of it in one struct per topic, kept in the topic's file: `App::comp`, `App::pics`, `App::drafts`…), start-up and sign-out, the shared helpers, `main_ui` (a short orchestrator of one frame); its tests are in `src/tests.rs` |
 | `src/autocomplete.rs` | The suggestion list over a message box (`App::comp`): its keys, its answers from the server, and putting a choice into the text |
 | `src/pics.rs` | The pictures the app holds (`App::pics`): textures and animations with their memory caps, what is asked for, team icons |
+| `src/navigate.rs` | Opening, closing and stepping through channels, threads and teams, and remembering the last ones |
 | `src/navkeys.rs` | The keys for moving around (team, history, message box, react, details) and the list of visited channels |
 | `src/ui_frame.rs` | The start of a frame, the window-wide shortcuts, and `FrameActs`: what the panels ask for and pass to each other during a frame |
 | `src/ui_login.rs` | The sign-in page and its single sign-on part, with the answers to it |
@@ -218,7 +219,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/drain_session.rs`, `src/drain_posts.rs`, `src/drain_media.rs`, `src/drain_misc.rs`, `src/drain_windows.rs` | The event handlers by family: sign-in and session, posts and channels, pictures and uploads, presence and search, answers for windows and lists |
 | `src/worker.rs`, `src/worker/run.rs` | The worker side: the REST worker thread (ordered commands inline), the bounded background pool for slow calls (`bg`), the signed-in session, and `handle` (one `Cmd` in, `Evt`s out); `run.rs`: what each command does, one function per family |
 | `src/mediathreads.rs` | The picture, emoji and video threads of a session: one queue per kind, fetch with one retry (rate limits waited out), panic-safe decode |
-| `src/preview.rs` | The file viewer: pictures with next and previous, plain text preview with caps, public links |
+| `src/preview.rs` | The file viewer: pictures with zoom and arrow keys, plain text preview with caps, public links |
 | `src/post_view.rs` | Drawing a message: `PostView` (what the list and the thread panel hand over), `draw_post`, reaction chips, attachments, the hover quick bar, and the display cleaning of names |
 | `src/sidebar.rs` | The sidebar: `sidebar_row` with its lead picture or icon and presence dot, section titles, the order of the four lists (`sidebar_lists`), which folded channels stay hidden |
 | `src/widgets.rs` | Small shared widgets: the user's picture or coloured initials, day dividers, the labelled text field |
@@ -243,6 +244,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/launcher.rs` | Linux launcher count over D-Bus (`com.canonical.Unity.LauncherEntry`), and questions to the desktop's services; safe Rust on zbus |
 | `src/instance.rs` | Windows and Linux: one instance per user (file lock plus a token-guarded loopback port); a second launch hands its link over and exits |
 | `src/notify.rs` | Desktop notifications, and the pure rules (`decide`) that turn a post, the channel's notify props and my global ones into "notify / mark unread / mention", with whole-word keyword matching compiled once |
+| `src/missed.rs` | What arrived while the connection was down: the counts from before, what was found, and the one summary text |
 | `src/notifprefs.rs` | Notification preferences: per-channel settings state, the "Notification preferences" dialog, saving to the server, applying the rules to live posts |
 | `src/video.rs`, `src/video_proto.rs`, `video-helper/` | Video: the app side (sandboxed helper process, watchdogs, reply validation), the wire format, and the FFmpeg helper crate (poster frames and playback decoding) |
 | `src/admin/` (`mod.rs`, `confirm.rs`, `pages.rs`, `perms.rs`, `list.rs`, `users.rs`, `actions.rs`, `teams.rs`, `channels.rs`, `spaces.rs`, `stats.rs`, `charts.rs`, `checks.rs`, `system_roles.rs`, `hooks.rs`, `hooks_ui.rs`, `reports.rs`, `schemes.rs`, `schemes_edit.rs`, `schemes_team.rs`, `member.rs`, `accounts.rs`, `accounts_ui.rs`, `config.rs`, `config_fields.rs`, `config_ui.rs`, `brand.rs`, `env_actions.rs`, `crud.rs`, `oauth_apps.rs`, `plugins.rs`, `screen.rs`) | Admin console preview shell (hidden unless Settings > Advanced turns it on) (spec 060): the screen in place of the chat with its layout and leaving rules (`screen.rs`, spec 075), permission gating from the server's roles, and the shared confirmation dialog; the Users page (list, search, filters, detail) is `users.rs` and the confirmed changes to a user are `actions.rs` (their teams and sessions drawn by `member.rs`), bots, new users and signing everyone out are `accounts.rs` (requests) and `accounts_ui.rs` (pages), webhooks and slash commands are `hooks.rs` (requests) and `hooks_ui.rs` (pages), the Teams page (server-paged list, search, detail) `teams.rs` and the Channels page (the same, with type and archived filters) `channels.rs`, with their members and confirmed changes in `spaces.rs`; the Edition and License and Statistics pages are `stats.rs` (its daily bar charts `charts.rs`, the Workspace Optimization checks `checks.rs`), the Server Logs page with its downloads and the user report export `reports.rs`, the Permissions page `schemes.rs`, with changes to roles (playbook and run member roles included) and channel moderation in `schemes_edit.rs` and team override schemes in `schemes_team.rs`; the OAuth apps page is `oauth_apps.rs` and Plugin Management `plugins.rs`; what these two share with the bot, webhook and slash command pages (one confirmed change at a time, the box that shows a new secret once) is `crud.rs`; the server settings pages are a table (`config_fields.rs`) drawn by `config_ui.rs`, with reading, masking, diffing and saving in `config.rs`, the test and maintenance actions in `env_actions.rs` and the brand image in `brand.rs` (Plugin Management draws its server-wide settings the same way, above its list); what the three list pages share (state and stale-answer rules, search box, table, pager, detail sheet) is `list.rs`; the other pages come with their own beads |
@@ -252,7 +254,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/sso.rs` | Single sign-on: the server's services, the per-attempt random value, the check of the returning `mattermost://` link |
 | `src/servers.rs`, `src/servers_live.rs` | Several servers (spec 077): the list, switching, renaming, removing; and the live connection of each server that is not on screen (unread totals, notifications) |
 | `src/boot.rs` | Start-up state machine (spec 068): splash while a saved sign-in is restored, never the login form |
-| `src/attach.rs` | Attaching files: the shared checks, the early upload state of each file, thumbnails, the native file picker on its own thread, a pasted picture made into a PNG |
+| `src/attach.rs` | Attaching files: the shared checks, the early upload state of each file, thumbnails, the native file picker on its own thread, a pasted picture made into a PNG; what the picker hands back and the running of uploads |
 | `src/composer.rs`, `src/icons.rs`, `src/format.rs` | The message box (spec 062): file cards, text area or Markdown preview, the icon toolbar; painter-drawn icons; the pure Markdown-source edits of the formatting bar |
 | `src/media.rs` | Safe decoding and sizing of pictures that come from the network (avatars, attached images) |
 | `src/youtube.rs`, `src/webplayer.rs` | YouTube links: finding and validating video addresses, the preview card (thumbnail via the server's image proxy, else from `i.ytimg.com`), the in-place player and the player window, and the native web view (`wry`, macOS only) with its navigation allow-list |
@@ -310,7 +312,8 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/jumbo.rs`, `src/motion.rs` | Large emoji-only messages; the one place for motion (and Reduce motion) |
 | `src/osprefs.rs` | The system's reduced-motion, text-size and 12/24-hour settings |
 | `src/rowcache.rs` | Measured row heights and the cull for the long message lists |
-| `src/userdirs.rs`, `clippy.toml` | The user's folders, a scratch copy in a test run; the calls that are refused elsewhere ([docs/testing.md](docs/testing.md)) |
+| `src/sync.rs` | Locking a mutex that a panicked thread left behind |
+| `src/userdirs.rs`, `clippy.toml` | The user's folders, a scratch copy in a test run, and making an owner-only folder; the calls that are refused elsewhere ([docs/testing.md](docs/testing.md)) |
 | `src/testhttp.rs` | Tests: the one small HTTP server |
 | `src/testserver.rs` | Ignored integration tests against a local Mattermost ([docs/testing.md](docs/testing.md)) |
 | `src/perfbench.rs`, `src/demo.rs`, `src/demo_off.rs` | Developer tools: the headless frame-cost benchmark and its regression test; demo mode and the screenshot harness (`docs/dev-screenshots.md`), and what stands in for it in a release build |

@@ -1096,7 +1096,7 @@ fn advanced_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     heading(ui, "This app");
     o.changed |= switch_not(ui, "Check for updates", "About once a day, asks github.com for a small signed file that names the newest version. It sends no server address, name or token, and installs nothing. You can also check from About.", &mut s.no_update_check);
     let icon = if cfg!(target_os = "macos") { "Show an icon in the menu bar" } else { "Show an icon in the tray" };
-    o.changed |= kit::switch_row(ui, icon, "Off by default. The icon shows unread messages and mentions, and its menu opens or quits the app.", &mut s.tray).changed();
+    o.changed |= kit::switch_row(ui, icon, "Off by default. The icon shows unread messages and mentions, and its menu opens the app or its Settings, or quits.", &mut s.tray).changed();
     let hides = crate::tray::can_hide_windows();
     ui.indent("close_to_tray", |ui| {
         let desc = match (hides, s.tray) {

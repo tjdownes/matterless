@@ -3,6 +3,7 @@
 
 //! The threads that fetch and decode pictures, emoji and videos for a session (one queue and thread per kind, a 3-thread pool for pictures from other sites, and the video player's download thread; see `worker::Session`).
 
+use crate::sync::lock;
 use crate::api::{self, *};
 use crate::proto::{Evt, Key};
 use crate::worker::Out;
@@ -32,7 +33,7 @@ pub(crate) struct Videos {
 
 /// These files' messages are gone: forget their videos.
 pub(crate) fn forget_videos(cache: &VideoCache, ids: Vec<String>) {
-    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = lock(cache);
     c.kept.retain(|(i, _)| !ids.contains(i));
     if c.gone.len() > 5000 {
         c.gone.clear(); // (it only needs to outlive a download in flight)
@@ -42,7 +43,7 @@ pub(crate) fn forget_videos(cache: &VideoCache, ids: Vec<String>) {
 
 /// Keep `bytes` for `id` (the newest `VIDEO_CACHE_LEN` are kept) and hand back the shared copy.
 fn cache_video(cache: &VideoCache, id: &str, b: Arc<Vec<u8>>) -> Arc<Vec<u8>> {
-    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = lock(cache);
     if c.gone.contains(id) {
         return b;
     }
@@ -71,7 +72,7 @@ pub(crate) fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cach
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).kept.iter().find(|(i, _)| *i == id).map(|(_, b)| b.clone());
+            let hit = lock(&cache).kept.iter().find(|(i, _)| *i == id).map(|(_, b)| b.clone());
             let media = match hit {
                 Some(b) => Ok(Media::Memory(b)),
                 None if closed.is_on() => continue,
@@ -92,6 +93,38 @@ pub(crate) fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cach
     tx
 }
 
+/// The viewer's sharp copy of a picture: whether to try the original file first, the longest side, and what ends it.
+pub(crate) struct Sharp {
+    pub id: String,
+    pub original: bool,
+    pub side: u32,
+    pub closed: Arc<Cancel>,
+}
+
+/// Its own thread, so these big downloads hold up no other picture. The viewer cancels what it no longer shows, so only the newest runs.
+pub(crate) fn spawn_sharp_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Sharp> {
+    let (tx, rx) = channel::<Sharp>();
+    thread::spawn(move || {
+        for Sharp { id, original, side, closed } in rx {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if closed.is_on() {
+                continue;
+            }
+            let c = c.until(&closed);
+            let decode = |b: &[u8]| if closed.is_on() { Err("closed".into()) } else { media::decode_large(b, side) }.map(|p| eframe::egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data));
+            // the original has all the detail; one that is too large or of another kind leaves the server's preview
+            let full = original.then(|| with_retry(false, || closed.is_on(), || c.file_bytes(&id, media::PICTURE.max_bytes)));
+            let picture = full.and_then(|f| decode_fetched(f, decode).ok()).or_else(|| (!closed.is_on()).then(|| decode_fetched(with_retry(true, || closed.is_on(), || c.file_preview(&id)), decode).ok()).flatten());
+            if !closed.is_on() && !stop.load(Ordering::Relaxed) {
+                out.send(Evt::Sharp(id, picture));
+            }
+        }
+    });
+    tx
+}
+
 /// At most `DIRECT_FETCHES` pictures are fetched at once from other sites (no token, 8 s each, see `api::direct_image`).
 const DIRECT_FETCHES: usize = 3;
 
@@ -102,7 +135,7 @@ pub(crate) fn spawn_direct_pool(out: Out, stop: Arc<AtomicBool>) -> Sender<Key> 
         let (rx, out, stop) = (rx.clone(), out.clone(), stop.clone());
         thread::spawn(move || {
             loop {
-                let next = rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv(); // (the lock is held only while waiting for the next key)
+                let next = lock(&rx).recv(); // (the lock is held only while waiting for the next key)
                 let Ok(key) = next else { break };
                 if stop.load(Ordering::Relaxed) {
                     break;
@@ -220,6 +253,13 @@ pub(crate) fn load_picture(c: &Client, out: &Out, key: Key) {
             let picture = decode_fetched(fetched, |b| embeds::decode_for(id, b));
             answer(out, key, picture, later);
         }
+        Key::Tile(id) | Key::Thumb(id) => {
+            let small = matches!(key, Key::Thumb(_));
+            let fetched = with_retry(true, || out.closed(), || if small { c.file_thumbnail(id) } else { c.file_preview(id) });
+            let later = may_pass(&fetched);
+            let picture = decode_fetched(fetched, |b| media::decode(b, if small { &media::THUMB } else { &media::TILE }));
+            answer(out, key, picture, later);
+        }
         Key::Gif(id) => {
             // the original file, all frames; any failure falls back to the still preview (see `Evt::Animation`)
             let anim = with_retry(false, || out.closed(), || c.file_bytes(id, media::GIF_MAX_BYTES)).map_err(|e| format!("download failed: {e}")).and_then(|b| guarded("the decoder crashed", || media::decode_gif(&b)));
@@ -273,6 +313,20 @@ mod tests {
         a.cancel();
         let Ok(Evt::VideoMedia(id, Ok(Media::Memory(bytes)))) = rx.recv_timeout(std::time::Duration::from_secs(20)) else { panic!("nothing came") };
         assert_eq!((id.as_str(), &bytes[..]), ("b", &[1][..])); // and nothing of the first
+    }
+
+    #[test]
+    fn a_sharp_copy_nobody_waits_for_is_not_fetched() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(9);
+        let reply = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        let sharp = spawn_sharp_thread(Client::from_token(&crate::api::tests::serve(reply), "t").unwrap(), Out(tx, eframe::egui::Context::default(), None), Arc::default());
+        let gone = Arc::new(Cancel::default());
+        gone.cancel();
+        for (id, closed) in [("old", gone), ("new", Arc::default())] {
+            sharp.send(Sharp { id: id.into(), original: false, side: 2048, closed }).unwrap();
+        }
+        let Ok(Evt::Sharp(id, None)) = rx.recv_timeout(std::time::Duration::from_secs(20)) else { panic!("nothing came") };
+        assert_eq!(id, "new");
     }
 
     #[test]

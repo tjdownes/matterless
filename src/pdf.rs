@@ -29,7 +29,7 @@ const FILE_MAX: u64 = 32 << 20;
 const LIMITS: Limits = Limits { time: Duration::from_secs(12), rss_kib: 1 << 20 };
 
 /// Why there is no preview: see `video::beside` (a build from source may also lack the helper).
-pub const NO_HELPER: &str = if cfg!(any(target_os = "macos", target_os = "linux")) { "The program that draws PDF pages is not installed next to the app. Use Open or Save." } else { "PDF pages are shown on macOS and Linux only for now: this system has no sandbox for the PDF reader yet. Use Open or Save." };
+pub const NO_HELPER: &str = if cfg!(any(target_os = "macos", target_os = "linux")) { "The program that draws PDF pages is not installed next to the app. Use Save to get the file." } else { "PDF pages are shown on macOS and Linux only for now: this system has no sandbox for the PDF reader yet. Use Save to get the file." };
 
 pub fn helper() -> Option<&'static Path> {
     static HELPER: OnceLock<Option<PathBuf>> = OnceLock::new();

@@ -21,6 +21,8 @@ const RAW_CHARS: usize = 300;
 pub const MAX_SAVE: u64 = 100 << 20;
 /// Files asked for per page of the channel list, and the most rows one window keeps (a row is a few hundred bytes; with the longest names a hostile server can send about 2.4 KB, 12 MB in all).
 const PER_PAGE: usize = 50;
+/// Message ids in one request for their kinds (`check_posts`).
+const POSTS_ASKED: usize = 200;
 /// Files saved at once; "Save all" keeps the others waiting.
 const MAX_BUSY: usize = 4;
 const MAX_ROWS: usize = 5000;
@@ -345,14 +347,7 @@ pub fn sweep_stale() {
 /// A new private (owner only) folder for files that are opened, removed at sign-out and exit.
 pub fn make_open_dir() -> io::Result<PathBuf> {
     let dir = crate::userdirs::temp().join(format!("matterless-open-{}", unique()));
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut b = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
-    }
-    b.create(&dir)?; // not recursive, and an existing folder is an error
+    crate::userdirs::make_private(&dir)?;
     Ok(dir)
 }
 
@@ -505,6 +500,8 @@ pub struct Row {
     pub user_id: String,
     pub create_at: i64,
     pub thumb: bool,
+    /// The server calls it a video: it can be played (the helper decides what it really is).
+    pub video: bool,
 }
 
 /// Without a search engine the server does not page: whatever is asked, it answers with up to this many files, and nothing after them.
@@ -517,11 +514,27 @@ pub struct Page {
     pub sent: usize,
 }
 
+/// So many words of the search box go to the server.
+const SEARCH_WORDS: usize = 10;
+
+/// The words of what was typed, for the server and for the filter here: operators (`from:`, `-word`, quotes) are read as text.
+pub fn plain_words(typed: &str) -> String {
+    let plain = typed.replace([':', '"', '*'], " ");
+    plain.split_whitespace().map(|w| w.trim_start_matches('-')).filter(|w| !w.is_empty()).take(SEARCH_WORDS).collect::<Vec<_>>().join(" ")
+}
+
+/// `plain_words` as the file search takes them: each matches from its start.
+pub fn search_words(typed: &str) -> String {
+    plain_words(typed).split_whitespace().map(|w| format!("{w}*")).collect::<Vec<_>>().join(" ")
+}
+
 /// The request body: files in a channel (`channel_ids`, and the `in:` search operator for servers that only know that), newest
 /// first by the server's own order.
-pub fn search_body(channel: &str, channel_name: &str, page: u32) -> serde_json::Value {
+pub fn search_body(channel: &str, channel_name: &str, page: u32, words: &str) -> serde_json::Value {
     let ok = !channel_name.is_empty() && channel_name.len() <= 64 && channel_name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'));
-    json!({"terms": if ok { format!("in:{channel_name}") } else { String::new() }, "is_or_search": false, "include_deleted_channels": false, "channel_ids": [channel], "page": page, "per_page": PER_PAGE})
+    let within = if ok { format!("in:{channel_name}") } else { String::new() };
+    let terms = [within, search_words(words)].join(" ");
+    json!({"terms": terms.trim(), "is_or_search": false, "include_deleted_channels": false, "channel_ids": [channel], "page": page, "per_page": PER_PAGE})
 }
 
 /// Read the answer of the file search for `channel`: files of other channels (a server that ignores the filter) and unusable ids are
@@ -550,6 +563,7 @@ pub fn parse_page(v: &serde_json::Value, channel: &str) -> Page {
             user_id: user.to_string(),
             create_at: i["create_at"].as_i64().unwrap_or(0),
             thumb: i["has_preview_image"].as_bool().unwrap_or(false) && mime.starts_with("image/"),
+            video: mime.starts_with("video/"),
         });
         if page.rows.len() >= PER_PAGE * 2 {
             break;
@@ -596,6 +610,12 @@ struct Dlg {
     grew: bool,
     /// Pages fetched unasked in a row without filling the view: after a few, "Load more" asks (a search with few matches would walk the whole list).
     auto: u8,
+    /// The search box's text the server was last asked for, whether its answer is awaited, and whether it failed.
+    sought: String,
+    searching: bool,
+    search_failed: bool,
+    /// Files only a search brought (no page had them): they go when the box is cleared, or the list would have gaps in its dates.
+    found: HashSet<String>,
     /// What of them is shown, and how (`browser.rs`).
     look: browser::Look,
 }
@@ -622,6 +642,11 @@ pub struct State {
     /// "Save all": the files still to start (id, name as the server wrote it), and the count so far.
     queue: std::collections::VecDeque<(String, String)>,
     batch: Option<Batch>,
+    /// Files of the window whose message is not known yet (file id, message id): nothing is done with them (`check_posts`).
+    locked: HashMap<String, String>,
+    /// The message ids of them that are asked about now, and whether the last answer was an error ("Check again").
+    asked: HashSet<String>,
+    check_failed: bool,
     /// Grid or list, until the session ends.
     view: browser::View,
     pub note: Option<Note>,
@@ -632,6 +657,7 @@ pub struct State {
     seq: u64,
     /// The text shown in the viewer, and the number of the newest public link asked for.
     pub(crate) preview: Option<preview::Text>,
+    pub(crate) zoom: preview::Zoomed,
     /// The PDF in the viewer.
     pub(crate) pdf: Option<crate::pdf_view::View>,
     pub(crate) link_seq: u64,
@@ -651,6 +677,13 @@ impl State {
         let Some(d) = self.dlg.as_mut() else { return Vec::new() };
         d.look.stale = true;
         d.rows.extract_if(.., |r| posts.contains(&r.post)).map(|r| (r.post, r.id)).collect()
+    }
+
+    /// The locks of a window go with it.
+    fn unlock_window(&mut self) {
+        self.locked.clear();
+        self.asked.clear();
+        self.check_failed = false;
     }
 
     pub fn close(&mut self) {
@@ -677,6 +710,11 @@ const NOTE_H: f32 = 40.0;
 fn note_height(ui: &egui::Ui, n: &Note) -> f32 {
     let text = ui.painter().layout(n.text(), FontId::proportional(12.5), pal().muted, ui.available_width());
     (text.size().y + 28.0).max(NOTE_H)
+}
+
+/// The room `note_row` asks for (a little more than it takes).
+pub(crate) fn notes_height(fl: &State, ui: &egui::Ui) -> f32 {
+    NOTE_H * (fl.busy.len() + usize::from(!fl.queue.is_empty())) as f32 + fl.note.as_ref().map_or(0.0, |n| note_height(ui, n))
 }
 
 /// Draw a line for each file being saved, one for those waiting, and the result line; returns (show in folder clicked, dismissed, "Cancel all" clicked).
@@ -768,7 +806,7 @@ impl App {
     /// Is this file attached to a burn-on-read post that is seen by this session (`BurnState::files`, which also covers the Files window, search and the lists) or on screen? Such files are view only: no Save, no
     /// Open, so no copy of one is ever written to Downloads or to the open folder.
     pub fn is_burn_file(&self, id: &str) -> bool {
-        self.burn.files.borrow().contains(id) || self.burn_files_shown().any(|f| f == id)
+        self.burn.files.borrow().contains(id) || self.fl.locked.contains_key(id) || self.burn_files_shown().any(|f| f == id)
     }
 
     /// Ids of the files of the burn-on-read posts loaded now.
@@ -929,8 +967,9 @@ impl App {
         let (Some(channel), Some(team)) = (self.current.clone(), self.team_id().map(str::to_string)) else { return };
         let (title, name) = self.channels.iter().find(|c| c.id == channel).map_or_else(|| ("this channel".to_string(), String::new()), |c| (clean_name(&self.label(c)), c.name.clone()));
         self.fl.seq += 1;
+        self.fl.unlock_window();
         self.fl.dlg = Some(Dlg { channel: channel.clone(), title: format!("Files in {title}"), loading: true, ..Default::default() });
-        self.cmd(Cmd::ChannelFiles { team, channel, name, page: 0, seq: self.fl.seq });
+        self.cmd(Cmd::ChannelFiles { team, channel, name, words: String::new(), page: 0, seq: self.fl.seq });
     }
 
     /// Screenshot scenes: the list as if the server had answered.
@@ -940,6 +979,61 @@ impl App {
             let seq = self.fl.seq;
             self.on_channel_files(c, 0, seq, Ok(Page { sent: rows.len(), rows }));
         }
+    }
+
+    /// A file says nothing about its message. So where burn-on-read is offered, a file (file id, message id) of a message not held here is
+    /// locked like a burn-on-read one until the server has said what its message is.
+    fn check_posts(&mut self, new: &[(String, String)]) {
+        if !self.caps.burn {
+            return;
+        }
+        // (one pass over the loaded messages, however many files: not one search per file)
+        let wanted: HashSet<&str> = new.iter().map(|f| f.1.as_str()).collect();
+        let loaded = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter()));
+        let held: HashMap<&str, bool> = loaded.filter(|p| wanted.contains(p.id.as_str())).map(|p| (p.id.as_str(), crate::priority::is_burn(p))).collect();
+        for (file, post) in new.iter().filter(|f| !f.1.is_empty()) {
+            match held.get(post.as_str()) {
+                Some(true) => _ = self.burn.files.borrow_mut().insert(file.clone()),
+                Some(false) => {}
+                None => _ = self.fl.locked.insert(file.clone(), post.clone()),
+            }
+        }
+        // (all that are still locked and not asked about already: one that was not answered is asked for again)
+        let ids: HashSet<&String> = self.fl.locked.values().filter(|p| !self.fl.asked.contains(*p)).collect();
+        let ids: Vec<String> = ids.into_iter().cloned().collect();
+        // (all of them now: asking again from the answer would loop on the messages the server leaves out)
+        for ids in ids.chunks(POSTS_ASKED) {
+            self.fl.asked.extend(ids.iter().cloned());
+            self.fl.check_failed = false;
+            self.cmd(Cmd::PostKinds { ids: ids.to_vec(), seq: self.fl.seq });
+        }
+    }
+
+    /// Burn on read came on while the window is open: what it lists is checked like a new page.
+    pub(crate) fn check_listed_posts(&mut self) {
+        let rows: Vec<(String, String)> = self.fl.dlg.iter().flat_map(|d| &d.rows).map(|r| (r.id.clone(), r.post.clone())).collect();
+        self.check_posts(&rows);
+    }
+
+    /// The server's answer to `check_posts`. A message it leaves out, or an error, keeps the file locked.
+    pub fn on_post_kinds(&mut self, seq: u64, ids: &[String], result: Result<Vec<Post>, String>) {
+        if seq != self.fl.seq {
+            return;
+        }
+        ids.iter().for_each(|id| _ = self.fl.asked.remove(id));
+        let Ok(posts) = result else {
+            self.fl.check_failed = true;
+            return;
+        };
+        let burns: HashMap<&str, bool> = posts.iter().map(|p| (p.id.as_str(), crate::priority::is_burn(p))).collect();
+        let mut burning = self.burn.files.borrow_mut();
+        self.fl.locked.retain(|file, post| {
+            let Some(&burn) = burns.get(post.as_str()) else { return true };
+            if burn {
+                burning.insert(file.clone());
+            }
+            false
+        });
     }
 
     /// The next page (`retry` false) or the page that failed, again (`retry` true; also the first page).
@@ -957,7 +1051,57 @@ impl App {
         }
         let (channel, page) = (d.channel.clone(), d.page);
         let name = self.channels.iter().find(|c| c.id == channel).map(|c| c.name.clone()).unwrap_or_default();
-        self.cmd(Cmd::ChannelFiles { team, channel, name, page, seq });
+        self.cmd(Cmd::ChannelFiles { team, channel, name, words: String::new(), page, seq });
+    }
+
+    /// Ask the server for the files whose name has these words, also those not loaded yet; they join the list.
+    /// shortcut: the first page of matches only (50, or what a server without a search engine sends); "Load more" walks the list for the rest.
+    fn search_files(&mut self, words: String) {
+        let Some(team) = self.team_id().map(str::to_string) else { return };
+        let seq = self.fl.seq;
+        let Some(d) = self.fl.dlg.as_mut() else { return };
+        (d.sought, d.searching, d.search_failed) = (words.clone(), true, false);
+        let channel = d.channel.clone();
+        let name = self.channels.iter().find(|c| c.id == channel).map(|c| c.name.clone()).unwrap_or_default();
+        self.cmd(Cmd::ChannelFiles { team, channel, name, words, page: 0, seq });
+    }
+
+    /// The server's answer to `search_files`.
+    pub fn on_files_found(&mut self, channel: String, seq: u64, result: Result<Page, String>) {
+        if seq != self.fl.seq {
+            return;
+        }
+        let Some(d) = self.fl.dlg.as_mut().filter(|d| d.channel == channel && d.searching) else { return };
+        d.searching = false;
+        match result {
+            Err(_) => d.search_failed = true, // (the loaded files are still searched, and the window says so)
+            Ok(p) => {
+                let known: HashSet<&str> = d.rows.iter().map(|r| r.id.as_str()).collect();
+                let new: Vec<String> = p.rows.iter().filter(|r| !known.contains(r.id.as_str())).map(|r| r.id.clone()).collect();
+                d.found.extend(new);
+                self.add_files(p.rows);
+            }
+        }
+    }
+
+    /// Put rows into the open window, newest first: never a file twice, one that is gone, or more than `MAX_ROWS`.
+    fn add_files(&mut self, rows: Vec<Row>) {
+        let Some(d) = self.fl.dlg.as_mut() else { return };
+        let (mut who, mut new) = (Vec::new(), Vec::new());
+        let known: HashSet<String> = d.rows.iter().map(|r| r.id.clone()).collect(); // (not a pass over the rows per new one)
+        for r in rows {
+            if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.dels.ids.contains(&r.post) && !known.contains(&r.id) {
+                who.push(r.user_id.clone());
+                new.push((r.id.clone(), r.post.clone()));
+                d.rows.push(r);
+            }
+        }
+        d.rows.sort_by_key(|r| std::cmp::Reverse(r.create_at));
+        d.look.stale = true;
+        self.check_posts(&new);
+        for u in who.into_iter().filter(|u| !u.is_empty()) {
+            self.lookup(&u);
+        }
     }
 
     pub fn on_channel_files(&mut self, channel: String, page: u32, seq: u64, result: Result<Page, String>) {
@@ -972,22 +1116,14 @@ impl App {
             }
             Ok(p) => {
                 d.error = None;
-                let (before, mut who) = (d.rows.len(), Vec::new());
-                let known: HashSet<String> = d.rows.iter().map(|r| r.id.clone()).collect(); // (not a pass over the rows per new one)
-                for r in p.rows {
-                    if d.rows.len() < MAX_ROWS && !self.burn.gone_files.contains(&r.id) && !self.dels.ids.contains(&r.post) && !known.contains(&r.id) {
-                        who.push(r.user_id.clone());
-                        d.rows.push(r);
-                    }
-                }
-                d.grew = d.rows.len() > before;
-                d.rows.sort_by_key(|r| std::cmp::Reverse(r.create_at));
-                d.look.stale = true;
                 // more than was asked for: everything the server will ever list
-                d.more = p.sent == PER_PAGE && d.rows.len() < MAX_ROWS;
                 d.cut |= p.sent >= UNPAGED;
-                for u in who.into_iter().filter(|u| !u.is_empty()) {
-                    self.lookup(&u);
+                p.rows.iter().for_each(|r| _ = d.found.remove(&r.id));
+                let (full, before) = (p.sent == PER_PAGE, d.rows.len());
+                self.add_files(p.rows);
+                if let Some(d) = self.fl.dlg.as_mut() {
+                    d.grew = d.rows.len() > before;
+                    d.more = full && d.rows.len() < MAX_ROWS;
                 }
             }
         }

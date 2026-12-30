@@ -136,7 +136,7 @@ impl Read for Deadline<'_> {
 fn token() -> io::Result<String> {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).map_err(io::Error::other)?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    Ok(update_core::hex(&b))
 }
 
 fn send(dir: &Path, link: Option<&str>) -> io::Result<()> {

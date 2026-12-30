@@ -4,7 +4,8 @@
 //! Decoding of pictures that come from the network. Everything here treats the bytes as hostile: strict size limits, only PNG and
 //! JPEG, and a hard cap on the decoded dimensions and memory so a tiny file cannot claim a gigantic image.
 
-use std::{io::Cursor, sync::{Mutex, MutexGuard, PoisonError}};
+use crate::sync::lock;
+use std::{io::Cursor, sync::{Mutex, MutexGuard}};
 
 /// A decoded picture: RGBA, 8 bits per channel.
 pub struct Rgba {
@@ -33,6 +34,25 @@ pub struct Limits {
 pub const AVATAR: Limits = Limits { max_bytes: 1 << 20, max_side: 2048, max_alloc: 32 << 20, out_side: 96, square: true, gif: false, webp: false };
 pub const PICTURE: Limits = Limits { max_bytes: 8 << 20, max_side: 4096, max_alloc: 96 << 20, out_side: 1024, square: false, gif: false, webp: true };
 
+/// The viewer's own copy of the one picture it shows, so that zooming shows real detail (at most what the GPU takes).
+const LARGE_SIDE: u32 = 4096;
+
+pub fn decode_large(bytes: &[u8], max_texture_side: u32) -> Result<Rgba, String> {
+    // (this may be the original file, whose progressive coefficients count too)
+    decode(bytes, &Limits { max_alloc: PICTURE.max_alloc.saturating_sub(progressive_extra(bytes)), out_side: LARGE_SIDE.min(max_texture_side), ..PICTURE })
+}
+
+/// How the camera was held (an original file says so; the server's preview is already turned).
+fn orientation(bytes: &[u8]) -> Option<image::metadata::Orientation> {
+    use image::ImageDecoder;
+    image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?.orientation().ok()
+}
+
+/// A tile of the Files window: the server's preview, kept small (a grid tile is under 200 pt wide).
+pub const TILE: Limits = Limits { out_side: 384, ..PICTURE };
+/// The server's own thumbnail of an attached image (120 x 100), for the 32 pt pictures of the Files window's list.
+pub const THUMB: Limits = Limits { max_bytes: 1 << 20, max_side: 1024, max_alloc: 16 << 20, webp: false, ..TILE };
+
 /// A webhook's picture: fetched like a link picture, kept at avatar size.
 pub const ICON: Limits = Limits { out_side: 96, square: true, ..PICTURE };
 
@@ -54,14 +74,15 @@ pub fn decode_picture(bytes: &[u8]) -> Result<Rgba, String> {
 static BIG: Mutex<()> = Mutex::new(());
 
 fn one_big() -> MutexGuard<'static, ()> {
-    BIG.lock().unwrap_or_else(PoisonError::into_inner) // (a decoder that panicked left nothing behind)
+    lock(&BIG) // (a decoder that panicked left nothing behind)
 }
 
 pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     if bytes.is_empty() || bytes.len() as u64 > lim.max_bytes {
         return Err("picture is empty or too large".into());
     }
-    let _one = (lim.max_alloc >= PICTURE.max_alloc).then(one_big);
+    let large = lim.out_side > PICTURE.out_side;
+    let _one = (large || lim.max_alloc >= PICTURE.max_alloc).then(one_big);
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let ok = match reader.format() {
         Some(image::ImageFormat::Png | image::ImageFormat::Jpeg) => true,
@@ -72,7 +93,8 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     if !ok {
         // say what it looks like instead (the first bytes tell a WebP or AVIF from garbage)
         let head: String = bytes.iter().take(12).map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
-        return Err(format!("not a supported picture (PNG, JPEG{}; it starts with \"{head}\")", if lim.webp { ", GIF, WebP" } else { "" }));
+        let (gif, webp) = (if lim.gif { ", GIF" } else { "" }, if lim.webp { ", WebP" } else { "" });
+        return Err(format!("not a supported picture (PNG, JPEG{gif}{webp}; it starts with \"{head}\")"));
     }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(lim.max_side);
@@ -90,7 +112,11 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
         img = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
     }
     // only ever shrink: `thumbnail` would also enlarge a small picture
-    let small = if img.width() > lim.out_side || img.height() > lim.out_side { img.thumbnail(lim.out_side, lim.out_side) } else { img }.to_rgba8();
+    let mut small = if img.width() > lim.out_side || img.height() > lim.out_side { img.thumbnail(lim.out_side, lim.out_side) } else { img };
+    if let Some(turn) = large.then(|| orientation(bytes)).flatten() {
+        small.apply_orientation(turn);
+    }
+    let small = small.into_rgba8();
     Ok(Rgba { width: small.width() as usize, height: small.height() as usize, data: small.into_raw() })
 }
 
@@ -344,6 +370,14 @@ pub fn human_size(bytes: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_viewers_copy_keeps_the_detail_up_to_the_gpus_limit() {
+        let mut png = Cursor::new(Vec::new());
+        image::RgbaImage::new(2000, 10).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let wide = |side| decode_large(png.get_ref(), side).unwrap().width;
+        assert_eq!((decode_picture(png.get_ref()).unwrap().width, wide(8192), wide(1500)), (1024, 2000, 1500));
+    }
 
     #[test]
     fn a_progressive_jpeg_counts_the_coefficients_the_decoder_keeps() {

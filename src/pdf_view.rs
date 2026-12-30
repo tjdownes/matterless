@@ -6,6 +6,7 @@
 //! old one stands in for it.
 
 use crate::api::CancelOnDrop;
+use crate::icons::Icon;
 use crate::pdf::{Answer, Ask, NO_HELPER, helper};
 use crate::pdf_proto::{FULL_MAX, part};
 use crate::pdf_text::{Span, Text};
@@ -30,6 +31,24 @@ const A4: (u32, u32) = (59_500, 84_200);
 
 /// Nothing in the scroll area is lower or narrower, in points: egui panics when a scroll bar that is pressed gets shorter than its handle.
 const LEAST: f32 = 24.0;
+
+/// Zoom out, the percentage and zoom in, with the keys `-` and `+` (not while a text box has them): the zoom asked for, if any.
+/// `most`: the largest that can be shown. No `percent`: nothing to zoom yet, the buttons keep their places.
+pub(crate) fn zoom_buttons(ui: &mut egui::Ui, percent: Option<f32>, most: f32) -> Option<f32> {
+    let free = !ui.ctx().text_edit_focused();
+    let key = |ui: &egui::Ui, k| free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+    let less = percent.and_then(|p| ZOOMS.iter().rev().find(|z| **z < p * 0.99));
+    let more = percent.and_then(|p| ZOOMS.iter().find(|z| **z > p * 1.01 && **z <= most));
+    let mut to = None;
+    if crate::icons::step(ui, Icon::ZoomOut, "Zoom out", "Zoom out (-)", less.is_some()).clicked() | key(ui, Key::Minus) {
+        to = less;
+    }
+    ui.add_sized([44.0, 20.0], egui::Label::new(crate::kit::muted(&percent.map_or(String::new(), |p| format!("{p:.0}%"))))); // (a fixed width: the buttons stay put)
+    if crate::icons::step(ui, Icon::ZoomIn, "Zoom in", "Zoom in (+)", more.is_some()).clicked() | key(ui, Key::Plus) | key(ui, Key::Equals) {
+        to = more;
+    }
+    to.copied()
+}
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Zoom {
@@ -62,6 +81,8 @@ pub struct View {
     /// Of the page drawn last: most often the next one has the same.
     size: Option<(u32, u32)>,
     zoom: Zoom,
+    /// The zoom as last shown, in percent, and the longer side of the page in pixels at one percent (0 until then).
+    at: (f32, f32),
     /// The longer side of the page as it was last shown, in pixels, and how far it was scrolled.
     was: (usize, u32, Vec2),
     /// What is missing on the screen.
@@ -222,10 +243,15 @@ impl View {
             self.wanted = crate::kit::primary(ui, "Preview", true);
             return;
         }
+        self.wish = None;
+        if self.pages > 0 {
+            self.keys(ui, burn);
+            self.bar(ui, burn);
+        }
         // what is shown, in pixels: never more than one part of the page can hold
         let ppp = ui.ctx().pixels_per_point();
         let most = MAX_SIDE as f32 / ppp - 10.0;
-        let room = vec2((ui.available_width() - ui.spacing().scroll.allocated_width()).clamp(LEAST, most), height.clamp(LEAST, most));
+        let room = vec2((ui.available_width() - ui.spacing().scroll.allocated_width()).clamp(LEAST, most), height.min(ui.available_height()).clamp(LEAST, most));
         let size = *self.sizes.get(&self.page).or(self.size.as_ref()).unwrap_or(&A4);
         let points = vec2(size.0 as f32, size.1 as f32) / 100.0;
         let fit = room.x / points.x;
@@ -235,11 +261,7 @@ impl View {
             Zoom::Percent(p) => p / 100.0,
         };
         let side = (points.max_elem() * k * ppp).round().clamp(1.0, FULL_MAX as f32) as u32;
-        self.wish = None;
-        if self.pages > 0 {
-            self.keys(ui, burn);
-            self.bar(ui, side as f32 / ppp / points.max_elem() * 100.0, points.max_elem() * ppp / 100.0, burn);
-        }
+        self.at = (side as f32 / ppp / points.max_elem() * 100.0, points.max_elem() * ppp / 100.0);
         if let Some((_, why)) = self.failed.as_ref().filter(|(n, _)| *n == self.page) {
             muted(ui, &format!("{} cannot be shown here: {why}.", if self.pages == 0 { "This PDF" } else { "This page" }));
             if ui.button("Try again").clicked() {
@@ -302,41 +324,34 @@ impl View {
         }
     }
 
-    /// The buttons above the page. `percent` is the zoom now, `pixels` the longer side of the page at one percent.
-    fn bar(&mut self, ui: &mut egui::Ui, percent: f32, pixels: f32, burn: bool) {
-        let text = |ui: &mut egui::Ui, t: &str| drop(ui.label(crate::kit::muted(t)));
-        let free = !ui.ctx().text_edit_focused();
-        let key = |ui: &egui::Ui, k| free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        ui.horizontal_wrapped(|ui| {
-            if self.pages > 1 {
+    /// The zoom buttons for the viewer's toolbar, with their keys; out of reach until there is a page.
+    pub(crate) fn zoom_bar(&mut self, ui: &mut egui::Ui) {
+        let (percent, pixels) = self.at;
+        let ready = self.pages > 0 && percent.is_finite() && percent > 0.0;
+        if let Some(to) = zoom_buttons(ui, ready.then_some(percent), FULL_MAX as f32 / pixels) {
+            self.set_zoom(Zoom::Percent(to));
+        }
+        let free = ready && !ui.ctx().text_edit_focused();
+        for (z, icon, name, k, tip) in [(Zoom::Width, Icon::FitWidth, "Fit width", Key::Num0, "Fit width (0)"), (Zoom::Page, Icon::FitPage, "Fit page", Key::Num9, "Fit page (9)")] {
+            if crate::icons::button(ui, icon, name, tip, ready && self.zoom == z, ready).clicked() || free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, k)) {
+                self.set_zoom(z);
+            }
+        }
+    }
+
+    /// The page buttons and the search box above the page.
+    fn bar(&mut self, ui: &mut egui::Ui, burn: bool) {
+        if self.pages > 1 {
+            ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(self.page > 0, egui::Button::new("Previous page")).on_hover_text("Left arrow").clicked() {
                     self.turn(self.page.saturating_sub(1));
                 }
                 if ui.add_enabled(self.page + 1 < self.pages, egui::Button::new("Next page")).on_hover_text("Right arrow").clicked() {
                     self.turn(self.page + 1);
                 }
-                text(ui, &format!("Page {} of {}{}", self.page + 1, self.pages, if self.pages == PAGES_MAX { " (later pages are not shown)" } else { "" }));
-                ui.separator();
-            }
-            let less = ZOOMS.iter().rev().find(|z| **z < percent * 0.99);
-            let more = ZOOMS.iter().find(|z| **z > percent * 1.01 && **z * pixels <= FULL_MAX as f32);
-            if (ui.add_enabled(less.is_some(), egui::Button::new("Zoom out")).on_hover_text("-").clicked() || key(ui, Key::Minus))
-                && let Some(z) = less
-            {
-                self.set_zoom(Zoom::Percent(*z));
-            }
-            if (ui.add_enabled(more.is_some(), egui::Button::new("Zoom in")).on_hover_text("+").clicked() || key(ui, Key::Plus) | key(ui, Key::Equals))
-                && let Some(z) = more
-            {
-                self.set_zoom(Zoom::Percent(*z));
-            }
-            text(ui, &format!("{percent:.0}%"));
-            for (z, name, k, tip) in [(Zoom::Width, "Fit width", Key::Num0, "0"), (Zoom::Page, "Fit page", Key::Num9, "9")] {
-                if ui.selectable_label(self.zoom == z, name).on_hover_text(tip).clicked() || key(ui, k) {
-                    self.set_zoom(z);
-                }
-            }
-        });
+                ui.label(crate::kit::muted(&format!("Page {} of {}{}", self.page + 1, self.pages, if self.pages == PAGES_MAX { " (later pages are not shown)" } else { "" })));
+            });
+        }
         ui.horizontal(|ui| {
             let id = ui.make_persistent_id("pdf_find");
             if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
@@ -480,7 +495,10 @@ mod tests {
 
     fn frame_of(ctx: &egui::Context, v: &mut View, events: Vec<Event>, burn: bool) -> egui::FullOutput {
         let input = egui::RawInput { screen_rect: Some(VIEW), events, ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| v.ui(ui, 500.0, burn));
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.horizontal(|ui| v.zoom_bar(ui));
+            v.ui(ui, 500.0, burn);
+        });
         out.textures_delta.clear();
         out
     }

@@ -658,7 +658,7 @@ pub fn post_labels(ui: &mut egui::Ui, p: &Post, burn: &Burn, me: &str, st: &Burn
         match burn {
             Burn::Mine => {
                 tag(ui, Icon::Flame, "BURN ON READ", pal().error, false);
-                let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+                let wall = crate::store::unix_ms();
                 let a = AuthorView::of_post(p, me, st.members.get(&p.channel_id).copied(), st.skew, wall);
                 tag_tip(ui, Icon::Eye, &a.read_text(), pal().muted, false, Some(&|| a.read_tip()));
                 if let (Some(text), Some(again)) = (a.left_text(), a.repaint_ms()) {
@@ -773,7 +773,7 @@ impl BurnState {
     }
 
     pub fn note_server_time(&mut self, server_now: i64) {
-        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
+        let wall = crate::store::unix_ms();
         self.skew = Some(skew_ms(server_now, wall));
     }
 }

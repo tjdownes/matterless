@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TJ Downes
 
 //! The tray (menu bar) icon and "closing the window hides it there" (spec 076). Both are off by default. The icon shows the same unread
-//! and mention state as the taskbar badge, and offers Open and Quit. The platform code is `tray-icon` (on Linux its StatusNotifierItem
+//! and mention state as the taskbar badge, and offers Open, Settings and Quit. The platform code is `tray-icon` (on Linux its StatusNotifierItem
 //! backend over D-Bus, so no GTK).
 
 use super::*;
@@ -15,6 +15,7 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 pub struct Signals {
     /// Bring the window up: tray "Open", a second launch, a Dock click.
     show: AtomicBool,
+    settings: AtomicBool,
     /// The next close request is a real quit, not the window's close button.
     quit: AtomicBool,
 }
@@ -23,6 +24,11 @@ impl Signals {
     pub fn show(&self, ctx: &egui::Context) {
         self.show.store(true, Ordering::Relaxed);
         ctx.request_repaint(); // wakes an idle or hidden app so `logic` runs
+    }
+
+    fn settings(&self, ctx: &egui::Context) {
+        self.settings.store(true, Ordering::Relaxed);
+        self.show(ctx);
     }
 
     /// Quit the app. Every quit must come through here: a bare `Close` only hides the window when "close to tray" is on.
@@ -74,9 +80,11 @@ fn tray_shown() -> bool {
 /// shortcut: an icon without a name counts as shown, cut off or not, also when its name has left the bus. `ksni` takes none in a Flatpak or
 /// Snap, nor when a program from a Snap (a terminal, an editor) started the app; ask `tray-icon` for the icon's address once it tells.
 #[cfg(any(test, target_os = "linux"))]
-fn icon_answers(names: &[String], pid: u32, answers: impl FnOnce(&str) -> bool) -> bool {
-    let mine = format!("org.kde.StatusNotifierItem-{pid}-");
-    names.iter().any(|n| n == "org.kde.StatusNotifierWatcher") && names.iter().find(|n| n.starts_with(&mine)).is_none_or(|n| answers(n))
+fn icon_answers(names: &[String], pid: u32, mut answers: impl FnMut(&str) -> bool) -> bool {
+    let prefix = format!("org.kde.StatusNotifierItem-{pid}-");
+    // every one: a cut icon can keep its name on the bus beside the one made after it
+    let mut mine = names.iter().filter(|n| n.starts_with(&prefix)).peekable();
+    names.iter().any(|n| n == "org.kde.StatusNotifierWatcher") && (mine.peek().is_none() || mine.any(|n| answers(n)))
 }
 
 /// The app icon, with the taskbar badge (`taskbar_badge::overlay_bitmap`) over its bottom right quarter when something waits.
@@ -117,6 +125,7 @@ fn listen(signals: Arc<Signals>, ctx: egui::Context) {
         let (s, c) = (signals.clone(), ctx.clone());
         MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| match e.id.0.as_str() {
             "open" => s.show(&c),
+            "settings" => s.settings(&c),
             "quit" => s.quit(&c),
             _ => {}
         })));
@@ -136,7 +145,7 @@ fn build(label: &str) -> Result<TrayIcon, String> {
         return Err("a test run shows no icon".into());
     }
     let menu = Menu::new();
-    for (id, text) in [("open", "Open matterless"), ("quit", "Quit matterless")] {
+    for (id, text) in [("open", "Open matterless"), ("settings", "Settings…"), ("quit", "Quit matterless")] {
         menu.append(&MenuItem::with_id(id, text, true, None)).map_err(|e| e.to_string())?;
     }
     let mut b = TrayIconBuilder::new().with_id("matterless").with_menu(Box::new(menu)).with_tooltip(desktop::window_title(label)).with_menu_on_left_click(cfg!(target_os = "macos"));
@@ -147,6 +156,16 @@ fn build(label: &str) -> Result<TrayIcon, String> {
 }
 
 impl App {
+    /// `tray_shown`, after one try at a new icon on Linux when the one there is does not show or answer (its connection was cut).
+    fn icon_usable(&mut self, ctx: &egui::Context) -> bool {
+        tray_shown()
+            || cfg!(target_os = "linux") && {
+                self.tray.icon = None;
+                self.sync_icon(ctx);
+                self.tray.icon.is_some() && tray_shown()
+            }
+    }
+
     pub(crate) fn show_window(&mut self, ctx: &egui::Context) {
         // nothing is read here: a link or a click may be about to open another channel (the console reads what it covers when it closes)
         if (std::mem::take(&mut self.tray.hidden) | std::mem::take(&mut self.tray.withheld)) && !self.admin_open() {
@@ -165,8 +184,9 @@ impl App {
         }
         let quit = self.tray.signals.quit.swap(false, Ordering::Relaxed);
         // shortcut: on Linux this asks the session bus on the UI thread, when the icon is made and at each click of the close button:
-        // two questions of at most 1 s each (the second only waits when the icon is cut off), and no limit on connecting, if nothing did before
-        if !quit && self.settings.tray && self.settings.close_to_tray && self.tray.icon.is_some() && can_hide_windows() && tray_shown() {
+        // at most 1 s for each of this process's icon names until one answers, so 1 s more for every icon cut off earlier that kept its name
+        // (and again for the new one made when none answers), and no limit on connecting, if nothing did before
+        if !quit && self.settings.tray && self.settings.close_to_tray && self.tray.icon.is_some() && can_hide_windows() && self.icon_usable(ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // hiding a full-screen window leaves an empty Space on a Mac: the first close only leaves full screen
             if ctx.input(|i| i.viewport().fullscreen == Some(true)) {
@@ -185,7 +205,7 @@ impl App {
     /// settled, and only if the same channel is still there. A channel that was opened instead has been read by opening it.
     fn read_after_show(&mut self) {
         use permalink::Jump;
-        if self.tray.withheld {
+        if self.tray.withheld || !self.window_focused {
             return;
         }
         if self.jump.as_ref().is_some_and(Jump::asking) || matches!(self.jump, Some(Jump::Switching { .. } | Jump::Finding { .. } | Jump::Joining { .. } | Jump::Resolving { .. })) {
@@ -201,6 +221,10 @@ impl App {
     pub(crate) fn tray_tick(&mut self, ctx: &egui::Context) {
         if self.tray.signals.show.swap(false, Ordering::Relaxed) {
             self.show_window(ctx);
+        }
+        // signed out or with a dialog open (which Settings could discard), the item only brings the app up
+        if self.tray.signals.settings.swap(false, Ordering::Relaxed) && self.me.is_some() && !self.over_admin() {
+            self.settings_open.get_or_insert_default();
         }
         self.sync_icon(ctx);
         self.read_after_show();
@@ -272,6 +296,11 @@ mod tests {
         assert!(shown(&[other, watcher], false), "no name of ours: started from a Snap");
         assert!(!shown(&[other, mine], true), "nothing shows it");
         assert!(!shown(&[], true), "the bus did not answer");
+        // a cut icon's name stays beside the new one's, whichever the bus lists first
+        let new = "org.kde.StatusNotifierItem-12-3".to_string();
+        for names in [vec![watcher.to_string(), mine.to_string(), new.clone()], vec![watcher.to_string(), new.clone(), mine.to_string()]] {
+            assert!(icon_answers(&names, 12, |item| item == new));
+        }
     }
 
     #[test]
@@ -347,6 +376,23 @@ mod tests {
         app.open_channel(demo::MAIN.into());
         app.tray_tick(&ctx);
         assert_eq!(read(), [demo::MAIN.to_string()]);
+    }
+
+    #[test]
+    fn settings_from_the_icon_bring_the_window_up_with_settings_open() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        for signed_in in [false, true] {
+            app.me = signed_in.then(demo::me);
+            app.tray.hidden = true;
+            app.tray.signals.settings(&ctx);
+            app.tray_tick(&ctx);
+            assert_eq!((app.tray.hidden, app.settings_open.is_some()), (false, signed_in));
+        }
+        (app.settings_open, app.about) = (None, true);
+        app.tray.signals.settings(&ctx);
+        app.tray_tick(&ctx);
+        assert!(app.settings_open.is_none());
     }
 
     #[test]

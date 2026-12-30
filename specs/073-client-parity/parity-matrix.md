@@ -265,7 +265,7 @@ Web list from the product docs, not tested. matterless's list is in `docs/help.m
 | PDF, text, code and audio preview inside the app | partial; server-tested | `GET /files/{f}` | | P3 | text and code (`src/preview.rs`); PDF pages (`src/pdf.rs`, `pdf-helper/`) with zoom, search and copying text (`mtl-8tmb`), macOS and Linux (Windows: no sandbox yet); audio in the player, macOS only (other systems `mtl-ff4v.1`); `mtl-d0td` |
 | Copy public link | have; server-tested | `GET /files/{f}/link` | | | help.md "Saving and opening files"; server setting `EnablePublicLink` |
 | Native save-as dialog | have | | | P3 | `mtl-5tq` |
-| Files of a channel, search | have; server-tested | `POST /teams/{t}/files/search` | | | spec 054 |
+| Files of a channel, search | have; server-tested | `POST /teams/{t}/files/search` | | | spec 054, 078; the search box also sends its words to the server (one word prefix run against the test server) |
 
 ## 15. Performance and offline behaviour
 

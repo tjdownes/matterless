@@ -3,8 +3,6 @@
 
 //! Recently used reaction emoji, shared with the Mattermost web app through the `recent_emojis` preference (a JSON list of
 //! `{"name": "smile", "usageCount": 3}`). The three most used show in the quick bar on a message.
-//! shortcut: the preference's category and name follow the web app as remembered (category `recent_emojis`, name = my user id); if a
-//! server keeps it elsewhere the list simply stays local to this session. Not checked against a live server.
 
 use crate::api::valid_emoji_name;
 

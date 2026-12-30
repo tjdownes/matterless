@@ -8,6 +8,7 @@
 # The private key comes from the environment variable UPDATE_SIGNING_KEY (the text of update-signing.key; never a file in the repository).
 # Without it the manifest is written unsigned and the script says so (REQUIRE_SIGNING=1 makes that an error, as in CI).
 # The signature is then checked against the public key compiled into the app (src/update_key.rs): a mismatch fails.
+# For the one release that carries a new key, UPDATE_VERIFY_KEY is the old public key, the one installed copies check with.
 set -eu
 [ $# -eq 3 ] || { echo "usage: $0 <assets-dir> <version> <notes-file>" >&2; exit 2; }
 dir=$1 version=$2 notes=$3
@@ -21,5 +22,5 @@ if [ -z "${UPDATE_SIGNING_KEY:-}" ]; then
   exit 0
 fi
 printf '%s\n' "$UPDATE_SIGNING_KEY" | "$tool" sign "$dir/latest.json" --key -
-pub=$(sed -n 's/^pub const UPDATE_PUBLIC_KEY: &str = "\(.*\)";.*/\1/p' src/update_key.rs)
+pub=${UPDATE_VERIFY_KEY:-$(sed -n 's/^pub const UPDATE_PUBLIC_KEY: &str = "\(.*\)";.*/\1/p' src/update_key.rs)}
 "$tool" verify "$dir/latest.json" --pub "$pub"
