@@ -16,7 +16,7 @@ pub mod sp {
     pub const S4: f32 = 16.0;
 }
 
-pub const TITLE: f32 = 18.0;
+pub const TITLE: f32 = 20.0;
 pub const SECTION: f32 = 14.0;
 pub const CAPTION: f32 = 12.0;
 pub const CONTROL_H: f32 = 32.0;
@@ -170,6 +170,7 @@ pub fn danger(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
 /// click outside, None while it is open. `body` draws the text and says whether the action may be pressed now.
 pub fn confirm(host: &egui::Ui, d: crate::dialog::Dialog, label: &str, destroys: bool, body: impl FnOnce(&mut egui::Ui) -> bool) -> Option<bool> {
     let (mut ready, mut go, mut cancel) = (false, false, false);
+    let d = if destroys { d.destroys() } else { d };
     let out = d.actions().show(host, |ui, dlg| {
         dlg.body(ui, |ui, _| ready = body(ui));
         dlg.footer(ui, |ui| {

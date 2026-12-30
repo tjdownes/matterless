@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **New dialog design ("Tether").** Every window has a new frame, and a question about a message, channel, team, server, category, member, emoji, session or scheduled message keeps that thing lit, with a line to the question. Renaming and removing a server now use the same window as everything else.
 - **Updates:** the About window now has the Install update (or Download) button itself, next to "Check for updates". Before, it only said a version was available, and the button was in a bar you saw only after closing the window; the signed-out screen and "Check for updates" switched off in Settings never showed the bar at all.
 - The file viewer and the video and sound player are now one steady size that follows the window, whatever they show.
 - The viewer has a zoom toolbar (also keys `+`, `-`, `0`) for pictures and PDF pages; a zoomed picture can be scrolled, dragged, or moved with Up/Down and Shift+Left/Right, and shows real detail (up to 4096 pixels a side).

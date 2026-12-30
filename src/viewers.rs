@@ -45,7 +45,7 @@ impl App {
             (None, true) => "Delete for everyone?",
             (None, false) => "Delete this message?",
         };
-        let mut d = dialog::Dialog::new("confirm_delete", title);
+        let mut d = dialog::Dialog::new("confirm_delete", title).target(tether::key("post", &id));
         if save.is_some() {
             d = d.no_default(); // asked by the Enter that saved the edit: a second one must not answer
         }

@@ -675,7 +675,11 @@ impl App {
             }
             Dlg::Confirm { item, send } => {
                 let (title, button) = if *send { ("Send now?", "Send now") } else { ("Delete scheduled message?", "Delete") };
-                dialog::Dialog::new("sched_confirm", title).no_default().actions().show(ui, |ui, dlg| {
+                let mut frame = dialog::Dialog::new("sched_confirm", title).no_default().target(crate::tether::key("scheduled", &item.id)).actions();
+                if !*send {
+                    frame = frame.destroys();
+                }
+                frame.show(ui, |ui, dlg| {
                     dlg.body(ui, |ui, _| {
                         ui.label(kit::caption(&format!("To: {name}")));
                         if let Some(w) = warn {
@@ -790,6 +794,7 @@ impl App {
                     });
                 });
             });
+            crate::tether::mark(ui, "scheduled", &it.id, row.response.rect);
             height.get_or_insert(row.response.rect.height());
         }
         if holds != held {

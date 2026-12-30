@@ -42,6 +42,8 @@ pub struct Confirm {
     /// The word to type before the button works.
     word: Option<String>,
     typed: String,
+    /// What it is done to on screen (`tether::key`), if that is drawn somewhere.
+    target: Option<egui::Id>,
 }
 
 /// Text that came from the server or the admin, made safe to show: no invisible or control characters.
@@ -51,7 +53,7 @@ fn tidy(s: &str, max: usize) -> String {
 
 impl Confirm {
     pub fn new(server: &str, verb: &str, object: &str, effect: &str) -> Confirm {
-        Confirm { server: tidy(server, 120), verb: tidy(verb, 60), object: tidy(object, 160), effect: tidy(effect, 300), risk: None, button: None, details: Vec::new(), word: None, typed: String::new() }
+        Confirm { server: tidy(server, 120), verb: tidy(verb, 60), object: tidy(object, 160), effect: tidy(effect, 300), risk: None, button: None, details: Vec::new(), word: None, typed: String::new(), target: None }
     }
 
     pub fn risk(mut self, note: &str) -> Confirm {
@@ -61,6 +63,11 @@ impl Confirm {
 
     pub fn button(mut self, label: &'static str) -> Confirm {
         self.button = Some(label);
+        self
+    }
+
+    pub fn target(mut self, key: egui::Id) -> Confirm {
+        self.target = Some(key);
         self
     }
 
@@ -110,7 +117,11 @@ impl Confirm {
     pub fn show(&mut self, host: &egui::Ui) -> Answer {
         let mut answer = Answer::Pending;
         let (title, verb) = (self.title(), self.button.map_or_else(|| self.verb.clone(), str::to_string));
-        let out = crate::dialog::Dialog::new("admin_confirm", &title).actions().show(host, |ui, dlg| {
+        let mut d = crate::dialog::Dialog::new("admin_confirm", &title).destroys().actions();
+        if let Some(key) = self.target {
+            d = d.target(key);
+        }
+        let out = d.show(host, |ui, dlg| {
             let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
                 for l in self.lines() {

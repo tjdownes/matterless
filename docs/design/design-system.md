@@ -11,10 +11,10 @@ the layout is wrong.
 
 | Token | Value | Use |
 |---|---|---|
-| Radius: dialog | 12 | the dialog frame |
+| Radius: dialog | 20, one corner 4 | the dialog frame; the sharp corner points at the target (top left when centred) |
 | Radius: control | 6 | buttons, fields, rows, chips |
 | Radius: pill | 999 | switches, badges |
-| Type: title | 18, strong | dialog title |
+| Type: title | 20, strong | dialog title |
 | Type: section | 14, strong | section header inside a dialog |
 | Type: body | the egui Body size | everything else |
 | Type: caption | 12, muted | subtitles, helper text, hints, meta |
@@ -26,7 +26,8 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 
 | Role | Token |
 |---|---|
-| Dialog surface, stroke | `panel`, `border` (one stroke colour for every dialog, `border_strong` is for popups) |
+| Dialog surface, stroke | `panel`, `border_strong` |
+| Halo, lit ring and line | `accent`; `danger` when the action destroys. Ring and line lie on a `panel` casing, which gives them their contrast on any veil |
 | Page behind (list rows hover) | `strong` at 8 to 10 percent |
 | Text: primary, body, secondary, caption | `text`, `body`, `muted`, `faint` (faint is for hints and disabled only; it is checked at 4.5:1) |
 | Primary action | `accent` fill, `on_accent` text |
@@ -34,7 +35,8 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 | Error, warning, success, info | `error`, `warn_*`, `online` (green), `accent`; banners use the colour at 14 percent as the fill |
 | Focus ring | `accent`, 2 pt, inside the control |
 | Disabled | 40 percent opacity, no hover, no pointer |
-| Overlay (backdrop) | black at 150/255 (dark) and 70/255 (light), set once in `motion::modal` |
+| Overlay (veil) | black at 170/255 (dark) and 90/255 (light), painted by `tether::dim` with a hole for the target. The picture viewer and video player keep 150 and 70 (`motion::modal`) |
+| Depth | shadow 18 down, 48 blur |
 
 ## Dialog anatomy
 
@@ -42,14 +44,18 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 +--------------------------------------------+
 | Title                                  [x] |   header: 16 pad, title 18 strong, optional caption under it, close icon top right
 | caption                                    |
-+--------------------------------------------+   1 pt separator
-| body (scrolls when it does not fit)        |   16 pad on every side, SP_3 between blocks
++--------------------------------------------+   1 pt separator (fixed sizes only)
+| body (scrolls when it does not fit)        |   16 pad (4 on top without a separator), SP_3 between blocks
 |                                            |
-+--------------------------------------------+   1 pt separator, only when there are actions
++--------------------------------------------+   1 pt separator (fixed sizes only)
 | hint text                  [Cancel] [Save] |   footer: pinned, right-aligned, 12 pad, SP_2 between buttons
 +--------------------------------------------+
 ```
 
+- **Target (Tether).** A dialog that acts on something drawn on screen names it (`.target(tether::key(kind, id))`). It stays lit
+  with a 2 pt ring, and a line with a dot at each end ties it to the card, which stands 36 pt beside, below or above it (a narrow target is
+  answered sideways, a wide one up or down) and never over it. Out of view, deleted or no room: centred, no line, nothing lit. The lit
+  thing cannot be clicked: a click there is a click outside.
 - **Header.** Title and optional caption on the left, the icon close button (`icons::Icon::Close`, accessible name "Close", tooltip
   "Close (Esc)") in the top right corner. No text "Close" buttons, no "Esc to close" lines.
 - **Body.** Scrolls inside the frame when the content is taller than the window; it never pushes the footer off screen. Fixed size
@@ -66,8 +72,8 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
   (`.keep_on_backdrop()`: channel details, Create channel, profile edit, custom status, category name, typed-name confirms, Notification preferences). Enter triggers the default action only when it is safe: never for a destructive action, and in a text field only
   where the field is the whole question (status text, search). Initial focus: the first text field, or nothing for confirms (so a stray
   Enter does nothing). Tab order is visual order (`Parts::footer` turns the footer round, which is drawn from the right), except that the close button comes first (it is first in the tree). Focus stays inside the dialog (egui `Modal`).
-- **Motion.** `motion::modal`: backdrop fades in and the frame rises 8 px in `BASE` (0.16 s); instant under Reduce motion; closing is
-  instant. No other animation inside dialogs except hover fades (`motion::hover`).
+- **Motion.** In `BASE` (0.16 s) the veil fades in and the card slides 14 pt (out of its target's side, or up into the middle) while the
+  line grows to it; instant under Reduce motion; closing is instant. Nothing repaints once it has arrived. No other animation inside dialogs except hover fades (`motion::hover`).
 
 ## Parts (`kit.rs`)
 
@@ -105,6 +111,8 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 
 - A new dialog uses `Dialog` and the `kit` parts; no `egui::Modal` and no `Frame::new().fill(pal().panel)` in a feature file.
 - Modal guards stay state based (`xxx_modal()`); `Dialog` needs no registration.
+- A destructive question names its target if that is drawn somewhere, and whatever draws it calls `tether::mark` with the same id. Outside
+  `kit::confirm`, a destructive dialog also calls `.destroys()`.
 - Geometry tests use the real window (see `docs/dev-screenshots.md`): fixed size, footer inside, close button in the corner.
 
 ## Rules found in the web-client pass (docs/design/web-reference.md)

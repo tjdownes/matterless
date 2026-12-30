@@ -703,7 +703,7 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
                         }
                         continue;
                     };
-                    ui.push_id(&r.id, |ui| kit::list_row(ui, &r.user, 44.0, false, false, |ui, row| {
+                    let drawn = ui.push_id(&r.id, |ui| kit::list_row(ui, &r.user, 44.0, false, false, |ui, row| {
                         row.actions(ui, |ui| {
                             let mine = r.id == me;
                             if kit::secondary(ui, "Remove", can && !mine) {
@@ -732,6 +732,7 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
                             });
                         });
                     })); // (its own id: the focus stays on it as the list moves)
+                    crate::tether::mark(ui, "member", &r.id, drawn.inner.rect);
                 }
                 crate::a11y::reveal(ui);
             });
@@ -752,7 +753,7 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
             MemAct::DropAdmin => (format!("Remove {who} as admin of {team}?"), "They stay in the team as an ordinary member and can no longer manage it.", "Remove admin"),
         };
         let guard = last_admin(&d.rows, &row, act, !d.more && d.want.1.is_empty());
-        let answer = kit::confirm(ui, Dialog::new("confirm_member", &title).no_default(), label, act == MemAct::Remove, |ui| {
+        let answer = kit::confirm(ui, Dialog::new("confirm_member", &title).no_default().target(crate::tether::key("member", &row.id)), label, act == MemAct::Remove, |ui| {
             ui.label(kit::muted(body));
             match guard {
                 Guard::Refuse => kit::banner(ui, Tone::Error, "This is the team's only admin. Make someone else an admin first."),

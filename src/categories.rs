@@ -935,7 +935,11 @@ impl App {
             DlgKind::Rename(_) => d.text.trim() != d.name.trim(),
             DlgKind::Delete(_) => false,
         };
-        let out = crate::dialog::Dialog::new("cat_dialog", title).keep_on_backdrop().dirty(dirty).actions().show(ui, |ui, dlg| {
+        let mut frame = crate::dialog::Dialog::new("cat_dialog", title).keep_on_backdrop().dirty(dirty).actions();
+        if let DlgKind::Delete(id) = &d.kind {
+            frame = frame.destroys().target(crate::tether::key("category", id));
+        }
+        let out = frame.show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 if let DlgKind::Delete(_) = d.kind {
                     ui.add(egui::Label::new(crate::kit::muted(&format!("Delete \"{}\"? Its channels move back to Channels or Direct messages. Nothing else is deleted.", d.name))).wrap());
@@ -1000,6 +1004,7 @@ impl App {
             let title = if cat.muted { format!("{} (muted)", cat.name) } else { cat.name.clone() };
             let (r, open_t, plus, more) = cat_header_plus(ui, &title, cat.collapsed, 0, (cat.kind == Kind::Direct).then_some(DM_PLUS), !self.menus_blocked(), !self.menus_blocked());
             acts.open_dm |= plus;
+            crate::tether::mark(ui, "category", &cat.id, r.rect);
             let run_id = r.id;
             if !self.menus_blocked() {
                 r.dnd_set_drag_payload(Dragged::Cat { id: cat.id.clone(), name: cat.name.clone() });
@@ -1252,6 +1257,7 @@ impl App {
             Some(s) if status_pic.is_some() || !in_view && self.custom.id(&s.emoji).is_some() => &s.emoji,
             s => s.map_or("", |s| crate::custom_status::glyph(&s.emoji)),
         }, status_pic });
+        crate::tether::mark(ui, "channel", &c.id, r.rect);
         let r = match status {
             Some(s) => r.on_hover_ui(|ui| crate::custom_status::show_line(ui, &s.emoji, &s.text, 14.0, &self.custom)),
             None => r,
