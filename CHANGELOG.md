@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: loading older messages while at the very top of the list moved the view** (the new top rows flashed for a moment, and the messages could end up some 60 points away). The same when a saved offline copy is replaced by the server's messages.
 - The file viewer and the video and sound player are now one steady size that follows the window, whatever they show.
 - The viewer has a zoom toolbar (also keys `+`, `-`, `0`) for pictures and PDF pages; a zoomed picture can be scrolled, dragged, or moved with Up/Down and Shift+Left/Right, and shows real detail (up to 4096 pixels a side).
 - The viewer's Save and Save as are icon buttons. Its Previous, Next and Open buttons are gone (the arrow keys still move between pictures; Open is still on the file line under a message and in the Files window).

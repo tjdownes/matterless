@@ -79,7 +79,6 @@ impl Heights {
         self.culled(h, top, clip, margin).then_some(h)
     }
 
-    #[cfg(test)]
     pub fn get(&self, id: &str) -> Option<f32> {
         self.map.get(&Id::NULL.with(id)).copied()
     }
@@ -180,6 +179,8 @@ pub struct Anchor {
     pub hold: Option<String>,
     /// The scroll offset to apply at the start of the next frame.
     pub fix: Option<f32>,
+    /// Rows arrived above since the last frame: a correction is applied in that same frame (a second pass).
+    pub arrived: bool,
 }
 
 impl Anchor {
@@ -195,7 +196,15 @@ impl Anchor {
 
     /// Rows are about to appear above the anchor row: it stays the anchor while they are measured, also when one of them turns out to reach
     /// into the view.
-    pub fn keep(&mut self) {
+    /// `oldest` are the rows as they are before that: the first of them may gain or lose its day divider and header, so when it is the
+    /// anchor the one after it takes over (`first_h` is how far below it starts).
+    pub fn keep(&mut self, oldest: &[&crate::api::Post], first_h: Option<f32>) {
+        if let (Some((id, y)), [first, next, ..], Some(h)) = (&mut self.at, oldest, first_h)
+            && *id == first.id
+        {
+            (*id, *y) = (next.id.clone(), *y + h);
+        }
+        self.arrived = true;
         self.hold = self.at.as_ref().map(|(id, _)| id.clone());
     }
 
@@ -258,6 +267,11 @@ mod tests {
         let mut a = Anchor::default();
         a.set("x", 100.0);
         assert_eq!(a.shift("x", 130.0), Some(30.0));
+        let post = |id: &str| -> crate::api::Post { serde_json::from_value(serde_json::json!({"id": id, "user_id": "u", "channel_id": "c", "message": "x", "create_at": 1})).unwrap() };
+        let (x, z) = (post("x"), post("z"));
+        a.keep(&[&x, &z], Some(50.0));
+        assert_eq!((a.shift("z", 150.0), a.hold.as_deref()), (Some(0.0), Some("z")), "the oldest row changes, the next one holds");
+        a.set("x", 100.0);
         assert_eq!(a.shift("y", 130.0), None);
     }
 }
