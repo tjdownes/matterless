@@ -52,6 +52,8 @@ pub(crate) enum Cmd {
     Around { channel: String, post: String },
     Newer { channel: String, after: String },
     Media(Key),
+    /// The viewer's sharp copy of the picture it shows (`Evt::Sharp`).
+    Sharp(crate::mediathreads::Sharp),
     /// Fetch the whole video or sound file (or take it from the cache) for the player.
     PlayVideo { id: String, size: u64, burn: bool, closed: Arc<crate::api::Cancel> },
     /// The messages of these files burned or were deleted: forget their videos.
@@ -264,6 +266,8 @@ pub(crate) enum Cmd {
 pub(crate) type CompRows = Vec<(String, String)>;
 
 pub(crate) enum Evt {
+    /// The sharp copy of the viewer's picture, by file id; None: there is none.
+    Sharp(String, Option<eframe::egui::ColorImage>),
     /// The update check ended (spec 072): `manual` when the user asked from About. Needs no sign-in.
     Update { manual: bool, result: Result<update_core::Answer, String> },
     /// The download and checks of an update ended; the flag says which request (a cancelled one's answer is dropped).
@@ -544,7 +548,7 @@ pub(crate) enum Evt {
 impl AsRef<str> for Key {
     fn as_ref(&self) -> &str {
         match self {
-            Key::Avatar(s) | Key::TeamIcon(s, _) | Key::Picture(s) | Key::Tile(s) | Key::Thumb(s) | Key::Emoji(s) | Key::Video(s) | Key::Gif(s) | Key::Large(s, ..) => s,
+            Key::Avatar(s) | Key::TeamIcon(s, _) | Key::Picture(s) | Key::Tile(s) | Key::Thumb(s) | Key::Emoji(s) | Key::Video(s) | Key::Gif(s) => s,
         }
     }
 }
@@ -558,8 +562,6 @@ pub(crate) enum Key {
     TeamIcon(String, i64),
     /// The preview of an attached image (by file id).
     Picture(String),
-    /// The viewer's sharp copy of the picture it shows (by file id): whether to try the original file first, and the longest side.
-    Large(String, bool, u32),
     /// A grid tile of the Files window (by file id): the preview, decoded small and kept apart (`Pics::tiles`).
     Tile(String),
     /// A list line's picture in the Files window (by file id): the server's thumbnail, kept with the tiles.

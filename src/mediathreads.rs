@@ -93,6 +93,38 @@ pub(crate) fn spawn_play_thread(c: Client, out: Out, stop: Arc<AtomicBool>, cach
     tx
 }
 
+/// The viewer's sharp copy of a picture: whether to try the original file first, the longest side, and what ends it.
+pub(crate) struct Sharp {
+    pub id: String,
+    pub original: bool,
+    pub side: u32,
+    pub closed: Arc<Cancel>,
+}
+
+/// Its own thread, so these big downloads hold up no other picture. The viewer cancels what it no longer shows, so only the newest runs.
+pub(crate) fn spawn_sharp_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> Sender<Sharp> {
+    let (tx, rx) = channel::<Sharp>();
+    thread::spawn(move || {
+        for Sharp { id, original, side, closed } in rx {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if closed.is_on() {
+                continue;
+            }
+            let c = c.until(&closed);
+            let decode = |b: &[u8]| media::decode_large(b, side).map(|p| eframe::egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data));
+            // the original has all the detail; one that is too large or of another kind leaves the server's preview
+            let full = original.then(|| with_retry(false, || closed.is_on(), || c.file_bytes(&id, media::PICTURE.max_bytes)));
+            let picture = full.and_then(|f| decode_fetched(f, decode).ok()).or_else(|| (!closed.is_on()).then(|| decode_fetched(with_retry(true, || closed.is_on(), || c.file_preview(&id)), decode).ok()).flatten());
+            if !closed.is_on() && !stop.load(Ordering::Relaxed) {
+                out.send(Evt::Sharp(id, picture));
+            }
+        }
+    });
+    tx
+}
+
 /// At most `DIRECT_FETCHES` pictures are fetched at once from other sites (no token, 8 s each, see `api::direct_image`).
 const DIRECT_FETCHES: usize = 3;
 
@@ -221,13 +253,6 @@ pub(crate) fn load_picture(c: &Client, out: &Out, key: Key) {
             let picture = decode_fetched(fetched, |b| embeds::decode_for(id, b));
             answer(out, key, picture, later);
         }
-        Key::Large(id, original, side) => {
-            // the original has all the detail; one that is too large or of another kind leaves the server's preview
-            let full = original.then(|| with_retry(false, || out.closed(), || c.file_bytes(id, media::PICTURE.max_bytes)));
-            let full = full.and_then(|f| decode_fetched(f, |b| media::decode_large(b, *side)).ok());
-            let picture = full.map_or_else(|| decode_fetched(with_retry(true, || out.closed(), || c.file_preview(id)), |b| media::decode_large(b, *side)), Ok);
-            out.send(Evt::Picture(key, picture));
-        }
         Key::Tile(id) | Key::Thumb(id) => {
             let small = matches!(key, Key::Thumb(_));
             let fetched = with_retry(true, || out.closed(), || if small { c.file_thumbnail(id) } else { c.file_preview(id) });
@@ -288,6 +313,20 @@ mod tests {
         a.cancel();
         let Ok(Evt::VideoMedia(id, Ok(Media::Memory(bytes)))) = rx.recv_timeout(std::time::Duration::from_secs(20)) else { panic!("nothing came") };
         assert_eq!((id.as_str(), &bytes[..]), ("b", &[1][..])); // and nothing of the first
+    }
+
+    #[test]
+    fn a_sharp_copy_nobody_waits_for_is_not_fetched() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(9);
+        let reply = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        let sharp = spawn_sharp_thread(Client::from_token(&crate::api::tests::serve(reply), "t").unwrap(), Out(tx, eframe::egui::Context::default(), None), Arc::default());
+        let gone = Arc::new(Cancel::default());
+        gone.cancel();
+        for (id, closed) in [("old", gone), ("new", Arc::default())] {
+            sharp.send(Sharp { id: id.into(), original: false, side: 2048, closed }).unwrap();
+        }
+        let Ok(Evt::Sharp(id, None)) = rx.recv_timeout(std::time::Duration::from_secs(20)) else { panic!("nothing came") };
+        assert_eq!(id, "new");
     }
 
     #[test]

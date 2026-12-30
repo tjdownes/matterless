@@ -116,7 +116,7 @@ pub fn decode(bytes: &[u8], lim: &Limits) -> Result<Rgba, String> {
     if let Some(turn) = large.then(|| orientation(bytes)).flatten() {
         small.apply_orientation(turn);
     }
-    let small = small.to_rgba8();
+    let small = small.into_rgba8();
     Ok(Rgba { width: small.width() as usize, height: small.height() as usize, data: small.into_raw() })
 }
 

@@ -105,14 +105,19 @@ impl App {
         }
     }
 
-    pub(crate) fn on_picture(&mut self, key: Key, picture: Result<media::Rgba, String>) {
-        if let Key::Large(id, ..) = &key {
-            // only for the file the viewer is still on
-            if self.media.viewer.as_ref().is_some_and(|v| v.id == *id) && self.fl.zoom.id == *id {
-                self.fl.zoom.large = Some(picture.map_or(PicState::Missing, |p| PicState::Ready(self.ctx.load_texture("viewer-large", egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR))));
-            }
-            return;
+    pub(crate) fn on_sharp(&mut self, id: String, picture: Option<egui::ColorImage>) {
+        // only for the file the viewer is still on
+        let Some(f) = self.media.viewer.as_ref().filter(|f| f.id == id && self.fl.zoom.id == id) else { return };
+        // nobody told the picture's size, so it is this copy's from now on: a zoomed picture stays as large as it is on the screen
+        if f.width <= 0
+            && let (Some(large), Some(PicState::Ready(small))) = (&picture, self.pics.files.get(&id))
+        {
+            self.fl.zoom.rescale(small.resolution_vec2().max_elem() / large.width().max(large.height()) as f32);
         }
+        self.fl.zoom.large = Some(picture.map_or(PicState::Missing, |p| PicState::Ready(self.ctx.load_texture("viewer-large", p, egui::TextureOptions::LINEAR))));
+    }
+
+    pub(crate) fn on_picture(&mut self, key: Key, picture: Result<media::Rgba, String>) {
         if matches!(&key, Key::Picture(id) | Key::Video(id) | Key::Gif(id) if !self.awaits(id)) {
             return;
         }
@@ -143,7 +148,7 @@ impl App {
                 let t = picture.map(|p| texture(format!("emoji-{id}"), p, &self.ctx));
                 self.custom.on_picture(id, t);
             }
-            Key::Emoji(_) | Key::Large(..) => {}
+            Key::Emoji(_) => {}
             // (not asked for any more, or its message burned: dropped)
             Key::Tile(_) | Key::Thumb(_) => {
                 if let Some(t) = self.pics.tiles.get_mut(&key) {

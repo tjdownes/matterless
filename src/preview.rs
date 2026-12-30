@@ -5,6 +5,7 @@
 //! (`pdf.rs`), and copying a public link. The rules at the top are pure and tested. A file's bytes, name, type and size are hostile; its text is only ever drawn as plain labels.
 
 use super::*;
+use crate::api::CancelOnDrop;
 use crate::icons::Icon;
 
 /// Largest file read for a text preview, and what is kept of it.
@@ -58,8 +59,17 @@ pub struct Zoomed {
     percent: Option<f32>,
     /// The scale it was last drawn at, and how far it was scrolled.
     was: (f32, egui::Vec2),
-    /// The sharp copy (`Key::Large`), once asked for.
+    /// The sharp copy (`Cmd::Sharp`), once asked for; its download ends when this is dropped.
     pub large: Option<PicState>,
+    closed: CancelOnDrop,
+}
+
+impl Zoomed {
+    /// The size the percentage is of turned out `1 / by` times as large: the same picture on the screen.
+    pub fn rescale(&mut self, by: f32) {
+        self.percent = self.percent.map(|p| p * by);
+        self.was.0 *= by;
+    }
 }
 
 /// The picture's own size: what the server says, turned as the copy is (a camera held upright), else the copy's.
@@ -307,16 +317,20 @@ impl App {
                     _ => None,
                 };
                 let shown = shown.map(|t| {
-                    let natural = real_size(&f, t.resolution_vec2());
-                    let fit = (body.x / natural.x).min(body.y / natural.y).clamp(0.01, 2.0); // a small picture is enlarged at most 2x
-                    let copy = match &zoom.large {
-                        Some(PicState::Ready(large)) => large,
-                        _ => t,
+                    let large = match &zoom.large {
+                        Some(PicState::Ready(large)) => Some(large),
+                        _ => None,
                     };
-                    // a shrunk copy drawn larger than it is (or of a picture whose size nobody told): get the sharp one
+                    let small = t.resolution_vec2();
+                    // (a size nobody told is the sharp copy's, once that is here)
+                    let natural = large.filter(|_| f.width <= 0).map_or_else(|| real_size(&f, small), |l| l.resolution_vec2());
+                    let fit = (body.x / natural.x).min(body.y / natural.y).clamp(0.01, 2.0); // a small picture is enlarged at most 2x
+                    let side = small.max_elem();
                     let px = natural.max_elem() * zoom.percent.map_or(fit, |p| p / 100.0) * ui.ctx().pixels_per_point();
-                    let side = t.resolution_vec2().max_elem();
-                    sharpen = zoom.large.is_none() && !is_gif(&f) && side >= media::PICTURE.out_side as f32 && (f.width <= 0 || px > side + 1.0);
+                    // the small copy is what is drawn until it would be stretched (the large one, shrunk that far, shimmers)
+                    let copy = large.filter(|_| px > side + 1.0).unwrap_or(t);
+                    // fetched once the user zooms, and only when the picture is, or may be, larger than the small copy
+                    sharpen = zoom.percent.is_some() && zoom.large.is_none() && !is_gif(&f) && side >= media::PICTURE.out_side as f32 && (f.width <= 0 || natural.max_elem() > side + 1.0);
                     (copy.id(), natural, fit)
                 });
                 let mut bar = slot(ui, egui::vec2(size.x, TOOLBAR_H), egui::Layout::left_to_right(egui::Align::Center));
@@ -399,7 +413,7 @@ impl App {
             let original = !burn && (1..=media::PICTURE.max_bytes as i64).contains(&f.size) && f.width.max(f.height) <= 4096;
             let side = ui.ctx().input(|i| i.max_texture_side).min(u32::MAX as usize) as u32;
             zoom.large = Some(PicState::Loading);
-            self.cmd(Cmd::Media(Key::Large(f.id.clone(), original, side)));
+            self.cmd(Cmd::Sharp(crate::mediathreads::Sharp { id: f.id.clone(), original, side, closed: zoom.closed.0.clone() }));
         }
         self.fl.preview = text;
         self.fl.zoom = zoom;
@@ -697,26 +711,28 @@ mod tests {
     #[test]
     fn the_viewer_fetches_a_sharp_copy_of_the_one_picture_it_shows() {
         let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(2.0);
         let mut app = demo::app(&ctx, "main");
         draw(&mut app, vec![]);
         let (tx, sent) = std::sync::mpsc::channel();
         app.tx = tx;
-        let asked = || sent.try_iter().filter_map(|c| match c { Cmd::Media(Key::Large(id, original, _)) => Some((id, original)), _ => None }).collect::<Vec<_>>();
-        let rgba = |w: usize, h: usize| Ok(media::Rgba { width: w, height: h, data: vec![0; w * h * 4] });
+        let asked = || sent.try_iter().filter_map(|c| match c { Cmd::Sharp(job) => Some(job), _ => None }).collect::<Vec<_>>();
+        let image = |w: usize, h: usize| Some(egui::ColorImage::filled([w, h], egui::Color32::BLACK));
         app.pics.files.insert("a".into(), PicState::Ready(ctx.load_texture("t", egui::ColorImage::filled([512, 1024], egui::Color32::BLACK), Default::default())));
         app.media.viewer = Some(FileInfo { width: 800, height: 1600, ..file("a", "a.png", "image/png", true) });
         draw(&mut app, vec![]);
-        assert_eq!(asked(), []); // fitted, the small copy is enough
+        assert!(asked().is_empty(), "opening fetches nothing, however dense the screen");
         let key = |key, modifiers| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
         for _ in 0..6 {
             draw(&mut app, key(egui::Key::Plus, egui::Modifiers::NONE));
         }
-        assert_eq!(asked(), [("a".to_string(), true)]);
+        let jobs = asked();
+        assert_eq!(jobs.iter().map(|j| (j.id.as_str(), j.original)).collect::<Vec<_>>(), [("a", true)]);
         // 100% is the picture's own size, whichever copy is drawn
         let before = seen("viewer picture").unwrap();
-        app.on_picture(Key::Large("other".into(), true, 4096), rgba(4, 4));
+        app.on_sharp("other".into(), image(4, 4));
         assert!(matches!(app.fl.zoom.large, Some(PicState::Loading)));
-        app.on_picture(Key::Large("a".into(), true, 4096), rgba(800, 1600));
+        app.on_sharp("a".into(), image(800, 1600));
         draw(&mut app, vec![]);
         assert!(matches!(app.fl.zoom.large, Some(PicState::Ready(_))));
         assert_eq!(seen("viewer picture").unwrap().size(), before.size());
@@ -725,8 +741,17 @@ mod tests {
         draw(&mut app, key(egui::Key::ArrowDown, egui::Modifiers::NONE));
         let moved = seen("viewer picture").unwrap();
         assert!(moved.min.x < before.min.x && moved.min.y < before.min.y, "{before:?} {moved:?}");
-        app.media.viewer = None;
+        assert!(!jobs[0].closed.is_on());
+        app.open_channel(app.channels[0].id.clone());
+        assert!(app.fl.zoom.large.is_none() && jobs[0].closed.is_on(), "dropped and ended with the viewer, before any frame");
+        // a size nobody told (the Files window) is the sharp copy's when it comes, and the picture stays as large as it is
+        app.media.viewer = Some(file("a", "a.png", "image/png", true));
         draw(&mut app, vec![]);
-        assert!(app.fl.zoom.large.is_none(), "dropped with the viewer");
+        draw(&mut app, key(egui::Key::Plus, egui::Modifiers::NONE));
+        assert_eq!(asked().len(), 1);
+        let before = seen("viewer picture").unwrap().size();
+        app.on_sharp("a".into(), image(1024, 2048));
+        draw(&mut app, vec![]);
+        assert!((seen("viewer picture").unwrap().size() - before).length() < 1.0);
     }
 }

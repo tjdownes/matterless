@@ -224,11 +224,14 @@ pub(super) fn files(cmd: Cmd, session: &Session, out: &Out) {
             let queue = match key {
                 Key::Avatar(_) | Key::TeamIcon(..) => &session.media,
                 Key::Picture(ref id) if embeds::direct_target(id).is_some() => &session.media_direct,
-                Key::Picture(_) | Key::Large(..) | Key::Gif(_) | Key::Tile(_) | Key::Thumb(_) => &session.media_pictures,
+                Key::Picture(_) | Key::Gif(_) | Key::Tile(_) | Key::Thumb(_) => &session.media_pictures,
                 Key::Video(_) => &session.media_video,
                 Key::Emoji(_) => &session.media_emoji,
             };
             let _ = queue.send(key);
+        }
+        Cmd::Sharp(job) => {
+            let _ = session.sharp.send(job);
         }
         Cmd::PlayVideo { id, size, burn, closed } => {
             let _ = session.play_video.send(crate::mediathreads::Play { id, size, burn, closed });
