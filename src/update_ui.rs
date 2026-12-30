@@ -39,6 +39,23 @@ fn replace_found(u: &mut update::State, manual: bool, found: Option<Offer>) {
     u.found = found;
 }
 
+impl update::State {
+    /// What the banner and About show: a line and its button, or nothing when there is nothing to do.
+    fn step(&self) -> Option<(String, Option<(&'static str, Act)>)> {
+        Some(match &self.install {
+            Install::Busy(_) => ("Downloading and checking the update…".to_string(), None),
+            Install::Ready(s) => (format!("matterless {} is ready to install", s.version), Some(("Restart to update", Act::Restart))),
+            Install::Opened { file, .. } => (format!("Install {file} from your Downloads folder, in the window that opens or with sudo apt install, then restart matterless"), None),
+            Install::Failed(why) => (format!("Could not install the update: {why}"), self.found.as_ref().map(|_| ("Download", Act::Download))),
+            Install::Idle => {
+                let o = self.found.as_ref()?;
+                let button = if update_install::target(&o.asset.kind).is_some() { ("Install update", Act::Install) } else { ("Download", Act::Download) };
+                (format!("matterless {} is available", o.version), Some(button))
+            }
+        })
+    }
+}
+
 impl App {
     /// Before every frame: start the automatic check when it is due and ask egui to wake up for the next one (one timer, no polling).
     /// shortcut: `Instant` does not count the time a laptop sleeps, so after a sleep the next check is late by that long.
@@ -197,17 +214,7 @@ impl App {
             return;
         }
         let found = u.found.as_ref();
-        let (title, button) = match &u.install {
-            Install::Busy(_) => ("Downloading and checking the update…".to_string(), None),
-            Install::Ready(s) => (format!("matterless {} is ready to install", s.version), Some(("Restart to update", Act::Restart))),
-            Install::Opened { file, .. } => (format!("Install {file} from your Downloads folder, in the window that opens or with sudo apt install, then restart matterless"), None),
-            Install::Failed(why) => (format!("Could not install the update: {why}"), found.map(|_| ("Download", Act::Download))),
-            Install::Idle => {
-                let Some(o) = found else { return };
-                let button = if update_install::target(&o.asset.kind).is_some() { ("Install update", Act::Install) } else { ("Download", Act::Download) };
-                (format!("matterless {} is available", o.version), Some(button))
-            }
-        };
+        let Some((title, button)) = u.step() else { return };
         let idle = matches!(u.install, Install::Idle);
         let mut act = None;
         let p = pal();
@@ -253,7 +260,8 @@ impl App {
     }
 
     /// The update lines of About; true when "Check for updates" was pressed.
-    pub(crate) fn about_update_ui(&self, ui: &mut egui::Ui) -> bool {
+    /// The signed-out screen and "off in Settings" have no banner, so the button to install or download is here too.
+    pub(crate) fn about_update_ui(&mut self, ui: &mut egui::Ui) -> bool {
         let u = &self.update;
         let mut check = false;
         ui.add_space(4.0);
@@ -271,6 +279,14 @@ impl App {
                 ui.label(RichText::new(&u.line).size(12.5).color(pal().body));
             }
         });
+        if let Some((title, Some((label, act)))) = u.step() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).size(12.5).color(pal().body));
+                if crate::kit::primary(ui, label, true) {
+                    self.do_update_act(ui.ctx(), act);
+                }
+            });
+        }
         check
     }
 }
