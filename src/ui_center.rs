@@ -303,6 +303,7 @@ impl App {
             let mut line_at_y: Option<(f32, f32)> = None; // (where the unread line was drawn, where the content starts), to scroll there
             // the newest page is in and nothing older is left: this is where the channel begins
             let begins = self.current.as_ref().filter(|_| self.list.known && !self.list.more).and_then(|id| self.channels.iter().find(|c| &c.id == id)).map(|c| (c, clean_to(&self.label(c), 64)));
+            let arrived = std::mem::take(&mut self.list.anchor.arrived);
             let scroll = area.show(ui, |ui| {
                 let origin = ui.cursor().top();
                 if let Some((c, name)) = &begins {
@@ -346,6 +347,10 @@ impl App {
                 let wanted_jump = scroll_to.is_some() || self.unread_state.scroll;
                 let steady = !cold && !self.list.at_bottom && !wanted_jump;
                 let mut drift = 0.0f32;
+                // Rows arrived above: the ones just above the anchor row are measured now, wherever the old offset puts them, so the
+                // correction is exact and shown by the second pass of this frame.
+                // shortcut: 8 rows cover what is above an anchor near the top of the view (where `keep` finds it); one far down may settle a frame later.
+                let kept = arrived.then(|| shown.iter().position(|p| self.list.anchor.hold.as_ref() == Some(&p.id))).flatten();
                 for (n, p) in shown.iter().copied().enumerate() {
                     let mut row_top = ui.cursor().top();
                     let old = self.list.heights.height(&p.id, || rowcache::raw(p, prev, width));
@@ -363,7 +368,8 @@ impl App {
                         shift = d;
                     }
                     tops.push(row_top - origin + comp);
-                    let wanted = scroll_to == Some(p.id.as_str()) || (line_at == Some(n) && self.unread_state.scroll); // a jump needs its row drawn
+                    let wanted = scroll_to == Some(p.id.as_str()) || (line_at == Some(n) && self.unread_state.scroll) // a jump needs its row drawn
+                        || kept.is_some_and(|k| n <= k && k - n < 8);
                     if !wanted && self.list.heights.culled(old, row_top, clip, margin) {
                         skip_row(ui, p, old, named, &view, &mut fa.ask);
                         prev = Some(p);
@@ -466,6 +472,9 @@ impl App {
             }
             if shift.abs() > 0.5 && !at_bottom && !jumped {
                 self.list.anchor.fix = Some((scroll.state.unclamped_offset().y + shift).max(0.0));
+                if arrived {
+                    ui.ctx().request_discard("rows arrived above the view"); // never show it at the old offset
+                }
                 ui.ctx().request_repaint();
             }
             if line_at.is_some() && !at_bottom || !latest {

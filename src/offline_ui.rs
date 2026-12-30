@@ -389,8 +389,10 @@ impl App {
     /// The server's messages are here: the copy goes as a whole. Whether there was one.
     pub(crate) fn drop_copy(&mut self) -> bool {
         let Some(copy) = self.offline.channel.take() else { return false };
+        let hide = self.me.as_ref().filter(|_| self.settings.hide_join_leave).map(|m| m.username.as_str());
+        let held = channel_posts(&self.posts, hide);
+        self.list.anchor.keep(&held, |id| self.list.heights.get(id), &[]);
         self.posts.retain(|p| !copy.ids.contains(&p.id));
-        self.list.anchor.keep();
         copy.ids.iter().for_each(|id| self.list.heights.remove(id)); // (measured again: the real ones have pictures and reactions)
         self.prepared.borrow_mut().clear();
         self.lookups.pending.append(&mut self.offline.names);
@@ -859,11 +861,18 @@ mod tests {
 
     #[test]
     fn the_view_stays_where_it_is_when_the_copy_goes() {
+        // a copy longer than what is scrolled, and one scrolled to its very top
+        for (to, wheels) in [(100, 15), (60, 80)] {
+            copy_goes(to, wheels);
+        }
+    }
+
+    fn copy_goes(to: i64, wheels: usize) {
         let (mut app, _root, _rx) = app("anchor");
         let ctx = app.ctx.clone();
         let c = app.channels.iter().find(|c| c.kind == "O").unwrap().id.clone();
         app.open_channel(c.clone());
-        hear(&mut app, vec![Evt::Posts(c.clone(), page(&c, 20..100))]);
+        hear(&mut app, vec![Evt::Posts(c.clone(), page(&c, 20..to))]);
         app.on_retry(1);
         app.open_channel(c.clone());
         assert!(app.offline.channel.is_some());
@@ -878,26 +887,62 @@ mod tests {
         for _ in 0..10 {
             draw(&mut app, vec![]);
         }
-        for _ in 0..15 {
+        for _ in 0..wheels {
             draw(&mut app, vec![egui::Event::PointerMoved(egui::pos2(800.0, 400.0)), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 30.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]);
         }
         for _ in 0..10 {
             draw(&mut app, vec![]);
         }
         let before = draw(&mut app, vec![]);
-        assert!(!before.is_empty() && !before.iter().any(|(t, _)| t.ends_with("-99")), "{before:?}");
+        assert!(!before.is_empty() && !before.iter().any(|(t, _)| t.ends_with(&format!("-{}", to - 1))), "{before:?}");
         // older ones above it too: the copy began later than the server's page.
         let mut now = page(&c, 0..103);
         now[19].message = "a line\n".repeat(8);
         app.on_posts(now);
         assert!(app.offline.channel.is_none());
-        for _ in 0..5 {
+        for frame in 0..6 {
+            let after = draw(&mut app, vec![]);
+            for (text, y) in before.iter().filter(|b| b.1 > 200.0 && b.1 < 700.0) {
+                let now = after.iter().find(|a| a.0 == *text).unwrap_or_else(|| panic!("frame {frame}: {text} left the view: {after:?}"));
+                assert!((now.1 - y).abs() < 40.0, "frame {frame}: {text} jumped from {y} to {}", now.1); // (the amber line is gone: 32 points)
+            }
+        }
+    }
+
+    #[test]
+    fn older_messages_arriving_at_the_very_top_do_not_move_the_view() {
+        let (mut app, _root, _rx) = app("top");
+        let ctx = app.ctx.clone();
+        let c = app.channels.iter().find(|c| c.kind == "O").unwrap().id.clone();
+        app.open_channel(c.clone());
+        hear(&mut app, vec![Evt::Posts(c.clone(), page(&c, 60..120))]);
+        let mut time = 0.0;
+        let mut draw = |app: &mut App, events: Vec<egui::Event>| {
+            time += 0.1;
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 900.0));
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(time), screen_rect: Some(rect), events, ..Default::default() }, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.pos.y)) } else { None }).filter(|(t, y)| t.starts_with("text of ") && *y > 50.0 && *y < 850.0).collect::<Vec<_>>()
+        };
+        for _ in 0..10 {
             draw(&mut app, vec![]);
         }
-        let after = draw(&mut app, vec![]);
-        for (text, y) in before.iter().filter(|b| b.1 > 200.0) {
-            let now = after.iter().find(|a| a.0 == *text).unwrap_or_else(|| panic!("{text} left the view: {after:?}"));
-            assert!((now.1 - y).abs() < 40.0, "{text} jumped from {y} to {}", now.1); // (the amber line is gone: 32 points)
+        for _ in 0..80 {
+            draw(&mut app, vec![egui::Event::PointerMoved(egui::pos2(800.0, 400.0)), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 100.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }]);
+        }
+        for _ in 0..10 {
+            draw(&mut app, vec![]);
+        }
+        let before = draw(&mut app, vec![]);
+        assert!(before[0].0.ends_with("-60"), "at the very top: {before:?}");
+        app.on_older(page(&c, 0..60));
+        for frame in 0..6 {
+            let now = draw(&mut app, vec![]);
+            // (the oldest one held loses its day divider and header: the ones after it stay put)
+            for (text, y) in &before[1..8] {
+                let at = now.iter().find(|a| a.0 == *text).unwrap_or_else(|| panic!("frame {frame}: {text} left the view: {now:?}"));
+                assert!((at.1 - y).abs() < 4.0, "frame {frame}: {text} moved from {y} to {}", at.1);
+            }
         }
     }
 

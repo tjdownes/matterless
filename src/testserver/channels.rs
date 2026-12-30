@@ -15,15 +15,16 @@ fn has(d: &Device, channel: &str) -> bool {
 }
 
 /// Waits until the `n`th window's channel list is down to the one searched for: the rows from before stay for a moment, and a click would
-/// go to another channel's button.
+/// go to another channel's button. One button and the name once: its row (the text in the search box is not counted).
+#[track_caller]
 fn searched(d: &mut [Device], n: usize, button: &str, name: &str) {
     for _ in 0..300 {
-        if d[n].all(button).len() == 1 && d[n].all(name).len() == 2 {
+        if d[n].all(button).len() == 1 && d[n].all(name).len() == 1 {
             return;
         }
         rest(d, 0.1);
     }
-    panic!("the channel list never came down to {name}");
+    panic!("the channel list never came down to {name}: {} {button} buttons, the name {} times", d[n].all(button).len(), d[n].all(name).len());
 }
 
 #[test]
