@@ -22,7 +22,7 @@ use super::{Space, channel_target, channels, crud, oauth_apps, plugins, team_tar
 use crate::api::Client;
 use crate::security::{self, Act as MyAct, Done, Reply};
 use crate::testhttp;
-use crate::testserver::{MAIL_HOST, Server, Undo, global, mail, mailbox, my, now_ms, outsider, patch, person, refused, room, token_in, unique};
+use crate::testserver::{MAIL_HOST, Server, Undo, alone, global, mail, mailbox, my, now_ms, outsider, patch, person, refused, room, token_in, unique};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -429,7 +429,7 @@ fn roles(c: &Client) -> HashMap<String, HashSet<String>> {
 fn permission_editor_round_trip() {
     let s = Server::get();
     let admin = s.login("admin");
-    let _one = global();
+    alone(); // the members' role is everyone's
     let scheme = system_scheme();
     let shown = || match schemes::fetch(&admin, schemes::Req::Roles(Box::new(system_scheme())))? {
         schemes::Ans::Roles(_, _, roles) => Ok::<_, String>(roles),
@@ -972,7 +972,7 @@ fn a_file_storage_test_succeeds_with_the_typed_and_the_saved_secret_and_fails_af
 fn permission_defaults_and_reset() {
     let s = Server::get();
     let admin = s.login("admin");
-    let _one = global();
+    alone(); // the members' role is everyone's
     let scheme = system_scheme();
     let shown = || match schemes::fetch(&admin, schemes::Req::Roles(Box::new(system_scheme())))? {
         schemes::Ans::Roles(_, _, roles) => Ok::<_, String>(roles),
@@ -1063,7 +1063,7 @@ fn team_override_schemes() {
 fn mails_and_their_links() {
     let s = Server::get();
     let (admin, me) = (s.login("admin"), person(&s));
-    let _one = global();
+    alone(); // a required email check would keep the others' new users from signing in
     let (port, inbox) = mailbox();
     let _undo_host = set(&admin, "EmailSettings.SMTPServer", MAIL_HOST);
     let _undo_port = set(&admin, "EmailSettings.SMTPPort", &port.to_string());
