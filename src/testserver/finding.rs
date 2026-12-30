@@ -77,7 +77,7 @@ fn a_file_the_server_refuses_says_why_and_can_be_tried_again() {
     let (_, channel) = room(&alice, &bob);
     let dir = Folder::new();
     let path = dir.put("big.txt", &[b'x'; 5000]);
-    let _one = global();
+    alone(); // no other test could upload meanwhile
     let small = patch(&admin, "FileSettings", json!({"MaxFileSize": 1000}));
     let mut d = [Device::new(&s.url, &alice)];
     d[0].open(&channel.id);

@@ -5,7 +5,7 @@
 # The local Mattermost test server (docs/testing.md).
 #   server.sh pull   download the two images (the only command that downloads anything)
 #   server.sh up     start, wait until healthy, seed the first time
-#   server.sh test   restart it and run the integration tests against it
+#   server.sh test   wipe it, start it again and run the integration tests against it
 #   server.sh down   stop it, keeping its data
 #   server.sh wipe   stop it and delete its data and passwords (this project only)
 set -eu
@@ -71,7 +71,8 @@ case "${1:-}" in
     trap 'rmdir "$STATE/test.lock"' EXIT
     trap 'exit 130' HUP INT TERM
     # a fresh process each time: see GOGC in compose.yaml (it climbs to 8 GiB within minutes of a run; docs/testing.md)
-    ./server.sh down
+    # empty: after 10,000 posts the server (free Entry licence) hides the older ones, and users and channels only pile up
+    ./server.sh wipe
     ./server.sh up
     cd ../..
     export MATTERLESS_NO_KEYCHAIN=1 # the tests sign in: never the owner's keychain
