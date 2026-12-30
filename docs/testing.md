@@ -51,6 +51,8 @@ tools/testserver/server.sh down   # stop, keep the data
 tools/testserver/server.sh wipe   # stop and delete the data and passwords
 ```
 
+`test` destroys anything made by hand on the test server, and a single test run directly with `cargo` does not hold `test.lock`: don't do either while a suite runs.
+
 - The images are `mattermost/mattermost-enterprise-edition:12.2.1` (amd64 only, about 1 GB; emulated, so slower, on an arm64 Mac) and
   `postgres:17`. With no licence file the server gives itself the free Entry licence, which scheduled posts and channel moderation need.
 - The port is bound to 127.0.0.1 only, and the Compose project is `matterless-testserver`, so `wipe` removes nothing else.

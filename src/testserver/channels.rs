@@ -19,10 +19,11 @@ fn has(d: &Device, channel: &str) -> bool {
 fn searched(d: &mut [Device], n: usize, button: &str, name: &str) {
     for _ in 0..300 {
         if d[n].all(button).len() == 1 && d[n].all(name).len() == 2 {
-            break;
+            return;
         }
         rest(d, 0.1);
     }
+    panic!("the channel list never came down to {name}");
 }
 
 #[test]
