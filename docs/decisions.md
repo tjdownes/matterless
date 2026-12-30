@@ -452,3 +452,4 @@
 - **The veil is painted by the app, egui's backdrop is clear:** it needs a hole. Input blocking and closing by a click outside are egui's, unchanged.
 - **The card stays put while its line still reaches:** new messages push the target up, and buttons should not follow them under the pointer. When it can no longer reach, the card moves.
 - **Admin console and access token questions are not tied yet:** they stay centred.
+- **Settings (mtl-o0mq.2):** icon-only rail as in the mockup, with a sixth node for Keyboard shortcuts (Cmd+/ opens it directly); the section name is the header caption. The preview is on Display only, since the other pages change nothing it could show. The controls themselves are restyled in slice 3.

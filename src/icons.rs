@@ -46,6 +46,7 @@ pub enum Icon {
     Flame,
     More,
     Gear,
+    Keyboard,
     SignOut,
     Clock,
     Picture,
@@ -329,6 +330,13 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 .collect();
             poly(&teeth);
             p.circle_stroke(at(12.0, 12.0), 3.0 * u, st);
+        }
+        Icon::Keyboard => {
+            poly(&[(3.0, 6.0), (21.0, 6.0), (21.0, 18.0), (3.0, 18.0)]);
+            for x in [7.0, 12.0, 17.0] {
+                dot(x, 10.0, 1.1);
+            }
+            line(&[(8.0, 14.5), (16.0, 14.5)]);
         }
         Icon::SignOut => {
             line(&[(10.0, 4.0), (4.5, 4.0), (4.5, 20.0), (10.0, 20.0)]);

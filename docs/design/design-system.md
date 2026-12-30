@@ -52,6 +52,8 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 +--------------------------------------------+
 ```
 
+- **Settings.** `Dialog::side` gives a rail of round 44 pt nodes down the whole left edge, left of the header; each has a tooltip, its
+  section's name as accessible name and a focus ring. The preview beside Display never takes focus.
 - **Target (Tether).** A dialog that acts on something drawn on screen names it (`.target(tether::key(kind, id))`). It stays lit
   with a 2 pt ring, and a line with a dot at each end ties it to the card, which stands 36 pt beside, below or above it (a narrow target is
   answered sideways, a wide one up or down) and never over it. Out of view, deleted or no room: centred, no line, nothing lit. The lit

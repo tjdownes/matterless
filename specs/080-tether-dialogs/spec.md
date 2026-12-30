@@ -27,6 +27,13 @@ button (remove server), member row (role changes, remove), custom emoji row, ses
 
 Not yet: Admin console confirms, access tokens (they stay centred).
 
+## Slice 2: Settings (mtl-o0mq.2)
+
+Mockup `c-tether-settings.html`. 820 x 560, tied to the sidebar's gear (centred when it is not drawn or there is no room). A rail of six
+round nodes down the whole left side (`Dialog::side`), Up and Down move along it, the header's caption names the section. Display has a
+live preview of two messages (clock, spacing, time on every message); it heads the page when there is no room beside it. A small target
+in a corner gets the card above or below it (`tether::place`).
+
 ## Later slices
 
-Settings rail, control restyling.
+Control restyling.

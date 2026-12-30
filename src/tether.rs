@@ -151,7 +151,10 @@ pub fn place(target: Rect, size: Vec2, screen: Rect, was: Option<Rect>) -> Optio
     let left = at(target.left() - GAP - size.x, y);
     // a narrow thing (a sidebar row, a rail tile) is read sideways, a message from top to bottom
     let order = if target.width() < screen.width() * 0.4 { [right, left, below, above] } else { [below, above, right, left] };
-    order.into_iter().filter(|c| room.contains_rect(*c)).find_map(|c| link(target, c))
+    // a small thing in a corner (the gear): above or below it, starting level with it, so the line still reaches
+    let near = (target.center().x - INSET - 8.0).clamp(room.left(), room.right() - size.x);
+    let corners = [at(near, target.top() - GAP - size.y), at(near, target.bottom() + GAP)];
+    order.into_iter().chain(corners).filter(|c| room.contains_rect(*c)).find_map(|c| link(target, c))
 }
 
 /// How black the veil is (of 255): black on a light theme needs less.
@@ -264,6 +267,16 @@ mod tests {
         let next = place(far, CARD, s, Some(first.card)).unwrap();
         assert_ne!(next.card, first.card);
         sound(far, s, next);
+    }
+
+    #[test]
+    fn a_small_thing_in_a_corner_gets_the_card_above_it() {
+        let s = screen(1280.0, 800.0);
+        let gear = Rect::from_min_size(pos2(252.0, 763.0), vec2(34.0, 34.0));
+        let p = place(gear, vec2(820.0, 560.0), s, None).unwrap();
+        sound(gear, s, p);
+        assert!(p.card.bottom() < gear.top());
+        assert_eq!(p.corner.sw, SHARP);
     }
 
     #[test]
