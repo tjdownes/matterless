@@ -33,17 +33,17 @@ const A4: (u32, u32) = (59_500, 84_200);
 const LEAST: f32 = 24.0;
 
 /// Zoom out, the percentage and zoom in, with the keys `-` and `+` (not while a text box has them): the zoom asked for, if any.
-/// `most`: the largest that can be shown.
-pub(crate) fn zoom_buttons(ui: &mut egui::Ui, percent: f32, most: f32) -> Option<f32> {
+/// `most`: the largest that can be shown. No `percent`: nothing to zoom yet, the buttons keep their places.
+pub(crate) fn zoom_buttons(ui: &mut egui::Ui, percent: Option<f32>, most: f32) -> Option<f32> {
     let free = !ui.ctx().text_edit_focused();
     let key = |ui: &egui::Ui, k| free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-    let less = ZOOMS.iter().rev().find(|z| **z < percent * 0.99);
-    let more = ZOOMS.iter().find(|z| **z > percent * 1.01 && **z <= most);
+    let less = percent.and_then(|p| ZOOMS.iter().rev().find(|z| **z < p * 0.99));
+    let more = percent.and_then(|p| ZOOMS.iter().find(|z| **z > p * 1.01 && **z <= most));
     let mut to = None;
     if crate::icons::step(ui, Icon::ZoomOut, "Zoom out", "Zoom out (-)", less.is_some()).clicked() | key(ui, Key::Minus) {
         to = less;
     }
-    ui.add_sized([44.0, 20.0], egui::Label::new(crate::kit::muted(&format!("{percent:.0}%")))); // (a fixed width: the buttons stay put)
+    ui.add_sized([44.0, 20.0], egui::Label::new(crate::kit::muted(&percent.map_or(String::new(), |p| format!("{p:.0}%"))))); // (a fixed width: the buttons stay put)
     if crate::icons::step(ui, Icon::ZoomIn, "Zoom in", "Zoom in (+)", more.is_some()).clicked() | key(ui, Key::Plus) | key(ui, Key::Equals) {
         to = more;
     }
@@ -324,22 +324,19 @@ impl View {
         }
     }
 
-    /// The zoom buttons for the viewer's toolbar, with their keys. False, and nothing drawn, until there is a page.
-    pub(crate) fn zoom_bar(&mut self, ui: &mut egui::Ui) -> bool {
+    /// The zoom buttons for the viewer's toolbar, with their keys; out of reach until there is a page.
+    pub(crate) fn zoom_bar(&mut self, ui: &mut egui::Ui) {
         let (percent, pixels) = self.at;
-        if self.pages == 0 || percent <= 0.0 {
-            return false;
-        }
-        if let Some(to) = zoom_buttons(ui, percent, FULL_MAX as f32 / pixels) {
+        let ready = self.pages > 0 && percent.is_finite() && percent > 0.0;
+        if let Some(to) = zoom_buttons(ui, ready.then_some(percent), FULL_MAX as f32 / pixels) {
             self.set_zoom(Zoom::Percent(to));
         }
-        let free = !ui.ctx().text_edit_focused();
+        let free = ready && !ui.ctx().text_edit_focused();
         for (z, icon, name, k, tip) in [(Zoom::Width, Icon::FitWidth, "Fit width", Key::Num0, "Fit width (0)"), (Zoom::Page, Icon::FitPage, "Fit page", Key::Num9, "Fit page (9)")] {
-            if crate::icons::toggle(ui, icon, name, tip, self.zoom == z, egui::Role::Button).clicked() || free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, k)) {
+            if crate::icons::button(ui, icon, name, tip, ready && self.zoom == z, ready).clicked() || free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, k)) {
                 self.set_zoom(z);
             }
         }
-        true
     }
 
     /// The page buttons and the search box above the page.

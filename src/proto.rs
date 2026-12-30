@@ -544,7 +544,7 @@ pub(crate) enum Evt {
 impl AsRef<str> for Key {
     fn as_ref(&self) -> &str {
         match self {
-            Key::Avatar(s) | Key::TeamIcon(s, _) | Key::Picture(s) | Key::Tile(s) | Key::Thumb(s) | Key::Emoji(s) | Key::Video(s) | Key::Gif(s) => s,
+            Key::Avatar(s) | Key::TeamIcon(s, _) | Key::Picture(s) | Key::Tile(s) | Key::Thumb(s) | Key::Emoji(s) | Key::Video(s) | Key::Gif(s) | Key::Large(s, ..) => s,
         }
     }
 }
@@ -558,6 +558,8 @@ pub(crate) enum Key {
     TeamIcon(String, i64),
     /// The preview of an attached image (by file id).
     Picture(String),
+    /// The viewer's sharp copy of the picture it shows (by file id): whether to try the original file first, and the longest side.
+    Large(String, bool, u32),
     /// A grid tile of the Files window (by file id): the preview, decoded small and kept apart (`Pics::tiles`).
     Tile(String),
     /// A list line's picture in the Files window (by file id): the server's thumbnail, kept with the tiles.

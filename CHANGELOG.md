@@ -5,7 +5,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 ## Unreleased
 
 - The file viewer and the video and sound player are now one steady size that follows the window, whatever they show.
-- The viewer has a zoom toolbar (also keys `+`, `-`, `0`) for pictures and PDF pages; a zoomed picture can be scrolled and dragged.
+- The viewer has a zoom toolbar (also keys `+`, `-`, `0`) for pictures and PDF pages; a zoomed picture can be scrolled, dragged, or moved with Up/Down and Shift+Left/Right, and shows real detail (up to 4096 pixels a side).
 - The viewer's Save and Save as are icon buttons. Its Previous, Next and Open buttons are gone (the arrow keys still move between pictures; Open is still on the file line under a message and in the Files window).
 - **Security (Linux):** updated the D-Bus libraries for two flaws published on 2026-12-29 (RUSTSEC-2026-0740, -0741): another program on the desktop bus could cut the app off from it, use up its memory or make it panic. 0.6.1 is affected by both.
 

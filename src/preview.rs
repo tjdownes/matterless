@@ -53,15 +53,29 @@ pub fn slot(ui: &mut egui::Ui, size: egui::Vec2, layout: egui::Layout) -> egui::
 /// How the picture in the viewer is looked at. Another file, or closing, starts over.
 #[derive(Default)]
 pub struct Zoomed {
-    id: String,
+    pub id: String,
     /// None: fitted to the viewer.
     percent: Option<f32>,
     /// The scale it was last drawn at, and how far it was scrolled.
     was: (f32, egui::Vec2),
+    /// The sharp copy (`Key::Large`), once asked for.
+    pub large: Option<PicState>,
 }
 
-/// The picture in `room` points, `k` points for each of its pixels, scrolled and dragged when it is larger.
-fn picture_ui(ui: &mut egui::Ui, z: &mut Zoomed, texture: egui::TextureId, natural: egui::Vec2, k: f32, name: &str) {
+/// The picture's own size: what the server says, turned as the copy is (a camera held upright), else the copy's.
+fn real_size(f: &FileInfo, copy: egui::Vec2) -> egui::Vec2 {
+    let real = egui::vec2(f.width as f32, f.height as f32);
+    if real.x < 1.0 || real.y < 1.0 {
+        copy.max(egui::vec2(1.0, 1.0))
+    } else if (real.x > real.y) != (copy.x > copy.y) {
+        egui::vec2(real.y, real.x)
+    } else {
+        real
+    }
+}
+
+/// The picture in the room there is, `k` points for each pixel of its `natural` size, scrolled, dragged and moved by `pan` when larger.
+fn picture_ui(ui: &mut egui::Ui, z: &mut Zoomed, texture: egui::TextureId, natural: egui::Vec2, k: f32, pan: egui::Vec2, name: &str) {
     let room = ui.available_size();
     let size = natural * k;
     let mut area = egui::ScrollArea::both().id_salt(("viewer-picture", &z.id)).max_width(room.x).max_height(room.y).min_scrolled_width(room.x).min_scrolled_height(room.y).auto_shrink([false, false]).scroll_source(egui::scroll_area::ScrollSource::ALL);
@@ -74,6 +88,9 @@ fn picture_ui(ui: &mut egui::Ui, z: &mut Zoomed, texture: egui::TextureId, natur
         area = area.scroll_offset((middle - room / 2.0).max(egui::Vec2::ZERO));
     }
     let out = area.show(ui, |ui| {
+        if pan != egui::Vec2::ZERO {
+            ui.scroll_with_delta(pan * 60.0);
+        }
         let (all, _) = ui.allocate_exact_size(size.max(room), egui::Sense::hover());
         let to = egui::Rect::from_center_size(all.center(), size);
         egui::Image::new((texture, natural)).corner_radius(8).paint_at(ui, to);
@@ -240,6 +257,16 @@ impl App {
         }
         let burn = self.is_burn_file(&f.id); // view only
         let near = if picture { self.picture_neighbours(&f.id) } else { None };
+        // Shift first: a plain arrow would also take it
+        let pan = if picture {
+            use egui::{Key::*, Modifiers};
+            ui.input_mut(|i| {
+                let mut key = |m, k| f32::from(u8::from(i.consume_key(m, k)));
+                egui::vec2(key(Modifiers::SHIFT, ArrowLeft) - key(Modifiers::SHIFT, ArrowRight), key(Modifiers::NONE, ArrowUp) - key(Modifiers::NONE, ArrowDown))
+            })
+        } else {
+            egui::Vec2::ZERO
+        };
         let mut go: Option<FileInfo> = None;
         if let Some((prev, next, _, of)) = &near
             && *of > 1
@@ -256,6 +283,7 @@ impl App {
         let mut zoom = std::mem::take(&mut self.fl.zoom);
         let (mut save, mut save_as, mut link, mut close) = (false, false, false, false);
         let mut notes: (bool, bool, bool) = Default::default();
+        let mut sharpen = false;
         let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("picture_viewer"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
@@ -279,25 +307,33 @@ impl App {
                     _ => None,
                 };
                 let shown = shown.map(|t| {
-                    let natural = t.resolution_vec2().max(egui::vec2(1.0, 1.0));
+                    let natural = real_size(&f, t.resolution_vec2());
                     let fit = (body.x / natural.x).min(body.y / natural.y).clamp(0.01, 2.0); // a small picture is enlarged at most 2x
-                    (t.id(), natural, fit)
+                    let copy = match &zoom.large {
+                        Some(PicState::Ready(large)) => large,
+                        _ => t,
+                    };
+                    // a shrunk copy drawn larger than it is (or of a picture whose size nobody told): get the sharp one
+                    let px = natural.max_elem() * zoom.percent.map_or(fit, |p| p / 100.0) * ui.ctx().pixels_per_point();
+                    let side = t.resolution_vec2().max_elem();
+                    sharpen = zoom.large.is_none() && !is_gif(&f) && side >= media::PICTURE.out_side as f32 && (f.width <= 0 || px > side + 1.0);
+                    (copy.id(), natural, fit)
                 });
                 let mut bar = slot(ui, egui::vec2(size.x, TOOLBAR_H), egui::Layout::left_to_right(egui::Align::Center));
                 {
                     let ui = &mut bar;
-                    if let Some((_, _, fit)) = shown {
-                        if let Some(to) = crate::pdf_view::zoom_buttons(ui, zoom.percent.unwrap_or(fit * 100.0), f32::MAX) {
+                    if picture {
+                        let percent = shown.map(|(_, _, fit)| zoom.percent.unwrap_or(fit * 100.0));
+                        if let Some(to) = crate::pdf_view::zoom_buttons(ui, percent, f32::MAX) {
                             zoom.percent = Some(to);
                         }
-                        let free = !ui.ctx().text_edit_focused();
-                        if crate::icons::toggle(ui, Icon::FitPage, "Fit to window", "Fit to window (0)", zoom.percent.is_none(), egui::Role::Button).clicked() || free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Num0)) {
+                        let (ready, free) = (shown.is_some(), !ui.ctx().text_edit_focused());
+                        if crate::icons::button(ui, Icon::FitPage, "Fit to window", "Fit to window (0)", ready && zoom.percent.is_none(), ready).clicked() || ready && free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Num0)) {
                             zoom.percent = None;
                         }
                         ui.separator();
-                    } else if let Some(v) = self.fl.pdf.as_mut()
-                        && v.zoom_bar(ui)
-                    {
+                    } else if let Some(v) = self.fl.pdf.as_mut() {
+                        v.zoom_bar(ui);
                         ui.separator();
                     }
                     if !burn {
@@ -317,7 +353,7 @@ impl App {
                     if picture {
                         if let Some((texture, natural, fit)) = shown {
                             let k = zoom.percent.map_or(fit, |p| p / 100.0);
-                            picture_ui(ui, &mut zoom, texture, natural, k, &clean_name(&f.name));
+                            picture_ui(ui, &mut zoom, texture, natural, k, pan, &clean_name(&f.name));
                         } else {
                             let missing = matches!(self.pics.files.get(&f.id), Some(PicState::Missing));
                             let _status = say(ui, if missing { "This picture could not be loaded." } else { "Loading picture…" });
@@ -347,7 +383,7 @@ impl App {
                 if let Some((_, _, n, of)) = &near
                     && *of > 1
                 {
-                    line.label(RichText::new(format!("{n} of {of}")).color(pal().muted));
+                    line.label(RichText::new(format!("{n} of {of}")).color(pal().muted)).on_hover_text("Left and Right arrow keys");
                 }
                 line.add(egui::Label::new(RichText::new(format!("{} ({})", clean_name(&f.name), media::human_size(f.size))).color(pal().muted)).truncate());
                 if notes_room > 0.0 {
@@ -358,6 +394,13 @@ impl App {
                     });
                 }
             });
+        if sharpen {
+            // a burn-on-read file is not downloaded whole for this
+            let original = !burn && (1..=media::PICTURE.max_bytes as i64).contains(&f.size) && f.width.max(f.height) <= 4096;
+            let side = ui.ctx().input(|i| i.max_texture_side).min(u32::MAX as usize) as u32;
+            zoom.large = Some(PicState::Loading);
+            self.cmd(Cmd::Media(Key::Large(f.id.clone(), original, side)));
+        }
         self.fl.preview = text;
         self.fl.zoom = zoom;
         if save {
@@ -617,5 +660,73 @@ mod tests {
         app.media.viewer = Some(file("b", "b.png", "image/png", true));
         draw(&mut app, vec![]);
         assert_eq!(seen("viewer picture").unwrap().size(), fitted.size());
+    }
+
+    fn labels(app: &mut App) -> Vec<(String, bool)> {
+        app.ctx.enable_accesskit();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+        let ctx = app.ctx.clone();
+        let mut frame = || {
+            let mut out = ctx.run_ui(input.clone(), |ui| app.show_viewer(ui));
+            out.textures_delta.clear();
+            out
+        };
+        let out = (0..4).map(|_| frame()).last().unwrap();
+        out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default().iter().filter_map(|(_, n)| Some((n.label()?.to_string(), n.is_disabled()))).collect()
+    }
+
+    #[test]
+    fn a_burn_files_viewer_has_no_way_to_save_or_link_and_zoom_waits_in_place() {
+        let mut app = app();
+        app.tx = std::sync::mpsc::channel().0;
+        app.burn.files.borrow_mut().insert("b".into());
+        for (id, burn) in [("b", true), ("a", false)] {
+            app.media.viewer = Some(file(id, "a.png", "image/png", true));
+            let seen = labels(&mut app);
+            let has = |what: &str| seen.iter().any(|(l, _)| l == what);
+            for what in ["Save", "Save as…", "Copy public link"] {
+                assert_eq!(has(what), !burn, "{what}: {seen:?}");
+            }
+            // still loading: the zoom buttons are there already, out of reach
+            for what in ["Zoom out", "Zoom in", "Fit to window"] {
+                assert!(seen.iter().any(|(l, off)| l == what && *off), "{what}: {seen:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_viewer_fetches_a_sharp_copy_of_the_one_picture_it_shows() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        draw(&mut app, vec![]);
+        let (tx, sent) = std::sync::mpsc::channel();
+        app.tx = tx;
+        let asked = || sent.try_iter().filter_map(|c| match c { Cmd::Media(Key::Large(id, original, _)) => Some((id, original)), _ => None }).collect::<Vec<_>>();
+        let rgba = |w: usize, h: usize| Ok(media::Rgba { width: w, height: h, data: vec![0; w * h * 4] });
+        app.pics.files.insert("a".into(), PicState::Ready(ctx.load_texture("t", egui::ColorImage::filled([512, 1024], egui::Color32::BLACK), Default::default())));
+        app.media.viewer = Some(FileInfo { width: 800, height: 1600, ..file("a", "a.png", "image/png", true) });
+        draw(&mut app, vec![]);
+        assert_eq!(asked(), []); // fitted, the small copy is enough
+        let key = |key, modifiers| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
+        for _ in 0..6 {
+            draw(&mut app, key(egui::Key::Plus, egui::Modifiers::NONE));
+        }
+        assert_eq!(asked(), [("a".to_string(), true)]);
+        // 100% is the picture's own size, whichever copy is drawn
+        let before = seen("viewer picture").unwrap();
+        app.on_picture(Key::Large("other".into(), true, 4096), rgba(4, 4));
+        assert!(matches!(app.fl.zoom.large, Some(PicState::Loading)));
+        app.on_picture(Key::Large("a".into(), true, 4096), rgba(800, 1600));
+        draw(&mut app, vec![]);
+        assert!(matches!(app.fl.zoom.large, Some(PicState::Ready(_))));
+        assert_eq!(seen("viewer picture").unwrap().size(), before.size());
+        // Shift+arrows and Up/Down move a zoomed picture
+        draw(&mut app, key(egui::Key::ArrowRight, egui::Modifiers::SHIFT));
+        draw(&mut app, key(egui::Key::ArrowDown, egui::Modifiers::NONE));
+        let moved = seen("viewer picture").unwrap();
+        assert!(moved.min.x < before.min.x && moved.min.y < before.min.y, "{before:?} {moved:?}");
+        app.media.viewer = None;
+        draw(&mut app, vec![]);
+        assert!(app.fl.zoom.large.is_none(), "dropped with the viewer");
     }
 }

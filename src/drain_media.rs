@@ -106,6 +106,13 @@ impl App {
     }
 
     pub(crate) fn on_picture(&mut self, key: Key, picture: Result<media::Rgba, String>) {
+        if let Key::Large(id, ..) = &key {
+            // only for the file the viewer is still on
+            if self.media.viewer.as_ref().is_some_and(|v| v.id == *id) && self.fl.zoom.id == *id {
+                self.fl.zoom.large = Some(picture.map_or(PicState::Missing, |p| PicState::Ready(self.ctx.load_texture("viewer-large", egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data), egui::TextureOptions::LINEAR))));
+            }
+            return;
+        }
         if matches!(&key, Key::Picture(id) | Key::Video(id) | Key::Gif(id) if !self.awaits(id)) {
             return;
         }
@@ -136,7 +143,7 @@ impl App {
                 let t = picture.map(|p| texture(format!("emoji-{id}"), p, &self.ctx));
                 self.custom.on_picture(id, t);
             }
-            Key::Emoji(_) => {}
+            Key::Emoji(_) | Key::Large(..) => {}
             // (not asked for any more, or its message burned: dropped)
             Key::Tile(_) | Key::Thumb(_) => {
                 if let Some(t) = self.pics.tiles.get_mut(&key) {

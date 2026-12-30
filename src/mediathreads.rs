@@ -221,6 +221,13 @@ pub(crate) fn load_picture(c: &Client, out: &Out, key: Key) {
             let picture = decode_fetched(fetched, |b| embeds::decode_for(id, b));
             answer(out, key, picture, later);
         }
+        Key::Large(id, original, side) => {
+            // the original has all the detail; one that is too large or of another kind leaves the server's preview
+            let full = original.then(|| with_retry(false, || out.closed(), || c.file_bytes(id, media::PICTURE.max_bytes)));
+            let full = full.and_then(|f| decode_fetched(f, |b| media::decode_large(b, *side)).ok());
+            let picture = full.map_or_else(|| decode_fetched(with_retry(true, || out.closed(), || c.file_preview(id)), |b| media::decode_large(b, *side)), Ok);
+            out.send(Evt::Picture(key, picture));
+        }
         Key::Tile(id) | Key::Thumb(id) => {
             let small = matches!(key, Key::Thumb(_));
             let fetched = with_retry(true, || out.closed(), || if small { c.file_thumbnail(id) } else { c.file_preview(id) });
