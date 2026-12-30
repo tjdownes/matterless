@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 TJ Downes
 
-//! The file viewer (spec 073): a picture (with next and previous), the plain text of a file or the pages of a PDF (`pdf.rs`), and copying a public link. The rules at
-//! the top are pure and tested. A file's bytes, name, type and size are hostile; its text is only ever drawn as plain labels.
+//! The file viewer (spec 073): a picture (arrow keys for the next and previous one, zoom), the plain text of a file or the pages of a PDF
+//! (`pdf.rs`), and copying a public link. The rules at the top are pure and tested. A file's bytes, name, type and size are hostile; its text is only ever drawn as plain labels.
 
 use super::*;
+use crate::icons::Icon;
 
 /// Largest file read for a text preview, and what is kept of it.
 pub const TEXT_MAX: u64 = 1 << 20;
@@ -30,9 +31,59 @@ pub fn can_text(f: &FileInfo) -> bool {
     !is_picture(f) && (0..=TEXT_MAX as i64).contains(&f.size) && TEXT_EXT.contains(&files::ext_of(&files::safe_name(&f.name)).as_str())
 }
 
-/// The viewer's height that is not what is shown (margins, the close button, the name, the buttons), and the least that is shown.
-const VIEWER_CHROME: f32 = 150.0;
+/// The viewer's toolbar and name lines, the gap between its parts, and the least height that is shown between them.
+const TOOLBAR_H: f32 = 30.0;
+const NAME_H: f32 = 20.0;
+const GAP: f32 = 6.0;
 const VIEWER_LEAST: f32 = 80.0;
+
+/// The inside of the viewer and of the player: it follows the window, never what is shown, so nothing jumps while things load.
+pub fn modal_size(screen: egui::Vec2) -> egui::Vec2 {
+    egui::vec2((screen.x * 0.85).min(screen.x - 64.0), screen.y - 80.0).max(egui::vec2(320.0, 240.0))
+}
+
+/// A part of exactly `size`: what is drawn in it cannot make the window larger.
+pub fn slot(ui: &mut egui::Ui, size: egui::Vec2, layout: egui::Layout) -> egui::Ui {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut part = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+    part.shrink_clip_rect(rect.expand(3.0)); // (room for focus rings)
+    part
+}
+
+/// How the picture in the viewer is looked at. Another file, or closing, starts over.
+#[derive(Default)]
+pub struct Zoomed {
+    id: String,
+    /// None: fitted to the viewer.
+    percent: Option<f32>,
+    /// The scale it was last drawn at, and how far it was scrolled.
+    was: (f32, egui::Vec2),
+}
+
+/// The picture in `room` points, `k` points for each of its pixels, scrolled and dragged when it is larger.
+fn picture_ui(ui: &mut egui::Ui, z: &mut Zoomed, texture: egui::TextureId, natural: egui::Vec2, k: f32, name: &str) {
+    let room = ui.available_size();
+    let size = natural * k;
+    let mut area = egui::ScrollArea::both().id_salt(("viewer-picture", &z.id)).max_width(room.x).max_height(room.y).min_scrolled_width(room.x).min_scrolled_height(room.y).auto_shrink([false, false]).scroll_source(egui::scroll_area::ScrollSource::ALL);
+    ui.spacing_mut().scroll.kinetic.rubber_band = false;
+    let (was, at) = z.was;
+    if was > 0.0 && was != k {
+        // what was in the middle stays there
+        let pad = |of: egui::Vec2| ((room - of) / 2.0).max(egui::Vec2::ZERO);
+        let middle = (at + room / 2.0 - pad(natural * was)) * (k / was) + pad(size);
+        area = area.scroll_offset((middle - room / 2.0).max(egui::Vec2::ZERO));
+    }
+    let out = area.show(ui, |ui| {
+        let (all, _) = ui.allocate_exact_size(size.max(room), egui::Sense::hover());
+        let to = egui::Rect::from_center_size(all.center(), size);
+        egui::Image::new((texture, natural)).corner_radius(8).paint_at(ui, to);
+        let r = ui.interact(to, ui.scope_id().with("picture"), egui::Sense::hover());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
+        #[cfg(test)]
+        crate::icons::SEEN.with(|s| s.borrow_mut().push(("viewer picture".into(), to)));
+    });
+    z.was = (k, out.state.clamped_offset());
+}
 
 /// A row of the Files window as the viewer wants it (the list only tells us a picture has a preview).
 pub fn row_info(r: &files::Row) -> FileInfo {
@@ -152,13 +203,17 @@ impl App {
         }
     }
 
-    /// The viewer: a window over everything, Esc or a click outside closes it.
+    /// The viewer: a window over everything, Esc or a click outside closes it. It is as large for every file and state.
     pub(crate) fn show_viewer(&mut self, ui: &mut egui::Ui) {
         let Some(f) = self.media.viewer.clone() else {
             self.fl.preview = None;
+            self.fl.zoom = Zoomed::default();
             self.close_pdf();
             return;
         };
+        if self.fl.zoom.id != f.id {
+            self.fl.zoom = Zoomed { id: f.id.clone(), ..Default::default() };
+        }
         let screen = ui.ctx().content_rect().size();
         let picture = is_picture(&f);
         let pdf = !picture && crate::pdf::can_pdf(&f);
@@ -185,98 +240,128 @@ impl App {
         }
         let burn = self.is_burn_file(&f.id); // view only
         let near = if picture { self.picture_neighbours(&f.id) } else { None };
-        let text = self.fl.preview.take();
-        let (mut act, mut link, mut notes): (Option<bool>, bool, (bool, bool, bool)) = (None, false, Default::default());
-        let mut save_as = false;
         let mut go: Option<FileInfo> = None;
-        let mut close = false;
+        if let Some((prev, next, _, of)) = &near
+            && *of > 1
+        {
+            let (left, right) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)));
+            if left {
+                go = prev.clone();
+            }
+            if right {
+                go = next.clone();
+            }
+        }
+        let text = self.fl.preview.take();
+        let mut zoom = std::mem::take(&mut self.fl.zoom);
+        let (mut save, mut save_as, mut link, mut close) = (false, false, false, false);
+        let mut notes: (bool, bool, bool) = Default::default();
         let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("picture_viewer"))
             .frame(egui::Frame::new().fill(pal().panel).stroke(Stroke::new(1.0, pal().border)).corner_radius(12).inner_margin(Margin::same(12)))
             .show(ui.ctx(), |ui| {
                 crate::a11y::window(ui, &f.name);
+                let size = modal_size(screen);
+                ui.set_width(size.x);
+                ui.spacing_mut().item_spacing.y = GAP;
+                let rest = size.y - TOOLBAR_H - NAME_H - 2.0 * GAP;
                 // the save lines get their room below: what is shown shrinks for them, and they scroll when even that is not enough
-                let notes_room = files::notes_height(&self.fl, ui).min((screen.y - VIEWER_CHROME - VIEWER_LEAST).max(0.0));
-                let room = (screen.y - VIEWER_CHROME - notes_room).max(VIEWER_LEAST);
-                if picture {
-                    let shown = match self.pics.files.get(&f.id) {
-                        Some(PicState::Animated(a)) => {
-                            let (t, wait) = a.at(self.now);
-                            if let Some(wait) = wait {
-                                ui.ctx().request_repaint_after(wait);
-                            }
-                            Some(t)
+                let notes_room = files::notes_height(&self.fl, ui).min((rest - GAP - VIEWER_LEAST).max(0.0));
+                let body = egui::vec2(size.x, rest - if notes_room > 0.0 { notes_room + GAP } else { 0.0 });
+                let shown = match self.pics.files.get(&f.id).filter(|_| picture) {
+                    Some(PicState::Animated(a)) => {
+                        let (t, wait) = a.at(self.now);
+                        if let Some(wait) = wait {
+                            ui.ctx().request_repaint_after(wait);
                         }
-                        Some(PicState::Ready(t)) => Some(t),
-                        _ => None,
-                    };
-                    if let Some(t) = shown {
-                        let natural = t.resolution_vec2();
-                        // fit the window, enlarging a small picture by at most 2x
-                        let scale = ((screen.x * 0.8) / natural.x.max(1.0)).min((screen.y * 0.75).min(room) / natural.y.max(1.0)).clamp(0.01, 2.0);
-                        ui.add(egui::Image::new((t.id(), natural)).fit_to_exact_size(natural * scale).corner_radius(8));
-                    } else {
-                        let missing = matches!(self.pics.files.get(&f.id), Some(PicState::Missing));
-                        ui.add_space(crate::kit::CONTROL_H); // the close button must not cover the status text
-                        let _status = ui.label(RichText::new(if missing { "This picture could not be loaded." } else { "Loading picture…" }).color(pal().muted));
-                        #[cfg(test)]
-                        crate::icons::SEEN.with(|s| s.borrow_mut().push(("viewer status".into(), _status.rect)));
+                        Some(t)
                     }
-                } else {
-                    ui.set_width((screen.x * 0.8).min(900.0));
-                    ui.add_space(crate::kit::CONTROL_H); // the close button must not cover the text's scroll bar
-                    match text.as_ref().and_then(|t| t.lines.as_ref()) {
-                        _ if pdf => self.pdf_ui(ui, (screen.y * 0.7).min(screen.y - 210.0 - notes_room).max(VIEWER_LEAST), burn),
-                        None => drop(ui.label(RichText::new("Loading…").color(pal().muted))),
-                        Some(Err(e)) => drop(ui.label(RichText::new(e).color(pal().muted))),
-                        Some(Ok(lines)) if lines.is_empty() => drop(ui.label(RichText::new("The file is empty.").color(pal().muted))),
-                        Some(Ok(lines)) => {
-                            let row = ui.text_style_height(&egui::TextStyle::Monospace);
-                            egui::ScrollArea::both().id_salt(&f.id).min_scrolled_height(0.0).max_height((screen.y * 0.7).min(room)).auto_shrink([false, true]).show_rows(ui, row, lines.len(), |ui, range| {
-                                for l in &lines[range] {
-                                    ui.add(egui::Label::new(RichText::new(l).monospace().color(pal().text)).extend().selectable(!burn));
-                                }
-                            });
+                    Some(PicState::Ready(t)) => Some(t),
+                    _ => None,
+                };
+                let shown = shown.map(|t| {
+                    let natural = t.resolution_vec2().max(egui::vec2(1.0, 1.0));
+                    let fit = (body.x / natural.x).min(body.y / natural.y).clamp(0.01, 2.0); // a small picture is enlarged at most 2x
+                    (t.id(), natural, fit)
+                });
+                let mut bar = slot(ui, egui::vec2(size.x, TOOLBAR_H), egui::Layout::left_to_right(egui::Align::Center));
+                {
+                    let ui = &mut bar;
+                    if let Some((_, _, fit)) = shown {
+                        if let Some(to) = crate::pdf_view::zoom_buttons(ui, zoom.percent.unwrap_or(fit * 100.0), f32::MAX) {
+                            zoom.percent = Some(to);
+                        }
+                        let free = !ui.ctx().text_edit_focused();
+                        if crate::icons::toggle(ui, Icon::FitPage, "Fit to window", "Fit to window (0)", zoom.percent.is_none(), egui::Role::Button).clicked() || free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Num0)) {
+                            zoom.percent = None;
+                        }
+                        ui.separator();
+                    } else if let Some(v) = self.fl.pdf.as_mut()
+                        && v.zoom_bar(ui)
+                    {
+                        ui.separator();
+                    }
+                    if !burn {
+                        save = crate::icons::action(ui, Icon::Download, "Save", "Save to your Downloads folder").clicked();
+                        save_as = crate::icons::action(ui, Icon::SaveAs, "Save as…", "Save as…: choose where to save it").clicked();
+                        link = self.caps.public_link && crate::icons::action(ui, Icon::Link, "Copy public link", &format!("Copy public link. {LINK_HINT}")).clicked();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = crate::icons::action(ui, Icon::Close, "Close", "Close (Esc)").clicked());
+                }
+                let mut middle = slot(ui, body, egui::Layout::top_down(egui::Align::Center));
+                {
+                    let ui = &mut middle;
+                    let say = |ui: &mut egui::Ui, t: &str| {
+                        ui.add_space((body.y / 2.0 - 10.0).max(0.0));
+                        ui.label(RichText::new(t).color(pal().muted))
+                    };
+                    if picture {
+                        if let Some((texture, natural, fit)) = shown {
+                            let k = zoom.percent.map_or(fit, |p| p / 100.0);
+                            picture_ui(ui, &mut zoom, texture, natural, k, &clean_name(&f.name));
+                        } else {
+                            let missing = matches!(self.pics.files.get(&f.id), Some(PicState::Missing));
+                            let _status = say(ui, if missing { "This picture could not be loaded." } else { "Loading picture…" });
+                            #[cfg(test)]
+                            crate::icons::SEEN.with(|s| s.borrow_mut().push(("viewer status".into(), _status.rect)));
+                        }
+                    } else {
+                        match text.as_ref().and_then(|t| t.lines.as_ref()) {
+                            _ if pdf => drop(ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| self.pdf_ui(ui, body.y, burn))),
+                            None => drop(say(ui, "Loading…")),
+                            Some(Err(e)) => drop(say(ui, e)),
+                            Some(Ok(lines)) if lines.is_empty() => drop(say(ui, "The file is empty.")),
+                            Some(Ok(lines)) => {
+                                let row = ui.text_style_height(&egui::TextStyle::Monospace);
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    egui::ScrollArea::both().id_salt(&f.id).min_scrolled_height(0.0).max_height(body.y).auto_shrink([false, false]).show_rows(ui, row, lines.len(), |ui, range| {
+                                        for l in &lines[range] {
+                                            ui.add(egui::Label::new(RichText::new(l).monospace().color(pal().text)).extend().selectable(!burn));
+                                        }
+                                    });
+                                });
+                            }
                         }
                     }
                 }
-                ui.label(RichText::new(format!("{} ({})", clean_name(&f.name), media::human_size(f.size))).color(pal().muted));
-                ui.horizontal(|ui| {
-                    if let Some((prev, next, n, of)) = &near
-                        && *of > 1
-                    {
-                        let (left, right) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)));
-                        if ui.add_enabled(prev.is_some(), egui::Button::new("Previous")).on_hover_text("Left arrow").clicked() || left {
-                            go = prev.clone();
-                        }
-                        if ui.add_enabled(next.is_some(), egui::Button::new("Next")).on_hover_text("Right arrow").clicked() || right {
-                            go = next.clone();
-                        }
-                        ui.label(RichText::new(format!("{n} of {of}")).color(pal().muted));
-                    }
-                    if burn {
-                        return;
-                    }
-                    if ui.button("Save").on_hover_text("Save to your Downloads folder").clicked() {
-                        act = Some(false);
-                    }
-                    save_as = ui.button("Save as…").on_hover_text("Choose where to save it").clicked();
-                    if files::can_open(&f.name) && ui.button("Open").on_hover_text("Open with the program your system uses for it").clicked() {
-                        act = Some(true);
-                    }
-                    link = self.caps.public_link && ui.button("Copy public link").on_hover_text(LINK_HINT).clicked();
-                });
+                let mut line = slot(ui, egui::vec2(size.x, NAME_H), egui::Layout::left_to_right(egui::Align::Center));
+                if let Some((_, _, n, of)) = &near
+                    && *of > 1
+                {
+                    line.label(RichText::new(format!("{n} of {of}")).color(pal().muted));
+                }
+                line.add(egui::Label::new(RichText::new(format!("{} ({})", clean_name(&f.name), media::human_size(f.size))).color(pal().muted)).truncate());
                 if notes_room > 0.0 {
-                    egui::ScrollArea::vertical().id_salt("viewer-notes").min_scrolled_height(0.0).max_height(notes_room).auto_shrink([false, true]).show(ui, |ui| {
+                    let mut below = slot(ui, egui::vec2(size.x, notes_room), egui::Layout::top_down(egui::Align::Min));
+                    egui::ScrollArea::vertical().id_salt("viewer-notes").min_scrolled_height(0.0).max_height(notes_room).show(&mut below, |ui| {
                         notes = files::note_row(&self.fl, ui);
                         crate::a11y::reveal(ui);
                     });
                 }
-                let corner = ui.min_rect().right_top() + egui::vec2(-16.0, 16.0);
-                close = crate::kit::media_close(ui, corner).clicked();
             });
         self.fl.preview = text;
-        if let Some(open) = act {
-            self.file_action(&f.id, &f.name, open);
+        self.fl.zoom = zoom;
+        if save {
+            self.file_action(&f.id, &f.name, false);
         }
         if save_as {
             self.save_as(&f.id, &f.name);
@@ -288,6 +373,7 @@ impl App {
         if close || resp.should_close() {
             self.media.viewer = None;
             self.fl.preview = None;
+            self.fl.zoom = Zoomed::default();
             self.close_pdf();
         } else if go.is_some() {
             self.media.viewer = go;
@@ -409,7 +495,7 @@ mod tests {
             app.media.viewer = Some(file(name.0, name.1, name.2, name.0 == "p"));
             (0..3).for_each(|_| frame(&mut app, vec![]));
             let seen = |what: &str| crate::icons::SEEN.with(|s| s.borrow().iter().find(|(n, _)| n == what).map(|(_, r)| *r));
-            let close = seen("media close").expect("a close button");
+            let close = seen("Close").expect("a close button");
             if let Some(status) = seen("viewer status") {
                 assert!(!status.intersects(close), "{status:?} under {close:?}");
             }
@@ -453,5 +539,83 @@ mod tests {
         app.caps.public_link = true;
         app.copy_public_link("p1");
         assert_eq!(app.fl.link_seq, 1);
+    }
+
+    fn seen(what: &str) -> Option<egui::Rect> {
+        crate::icons::SEEN.with(|s| s.borrow().iter().find(|(n, _)| n == what).map(|(_, r)| *r))
+    }
+
+    fn draw(app: &mut App, events: Vec<egui::Event>) {
+        for events in std::iter::once(events).chain((0..30).map(|_| vec![])) {
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            crate::demo::frame(app, events);
+        }
+    }
+
+    #[test]
+    fn the_viewer_and_the_player_keep_one_size_whatever_they_show() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        draw(&mut app, vec![]);
+        app.tx = std::sync::mpsc::channel().0;
+        let tex = |w: usize, h: usize| PicState::Ready(ctx.load_texture("t", egui::ColorImage::filled([w, h], egui::Color32::BLACK), Default::default()));
+        app.pics.files.insert("small".into(), tex(4, 4));
+        app.pics.files.insert("wide".into(), tex(2000, 100));
+        app.pics.files.insert("gone".into(), PicState::Missing);
+        let mut corners = vec![];
+        for f in [("small", "a.png", true), ("wide", "a.png", true), ("gone", "a.png", true), ("loading", "a.png", true), ("t", "a.txt", false), ("x", "a.zip", false), ("pdf", "a.pdf", false)] {
+            app.media.viewer = Some(file(f.0, f.1, "image/png", f.2));
+            draw(&mut app, vec![]);
+            corners.push(seen("Close").expect("a close button").min);
+            assert_eq!(seen("Open"), None, "{}", f.1);
+            assert!(seen("Save").is_some() && seen("Save as…").is_some(), "{}", f.1);
+        }
+        assert!(corners.windows(2).all(|w| w[0].distance(w[1]) < 1.0), "{corners:?}");
+        app.media.viewer = None;
+        let mut pictures = vec![];
+        for name in ["a.mp4", "a.mp3"] {
+            app.media.player = Some(crate::player::Player::demo(&file(name, name, "video/mp4", false), 1000));
+            draw(&mut app, vec![]);
+            pictures.push(seen("player picture").expect("a player"));
+        }
+        assert_eq!(pictures[0], pictures[1]);
+    }
+
+    #[test]
+    fn a_picture_is_zoomed_dragged_and_fitted_again_for_the_next_file() {
+        let ctx = egui::Context::default();
+        let mut app = demo::app(&ctx, "main");
+        draw(&mut app, vec![]);
+        app.tx = std::sync::mpsc::channel().0;
+        for id in ["a", "b"] {
+            app.pics.files.insert(id.into(), PicState::Ready(ctx.load_texture("t", egui::ColorImage::filled([2000, 2000], egui::Color32::BLACK), Default::default())));
+        }
+        let key = |key| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
+        app.media.viewer = Some(file("a", "a.png", "image/png", true));
+        draw(&mut app, vec![]);
+        let fitted = seen("viewer picture").unwrap();
+        draw(&mut app, key(egui::Key::Plus));
+        let once = seen("viewer picture").unwrap();
+        assert!(once.width() > fitted.width());
+        draw(&mut app, key(egui::Key::Equals));
+        let twice = seen("viewer picture").unwrap();
+        assert!(twice.width() > once.width());
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let from = fitted.center();
+        let to = from - egui::vec2(60.0, 40.0);
+        for e in [egui::Event::PointerMoved(from), press(from, true), egui::Event::PointerMoved(to), egui::Event::PointerMoved(to - egui::vec2(1.0, 0.0))] {
+            crate::demo::frame(&mut app, vec![e]);
+        }
+        draw(&mut app, vec![press(to, false)]);
+        let dragged = seen("viewer picture").unwrap();
+        assert!(dragged.min.x < twice.min.x - 30.0 && dragged.min.y < twice.min.y - 20.0, "{twice:?} {dragged:?}");
+        draw(&mut app, key(egui::Key::Minus));
+        assert!(seen("viewer picture").unwrap().width() < twice.width());
+        draw(&mut app, key(egui::Key::Num0));
+        assert_eq!(seen("viewer picture").unwrap().size(), fitted.size());
+        draw(&mut app, key(egui::Key::Plus));
+        app.media.viewer = Some(file("b", "b.png", "image/png", true));
+        draw(&mut app, vec![]);
+        assert_eq!(seen("viewer picture").unwrap().size(), fitted.size());
     }
 }
