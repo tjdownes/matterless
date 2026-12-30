@@ -391,7 +391,7 @@ impl App {
         let Some(copy) = self.offline.channel.take() else { return false };
         let hide = self.me.as_ref().filter(|_| self.settings.hide_join_leave).map(|m| m.username.as_str());
         let held = channel_posts(&self.posts, hide);
-        self.list.anchor.keep(&held, held.first().and_then(|p| self.list.heights.get(&p.id)));
+        self.list.anchor.keep(&held, |id| self.list.heights.get(id), &[]);
         self.posts.retain(|p| !copy.ids.contains(&p.id));
         copy.ids.iter().for_each(|id| self.list.heights.remove(id)); // (measured again: the real ones have pictures and reactions)
         self.prepared.borrow_mut().clear();

@@ -262,7 +262,7 @@ impl App {
         let hide = self.me.as_ref().filter(|_| self.settings.hide_join_leave).map(|m| m.username.as_str());
         let held = channel_posts(&self.posts, hide);
         let first = held.first().map(|p| p.id.as_str());
-        self.list.anchor.keep(&held, first.and_then(|id| self.list.heights.get(id)));
+        self.list.anchor.keep(&held, |id| self.list.heights.get(id), &p);
         if let Some(id) = first {
             self.list.heights.remove(id); // it may have gained or lost a day divider or its grouping
         }
