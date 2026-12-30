@@ -671,7 +671,7 @@ http://creativecommons.org/publicdomain/zero/1.0/
 
 The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md`).
 
-## Rust crates in the binaries (543)
+## Rust crates in the binaries (544)
 
 Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`, `matterless-latex`, `matterless-pdf`), Linux (x86_64: `matterless`, `matterless-signin`, `matterless-latex`, `matterless-pdf`) and Windows (x86_64: `matterless`, `matterless-latex`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.
 
@@ -1192,15 +1192,15 @@ Everything reachable through normal dependencies of the programs each installer 
 | yeslogic-fontconfig-sys | 6.0.2 | MIT | Linux |
 | yoke | 0.8.4 | Unicode-3.0 | macOS, Linux, Windows |
 | yoke-derive | 0.8.4 | Unicode-3.0 | macOS, Linux, Windows |
-| zbus | 5.19.1 | MIT | Linux |
-| zbus | 6.9.0 | MIT | Linux |
+| zbus | 5.19.2 | MIT | Linux |
+| zbus | 6.10.0 | MIT | Linux |
 | zbus-lockstep | 0.5.2 | MIT | Linux |
 | zbus-lockstep-macros | 0.5.2 | MIT | Linux |
 | zbus-secret-service-keyring-store | 1.0.1 | MIT OR Apache-2.0 | Linux |
-| zbus_macros | 5.19.1 | MIT | Linux |
-| zbus_macros | 6.9.0 | MIT | Linux |
+| zbus_macros | 5.19.2 | MIT | Linux |
+| zbus_macros | 6.11.0 | MIT | Linux |
 | zbus_names | 4.3.5 | MIT | Linux |
-| zbus_utils | 6.2.0 | MIT | Linux |
+| zbus_utils | 6.2.1 | MIT | Linux |
 | zbus_xml | 5.2.1 | MIT | Linux |
 | zcheapstr | 1.4.0 | MIT | Linux |
 | zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | macOS, Linux, Windows |
@@ -1214,12 +1214,13 @@ Everything reachable through normal dependencies of the programs each installer 
 | zlib-rs | 0.6.10 | Zlib | macOS, Linux, Windows |
 | zmij | 1.0.23 | MIT | macOS, Linux, Windows |
 | zocket | 0.2.1 | MIT | Linux |
-| zruntime | 0.2.5 | MIT | Linux |
+| zocket | 0.3.0 | MIT | Linux |
+| zruntime | 0.3.1 | MIT | Linux |
 | zune-core | 0.5.5 | MIT OR Apache-2.0 OR Zlib | macOS, Linux, Windows |
 | zune-jpeg | 0.5.17 | MIT OR Apache-2.0 OR Zlib | macOS, Linux, Windows |
-| zvariant | 5.15.1 | MIT | Linux |
+| zvariant | 5.15.2 | MIT | Linux |
 | zvariant_derive | 5.15.1 | MIT | Linux |
-| zvariant_utils | 4.2.0 | MIT | Linux |
+| zvariant_utils | 4.2.1 | MIT | Linux |
 
 ## Rust standard library (Rust 1.98)
 
@@ -1671,7 +1672,7 @@ limitations under the License.
 
 ### Text 4
 
-Used by: Rust standard library: adler2 2.0.1, adler2 2.0.1, allocator-api2 0.2.22, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-recursion 1.2.0, async-signal 0.2.15, async-task 4.8.0, async-trait 0.1.92, atk 0.19.0, atk-sys 0.19.0, atomic-waker 1.1.2, blocking 1.7.0, cairo-rs 0.22.11, cairo-sys-rs 0.22.9, concurrent-queue 2.5.0, curve25519-dalek-derive 0.1.1, displaydoc 0.2.7, emojis 0.9.1, endi 1.1.1, enumn 0.1.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.7.0, gdk 0.19.0, gdk-pixbuf 0.22.11, gdk-pixbuf-sys 0.22.9, gdk-sys 0.19.0, gio 0.22.11, gio-sys 0.22.11, glib 0.22.11, glib-macros 0.22.11, glib-sys 0.22.11, glow 0.17.0, gobject-sys 0.22.9, gtk 0.19.0, gtk-sys 0.19.0, gtk3-macros 0.19.0, itoa 1.0.19, khronos-egl 6.0.0, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, once_cell 1.21.4, ordered-stream 0.2.0, pango 0.22.9, pango-sys 0.22.11, parking 2.2.1, pastey 0.2.3, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, raw-window-metal 1.1.0, rustc-hash 1.1.0, rustc-hash 2.1.5, rustix 0.38.44, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_repr 0.1.21, siphasher 1.0.5, smol_str 0.2.2, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, tinyvec 1.13.3, typeid 1.0.3, unicode-ident 1.0.27, utf8-zero 0.8.1, winnow 1.0.5, x11-dl 2.21.0, zbus-lockstep 0.5.2, zbus-lockstep-macros 0.5.2, zmij 1.0.23, zvariant_utils 4.2.0
+Used by: Rust standard library: adler2 2.0.1, adler2 2.0.1, allocator-api2 0.2.22, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-recursion 1.2.0, async-signal 0.2.15, async-task 4.8.0, async-trait 0.1.92, atk 0.19.0, atk-sys 0.19.0, atomic-waker 1.1.2, blocking 1.7.0, cairo-rs 0.22.11, cairo-sys-rs 0.22.9, concurrent-queue 2.5.0, curve25519-dalek-derive 0.1.1, displaydoc 0.2.7, emojis 0.9.1, endi 1.1.1, enumn 0.1.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.7.0, gdk 0.19.0, gdk-pixbuf 0.22.11, gdk-pixbuf-sys 0.22.9, gdk-sys 0.19.0, gio 0.22.11, gio-sys 0.22.11, glib 0.22.11, glib-macros 0.22.11, glib-sys 0.22.11, glow 0.17.0, gobject-sys 0.22.9, gtk 0.19.0, gtk-sys 0.19.0, gtk3-macros 0.19.0, itoa 1.0.19, khronos-egl 6.0.0, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, once_cell 1.21.4, ordered-stream 0.2.0, pango 0.22.9, pango-sys 0.22.11, parking 2.2.1, pastey 0.2.3, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, raw-window-metal 1.1.0, rustc-hash 1.1.0, rustc-hash 2.1.5, rustix 0.38.44, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_repr 0.1.21, siphasher 1.0.5, smol_str 0.2.2, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, tinyvec 1.13.3, typeid 1.0.3, unicode-ident 1.0.27, utf8-zero 0.8.1, winnow 1.0.5, x11-dl 2.21.0, zbus-lockstep 0.5.2, zbus-lockstep-macros 0.5.2, zmij 1.0.23, zvariant_utils 4.2.1
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -19504,7 +19505,7 @@ SOFTWARE.
 
 ### Text 287
 
-Used by: zbus 5.19.1, zbus 6.9.0, zbus_macros 5.19.1, zbus_macros 6.9.0, zbus_names 4.3.5, zbus_utils 6.2.0, zbus_xml 5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1
+Used by: zbus 5.19.2, zbus 6.10.0, zbus_macros 5.19.2, zbus_macros 6.11.0, zbus_names 4.3.5, zbus_utils 6.2.1, zbus_xml 5.2.1, zvariant 5.15.2, zvariant_derive 5.15.1
 
 ```text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
@@ -19897,7 +19898,7 @@ freely, subject to the following restrictions:
 
 ### Text 294
 
-Used by: zocket 0.2.1
+Used by: zocket 0.2.1, zocket 0.3.0
 
 ```text
 Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
@@ -19929,7 +19930,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 295
 
-Used by: zruntime 0.2.5
+Used by: zruntime 0.3.1
 
 ```text
 Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
@@ -19958,9 +19959,10 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-The broadcast channel (`src/broadcast.rs`), its tests (`src/tests/broadcast.rs`) and its
-benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
-(https://github.com/smol-rs/async-broadcast), under the license above and this notice:
+The broadcast channel (`src/broadcast/` and `src/sync/broadcast.rs`), its tests
+(`src/tests/broadcast.rs`) and its benchmark (`benches/broadcast.rs`) come from the
+async-broadcast crate (https://github.com/smol-rs/async-broadcast), under the license above and
+this notice:
 
 Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 ```

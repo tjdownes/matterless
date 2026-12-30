@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Security (Linux):** updated the D-Bus libraries for two flaws published on 2026-12-29 (RUSTSEC-2026-0740, -0741): another program on the desktop bus could cut the app off from it, use up its memory or make it panic. 0.6.1 is affected by both.
+
 ## 0.6.1 (2026-12-29)
 
 - Messages are now read only while the window is active; until then they count as unread.
