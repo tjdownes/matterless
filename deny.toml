@@ -28,8 +28,9 @@ multiple-versions = "allow"
 wildcards = "allow" # the path dependencies (url-handler, taskbar-badge, spell-win) have no version
 # RUSTSEC-2026-0724: a release line below its patch must not come back.
 deny = [
-    { crate = "zbus:>=5.0.0, <5.19.1", reason = "RUSTSEC-2026-0724 is patched in 5.19.1" },
-    { crate = "zbus:>=6.0.0, <6.9.0", reason = "RUSTSEC-2026-0724 is patched in 6.9.0" },
+    { crate = "zbus:<5.19.2", reason = "RUSTSEC-2026-0724 and -0740 are patched in 5.19.2" },
+    { crate = "zbus:>=6.0.0, <6.10.0", reason = "RUSTSEC-2026-0724 and -0740 are patched in 6.10.0" },
+    { crate = "zvariant:<5.15.2", reason = "RUSTSEC-2026-0741 is patched in 5.15.2" },
 ]
 
 # With either, serde_json reads an object with a certain first key in a way of its own, so one post could fail its whole page or pass off
