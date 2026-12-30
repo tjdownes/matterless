@@ -329,8 +329,8 @@ impl App {
                     let px = natural.max_elem() * zoom.percent.map_or(fit, |p| p / 100.0) * ui.ctx().pixels_per_point();
                     // the small copy is what is drawn until it would be stretched (the large one, shrunk that far, shimmers)
                     let copy = large.filter(|_| px > side + 1.0).unwrap_or(t);
-                    // fetched once the user zooms, and only when the picture is, or may be, larger than the small copy
-                    sharpen = zoom.percent.is_some() && zoom.large.is_none() && !is_gif(&f) && side >= media::PICTURE.out_side as f32 && (f.width <= 0 || natural.max_elem() > side + 1.0);
+                    // fetched once the user zooms in, and only when the picture is, or may be, larger than the small copy
+                    sharpen = zoom.percent.is_some_and(|p| p / 100.0 > fit) && zoom.large.is_none() && !is_gif(&f) && side >= media::PICTURE.out_side as f32 && (f.width <= 0 || natural.max_elem() > side + 1.0);
                     (copy.id(), natural, fit)
                 });
                 let mut bar = slot(ui, egui::vec2(size.x, TOOLBAR_H), egui::Layout::left_to_right(egui::Align::Center));

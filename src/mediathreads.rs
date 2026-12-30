@@ -113,7 +113,7 @@ pub(crate) fn spawn_sharp_thread(c: Client, out: Out, stop: Arc<AtomicBool>) -> 
                 continue;
             }
             let c = c.until(&closed);
-            let decode = |b: &[u8]| media::decode_large(b, side).map(|p| eframe::egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data));
+            let decode = |b: &[u8]| if closed.is_on() { Err("closed".into()) } else { media::decode_large(b, side) }.map(|p| eframe::egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.data));
             // the original has all the detail; one that is too large or of another kind leaves the server's preview
             let full = original.then(|| with_retry(false, || closed.is_on(), || c.file_bytes(&id, media::PICTURE.max_bytes)));
             let picture = full.and_then(|f| decode_fetched(f, decode).ok()).or_else(|| (!closed.is_on()).then(|| decode_fetched(with_retry(true, || closed.is_on(), || c.file_preview(&id)), decode).ok()).flatten());
