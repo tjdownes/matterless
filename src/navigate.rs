@@ -44,8 +44,7 @@ impl App {
         self.edit.confirm = None;
         self.post_dlg = None;
         self.history.open = None;
-        self.media.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
-        self.fl.zoom = Default::default(); // and ends its download
+        self.close_viewer(); // it may show a burn-on-read file, whose post is no longer watched here
         self.media.player = None; // another channel: the video stops
         self.close_youtube();
         self.picker = None;
@@ -194,7 +193,6 @@ impl App {
             self.visits.visit(&t.id, &id);
         }
         self.close_channel();
-        self.fl.preview = None;
         self.edit.backup.clear();
         self.dels.ids.clear();
         self.list.counted.clear();

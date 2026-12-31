@@ -230,12 +230,18 @@ impl App {
         }
     }
 
+    /// Close the viewer and drop what it holds. Its downloads end now, not at the next frame: a hidden window may not draw one for a long time.
+    pub(crate) fn close_viewer(&mut self) {
+        self.media.viewer = None;
+        self.fl.preview = None;
+        self.fl.zoom = Zoomed::default(); // the sharp copy too
+        self.close_pdf();
+    }
+
     /// The viewer: a window over everything, Esc or a click outside closes it. It is as large for every file and state.
     pub(crate) fn show_viewer(&mut self, ui: &mut egui::Ui) {
         let Some(f) = self.media.viewer.clone() else {
-            self.fl.preview = None;
-            self.fl.zoom = Zoomed::default();
-            self.close_pdf();
+            self.close_viewer();
             return;
         };
         if self.fl.zoom.id != f.id {
@@ -428,10 +434,7 @@ impl App {
         }
         self.note_clicks(notes);
         if close || resp.should_close() {
-            self.media.viewer = None;
-            self.fl.preview = None;
-            self.fl.zoom = Zoomed::default();
-            self.close_pdf();
+            self.close_viewer();
         } else if go.is_some() {
             self.media.viewer = go;
             ui.ctx().request_repaint();
@@ -506,9 +509,19 @@ mod tests {
     fn switching_channel_closes_the_viewer() {
         let mut app = app();
         app.media.viewer = Some(file("t", "a.txt", "text/plain", false));
+        app.fl.pdf = Some(crate::pdf_view::View::new("t"));
         app.fl.preview = Some(Text { id: "t".into(), lines: Some(Ok(vec!["secret".into()])) });
         app.open_channel(app.channels[0].id.clone());
-        assert!(app.media.viewer.is_none() && app.fl.preview.is_none());
+        assert!(app.media.viewer.is_none() && app.fl.preview.is_none() && app.fl.pdf.is_none());
+    }
+
+    #[test]
+    fn leaving_the_last_channel_closes_the_viewer() {
+        let mut app = app();
+        app.channels.clear();
+        app.media.viewer = Some(file("t", "a.txt", "text/plain", false));
+        app.leave_current();
+        assert!(app.media.viewer.is_none());
     }
 
     #[test]
