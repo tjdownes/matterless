@@ -1040,23 +1040,13 @@ impl App {
             return;
         }
         if self.dsync.dirty {
-            let burning: HashSet<String> = self.send.burn_channels().map(String::from).collect();
-            if self.dsync.burning.difference(&burning).next().is_some() {
-                self.drafts_stale(); // another device may have written meanwhile
-            }
-            self.dsync.check.extend(self.dsync.burning.symmetric_difference(&burning).cloned().map(BoxKey::Channel));
-            self.dsync.burning = burning;
+            self.watch_burn_channels();
         }
         let Some(team) = self.team_id() else { return };
         let team_read = self.dsync.team.as_deref() == Some(team);
         if !team_read && !self.dsync.fetching && self.dsync.busy.is_empty() && self.now >= self.dsync.retry_at && !self.channels.is_empty() {
             let team = team.to_string();
-            self.dsync.fetching = true;
-            self.dsync.touched.clear();
-            self.dsync.refused.clear();
-            self.dsync.foreign.clear(); // the list says which are still there
-            self.dsync.later.clear();
-            self.cmd(Cmd::DraftsFetch(team));
+            self.fetch_drafts(team);
             return;
         }
         if self.dsync.later_at.is_some_and(|t| self.now >= t) {
@@ -1066,6 +1056,42 @@ impl App {
         if !std::mem::take(&mut self.dsync.dirty) && self.dsync.waiting.is_empty() && !due {
             return;
         }
+        self.take_held_back();
+        if let Some(th) = &self.thread {
+            self.dsync.threads.insert(th.root.clone(), th.channel.clone());
+        }
+        let open = self.open_boxes();
+        for key in self.keys_to_check(&open) {
+            self.sync_box(key, team_read, &open);
+        }
+        // wake when the next pause ends; with no room left, an answer wakes us
+        let room = self.dsync.busy.len() < MAX_WRITES;
+        if let Some(wait) = next_wake(self.dsync.waiting.values().map(|(_, since)| *since), self.now, room) {
+            self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        }
+    }
+
+    /// A channel got or lost burn-on-read: look at its box again.
+    fn watch_burn_channels(&mut self) {
+        let burning: HashSet<String> = self.send.burn_channels().map(String::from).collect();
+        if self.dsync.burning.difference(&burning).next().is_some() {
+            self.drafts_stale(); // another device may have written meanwhile
+        }
+        self.dsync.check.extend(self.dsync.burning.symmetric_difference(&burning).cloned().map(BoxKey::Channel));
+        self.dsync.burning = burning;
+    }
+
+    fn fetch_drafts(&mut self, team: String) {
+        self.dsync.fetching = true;
+        self.dsync.touched.clear();
+        self.dsync.refused.clear();
+        self.dsync.foreign.clear(); // the list says which are still there
+        self.dsync.later.clear();
+        self.cmd(Cmd::DraftsFetch(team));
+    }
+
+    /// Versions from elsewhere that were held back go into their boxes, where that can be done now.
+    fn take_held_back(&mut self) {
         // nobody types there any more, or it was sent or shortened since it was held back: there may be room for theirs now
         let (busy, fits): (Vec<BoxKey>, Vec<BoxKey>) = self.dsync.later.iter().filter(|(k, d)| !self.burns(k) && self.box_text(k).len() + d.copy.text.len() + self.dsync.kept.get(*k).map_or(0, |k| k.draft.text.len()) < MAX_BYTES).map(|(k, _)| k.clone()).partition(|k| self.typing(k));
         if let (false, Some(typed)) = (busy.is_empty(), self.dsync.typed) {
@@ -1077,14 +1103,13 @@ impl App {
                 self.take_remote(key, d);
             }
         }
-        if let Some(th) = &self.thread {
-            self.dsync.threads.insert(th.root.clone(), th.channel.clone());
-        }
+    }
+
+    /// The boxes to compare with the server now. `open`: those on the screen.
+    fn keys_to_check(&mut self, open: &[BoxKey]) -> HashSet<BoxKey> {
         // only what can have changed is looked at: comparing every draft on every frame cost too much
-        let now = self.now;
-        let open = self.open_boxes();
         let mut keys = std::mem::take(&mut self.dsync.check);
-        keys.extend(std::mem::replace(&mut self.dsync.open, open.clone()));
+        keys.extend(std::mem::replace(&mut self.dsync.open, open.to_vec()));
         keys.extend(open.iter().cloned());
         keys.extend(self.attach.stash.iter().filter(|(_, l)| !l.is_empty()).map(|(c, _)| BoxKey::Channel(c.clone())));
         keys.extend(self.attach.threads.iter().filter(|(_, l)| !l.is_empty()).map(|(r, _)| BoxKey::Thread(r.clone())));
@@ -1095,69 +1120,71 @@ impl App {
             keys.extend(self.drafts.others.keys().cloned().map(BoxKey::Channel));
             keys.extend(self.panel.drafts.keys().cloned().map(BoxKey::Thread));
         }
-        keys.extend(self.dsync.refused.iter().filter(|(_, (_, at))| now >= *at).map(|(k, _)| k.clone()));
+        keys.extend(self.dsync.refused.iter().filter(|(_, (_, at))| self.now >= *at).map(|(k, _)| k.clone()));
         let room = MAX_WRITES.saturating_sub(self.dsync.busy.len());
-        keys.extend(self.dsync.waiting.iter().filter(|(_, (_, since))| since + DEBOUNCE - now <= 0.0).take(room).map(|(k, _)| k.clone()));
-        for key in keys {
-            if self.dsync.unshared.contains(&key) && self.box_text(&key).is_empty() {
-                self.dsync.unshared.remove(&key);
-                self.drafts_stale(); // nothing was read into that box: another device may have written meanwhile
-            }
-            let burn = self.burns(&key);
-            // (`team_read`: only then is it known whether burn-on-read is offered)
-            if self.dsync.held.get(&key).is_some_and(|h| (team_read && !self.caps.burn && matches!(h, Hold::Deleted(_))) || !self.dsync.holds(&key, self.box_text(&key))) {
-                self.dsync.held.remove(&key); // changed here, empty, or no draft can be burn-on-read (an old one could, when it was typed)
-                self.drafts.fp = None;
-            }
-            let channel = self.key_channel(&key).filter(|c| self.channels.iter().any(|x| x.id == *c));
-            let look = Look {
-                text: self.box_text(&key),
-                prio: self.box_prio(&key),
-                files: attach::ids(self.box_atts(&key)),
-                burn,
-                base: self.dsync.base.get(&key),
-                foreign: self.dsync.foreign.get(&key).copied(),
-                held: self.dsync.held.contains_key(&key) || (HOLD_BACK_WHERE_BURN_IS_OFFERED && self.caps.burn && key.channel().is_some() && !self.box_text(&key).is_empty()),
-                team_read,
-                team_open: channel.is_some(),
-                busy: self.dsync.busy.contains_key(&key),
-                room: self.dsync.busy.len() < MAX_WRITES || open.contains(&key),
-                refused: self.dsync.refused.get(&key),
-                waiting: self.dsync.waiting.get(&key),
-                now,
-            };
-            let (want, channel) = match (decide(look), channel) {
-                (Step::Send(want), Some(channel)) => (want, channel),
-                (Step::Wait(new), _) => {
-                    if let Some(new) = new {
-                        self.dsync.waiting.insert(key, new);
-                    }
-                    continue;
-                }
-                (step, _) => {
-                    self.dsync.waiting.remove(&key);
-                    if !matches!(step, Step::Hold) {
-                        self.dsync.refused.remove(&key);
-                    }
-                    continue;
-                }
-            };
-            self.dsync.waiting.remove(&key);
-            if self.dsync.base.get(&key).is_none_or(|b| b.text != hash(&want.text)) {
-                self.dsync.own.insert(key.clone(), want.text.clone());
-            }
-            self.dsync.busy.insert(key.clone(), (!want.text.is_empty()).then(|| hash(&want.text)));
-            self.drafts.fp = None; // the notes on disk name what is on its way
-            self.dsync.refused.remove(&key);
-            let root = key.root().unwrap_or("").to_string();
-            let draft = (!want.text.is_empty()).then_some(want);
-            self.cmd(Cmd::DraftSave { key, channel, root, draft });
+        keys.extend(self.dsync.waiting.iter().filter(|(_, (_, since))| since + DEBOUNCE - self.now <= 0.0).take(room).map(|(k, _)| k.clone()));
+        keys
+    }
+
+    /// Compare one box with what the server holds, and write it if that is due.
+    fn sync_box(&mut self, key: BoxKey, team_read: bool, open: &[BoxKey]) {
+        if self.dsync.unshared.contains(&key) && self.box_text(&key).is_empty() {
+            self.dsync.unshared.remove(&key);
+            self.drafts_stale(); // nothing was read into that box: another device may have written meanwhile
         }
-        // wake when the next pause ends; with no room left, an answer wakes us
-        let room = self.dsync.busy.len() < MAX_WRITES;
-        if let Some(wait) = next_wake(self.dsync.waiting.values().map(|(_, since)| *since), now, room) {
-            self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        let burn = self.burns(&key);
+        // (`team_read`: only then is it known whether burn-on-read is offered)
+        if self.dsync.held.get(&key).is_some_and(|h| (team_read && !self.caps.burn && matches!(h, Hold::Deleted(_))) || !self.dsync.holds(&key, self.box_text(&key))) {
+            self.dsync.held.remove(&key); // changed here, empty, or no draft can be burn-on-read (an old one could, when it was typed)
+            self.drafts.fp = None;
         }
+        let channel = self.key_channel(&key).filter(|c| self.channels.iter().any(|x| x.id == *c));
+        let look = Look {
+            text: self.box_text(&key),
+            prio: self.box_prio(&key),
+            files: attach::ids(self.box_atts(&key)),
+            burn,
+            base: self.dsync.base.get(&key),
+            foreign: self.dsync.foreign.get(&key).copied(),
+            held: self.dsync.held.contains_key(&key) || (HOLD_BACK_WHERE_BURN_IS_OFFERED && self.caps.burn && key.channel().is_some() && !self.box_text(&key).is_empty()),
+            team_read,
+            team_open: channel.is_some(),
+            busy: self.dsync.busy.contains_key(&key),
+            room: self.dsync.busy.len() < MAX_WRITES || open.contains(&key),
+            refused: self.dsync.refused.get(&key),
+            waiting: self.dsync.waiting.get(&key),
+            now: self.now,
+        };
+        let (want, channel) = match (decide(look), channel) {
+            (Step::Send(want), Some(channel)) => (want, channel),
+            (Step::Wait(new), _) => {
+                if let Some(new) = new {
+                    self.dsync.waiting.insert(key, new);
+                }
+                return;
+            }
+            (step, _) => {
+                self.dsync.waiting.remove(&key);
+                if !matches!(step, Step::Hold) {
+                    self.dsync.refused.remove(&key);
+                }
+                return;
+            }
+        };
+        self.send_draft(key, channel, want);
+    }
+
+    fn send_draft(&mut self, key: BoxKey, channel: String, want: Remote) {
+        self.dsync.waiting.remove(&key);
+        if self.dsync.base.get(&key).is_none_or(|b| b.text != hash(&want.text)) {
+            self.dsync.own.insert(key.clone(), want.text.clone());
+        }
+        self.dsync.busy.insert(key.clone(), (!want.text.is_empty()).then(|| hash(&want.text)));
+        self.drafts.fp = None; // the notes on disk name what is on its way
+        self.dsync.refused.remove(&key);
+        let root = key.root().unwrap_or("").to_string();
+        let draft = (!want.text.is_empty()).then_some(want);
+        self.cmd(Cmd::DraftSave { key, channel, root, draft });
     }
 
     /// What to note on disk about the server's copies, so that after a restart an old text here is not mistaken for a new one and a
