@@ -657,6 +657,7 @@ pub struct State {
     seq: u64,
     /// The text shown in the viewer, and the number of the newest public link asked for.
     pub(crate) preview: Option<preview::Text>,
+    pub(crate) zoom: preview::Zoomed,
     /// The PDF in the viewer.
     pub(crate) pdf: Option<crate::pdf_view::View>,
     pub(crate) link_seq: u64,

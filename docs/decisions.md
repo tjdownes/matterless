@@ -444,3 +444,21 @@
 - **Ten files in one message (owner):** one constant for adding files and for drafts, as many as Mattermost allows.
 - **Offline copy on Windows keeps its documented limit (owner):** no owner or access-list check; no helper crate and no unmaintained library.
 - **The tray icon and "closing keeps the app running" stay off by default (owner).**
+- **RUSTSEC-2026-0740 and -0741 (zbus, zvariant; published 2026-12-29, hours after 0.6.1):** fixed on `next` by `cargo update` (zbus 5.19.2 and 6.10.0, zvariant 5.15.2). 0.6.1 ships the affected versions on Linux; whether to release 0.6.2 for it is the owner's call.
+
+## 2026-12-30, Tether dialogs (mtl-o0mq.1, spec 080)
+
+- **The dialog names its target by id and the row that draws it answers (`tether::mark`):** no click positions (Delete comes from a menu) and no map of all rows. A first ask runs the frame twice (`request_discard`), since rows are drawn before dialogs. Undo: drop the `.target(…)` calls.
+- **The veil is painted by the app, egui's backdrop is clear:** it needs a hole. Input blocking and closing by a click outside are egui's, unchanged.
+- **The card stays put while its line still reaches:** new messages push the target up, and buttons should not follow them under the pointer. When it can no longer reach, the card moves.
+- **Admin console and access token questions are not tied yet:** they stay centred.
+- **Settings (mtl-o0mq.2):** icon-only rail as in the mockup, with a sixth node for Keyboard shortcuts (Cmd+/ opens it directly); the section name is the header caption. The preview is on Display only, since the other pages change nothing it could show. The controls themselves are restyled in slice 3.
+
+## 2026-12-30, Tether controls (mtl-o0mq.3, spec 080 slice 3)
+
+- **Height rule:** fixed with tabs or a browser; content-high otherwise; a list that loads or filters grows (`Dialog::grow`) up to its old height and never shrinks while open. The card is centred, so when it grows its top moves up and its footer down (half the growth each); it only never moves back. Undo: drop the `.grow(true)` calls.
+- **Create channel keeps one size, from the + menu too:** sizing the form to its content would move the buttons when an error line or "Edit" appears, or on the way to the list.
+- **"Back to browse" stays in the Create footer:** it is the form's step back, not a way to another window. "Direct messages..." is gone; the + menu and Cmd+Shift+K offer it.
+- **Manage members grows** too: its list loads and filters.
+- **The scroll fade is egui's own** at full strength, set once by the dialog frame; no painting code of ours.
+- **Buttons are pills everywhere `kit` draws them** (login and admin included); the admin console's own stock buttons and inputs are unchanged.

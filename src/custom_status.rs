@@ -509,7 +509,7 @@ impl App {
                     }
                 });
                 ui.label(crate::kit::caption("Clear after"));
-                let clear = egui::ComboBox::from_id_salt("custom-status-clear").selected_text(d.clear.label()).show_ui(ui, |ui| {
+                let clear = crate::kit::dropdown(ui, "custom-status-clear", |ui, combo| combo.selected_text(d.clear.label()).show_ui(ui, |ui| {
                     for c in Clear::ALL {
                         ui.selectable_value(&mut d.clear, c, c.label());
                     }
@@ -517,7 +517,7 @@ impl App {
                     if ui.selectable_label(own, Clear::At(0).label()).clicked() && !own {
                         (d.clear, d.when) = (Clear::At(0), crate::forward::tomorrow_morning());
                     }
-                });
+                }));
                 crate::a11y::name(&clear.response, "Clear after");
                 if let Clear::At(at) = &mut d.clear {
                     let t = crate::forward::reminder_time(&d.when, &crate::dates::now());

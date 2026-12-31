@@ -402,7 +402,7 @@ fn every_team_window_fits_the_window_it_opens_in() {
         let one = draw(screen, |ui| members_ui_rect(ui, &mut m));
         fits(one, "members");
         let mut few = Members { rows: dummy_rows(1), loaded: true, ..Default::default() };
-        assert_eq!(draw(screen, |ui| members_ui_rect(ui, &mut few)).size(), one.size(), "a fixed-size window never resizes with its rows");
+        assert!(draw(screen, |ui| members_ui_rect(ui, &mut few)).height() <= one.height(), "a few members make a window no higher than many");
     }
 }
 
@@ -519,4 +519,29 @@ fn settings_ui_rect(ui: &egui::Ui, d: &mut Settings) -> egui::Rect {
 }
 fn members_ui_rect(ui: &egui::Ui, d: &mut Members) -> egui::Rect {
     members_ui(ui, d, "Team", "me").rect
+}
+
+#[test]
+fn a_question_over_the_member_list_keeps_typed_text_out_of_the_search_box() {
+    let mut a = crate::demo::app(&egui::Context::default(), "main");
+    for _ in 0..3 {
+        crate::demo::frame(&mut a, vec![]);
+    }
+    a.demo_team("teammembers", false);
+    crate::demo::frame(&mut a, vec![]);
+    a.demo_team("teammembers", true);
+    for _ in 0..3 {
+        crate::demo::frame(&mut a, vec![]);
+    }
+    assert!(a.ctx.memory(|m| m.focused()).is_some(), "the search box has the keyboard");
+    let Some(TeamDlg { kind: Kind::Members(d), .. }) = a.team_state.dlg.as_mut() else { panic!("the member list") };
+    d.confirm = Some((MemAct::Remove, d.rows[1].clone()));
+    crate::demo::frame(&mut a, vec![]);
+    for _ in 0..6 {
+        crate::demo::frame(&mut a, vec![egui::Event::Text("z".into())]);
+        assert_eq!(a.ctx.memory(|m| m.focused()), None);
+    }
+    assert!(members(&a).term.is_empty() && members(&a).confirm.is_some(), "{:?}", members(&a).term);
+    // the row stays lit although it is in a window under the question
+    assert!(crate::icons::SEEN.with(|s| s.borrow().iter().any(|(n, _)| n == "lit confirm_member")));
 }

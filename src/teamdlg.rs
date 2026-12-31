@@ -673,7 +673,7 @@ struct MemOut {
 fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
     let mut out = MemOut { rect: egui::Rect::NOTHING, close: false, load: None, act: None };
     let mut ask = None;
-    let o = Dialog::new("team_members", "Manage members").subtitle(team).size(Size::Large).actions().show(ui, |ui, dlg| {
+    let o = Dialog::new("team_members", "Manage members").subtitle(team).size(Size::Large).grow(true).actions().show(ui, |ui, dlg| {
         dlg.body(ui, |ui, _| {
             let r = kit::search_field(ui, egui::Id::NULL.with("team_members_search"), &mut d.term, "Search by name or username, then press Enter", 64);
             kit::focus_open(ui, &r, dlg.first_frame);
@@ -695,7 +695,7 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
             }
             let n = d.rows.len() + usize::from(d.more && d.want.1.is_empty() && !capped);
             // only the rows in view are built (a team can have thousands of members)
-            egui::ScrollArea::vertical().id_salt("team_members_list").max_height(kit::list_height(ui, reserve)).auto_shrink([false, false]).show_rows(ui, 44.0, n, |ui, range| {
+            egui::ScrollArea::vertical().id_salt("team_members_list").max_height(kit::list_height(ui, reserve)).auto_shrink([false, true]).show_rows(ui, 44.0, n, |ui, range| {
                 for i in range {
                     let Some(r) = d.rows.get(i) else {
                         if kit::secondary(ui, "Load more", can) {
@@ -703,7 +703,7 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
                         }
                         continue;
                     };
-                    ui.push_id(&r.id, |ui| kit::list_row(ui, &r.user, 44.0, false, false, |ui, row| {
+                    let drawn = ui.push_id(&r.id, |ui| kit::list_row(ui, &r.user, 44.0, false, false, |ui, row| {
                         row.actions(ui, |ui| {
                             let mine = r.id == me;
                             if kit::secondary(ui, "Remove", can && !mine) {
@@ -718,20 +718,15 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
                             }
                         });
                         row.text(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.add(egui::Label::new(RichText::new(&r.user).strong().color(pal().text)).truncate());
-                                let sub = match (r.full.is_empty(), r.admin) {
-                                    (true, true) => "Team admin".to_string(),
-                                    (false, true) => format!("{} · Team admin", r.full),
-                                    _ => r.full.clone(),
-                                };
-                                if !sub.is_empty() {
-                                    ui.add(egui::Label::new(kit::caption(&sub)).truncate());
-                                }
-                            });
+                            let sub = match (r.full.is_empty(), r.admin) {
+                                (true, true) => "Team admin".to_string(),
+                                (false, true) => format!("{} · Team admin", r.full),
+                                _ => r.full.clone(),
+                            };
+                            kit::lines(ui, 0.0, RichText::new(&r.user).strong().color(pal().text), (!sub.is_empty()).then(|| kit::caption(&sub)));
                         });
                     })); // (its own id: the focus stays on it as the list moves)
+                    crate::tether::mark(ui, "member", &r.id, drawn.inner.rect);
                 }
                 crate::a11y::reveal(ui);
             });
@@ -752,7 +747,7 @@ fn members_ui(ui: &egui::Ui, d: &mut Members, team: &str, me: &str) -> MemOut {
             MemAct::DropAdmin => (format!("Remove {who} as admin of {team}?"), "They stay in the team as an ordinary member and can no longer manage it.", "Remove admin"),
         };
         let guard = last_admin(&d.rows, &row, act, !d.more && d.want.1.is_empty());
-        let answer = kit::confirm(ui, Dialog::new("confirm_member", &title).no_default(), label, act == MemAct::Remove, |ui| {
+        let answer = kit::confirm(ui, Dialog::new("confirm_member", &title).no_default().target(crate::tether::key("member", &row.id)), label, act == MemAct::Remove, |ui| {
             ui.label(kit::muted(body));
             match guard {
                 Guard::Refuse => kit::banner(ui, Tone::Error, "This is the team's only admin. Make someone else an admin first."),

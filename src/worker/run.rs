@@ -230,6 +230,9 @@ pub(super) fn files(cmd: Cmd, session: &Session, out: &Out) {
             };
             let _ = queue.send(key);
         }
+        Cmd::Sharp(job) => {
+            let _ = session.sharp.send(job);
+        }
         Cmd::PlayVideo { id, size, burn, closed } => {
             let _ = session.play_video.send(crate::mediathreads::Play { id, size, burn, closed });
         }

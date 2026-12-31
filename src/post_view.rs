@@ -873,6 +873,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         ui.horizontal_top(content).response.rect
     });
     action.profile = who_clicked;
+    crate::tether::mark(ui, "post", &p.id, row.response.rect.expand2(vec2(8.0, 3.0)));
     if v.reveal.is_some_and(|(a, b)| p.id == a || p.id == b) {
         ui.painter().rect_filled(row.inner.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), pal().accent.gamma_multiply(0.16));
     }

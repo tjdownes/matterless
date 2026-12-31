@@ -1,0 +1,27 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>c-tether-settings</title><style>
+:root{--ground:#14161a;--panel:#1b1e24;--rail:#0f1115;--raised:#2a2f39;--line:#3a404c;--text:#e6e8ec;--muted:#9aa1ad;--accent:#3fd0b4;--on:#06241e;--danger:#c0392b;--err:#ff8f8f}
+*{box-sizing:border-box;margin:0;padding:0}html,body{width:100%;height:100%;overflow:hidden;background:var(--ground);color:var(--text);font:14px/1.45 Inter,-apple-system,system-ui,sans-serif}
+button,input{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:-4px}
+.app{position:fixed;inset:0;display:grid;grid-template-columns:260px 1fr}.side{background:var(--rail);padding:20px;color:var(--muted)}.side p{padding:7px 0}
+.chat{padding:40px 48px}.msg{padding:10px 14px;margin-bottom:6px;max-width:640px}.msg b{margin-right:8px}
+.dim{position:fixed;inset:0;background:rgba(0,0,0,.62)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.dim{background:none}
+.hole{position:fixed;border-radius:10px;box-shadow:0 0 0 2px var(--c,var(--danger)),0 0 28px 4px var(--c,var(--danger)),0 0 0 4000px rgba(0,0,0,.72)}
+.lead{position:fixed;background:var(--c,var(--danger));height:2px}.lead:after,.lead:before{content:"";position:absolute;width:8px;height:8px;border-radius:9px;background:inherit;top:-3px}.lead:before{left:-4px}.lead:after{right:-4px}
+.card{position:fixed;background:var(--panel);border-radius:4px 20px 20px 20px;border:1px solid var(--line);box-shadow:0 24px 60px #000a;animation:grow .2s cubic-bezier(.2,.9,.25,1.1);transform-origin:top left}
+@keyframes grow{from{transform:scale(.85);opacity:0}}
+h1{font-size:19px;font-weight:650;letter-spacing:-.01em}.m{color:var(--muted)}
+.pill{height:36px;border-radius:999px;padding:0 20px;font-weight:600;background:var(--raised)}.go{background:var(--danger);color:#fff}
+.set{left:56px;bottom:64px;width:820px;height:520px;display:grid;grid-template-columns:76px 1fr 300px;border-radius:20px 20px 20px 4px;transform-origin:bottom left;overflow:hidden;--c:var(--accent)}
+.spine{background:var(--rail);display:flex;flex-direction:column;align-items:center;gap:14px;padding-top:20px;position:relative}.spine:before{content:"";position:absolute;top:30px;bottom:30px;width:2px;background:var(--line)}
+.spine button{position:relative;width:44px;height:44px;border-radius:44px;background:var(--panel);border:1px solid var(--line);font-weight:700;font-size:13px}.spine [aria-current]{background:var(--accent);color:var(--on);border-color:var(--accent);box-shadow:0 0 18px #3fd0b4aa}
+main{padding:22px 24px}label,.lb{display:block;color:var(--muted);font-size:12px;margin:16px 0 6px}
+.seg{display:inline-flex;background:var(--ground);border-radius:999px;padding:3px}.seg button{height:30px;padding:0 14px;border-radius:999px}.seg [aria-pressed=true]{background:var(--accent);color:var(--on);font-weight:600}
+aside{background:var(--ground);border-left:1px solid var(--line);padding:22px 18px}.pv{border:1px dashed var(--line);border-radius:12px;padding:12px;margin-top:10px}.pv p{margin-bottom:10px}
+</style>
+<div class="app" aria-hidden="true"><div class="side"><p>Harbor Crew</p><p># dockside</p><p># tide-tables</p><p># night-shift</p></div><div class="chat">
+<div class="msg"><b>Mira</b>Crane two is back in service.</div><div class="msg"><b>Oskar</b>Tide table for Friday is pinned.</div><div class="msg"><b>You</b>Draft manifest, please ignore the old totals.</div><div class="msg"><b>Mira</b>Got it.</div></div></div>
+<div class="dim" style="background:rgba(0,0,0,.6)"></div><div class="card set" role="dialog" aria-label="Settings"><div class="spine"><button aria-current="page" aria-label="Display">Aa</button><button aria-label="Sidebar">&#9776;</button><button aria-label="Notifications">&#9673;</button><button aria-label="Advanced">&#10033;</button><button aria-label="Security">&#9919;</button></div><main><h1>Display</h1><p class="m">Changes show at once on the right.</p><div class="lb">Theme</div><div class="seg"><button aria-pressed="true">Dark</button><button aria-pressed="false">Light</button><button aria-pressed="false">System</button></div><div class="lb">Clock</div><div class="seg"><button aria-pressed="false">System</button><button aria-pressed="false">12-hour</button><button aria-pressed="true">24-hour</button></div><div class="lb">Messages</div><div class="seg"><button aria-pressed="true">Standard</button><button aria-pressed="false">Compact</button></div><div class="lb">Text size</div><div class="seg"><button aria-pressed="false">Small</button><button aria-pressed="true">Default</button><button aria-pressed="false">Large</button></div></main><aside><p class="m">Live preview</p><div class="pv"><p><b>Mira</b> <span class="m">14:05</span><br>Crane two is back in service.</p><p><b>Oskar</b> <span class="m">14:07</span><br>Tide table for Friday is pinned.</p></div></aside></div></html>

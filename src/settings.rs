@@ -5,6 +5,7 @@
 //! Preferences live in the config file next to the server name; nothing here is secret.
 use jiff::civil::{Date, Time};
 use jiff::{ZonedDateTime, tz::AmbiguousOffset};
+use crate::icons::Icon;
 use crate::kit;
 use eframe::egui::{self, Color32, RichText, Stroke};
 use serde::{Deserialize, Serialize};
@@ -840,10 +841,13 @@ pub fn visuals_of(p: &Palette, light: bool) -> egui::Visuals {
     v
 }
 
-/// The Settings and Admin window (a `dialog::Size::Large`).
-#[cfg(test)]
-pub const WINDOW: egui::Vec2 = crate::dialog::Size::Large.dims();
-const SIDEBAR_W: f32 = 150.0;
+/// The Settings window: `dialog::Size::Large`, wider for the rail and the preview.
+pub const WINDOW: egui::Vec2 = egui::vec2(820.0, crate::dialog::Size::Large.dims().y);
+/// The rail of sections, and the live preview beside the Display page.
+const RAIL_W: f32 = 72.0;
+const PREVIEW_W: f32 = 230.0;
+/// The narrowest page the preview may stand beside (Large text still has it there); else it heads the page.
+const PAGE_MIN_W: f32 = 370.0;
 
 /// The size of the window's content for a screen: fixed, except that a small screen shrinks it.
 #[cfg(test)]
@@ -860,6 +864,19 @@ pub enum Tab {
     Advanced,
     Security,
     Shortcuts,
+}
+
+impl Tab {
+    fn icon(self) -> Icon {
+        match self {
+            Tab::Display => Icon::Aa,
+            Tab::Sidebar => Icon::Bullets,
+            Tab::Notifications => Icon::Bell,
+            Tab::Advanced => Icon::Gear,
+            Tab::Security => Icon::Lock,
+            Tab::Shortcuts => Icon::Keyboard,
+        }
+    }
 }
 
 const TABS: [(Tab, &str); 6] = [(Tab::Display, "Display"), (Tab::Sidebar, "Sidebar"), (Tab::Notifications, "Notifications"), (Tab::Advanced, "Advanced"), (Tab::Security, "Security"), (Tab::Shortcuts, "Keyboard shortcuts")];
@@ -996,6 +1013,11 @@ fn sidebar_tab(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     na(ui, "Number of direct messages to show", "choose it in the sidebar: the … menu of the Direct messages title, under Show….");
 }
 
+/// Where the unsaved "other words" are kept while the window is open: the same id from the page and from the window that closes it.
+fn words_id(me: Option<&crate::api::Me>) -> egui::Id {
+    egui::Id::NULL.with(("mention_keys_buf", me.map_or("", |m| m.id.as_str())))
+}
+
 fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut Outcome) {
     heading(ui, "In this app");
     o.changed |= choice(ui, "Desktop notifications for", &mut s.notify, &[(NotifyMode::All, "All messages"), (NotifyMode::Mentions, "As my account is set"), (NotifyMode::Nothing, "Nothing")]);
@@ -1012,7 +1034,7 @@ fn notifications_tab(ui: &mut egui::Ui, s: &mut Settings, a: &Account, o: &mut O
     acct_bool(ui, a, "My first name triggers a mention", "first_name", "false", o);
     acct_bool(ui, a, "@channel, @all and @here trigger a mention", "channel", "true", o);
     ui.add_space(kit::sp::S1);
-    let id = ui.make_persistent_id(("mention_keys_buf", a.me.map_or("", |m| m.id.as_str())));
+    let id = words_id(a.me);
     let mut buf: String = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| crate::serverprefs::notify_get(a.me, "mention_keys", [], ""));
     let field = kit::Field::new("Other words that trigger mentions", &mut buf).help("Separate them with commas. Your @username always counts.").hint("for example: deploy, oncall");
     if field.max(crate::serverprefs::KEYS_CHARS).enabled(a.me.is_some() && !a.saving).show(ui).changed() {
@@ -1050,7 +1072,7 @@ fn picture_hosts_box(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     note(ui, "Exact host names, separated by commas (img.example.com does not include example.com). Pictures from them load without a click, through your server if it has an image proxy; if not, those sites see your address.");
     let id = ui.make_persistent_id("picture_hosts_buf");
     let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| s.picture_hosts.clone());
-    let r = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(320.0).char_limit(HOSTS_CHARS).hint_text("for example: img.example.com"));
+    let r = kit::boxed(ui, false, |ui| ui.add(egui::TextEdit::singleline(&mut buf).desired_width(320.0).margin(kit::BOX_MARGIN).char_limit(HOSTS_CHARS).hint_text("for example: img.example.com")));
     crate::a11y::name(&r, "Always load pictures from these hosts");
     if r.changed() {
         ui.data_mut(|d| d.insert_temp(id, buf.clone()));
@@ -1059,7 +1081,7 @@ fn picture_hosts_box(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     if !bad.is_empty() {
         note(ui, &format!("Not a host name, or more than {HOSTS_MAX}: {}", crate::clean_to(&bad.join(", "), 120)));
     }
-    if ui.add_enabled(bad.is_empty() && buf != s.picture_hosts, egui::Button::new("Save hosts")).clicked() {
+    if kit::secondary(ui, "Save hosts", bad.is_empty() && buf != s.picture_hosts) {
         s.picture_hosts = hosts.join(", ");
         o.changed = true;
         ui.data_mut(|d| d.remove_temp::<String>(id)); // shows what was saved: the names as addresses hold them
@@ -1139,14 +1161,9 @@ fn shortcuts_tab(ui: &mut egui::Ui) {
     note(ui, "On Windows and Linux, use Ctrl where it says Cmd.");
 }
 
-/// A fixed-size window (Settings and the Admin console): the dialog frame at `Size::Large`; `body` gets the area below the title, which is
-/// the same for every page and text size, so switching pages never resizes the window.
+/// A fixed-size window (Saved, Pinned): the dialog frame; `body` gets the area below the title, which is the same
+/// for every page and text size, so switching pages never resizes the window.
 /// Returns (closed, size of the content, for the test that it never changes).
-pub fn shell(host: &egui::Ui, id: &'static str, title: &str, body: impl FnOnce(&mut egui::Ui, egui::Vec2)) -> (bool, egui::Vec2) {
-    shell_sized(host, id, title, crate::dialog::Size::Large, body)
-}
-
-/// `shell` in another fixed size (the Saved and Pinned windows are `Xl`).
 pub fn shell_sized(host: &egui::Ui, id: &'static str, title: &str, size: crate::dialog::Size, body: impl FnOnce(&mut egui::Ui, egui::Vec2)) -> (bool, egui::Vec2) {
     let out = crate::dialog::Dialog::new(id, title).size(size).show(host, |ui, d| {
         // side by side: a menu column and a page
@@ -1158,12 +1175,15 @@ pub fn shell_sized(host: &egui::Ui, id: &'static str, title: &str, size: crate::
     (out.close, out.rect.size())
 }
 
-/// The left menu column of a `shell` body (`width` wide, as tall as the body).
+/// The left menu column of a `shell_sized` body (`width` wide, as tall as the body).
 pub fn side_pane(ui: &mut egui::Ui, area: egui::Vec2, width: f32, add: impl FnOnce(&mut egui::Ui)) {
-    ui.allocate_ui_with_layout(egui::vec2(width, area.y), egui::Layout::top_down_justified(egui::Align::Min), add);
+    ui.allocate_ui_with_layout(egui::vec2(width, area.y), egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+        ui.spacing_mut().interact_size.y = 28.0; // the least a target may be
+        add(ui);
+    });
 }
 
-/// The right-hand page of a `shell` body: a separator, then one scrolling page (the scroll position is kept per `salt`).
+/// The right-hand page of a `shell_sized` body: a separator, then one scrolling page (the scroll position is kept per `salt`).
 pub fn page_pane(ui: &mut egui::Ui, area: egui::Vec2, side_width: f32, salt: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut egui::Ui)) {
     ui.separator();
     let page = egui::vec2(area.x - side_width - 16.0, area.y);
@@ -1176,40 +1196,141 @@ pub fn page_pane(ui: &mut egui::Ui, area: egui::Vec2, side_width: f32, salt: imp
     });
 }
 
-/// The Settings window: a fixed-size frame with the sections down the left and one scrolling page on the right.
+/// One section on the rail: a round node, named for the pointer and for a screen reader.
+fn node(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> egui::Response {
+    let p = pal();
+    let (rect, r) = ui.allocate_exact_size(egui::Vec2::splat(44.0), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, name));
+    let fill = if on { p.accent } else if r.hovered() { p.raised } else { p.panel };
+    let painter = ui.painter();
+    painter.circle(rect.center(), 21.0, fill, egui::Stroke::new(1.0, if on { p.accent } else { p.border_strong }));
+    if r.has_focus() {
+        painter.circle_stroke(rect.center(), 24.0, egui::Stroke::new(2.0, p.accent));
+    }
+    crate::icons::paint(painter, rect.shrink(11.0), icon, if on { p.on_accent } else { p.text });
+    r.on_hover_text(name)
+}
+
+fn rail(ui: &mut egui::Ui, tab: &mut Tab) {
+    ui.add_space(kit::sp::S4);
+    ui.spacing_mut().item_spacing.y = 14.0;
+    // the line the nodes sit on
+    let (x, top) = (ui.max_rect().center().x, ui.cursor().top());
+    let line = egui::Rect::from_min_max(egui::pos2(x - 1.0, top + 22.0), egui::pos2(x + 1.0, top + 22.0 + 58.0 * (TABS.len() - 1) as f32));
+    ui.painter().rect_filled(line, 0.0, pal().border_strong);
+    let before = *tab;
+    let rs: Vec<egui::Response> = TABS
+        .iter()
+        .map(|(t, name)| {
+            let r = node(ui, t.icon(), name, *tab == *t);
+            if r.clicked() {
+                *tab = *t;
+            }
+            r
+        })
+        .collect();
+    // Up and Down move between the sections while the rail has the keyboard focus
+    if let Some(at) = rs.iter().position(|r| r.has_focus()) {
+        // else egui moves the focus by the arrow itself, to whatever lies that way
+        ui.memory_mut(|m| m.set_focus_lock_filter(rs[at].id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+        let step = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) as i32 - i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) as i32);
+        let to = (at as i32 + step).clamp(0, TABS.len() as i32 - 1) as usize;
+        if to != at {
+            *tab = TABS[to].0;
+            rs[to].request_focus();
+            ui.ctx().request_repaint(); // the node asks for the arrows in its second frame
+        }
+    }
+    if *tab != before {
+        ui.ctx().request_repaint(); // the header, already drawn, names the section
+    }
+}
+
+/// Two sample messages in the clock and spacing chosen on the Display page; theme and text size apply to the whole app anyway.
+fn preview(ui: &mut egui::Ui, s: &Settings) {
+    let p = pal();
+    ui.label(kit::caption("Live preview"));
+    ui.add_space(kit::sp::S2);
+    let shown = egui::Frame::new().fill(p.ground).stroke(egui::Stroke::new(1.0, p.border)).corner_radius(12).inner_margin(12).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let twelve = s.is_12h(&system_lang());
+        let rows = [("Mira", 5, "Crane two is back in service.", false), ("Mira", 6, "Load test passed.", true), ("Oskar", 7, "Tide table for Friday is pinned.", false)];
+        for (i, (who, minute, text, grouped)) in rows.into_iter().enumerate() {
+            if i > 0 {
+                ui.add_space(s.density.gap(grouped, 14.0));
+            }
+            let time = format_time(Time::constant(14, minute, 0, 0), twelve);
+            if !grouped {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(who).strong().color(p.text));
+                    ui.label(kit::caption(&time));
+                });
+            }
+            ui.horizontal_top(|ui| {
+                if grouped && s.always_timestamps {
+                    ui.label(kit::caption(&time));
+                }
+                ui.add(egui::Label::new(RichText::new(text).color(p.body)).wrap());
+            });
+        }
+    });
+    #[cfg(test)]
+    crate::icons::SEEN.with(|seen| seen.borrow_mut().push(("preview".into(), shown.response.rect)));
+    let _ = shown;
+}
+
+/// The Settings window: a rail of sections, one scrolling page and, for Display, a live preview. It is tied to the gear.
 pub fn show(host: &egui::Ui, s: &mut Settings, tab: &mut Tab, acct: &Account) -> Outcome {
     let mut o = Outcome::default();
-    let (close, size) = shell(host, "settings", "Settings", |ui, area| {
-        side_pane(ui, area, SIDEBAR_W, |ui| {
-            let rs: Vec<egui::Response> = TABS.iter().map(|(t, name)| ui.selectable_value(tab, *t, *name)).collect();
-            // Up and Down move between the sections while the menu has the keyboard focus
-            if let Some(at) = rs.iter().position(|r| r.has_focus()) {
-                let step = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) as i32 - i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) as i32);
-                let to = (at as i32 + step).clamp(0, TABS.len() as i32 - 1) as usize;
-                if to != at {
-                    *tab = TABS[to].0;
-                    rs[to].request_focus();
-                }
-            }
+    let section = TABS.iter().find(|t| t.0 == *tab).map_or("", |t| t.1);
+    let out = crate::dialog::Dialog::new("settings", "Settings")
+        .subtitle(section)
+        .size(crate::dialog::Size::Large)
+        .width(WINDOW.x - 2.0 * kit::sp::S4)
+        .side(RAIL_W)
+        .target(crate::tether::key("gear", ""))
+        .show(host, |ui, d| {
+            d.side(ui, |ui| rail(ui, tab));
+            d.body(ui, |ui, area| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 3.0); // the pages were laid out with egui's own spacing
+                let preview_w = if *tab == Tab::Display && area.x >= PAGE_MIN_W + PREVIEW_W { PREVIEW_W } else { 0.0 };
+                let page = egui::vec2(area.x - preview_w, area.y);
+                ui.allocate_ui_with_layout(area, egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                    ui.allocate_ui_with_layout(page, egui::Layout::top_down(egui::Align::Min), |ui| {
+                        egui::ScrollArea::vertical().id_salt(("settings_page", *tab as u8)).auto_shrink([false, false]).max_height(page.y).show(ui, |ui| {
+                            ui.set_width(page.x - 14.0);
+                            if *tab == Tab::Display && preview_w == 0.0 {
+                                preview(ui, s);
+                                ui.add_space(kit::sp::S4);
+                            }
+                            match *tab {
+                                Tab::Display => display_tab(ui, s, acct, &mut o),
+                                Tab::Sidebar => sidebar_tab(ui, s, &mut o),
+                                Tab::Notifications => notifications_tab(ui, s, acct, &mut o),
+                                Tab::Advanced => advanced_tab(ui, s, &mut o),
+                                Tab::Security => o.security = security_tab(ui),
+                                Tab::Shortcuts => shortcuts_tab(ui),
+                            }
+                            crate::a11y::reveal(ui);
+                        });
+                    });
+                    if preview_w > 0.0 {
+                        ui.allocate_ui_with_layout(egui::vec2(preview_w - 8.0, area.y), egui::Layout::top_down(egui::Align::Min), |ui| preview(ui, s));
+                    }
+                });
+            });
         });
-        page_pane(ui, area, SIDEBAR_W, ("settings_page", *tab as u8), |ui| match *tab {
-            Tab::Display => display_tab(ui, s, acct, &mut o),
-            Tab::Sidebar => sidebar_tab(ui, s, &mut o),
-            Tab::Notifications => notifications_tab(ui, s, acct, &mut o),
-            Tab::Advanced => advanced_tab(ui, s, &mut o),
-            Tab::Security => o.security = security_tab(ui),
-            Tab::Shortcuts => shortcuts_tab(ui),
-        });
-    });
-    o.close |= close;
-    o.size = size;
+    o.close |= out.close;
+    o.size = out.rect.size();
     if o.close {
-        let id = host.make_persistent_id(("mention_keys_buf", acct.me.map_or("", |m| m.id.as_str())));
+        let id = words_id(acct.me);
         host.data_mut(|d| d.remove_temp::<String>(id)); // unsaved words do not linger for the next opening
         host.data_mut(|d| d.remove_temp::<(String, String)>(crate::custom_theme::buf_id()));
     }
     o
 }
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1379,6 +1500,31 @@ mod tests {
         }
         assert_eq!(window_size(egui::vec2(1400.0, 900.0)), WINDOW);
         assert!(window_size(egui::vec2(100.0, 100.0)).x >= 420.0); // never collapses
+    }
+
+    /// Every section is a named button on the rail, and Up and Down walk along all of them.
+    #[test]
+    fn up_and_down_walk_the_named_sections_of_the_rail() {
+        use egui::accesskit::{Action, ActionRequest, TreeId};
+        let (ctx, mut s, mut tab) = (egui::Context::default(), Settings::default(), Tab::Display);
+        ctx.enable_accesskit();
+        let mut frame = |tab: &mut Tab, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| drop(show(ui, &mut s, tab, &Account { me: None, saving: false, no_push: true, no_email: true })));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.unwrap().nodes
+        };
+        frame(&mut tab, vec![]);
+        let nodes = frame(&mut tab, vec![]);
+        let ids: Vec<_> = TABS.iter().map(|(_, name)| nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::Tab && n.label() == Some(*name)).expect("named").0).collect();
+        frame(&mut tab, vec![egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_tree: TreeId::ROOT, target_node: ids[0], data: None })]);
+        let key = |k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        for (step, k) in TABS.iter().skip(1).map(|t| (t.0, egui::Key::ArrowDown)).chain(TABS.iter().rev().skip(1).map(|t| (t.0, egui::Key::ArrowUp))) {
+            frame(&mut tab, vec![]); // the node asks for the arrows once it has had the focus for a frame
+            frame(&mut tab, vec![key(k)]);
+            frame(&mut tab, vec![]);
+            assert!(tab == step, "{k:?}");
+        }
     }
 
     #[test]

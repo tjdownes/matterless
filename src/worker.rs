@@ -343,6 +343,8 @@ struct Session {
     media_video: Sender<Key>,
     /// Custom emoji pictures: small, and never queued behind big pictures.
     media_emoji: Sender<Key>,
+    /// The viewer's sharp picture: a big download that must hold up nothing else.
+    sharp: Sender<crate::mediathreads::Sharp>,
     /// The video the player wants (it must not wait behind posters).
     play_video: Sender<crate::mediathreads::Play>,
     /// The last videos of both threads.
@@ -614,8 +616,9 @@ fn install(SignedIn { client: c, pat, account, .. }: SignedIn, sess: &mut Option
     let media_video = media_loop(&c, out, &stop, move |c, out, key| load_poster(c, out, &video_cache, key));
     let media_emoji = media_loop(&c, out, &stop, load_emoji);
     let play_video = spawn_play_thread(c.clone(), out.clone(), stop.clone(), cache.clone());
+    let sharp = spawn_sharp_thread(c.clone(), out.clone(), stop.clone());
     let pdf = crate::pdf::spawn_thread(c.clone(), out.clone(), stop.clone());
-    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, play_video, videos: cache, pdf, pool: Pool::new(POOL_THREADS, POOL_KEPT, POOL_QUEUE), busy: Busy::default() });
+    *sess = Some(Session { client: c, stop, pat, media, media_pictures, media_direct, media_video, media_emoji, sharp, play_video, videos: cache, pdf, pool: Pool::new(POOL_THREADS, POOL_KEPT, POOL_QUEUE), busy: Busy::default() });
 }
 
 /// When the server is asked if my session is over: at most this often after a hint, this often without one, and how long after a yes again.
@@ -773,7 +776,7 @@ fn handle(cmd: Cmd, sess: &mut Option<Session>, out: &Out, ended: &dyn Fn() -> b
             | Cmd::ThreadsList { .. } | Cmd::ThreadInfo { .. } | Cmd::ThreadFollow { .. } | Cmd::ThreadsReadAll(..) => run::unread(cmd, c, out)?,
         Cmd::SearchPosts { .. } | Cmd::Pin { .. } | Cmd::Flag { .. } | Cmd::PinnedList(..) | Cmd::SavedList { .. } | Cmd::DraftsFetch(..)
             | Cmd::DraftSave { .. } | Cmd::Flags => run::lists(cmd, c, out),
-        Cmd::Media(..) | Cmd::PlayVideo { .. } | Cmd::ForgetVideos(..) | Cmd::Pdf(..) | Cmd::SaveFile { .. } | Cmd::ChannelFiles { .. } | Cmd::PostKinds { .. }
+        Cmd::Media(..) | Cmd::Sharp(..) | Cmd::PlayVideo { .. } | Cmd::ForgetVideos(..) | Cmd::Pdf(..) | Cmd::SaveFile { .. } | Cmd::ChannelFiles { .. } | Cmd::PostKinds { .. }
             | Cmd::FileText { .. } | Cmd::PublicLink { .. } | Cmd::Upload { .. } => run::files(cmd, c, out),
         Cmd::Typing(..) | Cmd::Complete { .. } | Cmd::CommandList(..) | Cmd::Command { .. } | Cmd::PostAction(..) | Cmd::DialogSubmit { .. }
             | Cmd::DialogLookup { .. } | Cmd::DialogExecute { .. } => run::composing(cmd, c, out),

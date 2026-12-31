@@ -258,11 +258,13 @@ impl App {
     pub(crate) fn on_older(&mut self, p: Vec<Post>) {
         self.list.loading_older = None;
         self.list.more = p.len() >= PAGE;
-        self.list.anchor.keep();
         self.list.counted.extend(p.iter().filter(|x| !x.root_id.is_empty()).map(|x| x.id.clone()));
         let hide = self.me.as_ref().filter(|_| self.settings.hide_join_leave).map(|m| m.username.as_str());
-        if let Some(first) = channel_posts(&self.posts, hide).first() {
-            self.list.heights.remove(&first.id); // it may have gained or lost a day divider or its grouping
+        let held = channel_posts(&self.posts, hide);
+        let first = held.first().map(|p| p.id.as_str());
+        self.list.anchor.keep(&held, |id| self.list.heights.get(id), &p);
+        if let Some(id) = first {
+            self.list.heights.remove(id); // it may have gained or lost a day divider or its grouping
         }
         self.list.cap = usize::MAX; // never trim away what the user asked for (bounded by how far they scroll back)
         let mut p = p;
@@ -557,6 +559,7 @@ impl App {
         self.pics.want_files.borrow_mut().retain(|(x, _)| x != id);
         if self.media.viewer.as_ref().is_some_and(|v| v.id == id) {
             self.media.viewer = None;
+            self.fl.zoom = Default::default(); // the sharp copy too
             self.close_pdf(); // not at the next frame: a hidden window may not draw one for a long time
         }
         if self.media.player.as_ref().is_some_and(|pl| pl.file_id() == id) {

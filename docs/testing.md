@@ -46,10 +46,12 @@ Needs Docker with Compose, `curl`, `openssl` and `python3`.
 ```bash
 tools/testserver/server.sh pull   # once: downloads the images (the only command that downloads anything)
 tools/testserver/server.sh up     # start at http://127.0.0.1:18065 and seed it (a new one takes 1 to 2 minutes until it is ready)
-tools/testserver/server.sh test   # restart the server (its data stays) and run the tests
+tools/testserver/server.sh test   # wipe the server, start a new one and run the tests (another 1 to 2 minutes)
 tools/testserver/server.sh down   # stop, keep the data
 tools/testserver/server.sh wipe   # stop and delete the data and passwords
 ```
+
+`test` destroys anything made by hand on the test server, and a single test run directly with `cargo` does not hold `test.lock`: don't do either while a suite runs.
 
 - The images are `mattermost/mattermost-enterprise-edition:12.2.1` (amd64 only, about 1 GB; emulated, so slower, on an arm64 Mac) and
   `postgres:17`. With no licence file the server gives itself the free Entry licence, which scheduled posts and channel moderation need.
@@ -61,10 +63,14 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
   than `http://localhost` or `http://127.0.0.1`. They do not touch the keychain or the app's files (see "What a test run may touch").
 - A run (133 tests: 132 need the server, the last, `only_this_computer_is_accepted`, only has a name the filter picks up) takes about 16 minutes; two of them are the wait for a refused sign-in to be believed.
 - Tests share one session per user and run four at a time: many sign-ins at once count as failed attempts on the server and lock the account.
-- Tests that change something server-wide (a setting, a role) run one at a time and put it back, also when they fail. The public link salt
+- Tests that change something server-wide (a setting, a role) run one at a time (`global()`) and put it back, also when they fail. A change that
+  other tests would feel (statuses off, a tiny file size limit, the members' role, required email checks) is made by a test that calls `alone()`: no
+  other test runs from there to its end. The public link salt
   cannot be put back. Test channels (over 200 per run) and teams are archived and test users and
-  bots deactivated at the end; the server keeps them like that until `wipe`. A run that was killed puts nothing back: changed settings and roles, installed plugins, a brand
-  image and a saved SMTP password stay. Only `RestrictSystemAdmin` is switched off by the next `up`. After a killed run, `wipe` and `up`.
+  bots deactivated at the end; the server keeps them like that until `wipe`, which `test` does first. It has to: after
+  10,000 posts the free Entry licence hides the older ones (about five runs; `a_day_in_the_search_is_my_day` posts into the past, so run by
+  itself on such a server it finds nothing). A run that was killed puts nothing back: changed settings and roles, installed plugins, a brand
+  image and a saved SMTP password stay. Only `RestrictSystemAdmin` is switched off by the next `up`. After a killed run, `wipe` and `up` before running single tests.
 - One test is a mail server itself (a port on 127.0.0.1 for as long as the tests run): the container reaches it as `host.docker.internal`, which
   Docker Desktop and Colima provide. With Docker on Linux that test fails (add `extra_hosts` to `compose.yaml` there).
 - Plugins are on, but none runs until a test installs one, and only those that the image brings along (`/mattermost/prepackaged_plugins`): `compose.yaml` switches
@@ -74,7 +80,7 @@ tools/testserver/server.sh wipe   # stop and delete the data and passwords
 - `compose.yaml` turns on the server's feature flag for weekly scheduled messages, which 12.2.1 leaves off.
 - Under emulation the server can crash or hang while Docker still calls it healthy (then every request times out). It holds its garbage
   collector back because of that: its memory climbs to the 8 GiB target within about 5 minutes of a run and stays there (the container's limit is
-  10 GiB), so `test` restarts it first. Only one `test` runs at a time, whichever checkout it is started from.
+  10 GiB), so `test` starts a new one. Only one `test` runs at a time, whichever checkout it is started from.
 - If runs start failing by timeout, a different test or two each time and no error from the app, restart Docker (Colima or Docker Desktop, or the
   computer): on 2026-12-27 seven runs in a row failed so in a virtual machine that had been up for days, and after a reboot all 130 passed.
 

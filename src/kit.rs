@@ -16,11 +16,68 @@ pub mod sp {
     pub const S4: f32 = 16.0;
 }
 
-pub const TITLE: f32 = 18.0;
+pub const TITLE: f32 = 20.0;
 pub const SECTION: f32 = 14.0;
 pub const CAPTION: f32 = 12.0;
 pub const CONTROL_H: f32 = 32.0;
 const RADIUS: u8 = 6;
+/// Buttons and segmented choices: fully round ends (the painter caps a radius at half the height).
+const PILL: u8 = 255;
+/// The inside of a text box: 32 high with a line of body text.
+pub const BOX_MARGIN: Margin = Margin::symmetric(sp::S3 as i8, 7);
+
+/// The look of a text box (the dialogs' own, and `TextEdit`s that cannot be a `Field`): everything `add` draws; `bad` outlines it in the error colour.
+pub fn boxed<R>(ui: &mut egui::Ui, bad: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let p = pal();
+    restyled(ui, |v| {
+        v.extreme_bg_color = p.ground;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, if bad { p.error } else { p.border_strong });
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, if bad { p.error } else { p.muted });
+        v.selection.stroke = Stroke::new(1.5, if bad { p.error } else { p.accent });
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+            w.corner_radius = RADIUS.into();
+        }
+    }, add)
+}
+
+/// `add` with changed visuals. Not a child `Ui`: that would change how a wrapped row places what is in it.
+fn restyled<R>(ui: &mut egui::Ui, set: impl FnOnce(&mut egui::Visuals), add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let was = ui.visuals().clone();
+    set(ui.visuals_mut());
+    let r = add(ui);
+    *ui.visuals_mut() = was;
+    r
+}
+
+/// The list of a `dropdown`.
+fn popup_style(style: &mut egui::Style) {
+    egui::containers::menu::menu_style(style);
+    let p = pal();
+    style.visuals.window_stroke = Stroke::new(1.0, p.border_strong);
+    style.visuals.menu_corner_radius = 12.into();
+    style.spacing.button_padding = vec2(sp::S2, sp::S1);
+    style.spacing.interact_size.y = 28.0;
+}
+
+/// A dropdown drawn like the other controls, its list too: `add` finishes the `ComboBox` it is given.
+pub fn dropdown<R>(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut egui::Ui, egui::ComboBox) -> R) -> R {
+    let p = pal();
+    let combo = egui::ComboBox::from_id_salt(salt).popup_style(popup_style.into());
+    let was = std::mem::replace(&mut ui.spacing_mut().interact_size.y, CONTROL_H);
+    let r = restyled(ui, |v| {
+        for (w, edge) in [(&mut v.widgets.inactive, p.border_strong), (&mut v.widgets.hovered, p.muted), (&mut v.widgets.active, p.accent), (&mut v.widgets.open, p.accent)] {
+            (w.weak_bg_fill, w.bg_stroke, w.corner_radius) = (p.ground, Stroke::new(1.0, edge), RADIUS.into());
+        }
+    }, |ui| add(ui, combo));
+    ui.spacing_mut().interact_size.y = was;
+    r
+}
+
+/// Scrolls so that `r` is in view and clear of the fade egui paints at a scroll edge with more behind it.
+fn into_view(ui: &egui::Ui, r: &Response) {
+    ui.scroll_to_rect(r.rect.expand2(vec2(0.0, ui.spacing().scroll.fade.size)), None);
+}
+
 
 /// Body-size secondary text (the explanation in a dialog).
 pub fn muted(text: &str) -> RichText {
@@ -110,13 +167,15 @@ pub fn focus_ring_in(ui: &egui::Ui, r: &Response) {
     }
 }
 
-fn action(ui: &mut egui::Ui, label: &str, enabled: bool, fill: Color32, text: Color32, stroke: Stroke, tip: &str) -> Response {
-    let b = egui::Button::new(RichText::new(label).color(text).strong()).fill(fill).stroke(stroke).corner_radius(RADIUS).min_size(vec2(72.0, CONTROL_H));
+fn action(ui: &mut egui::Ui, label: &str, enabled: bool, fill: Color32, text: Color32, tip: &str) -> Response {
+    let b = egui::Button::new(RichText::new(label).color(text).strong()).fill(fill).stroke(Stroke::NONE).corner_radius(PILL).min_size(vec2(72.0, CONTROL_H));
     let r = ui.add_enabled(enabled, b);
     if r.gained_focus() {
-        r.scroll_to_me(None); // Tab into a button inside a scroll area brings it into view
+        into_view(ui, &r); // Tab into a button inside a scroll area brings it into view
     }
-    focus_ring(ui, &r);
+    if r.has_focus() {
+        ui.painter().rect_stroke(r.rect.expand(2.0), PILL, Stroke::new(2.0, pal().accent), egui::StrokeKind::Outside);
+    }
     if enabled {
         ui.ctx().data_mut(|d| {
             if let Some(f) = d.get_temp_mut_or_default::<Option<Foot>>(foot_id()) {
@@ -138,7 +197,7 @@ fn action(ui: &mut egui::Ui, label: &str, enabled: bool, fill: Color32, text: Co
 
 /// The main action of a dialog (one per dialog, the rightmost).
 pub fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    let r = action(ui, label, enabled, pal().accent, pal().on_accent, Stroke::NONE, "");
+    let r = action(ui, label, enabled, pal().accent, pal().on_accent, "");
     let mut enter = false;
     if enabled {
         ui.ctx().data_mut(|d| {
@@ -158,18 +217,19 @@ pub fn secondary(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
 
 /// `secondary` with a tooltip.
 pub fn secondary_tip(ui: &mut egui::Ui, label: &str, enabled: bool, tip: &str) -> bool {
-    action(ui, label, enabled, pal().raised, pal().text, Stroke::new(1.0, pal().border), tip).clicked()
+    action(ui, label, enabled, pal().raised, pal().text, tip).clicked()
 }
 
 /// The main action when it destroys or sends something away (delete, leave, archive).
 pub fn danger(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
-    action(ui, label, enabled, pal().badge_bg, pal().on_badge, Stroke::NONE, "").clicked()
+    action(ui, label, enabled, pal().badge_bg, pal().on_badge, "").clicked()
 }
 
 /// A question with one action and Cancel, drawn in the dialog `d`: `Some(true)` for the action, `Some(false)` for Cancel, the x, Esc or a
 /// click outside, None while it is open. `body` draws the text and says whether the action may be pressed now.
 pub fn confirm(host: &egui::Ui, d: crate::dialog::Dialog, label: &str, destroys: bool, body: impl FnOnce(&mut egui::Ui) -> bool) -> Option<bool> {
     let (mut ready, mut go, mut cancel) = (false, false, false);
+    let d = if destroys { d.destroys() } else { d };
     let out = d.actions().show(host, |ui, dlg| {
         dlg.body(ui, |ui, _| ready = body(ui));
         dlg.footer(ui, |ui| {
@@ -237,19 +297,12 @@ impl<'a> Field<'a> {
         if let Some(l) = &label {
             crate::icons::SEEN.with(|s| s.borrow_mut().push((format!("label {}", self.label), l.rect)));
         }
-        let r = ui
-            .scope(|ui| {
-                let v = ui.visuals_mut();
-                v.extreme_bg_color = p.ground;
-                v.widgets.inactive.bg_stroke = Stroke::new(1.0, if bad { p.error } else { p.border_strong });
-                v.widgets.hovered.bg_stroke = Stroke::new(1.0, if bad { p.error } else { p.muted });
-                v.selection.stroke = Stroke::new(1.5, if bad { p.error } else { p.accent });
-                let edit = if self.rows > 1 { egui::TextEdit::multiline(self.text).desired_rows(self.rows) } else { egui::TextEdit::singleline(self.text) };
-                ui.add_enabled(self.enabled, edit.password(self.password).char_limit(self.max).hint_text(self.hint).desired_width(f32::INFINITY).margin(Margin::symmetric(sp::S3 as i8, 7)))
-            })
-            .inner;
+        let r = boxed(ui, bad, |ui| {
+            let edit = if self.rows > 1 { egui::TextEdit::multiline(self.text).desired_rows(self.rows) } else { egui::TextEdit::singleline(self.text) };
+            ui.add_enabled(self.enabled, edit.password(self.password).char_limit(self.max).hint_text(self.hint).desired_width(f32::INFINITY).margin(BOX_MARGIN))
+        });
         if r.gained_focus() {
-            r.scroll_to_me(None);
+            into_view(ui, &r);
         }
         if self.rows == 1 {
             submits(ui, &r);
@@ -273,15 +326,7 @@ impl<'a> Field<'a> {
 /// A search box: magnifier at the left, a clear button at the right while there is text.
 pub fn search_field(ui: &mut egui::Ui, id: egui::Id, text: &mut String, hint: &str, max: usize) -> Response {
     let p = pal();
-    let r = ui
-        .scope(|ui| {
-            let v = ui.visuals_mut();
-            v.extreme_bg_color = p.ground;
-            v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border_strong);
-            v.selection.stroke = Stroke::new(1.5, p.accent);
-            ui.add(egui::TextEdit::singleline(text).id(id).char_limit(max).hint_text(hint).desired_width(f32::INFINITY).margin(Margin { left: 34, right: 30, top: 7, bottom: 7 }))
-        })
-        .inner;
+    let r = boxed(ui, false, |ui| ui.add(egui::TextEdit::singleline(text).id(id).char_limit(max).hint_text(hint).desired_width(f32::INFINITY).margin(Margin { left: 34, right: 30, ..BOX_MARGIN })));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, hint));
     #[cfg(test)]
     icons::SEEN.with(|s| s.borrow_mut().push((format!("field {hint}"), r.rect)));
@@ -349,13 +394,19 @@ pub fn forget_undo(ctx: &egui::Context, id: egui::Id) {
     }
 }
 
-/// egui's own radio buttons and check boxes in `f` with a ring around the empty ones: its grey fill alone is hard to see, most of all on white.
+/// egui's radio buttons and check boxes in `f` in the dialogs' look: an outlined box (the empty one must be seen, most of all on white),
+/// the mark in the link colour, moved to black or white if it would not show in the box (custom themes). Colours come from `ui.visuals()`: some are drawn in menus of the sidebar, where `pal()` is the sidebar's.
 pub fn outlined<R>(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.scope(|ui| {
-        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, ui.visuals().weak_text_color());
-        f(ui)
-    })
-    .inner
+    let was = ui.style().visuals.clone();
+    let text_was = was.override_text_color;
+    restyled(ui, |v| {
+        let (edge, fill, text) = (was.weak_text_color(), was.window_fill, was.widgets.noninteractive.fg_stroke.color);
+        let mark = crate::custom_theme::readable(was.hyperlink_color, &[fill], 3.0);
+        v.override_text_color = text_was.or(Some(text)); // the words keep their colour; `fg_stroke` colours the mark
+        for (w, edge) in [(&mut v.widgets.inactive, edge), (&mut v.widgets.hovered, text), (&mut v.widgets.active, mark)] {
+            (w.bg_fill, w.bg_stroke, w.fg_stroke, w.corner_radius) = (fill, Stroke::new(1.0, edge), Stroke::new(2.0, mark), 4.into());
+        }
+    }, f)
 }
 
 /// One of a few exclusive options as a row: a radio circle, the label, a description under it. The whole row is the hit area.
@@ -389,18 +440,23 @@ pub fn radio_row(ui: &mut egui::Ui, on: bool, label: &str, desc: &str) -> Respon
     r
 }
 
-/// A few exclusive options in one raised capsule (in lines when they are too wide). Returns whether the value changed.
+/// A few exclusive options in one raised capsule (in lines when they are too wide), the chosen one filled. Returns whether the value changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let p = pal();
     let mut changed = false;
-    egui::Frame::new().fill(p.raised).corner_radius(8).inner_margin(2).show(ui, |ui| {
+    // one line: a capsule; wrapped: the same radius still reads as a rounded box
+    egui::Frame::new().fill(p.raised).corner_radius(16).inner_margin(2).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+            ui.spacing_mut().button_padding.x = sp::S3;
             for (v, label) in options {
                 let on = *value == *v;
-                let b = egui::Button::new(RichText::new(*label).color(if on { p.text } else { p.muted })).fill(if on { p.accent.gamma_multiply(0.22) } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(RADIUS).min_size(vec2(0.0, 28.0));
+                let b = egui::Button::new(RichText::new(*label).color(if on { p.on_accent } else { p.muted }).strong()).fill(if on { p.accent } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(PILL).min_size(vec2(0.0, 28.0));
                 let r = ui.add(b);
-                focus_ring(ui, &r);
+                if r.has_focus() {
+                    // inside the edge, where it has a colour to stand against (an accent ring around the accent fill would not show)
+                    ui.painter().rect_stroke(r.rect.shrink(2.0), PILL, Stroke::new(2.0, if on { p.on_accent } else { p.accent }), egui::StrokeKind::Inside);
+                }
                 let name = named(ui, label); // (outside the closure, which runs while egui's data is locked)
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), on, &name));
                 if r.clicked() && !on {
@@ -513,6 +569,24 @@ impl RowParts<'_> {
     }
 }
 
+/// A row's two lines (`RowParts::text`), centred in the row and truncated; `gap` between them.
+pub fn lines(ui: &mut egui::Ui, gap: f32, first: RichText, second: Option<RichText>) {
+    let height = |ui: &mut egui::Ui, t: &RichText| {
+        let style = ui.style().clone();
+        ui.fonts_mut(|f| t.font_height(f, &style))
+    };
+    let h = height(ui, &first) + second.as_ref().map_or(0.0, |s| gap + height(ui, s));
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(((ui.available_height() - h) / 2.0).max(0.0));
+        ui.add(egui::Label::new(first).truncate());
+        if let Some(s) = second {
+            ui.add_space(gap);
+            ui.add(egui::Label::new(s).truncate());
+        }
+    });
+}
+
 /// One clickable list row (`label`: its screen-reader name), `height` high (44 for two lines, 36 for one): hover and selected fills.
 /// `clicks`: a click on the row does something. Its text cannot be selected then, as that would take the click; in other rows it can.
 /// `add` draws it with `RowParts`. The row's own response is the click target; buttons inside it take their own clicks.
@@ -521,7 +595,7 @@ pub fn list_row(ui: &mut egui::Ui, label: &str, height: f32, selected: bool, cli
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
     if r.gained_focus() {
-        r.scroll_to_me(None); // Tab into a row out of view brings it into view
+        into_view(ui, &r); // Tab into a row out of view brings it into view
     }
     // made for every row, in view or not: what is drawn inside must not move the ids of the rows after it (Tab would lose its place)
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -565,7 +639,8 @@ pub fn focus_open(ui: &egui::Ui, r: &Response, first: bool) {
             }
         });
         r.request_focus();
-    } else if ui.memory(|m| m.focused().is_none()) && !r.lost_focus() {
+    } else if ui.memory(|m| m.focused().is_none() && m.allows_interaction(ui.layer_id())) && !r.lost_focus() {
+        // (not from under another dialog, whose question would then have typed text land here)
         r.request_focus(); // not in the frame it was left: that would hide the Enter from `lost_focus()`
     }
 }
@@ -636,6 +711,34 @@ pub(crate) mod tests {
         assert!(m.ends_with("evil.example.com") && m.contains('…'));
         assert_eq!(middle("short", 40), "short");
         assert_eq!(middle("abcdef", 2), "ab");
+    }
+
+    #[test]
+    fn a_rows_two_lines_are_centred_beside_its_button() {
+        let ctx = egui::Context::default();
+        crate::theme(&ctx);
+        let (mut text, mut button) = (0.0, 0.0);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                list_row(ui, "row", 44.0, false, false, |ui, row| {
+                    row.actions(ui, |ui| {
+                        secondary(ui, "Join", true);
+                        button = ui.min_rect().center().y;
+                    });
+                    row.text(ui, |ui| {
+                        lines(ui, 0.0, RichText::new("Name"), Some(caption("About it")));
+                        text = ui.min_rect().center().y;
+                    });
+                });
+            });
+            out.textures_delta.clear();
+        }
+        let shapes = ctx.run_ui(Default::default(), |ui| {
+            list_row(ui, "row", 44.0, false, false, |ui, row| row.text(ui, |ui| lines(ui, 0.0, RichText::new("Name"), Some(caption("About it")))));
+        });
+        let ys: Vec<egui::Rect> = shapes.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.visual_bounding_rect()) } else { None }).collect();
+        let mid = (ys.iter().map(|r| r.top()).fold(f32::MAX, f32::min) + ys.iter().map(|r| r.bottom()).fold(0.0, f32::max)) / 2.0;
+        assert!((mid - button).abs() < 3.0, "text {mid} ({text}), button {button}");
     }
 
     #[test]

@@ -45,6 +45,7 @@ impl App {
         self.post_dlg = None;
         self.history.open = None;
         self.media.viewer = None; // it may show a burn-on-read file, whose post is no longer watched here
+        self.fl.zoom = Default::default(); // and ends its download
         self.media.player = None; // another channel: the video stops
         self.close_youtube();
         self.picker = None;

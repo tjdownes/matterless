@@ -75,12 +75,18 @@ impl App {
             })
         } else {
             crate::dialog::Dialog::new("about", "matterless").subtitle(&sub).size(crate::dialog::Size::Medium).show(ui, |ui, dlg| dlg.body(ui, |ui, _| {
-                if let Some(t) = &self.logo {
-                    ui.add(egui::Image::new((t.id(), vec2(64.0, 64.0))));
+                // what it is beside the logo, the legal text small, then the two things that can be done here
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = crate::kit::sp::S3;
+                    if let Some(t) = &self.logo {
+                        ui.add(egui::Image::new((t.id(), vec2(64.0, 64.0))));
+                    }
+                    ui.add(egui::Label::new(RichText::new(NOTICES[0]).color(pal().text)).wrap());
+                });
+                for line in &NOTICES[1..] {
+                    ui.label(crate::kit::caption(line));
                 }
-                for line in NOTICES {
-                    ui.label(RichText::new(line).size(12.5).color(pal().body));
-                }
+                crate::kit::section_header(ui, "Source and licences");
                 ui.horizontal(|ui| {
                     ui.label(crate::kit::caption("Source code"));
                     ui.add(egui::Hyperlink::from_label_and_url(RichText::new(SOURCE_URL).color(pal().accent), SOURCE_URL));

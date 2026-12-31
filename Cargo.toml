@@ -1,6 +1,6 @@
 [package]
 name = "matterless"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 description = "A native desktop client for Mattermost"
 rust-version = "1.96" # the locked dependencies (egui 0.38, parlance) need it; re-check after `cargo update`
@@ -88,7 +88,7 @@ raw-window-handle = "0.6" # the main window's HWND for it; already in the tree t
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tray-icon = { version = "0.29", default-features = false, features = ["ksni"] } # StatusNotifierItem over D-Bus (ksni, Unlicense): no GTK
-zbus = { version = "6.9", default-features = false, features = ["default-rt"] } # launcher count (src/launcher.rs), idle time (src/away.rs), accessibility settings and clock (src/osprefs.rs); the copy notify-rust brings (MIT), safe Rust. Not below 6.9: RUSTSEC-2026-0724
+zbus = { version = "6.10", default-features = false, features = ["default-rt"] } # launcher count (src/launcher.rs), idle time (src/away.rs), accessibility settings and clock (src/osprefs.rs); the copy notify-rust brings (MIT), safe Rust. Not below 6.10: RUSTSEC-2026-0724 and -0740
 # Idle time on Wayland (src/wlidle.rs): the protocol ext-idle-notify-v1. Both already in the tree through winit with these features (MIT), safe Rust.
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

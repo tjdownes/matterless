@@ -31,13 +31,32 @@ use crate::teamdlg::TeamReq;
 use crate::servers_live::{Note, SIGNED_OUT, connect_with, unread_total};
 use crate::scheduled::{self, Ans as SchedAns, Item, Op};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Only plain http on this computer: the tests create, delete and change server settings.
 fn local(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" && matches!(u.host_str(), Some("localhost" | "127.0.0.1")))
+}
+
+/// Every test holds this until its thread ends: shared, or for itself (`alone`).
+static SERVER: RwLock<()> = RwLock::new(());
+thread_local! {
+    static SHARED: RefCell<Option<RwLockReadGuard<'static, ()>>> = const { RefCell::new(None) };
+    static ALONE: RefCell<Option<RwLockWriteGuard<'static, ()>>> = const { RefCell::new(None) };
+}
+
+/// No other test runs from here to the end of this one: for a change of the server that tests which do not hold `global()` would feel (statuses
+/// off, a tiny file size limit, the members' role). What it puts back (`Undo`) is back before the others go on.
+pub(crate) fn alone() {
+    ALONE.with_borrow_mut(|alone| {
+        if alone.is_none() {
+            SHARED.set(None); // (waiting for the others while holding it would wait for ever)
+            *alone = Some(SERVER.write().unwrap_or_else(PoisonError::into_inner));
+        }
+    });
 }
 
 pub(crate) struct Server {
@@ -48,6 +67,11 @@ pub(crate) struct Server {
 impl Server {
     /// Panics when the variable is not set: a test asked for with `--ignored` must not pass without having run.
     pub(crate) fn get() -> Server {
+        SHARED.with_borrow_mut(|shared| {
+            if shared.is_none() && ALONE.with_borrow(Option::is_none) {
+                *shared = Some(SERVER.read().unwrap_or_else(PoisonError::into_inner));
+            }
+        });
         let url = std::env::var("MATTERLESS_TEST_SERVER").expect("MATTERLESS_TEST_SERVER is not set (tools/testserver/server.sh test)");
         assert!(local(&url), "MATTERLESS_TEST_SERVER must be http://localhost or http://127.0.0.1");
         let home = std::env::var("HOME").expect("HOME");
@@ -1096,7 +1120,7 @@ fn thread_preference_and_statuses_off() {
     let s = Server::get();
     let (admin, alice, carol) = (s.login("admin"), s.login("alice"), person(&s));
     let me = &carol.c;
-    let _one = global();
+    alone(); // statuses off: other tests read them
     // (for everyone who chose nothing the same as before, so other tests may run)
     let _undo = set(&admin, "ServiceSettings.CollapsedThreads", "default_on");
     let mine = || me.get_value("/users/me/preferences/display_settings/name/collapsed_reply_threads").map_err(|e| e.to_string());
@@ -1122,6 +1146,8 @@ fn thread_preference_and_statuses_off() {
     statuses(false).unwrap();
     assert!(refused(me.get_value(&format!("/users/{}/status", carol.id)), "404"));
     assert_eq!(me.my_status(&carol.id).unwrap(), (String::new(), None));
+    // the app on screen holds notifications until it hears about my status: "none" must be an answer
+    assert_eq!(me.statuses(std::slice::from_ref(&carol.id)), [(carol.id.clone(), String::new(), None)]);
 
     // it still counts, replies as messages of their channel, and announces: no status is no Do Not Disturb
     let dm = alice.direct(&carol.id).unwrap().id;

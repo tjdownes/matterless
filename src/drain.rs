@@ -50,6 +50,7 @@ impl App {
                 Evt::EmojiAnim(..) => {}
                 Evt::Animation(id, anim) => self.on_animation(id, anim),
                 Evt::Picture(key, picture) => self.on_picture(key, picture),
+                Evt::Sharp(id, picture) => self.on_sharp(id, picture),
                 Evt::PictureLater(key) => self.on_picture_later(key),
                 Evt::VideoMedia(id, media) => self.on_video_media(id, media),
                 Evt::CustomEmoji(r) if self.logged_in => {

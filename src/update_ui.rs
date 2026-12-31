@@ -39,6 +39,23 @@ fn replace_found(u: &mut update::State, manual: bool, found: Option<Offer>) {
     u.found = found;
 }
 
+impl update::State {
+    /// What the banner and About show: a line and its button, or nothing when there is nothing to do.
+    fn step(&self) -> Option<(String, Option<(&'static str, Act)>)> {
+        Some(match &self.install {
+            Install::Busy(_) => ("Downloading and checking the update…".to_string(), None),
+            Install::Ready(s) => (format!("matterless {} is ready to install", s.version), Some(("Restart to update", Act::Restart))),
+            Install::Opened { file, .. } => (format!("Install {file} from your Downloads folder, in the window that opens or with sudo apt install, then restart matterless"), None),
+            Install::Failed(why) => (format!("Could not install the update: {why}"), self.found.as_ref().map(|_| ("Download", Act::Download))),
+            Install::Idle => {
+                let o = self.found.as_ref()?;
+                let button = if update_install::target(&o.asset.kind).is_some() { ("Install update", Act::Install) } else { ("Download", Act::Download) };
+                (format!("matterless {} is available", o.version), Some(button))
+            }
+        })
+    }
+}
+
 impl App {
     /// Before every frame: start the automatic check when it is due and ask egui to wake up for the next one (one timer, no polling).
     /// shortcut: `Instant` does not count the time a laptop sleeps, so after a sleep the next check is late by that long.
@@ -197,17 +214,7 @@ impl App {
             return;
         }
         let found = u.found.as_ref();
-        let (title, button) = match &u.install {
-            Install::Busy(_) => ("Downloading and checking the update…".to_string(), None),
-            Install::Ready(s) => (format!("matterless {} is ready to install", s.version), Some(("Restart to update", Act::Restart))),
-            Install::Opened { file, .. } => (format!("Install {file} from your Downloads folder, in the window that opens or with sudo apt install, then restart matterless"), None),
-            Install::Failed(why) => (format!("Could not install the update: {why}"), found.map(|_| ("Download", Act::Download))),
-            Install::Idle => {
-                let Some(o) = found else { return };
-                let button = if update_install::target(&o.asset.kind).is_some() { ("Install update", Act::Install) } else { ("Download", Act::Download) };
-                (format!("matterless {} is available", o.version), Some(button))
-            }
-        };
+        let Some((title, button)) = u.step() else { return };
         let idle = matches!(u.install, Install::Idle);
         let mut act = None;
         let p = pal();
@@ -253,22 +260,37 @@ impl App {
     }
 
     /// The update lines of About; true when "Check for updates" was pressed.
-    pub(crate) fn about_update_ui(&self, ui: &mut egui::Ui) -> bool {
+    /// The signed-out screen and "off in Settings" have no banner, so the button to install or download is here too.
+    pub(crate) fn about_update_ui(&mut self, ui: &mut egui::Ui) -> bool {
         let u = &self.update;
         let mut check = false;
-        ui.add_space(4.0);
+        crate::kit::section_header(ui, "Updates");
         ui.horizontal(|ui| {
-            ui.label(crate::kit::caption("Updates"));
             let shown = if !u.active { "off in this build (no update key)".to_string() } else if self.settings.no_update_check { "off (Settings > Advanced)".to_string() } else {
                 let signed = u.seen.get(..10).map(|day| format!("; update information signed {day}")).unwrap_or_default();
                 format!("last checked {}{signed}", update::age(u.last_check, crate::store::unix_now()))
             };
             ui.label(RichText::new(shown).size(12.5).color(pal().body));
         });
+        let step = u.step().filter(|_| !u.checking); // its title says what "matterless X is available." says
+        let busy = matches!(u.install, Install::Busy(_));
+        // as high as a button from the start, so that the words beside one are centred on it
+        ui.spacing_mut().interact_size.y = crate::kit::CONTROL_H;
         ui.horizontal(|ui| {
             check = crate::kit::secondary(ui, "Check for updates", !u.checking);
-            if !u.line.is_empty() {
+            if step.is_none() && !u.line.is_empty() {
                 ui.label(RichText::new(&u.line).size(12.5).color(pal().body));
+            }
+        });
+        let Some((title, button)) = step else { return check };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(title).size(12.5).color(pal().body));
+            let act = match button {
+                Some((label, act)) => crate::kit::primary(ui, label, true).then_some(act),
+                None => (busy && crate::kit::secondary(ui, "Cancel", true)).then_some(Act::Cancel),
+            };
+            if let Some(act) = act {
+                self.do_update_act(ui.ctx(), act);
             }
         });
         check
@@ -295,6 +317,21 @@ mod tests {
 
     fn app() -> App {
         demo::app(&egui::Context::default(), "main")
+    }
+
+    #[test]
+    fn step_names_the_line_and_the_button_of_each_state() {
+        let mut a = app();
+        assert!(a.update.step().is_none());
+        a.update.found = Some(offer("0.9.0"));
+        let (t, b) = a.update.step().unwrap();
+        assert!(t.contains("0.9.0") && b.is_some());
+        a.update.install = Install::Failed("no room".into());
+        assert!(a.update.step().is_some_and(|(t, b)| t.contains("no room") && matches!(b, Some((_, Act::Download)))));
+        a.update.found = None;
+        assert!(a.update.step().is_some_and(|(_, b)| b.is_none()));
+        a.update.install = Install::Busy(Default::default());
+        assert!(a.update.step().is_some_and(|(_, b)| b.is_none()));
     }
 
     #[test]

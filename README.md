@@ -99,7 +99,7 @@ Features newer than the last release are listed under Unreleased in the changelo
 - Pictures, WebP, animated GIFs and emoji, link preview cards (X links are looked up from your computer), YouTube cards that play in place (macOS).
 - Video posters and playback with sound, and sound files (MP3, M4A, AAC, Ogg, Opus, WAV, FLAC), in a sandboxed helper process (macOS, needs FFmpeg).
 - PDF pages in the app with zoom, search and copying text, drawn on request by a separate sandboxed program (macOS, Linux).
-- Save and Open received files with an allow-list of types and a content check, with progress and Cancel; preview pictures (next and previous) and text files in the app; copy public links where the server allows them.
+- Save and Open received files with an allow-list of types and a content check, with progress and Cancel; preview pictures (zoom; arrow keys for next and previous) and text files in the app; copy public links where the server allows them.
 - A file browser per channel: a grid of pictures or a one-line list, search by name, filters by kind and sender, sort, a menu per file with **Go to message**, and saving several at once.
 
 **You**
@@ -149,19 +149,19 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 ## The numbers
 
-Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-29 at commit `9f1eb339`. Run it to refresh them.
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-30 at commit `9323f2df`. Run it to refresh them.
 
 | What | Value |
 |---|---|
-| Lines of Rust (all crates of the project) | 117,560 in 232 files |
-| Unit tests (`cargo test --workspace`) | 1,937 |
-| Commits | 1,551 |
-| Feature specs (`specs/`) | 79 |
-| Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 691 |
-| Release binary (`target/release/matterless`, stripped) | 25 MB |
+| Lines of Rust (all crates of the project) | 119,393 in 233 files |
+| Unit tests (`cargo test --workspace`) | 1,971 |
+| Commits | 1,591 |
+| Feature specs (`specs/`) | 80 |
+| Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 692 |
+| Release binary (`target/release/matterless`, stripped) | 26 MB |
 | macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
 | Screenshots (`docs/screenshots/`) | 34 |
-| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | none; 4 "unmaintained" notices (0.6.0 has one more on Linux, RUSTSEC-2026-0724, see the [changelog](CHANGELOG.md)); see [docs/audits](docs/audits/) |
+| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | none; 4 "unmaintained" notices (older releases have more on Linux: 0.6.1 RUSTSEC-2026-0740 and -0741, 0.6.0 also RUSTSEC-2026-0724; see the [changelog](CHANGELOG.md)); see [docs/audits](docs/audits/) |
 
 ## Security and privacy
 
@@ -219,7 +219,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/drain_session.rs`, `src/drain_posts.rs`, `src/drain_media.rs`, `src/drain_misc.rs`, `src/drain_windows.rs` | The event handlers by family: sign-in and session, posts and channels, pictures and uploads, presence and search, answers for windows and lists |
 | `src/worker.rs`, `src/worker/run.rs` | The worker side: the REST worker thread (ordered commands inline), the bounded background pool for slow calls (`bg`), the signed-in session, and `handle` (one `Cmd` in, `Evt`s out); `run.rs`: what each command does, one function per family |
 | `src/mediathreads.rs` | The picture, emoji and video threads of a session: one queue per kind, fetch with one retry (rate limits waited out), panic-safe decode |
-| `src/preview.rs` | The file viewer: pictures with next and previous, plain text preview with caps, public links |
+| `src/preview.rs` | The file viewer: pictures with zoom and arrow keys, plain text preview with caps, public links |
 | `src/post_view.rs` | Drawing a message: `PostView` (what the list and the thread panel hand over), `draw_post`, reaction chips, attachments, the hover quick bar, and the display cleaning of names |
 | `src/sidebar.rs` | The sidebar: `sidebar_row` with its lead picture or icon and presence dot, section titles, the order of the four lists (`sidebar_lists`), which folded channels stay hidden |
 | `src/widgets.rs` | Small shared widgets: the user's picture or coloured initials, day dividers, the labelled text field |
@@ -318,6 +318,7 @@ MATTERLESS_DEMO=1 cargo run --features demo   # offline demo with fixture data; 
 | `src/testserver.rs` | Ignored integration tests against a local Mattermost ([docs/testing.md](docs/testing.md)) |
 | `src/perfbench.rs`, `src/demo.rs`, `src/demo_off.rs` | Developer tools: the headless frame-cost benchmark and its regression test; demo mode and the screenshot harness (`docs/dev-screenshots.md`), and what stands in for it in a release build |
 | `src/dialog.rs`, `src/kit.rs` | The dialog frame (title, close, body, footer, sizes) and the parts every window is made of; rules in [docs/design/design-system.md](docs/design/design-system.md), audit in [docs/design/dialogs-audit.md](docs/design/dialogs-audit.md) |
+| `src/tether.rs` | The Tether look of a dialog: the thing acted on stays lit, with a line to the card; where the card goes |
 | `docs/` | User help and design notes |
 | `specs/` | One spec per feature (`001-…` onward) |
 | `.specify/` | Spec Kit: constitution, templates |

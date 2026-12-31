@@ -185,7 +185,7 @@ impl App {
         };
         let (mut choose, mut upload, mut ask_delete, mut unknown) = (false, false, None, Vec::new());
         let mut query = m.query.clone();
-        let resp = crate::dialog::Dialog::new("custom_emoji", "Custom emoji").width(440.0).height((screen.y * 0.7).clamp(280.0, 560.0)).keep_on_backdrop().show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("custom_emoji", "Custom emoji").width(440.0).height((screen.y * 0.7).clamp(280.0, 560.0)).grow(true).keep_on_backdrop().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 if add {
                     crate::kit::Field::new("Name of a new emoji", &mut m.name).hint("party_parrot").max(66).error(error.unwrap_or("")).help("PNG, GIF or JPEG, up to 511 KB and 1028 x 1028 pixels.").show(ui);
@@ -220,9 +220,9 @@ impl App {
                     };
                     ui.label(RichText::new(why).color(pal().muted));
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW_H, found.len(), |ui, range| {
+                egui::ScrollArea::vertical().auto_shrink([false, true]).show_rows(ui, ROW_H, found.len(), |ui, range| {
                     for e in &found[range] {
-                        ui.horizontal(|ui| {
+                        let drawn = ui.horizontal(|ui| {
                             ui.set_height(ROW_H);
                             let (rect, _) = ui.allocate_exact_size(vec2(28.0, ROW_H), Sense::hover());
                             if let Some(t) = self.custom.texture_at(&e.name, now, true) {
@@ -255,6 +255,7 @@ impl App {
                                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(RichText::new(format!(":{}:", e.name)).color(pal().body)).truncate()));
                             });
                         });
+                        crate::tether::mark(ui, "emoji", &e.id, drawn.response.rect);
                     }
                     crate::a11y::reveal(ui);
                 });
@@ -272,7 +273,7 @@ impl App {
             self.send_emoji(&mut m, Cmd::EmojiAdd { me: me.clone(), name: wanted, path });
         }
         if let Some((id, name)) = ask_delete {
-            let q = Confirm::new(&self.server, "Delete", &format!("emoji :{name}:"), "It is removed for everyone, also from messages and reactions that use it.").risk("This cannot be undone.");
+            let q = Confirm::new(&self.server, "Delete", &format!("emoji :{name}:"), "It is removed for everyone, also from messages and reactions that use it.").risk("This cannot be undone.").target(crate::tether::key("emoji", &id));
             m.confirm = Some((q, id));
         }
         // drawn after the window, so on top of it

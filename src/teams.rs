@@ -736,15 +736,7 @@ impl App {
                                         join = Some(r.id.clone());
                                     }
                                 });
-                                row.text(ui, |ui| {
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 0.0;
-                                        ui.add(egui::Label::new(RichText::new(&r.title).strong().color(pal().text)).truncate());
-                                        if !r.about.is_empty() {
-                                            ui.add(egui::Label::new(crate::kit::caption(&r.about)).truncate());
-                                        }
-                                    });
-                                });
+                                row.text(ui, |ui| crate::kit::lines(ui, 0.0, RichText::new(&r.title).strong().color(pal().text), (!r.about.is_empty()).then(|| crate::kit::caption(&r.about))));
                             });
                         }
                     }
@@ -779,7 +771,7 @@ impl App {
     /// Confirm leaving a team.
     pub fn team_confirm_ui(&mut self, ui: &mut egui::Ui) {
         let Some(mut c) = self.team_state.confirm.take() else { return };
-        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_team", &format!("Leave the team {}?", c.name)), "Leave team", true, |ui| {
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_team", &format!("Leave the team {}?", c.name)).target(crate::tether::key("team", &c.id)), "Leave team", true, |ui| {
             ui.label(kit::muted("You lose access to all of its channels and their messages, and leave every channel in it. Your messages stay. You can come back only if the team is open or someone invites you."));
             if !c.error.is_empty() {
                 kit::banner(ui, kit::Tone::Error, &c.error);

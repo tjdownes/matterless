@@ -4,6 +4,38 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+## 0.6.2 (2026-12-30)
+
+- Linux: a security fix for two D-Bus library flaws that another program on the desktop bus could use. Update.
+- A new dialog design: a question stays tied to the thing it is about, and Settings has a new layout.
+- The file viewer can zoom pictures and PDF pages, and keeps one steady size.
+- Notifications work again on a server with user statuses switched off.
+- The About window now has the Install update (or Download) button itself.
+- Fixed: loading older messages no longer moves the view, and Windows shows the text cursor from the start.
+
+### Upgrade notes and known gaps
+
+- Coming from 0.6.1, your settings and saved sign-in stay. The viewer's Previous, Next and Open buttons are gone (arrow keys move between pictures).
+- The Windows text cursor fix was not tried on Windows, and the new Linux D-Bus libraries were not tried on a real desktop.
+- On Windows the app does not check who may access the offline copy's folder, and the formula and PDF helpers have no sandbox.
+
+### Details
+
+- **Fixed: no desktop notifications on a server with user statuses switched off.** Messages waited for your status, which such a server never gives, so no notification and no "While you were offline" summary was shown for the server on screen.
+- **Dialogs have one control style:** pill buttons, the chosen segment filled with the accent colour, matching text boxes, dropdowns, check boxes and radio buttons. A list that scrolls fades at the edge with more behind it.
+- Channel details, Direct Messages, Search, Custom emoji, edit history and Manage members are only as high as what they show; they grow as their list loads and never shrink while open.
+- Channel details has **Save** at the bottom. The forward preview and an integration form's introduction show plain text (a link keeps its address). Browse channels no longer has a "Direct messages..." button (use the **+** menu or Cmd+Shift+K), and it says "Create channel" everywhere. The admin console's questions are written as sentences. Small fixes to the priority menu, the About window and list rows.
+- Fixed: while a question was open over a window with a search box (for example removing someone in Manage members), typed text could still go into that box.
+- **Settings has a new layout:** it opens out of the gear, with a rail of round section buttons, and the Display page shows a live preview of messages.
+- **New dialog design ("Tether").** Every window has a new frame (the picture, video and YouTube viewers keep the old one), and a question about a message, channel, team, server, category, member, emoji, session or scheduled message keeps that thing lit, with a line to the question. Renaming and removing a server now use the same window as everything else.
+- **Fixed: loading older messages while at the very top of the list moved the view** (the new top rows flashed for a moment, and the messages could end up some 60 points away). The same when a saved offline copy is replaced by the server's messages.
+- **Updates:** the About window now has the Install update (or Download) button itself, next to "Check for updates". Before, it only said a version was available, and the button was in a bar you saw only after closing the window; the signed-out screen and "Check for updates" switched off in Settings never showed the bar at all.
+- The file viewer and the video and sound player are now one steady size that follows the window, whatever they show.
+- The viewer has a zoom toolbar (also keys `+`, `-`, `0`) for pictures and PDF pages; a zoomed picture can be scrolled, dragged, or moved with Up/Down and Shift+Left/Right, and shows real detail (up to 4096 pixels a side).
+- The viewer's Save and Save as are icon buttons. Its Previous, Next and Open buttons are gone (the arrow keys still move between pictures; Open is still on the file line under a message and in the Files window).
+- **Windows: the text cursor shows from the start.** After opening the app, message boxes had no cursor, and new messages in the open channel stayed unread, until you switched to another window and back.
+- **Security (Linux):** updated the D-Bus libraries for two flaws published on 2026-12-29 (RUSTSEC-2026-0740, -0741): another program on the desktop bus could cut the app off from it, use up its memory or make it panic. 0.6.1 is affected by both.
+
 ## 0.6.1 (2026-12-29)
 
 - Messages are now read only while the window is active; until then they count as unread.

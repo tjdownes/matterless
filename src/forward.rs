@@ -65,7 +65,7 @@ pub fn tomorrow_morning() -> String {
 /// The date and time field of a picker; `at` is what `reminder_time` made of it. `true`: Enter was pressed on a good time.
 pub fn when_field(ui: &mut egui::Ui, when: &mut String, first: bool, at: Option<i64>) -> bool {
     let caption = ui.label(kit::muted(&format!("Date and time (YYYY-MM-DD HH:MM, {})", crate::dates::whose()))).id;
-    let r = ui.add(egui::TextEdit::singleline(when).char_limit(16)).labelled_by(caption);
+    let r = kit::boxed(ui, false, |ui| ui.add(egui::TextEdit::singleline(when).char_limit(16).margin(kit::BOX_MARGIN))).labelled_by(caption);
     kit::focus_open(ui, &r, first);
     let enter = at.is_some() && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     if at.is_none() {
@@ -98,9 +98,12 @@ pub fn when_dialog(ui: &egui::Ui, (id, title, verb): (&'static str, &str, &str),
 /// The channels listed (id, label, glyph), for a text and the stamps of the channels and names: labelling thousands in every frame costs too much.
 type Rows = (Option<(String, [u64; 2])>, Vec<(String, String, Glyph)>);
 
+/// The forwarded message as the window shows it, with the `edit_at` it was made of: parsing a long one is too slow for every frame.
+pub type Preview = Option<(i64, String)>;
+
 pub enum PostDlg {
     /// `error`: why the last press of Forward was refused.
-    Forward { post: String, source: String, query: String, dest: Option<String>, comment: String, error: Option<&'static str>, found: Rows },
+    Forward { post: String, source: String, query: String, dest: Option<String>, comment: String, error: Option<&'static str>, found: Rows, preview: Preview },
     Remind { post: String, when: String },
     /// The windows of scheduled messages (`scheduled.rs`).
     Scheduled(crate::scheduled::Dlg),
@@ -125,7 +128,7 @@ impl App {
         let Some(c) = self.channels.iter().find(|c| c.id == p.channel_id) else { return };
         let dest = (c.kind != "O").then(|| c.id.clone());
         dialog::forget_discard(&self.ctx, "forward"); // an earlier window may have been dropped while it asked
-        self.post_dlg = Some(PostDlg::Forward { post: id, source: c.id.clone(), query: String::new(), dest, comment: String::new(), error: None, found: Default::default() });
+        self.post_dlg = Some(PostDlg::Forward { post: id, source: c.id.clone(), query: String::new(), dest, comment: String::new(), error: None, found: Default::default(), preview: None });
     }
 
     /// `at`: unix seconds; `None` asks for a date and time first.
@@ -186,7 +189,7 @@ impl App {
                 (out, go, cancel) = when_dialog(ui, ("remind_at", "Set a reminder", "Set reminder"), when, at, None, |_| {});
                 out
             }
-            PostDlg::Forward { post, source, query, dest, comment, error, found } => {
+            PostDlg::Forward { post, source, query, dest, comment, error, found, preview: made } => {
                 let Some(from) = self.channels.iter().find(|c| c.id == *source) else { return };
                 let open = from.kind == "O";
                 let note = match from.kind.as_str() {
@@ -196,7 +199,10 @@ impl App {
                 };
                 let preview = self.held_post(post).map(|p| {
                     let who = self.names.get(&p.user_id).map_or_else(|| "someone".to_string(), |n| clean_to(n, 40));
-                    format!("{who}: {}", notify::preview(&p.message, 160))
+                    if made.as_ref().is_none_or(|m| m.0 != p.edit_at) {
+                        *made = Some((p.edit_at, notify::preview(&markdown::readable(&p.message), 160)));
+                    }
+                    format!("{who}: {}", made.as_ref().map_or("", |m| &m.1))
                 });
                 let key = (query.clone(), [self.channels.stamp(), self.names.stamp()]);
                 if open && found.0.as_ref() != Some(&key) {
@@ -231,7 +237,7 @@ impl App {
                                     sidebar_row(ui, name, *glyph, false, false, 0, RowFlags::default());
                                 });
                             }
-                            let r = ui.add(egui::TextEdit::multiline(comment).hint_text("Add a comment (optional)").desired_rows(3).desired_width(f32::INFINITY).char_limit(limit));
+                            let r = kit::boxed(ui, false, |ui| ui.add(egui::TextEdit::multiline(comment).hint_text("Add a comment (optional)").desired_rows(3).desired_width(f32::INFINITY).char_limit(limit).margin(kit::BOX_MARGIN)));
                             crate::a11y::name(&r, "Comment (optional)");
                             if let Some(text) = &preview {
                                 ui.label(kit::muted(text));
@@ -277,6 +283,28 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_forwarded_message_is_read_once_and_again_only_when_edited() {
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "main");
+        (app.me, *app.channels) = (Some(crate::demo::me()), crate::demo::channels());
+        app.channels[0].kind = "O".into();
+        let a = app.channels[0].id.clone();
+        app.posts = vec![serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "u", "channel_id": a, "message": "first"})).unwrap()];
+        app.open_forward("p1".into());
+        let ctx = app.ctx.clone();
+        let made = |app: &mut App| {
+            ctx.run_ui(Default::default(), |ui| app.show_post_dlg(ui)).textures_delta.clear();
+            let Some(PostDlg::Forward { preview, .. }) = &app.post_dlg else { panic!() };
+            preview.as_ref().unwrap().1.clone()
+        };
+        assert_eq!(made(&mut app), "first");
+        app.posts[0].message = "second".into();
+        assert_eq!(made(&mut app), "first");
+        app.posts[0].edit_at = 2;
+        assert_eq!(made(&mut app), "second");
+    }
 
     #[test]
     fn only_a_public_message_leaves_its_channel() {
@@ -326,7 +354,7 @@ mod tests {
         app.channels[0].kind = "O".into();
         let a = app.channels[0].id.clone();
         app.posts = vec![serde_json::from_value(serde_json::json!({"id": "p1", "user_id": "u", "channel_id": a, "message": "m"})).unwrap()];
-        app.post_dlg = Some(PostDlg::Forward { post: "p1".into(), source: a.clone(), query: String::new(), dest: Some(a.clone()), comment: "/x @all".into(), error: None, found: Default::default() });
+        app.post_dlg = Some(PostDlg::Forward { post: "p1".into(), source: a.clone(), query: String::new(), dest: Some(a.clone()), comment: "/x @all".into(), error: None, found: Default::default(), preview: None });
         let ctx = app.ctx.clone();
         let frame = |app: &mut App, events| {
             ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
@@ -364,7 +392,7 @@ mod tests {
         // both windows draw and stay open without input
         app.open_forward("p1".into());
         app.remind("p1".into(), None);
-        for dlg in [app.post_dlg.take(), Some(PostDlg::Forward { post: "p1".into(), source: b.clone(), query: String::new(), dest: None, comment: String::new(), error: None, found: Default::default() })] {
+        for dlg in [app.post_dlg.take(), Some(PostDlg::Forward { post: "p1".into(), source: b.clone(), query: String::new(), dest: None, comment: String::new(), error: None, found: Default::default(), preview: None })] {
             app.post_dlg = dlg;
             let ctx = app.ctx.clone();
             ctx.run_ui(Default::default(), |ui| app.show_post_dlg(ui)).textures_delta.clear();
@@ -380,7 +408,7 @@ mod tests {
         (app.me, *app.channels) = (Some(crate::demo::me()), crate::demo::channels());
         app.channels[0].kind = "O".into();
         let source = app.channels[0].id.clone();
-        app.post_dlg = Some(PostDlg::Forward { post: "p1".into(), source, query: String::new(), dest: None, comment: String::new(), error: None, found: Default::default() });
+        app.post_dlg = Some(PostDlg::Forward { post: "p1".into(), source, query: String::new(), dest: None, comment: String::new(), error: None, found: Default::default(), preview: None });
         let listed = |app: &mut App, text: &str| {
             if let Some(PostDlg::Forward { query, .. }) = &mut app.post_dlg {
                 *query = text.into();

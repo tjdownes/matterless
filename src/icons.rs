@@ -46,11 +46,18 @@ pub enum Icon {
     Flame,
     More,
     Gear,
+    Keyboard,
     SignOut,
     Clock,
     Picture,
     Video,
     Sound,
+    ZoomIn,
+    ZoomOut,
+    FitPage,
+    FitWidth,
+    Download,
+    SaveAs,
 }
 
 impl From<format::Kind> for Icon {
@@ -185,6 +192,38 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&bottom);
             p.circle_stroke(at(12.0, 12.0), 3.0 * u, st);
         }
+        Icon::ZoomIn | Icon::ZoomOut => {
+            p.circle_stroke(at(10.5, 10.5), 6.5 * u, st);
+            line(&[(15.2, 15.2), (20.5, 20.5)]);
+            line(&[(7.5, 10.5), (13.5, 10.5)]);
+            if icon == Icon::ZoomIn {
+                line(&[(10.5, 7.5), (10.5, 13.5)]);
+            }
+        }
+        Icon::FitPage => {
+            for (x, y, dx, dy) in [(4.0, 4.0, 5.0, 5.0), (20.0, 4.0, -5.0, 5.0), (4.0, 20.0, 5.0, -5.0), (20.0, 20.0, -5.0, -5.0)] {
+                line(&[(x, y + dy), (x, y), (x + dx, y)]);
+            }
+        }
+        Icon::FitWidth => {
+            line(&[(3.0, 5.0), (3.0, 19.0)]);
+            line(&[(21.0, 5.0), (21.0, 19.0)]);
+            line(&[(6.5, 12.0), (17.5, 12.0)]);
+            line(&[(9.5, 9.0), (6.5, 12.0), (9.5, 15.0)]);
+            line(&[(14.5, 9.0), (17.5, 12.0), (14.5, 15.0)]);
+        }
+        Icon::Download => {
+            line(&[(12.0, 4.0), (12.0, 15.0)]);
+            line(&[(7.5, 10.5), (12.0, 15.0), (16.5, 10.5)]);
+            line(&[(4.0, 16.0), (4.0, 20.0), (20.0, 20.0), (20.0, 16.0)]);
+        }
+        Icon::SaveAs => {
+            // a download with a pencil: you choose
+            line(&[(9.0, 4.0), (9.0, 14.0)]);
+            line(&[(5.0, 10.0), (9.0, 14.0), (13.0, 10.0)]);
+            line(&[(3.0, 16.0), (3.0, 20.0), (15.0, 20.0)]);
+            poly(&[(14.5, 13.5), (19.5, 8.5), (22.0, 11.0), (17.0, 16.0), (14.0, 16.5)]);
+        }
         Icon::Close => {
             line(&[(6.0, 6.0), (18.0, 18.0)]);
             line(&[(18.0, 6.0), (6.0, 18.0)]);
@@ -291,6 +330,13 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 .collect();
             poly(&teeth);
             p.circle_stroke(at(12.0, 12.0), 3.0 * u, st);
+        }
+        Icon::Keyboard => {
+            poly(&[(3.0, 6.0), (21.0, 6.0), (21.0, 18.0), (3.0, 18.0)]);
+            for x in [7.0, 12.0, 17.0] {
+                dot(x, 10.0, 1.1);
+            }
+            line(&[(8.0, 14.5), (16.0, 14.5)]);
         }
         Icon::SignOut => {
             line(&[(10.0, 4.0), (4.5, 4.0), (4.5, 20.0), (10.0, 20.0)]);
@@ -490,6 +536,11 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, on: bool, e
 /// A plain action (it has no on/off state): a screen reader says "name, button".
 pub fn action(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str) -> egui::Response {
     button_as(ui, icon, label, tip, false, true, None)
+}
+
+/// An action that can be out of reach (a step at its end).
+pub fn step(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, enabled: bool) -> egui::Response {
+    button_as(ui, icon, label, tip, false, enabled, None)
 }
 
 /// A true toggle: `label` is the same whatever the state (the state is only in `on`, which a screen reader reads as selected or

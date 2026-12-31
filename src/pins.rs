@@ -193,12 +193,12 @@ fn filters(ui: &mut egui::Ui, d: &mut ListDlg, cache: &Cache) {
     ui.horizontal_wrapped(|ui| {
         let pick = |ui: &mut egui::Ui, name: &str, any: &str, cur: &mut String, opts: &[(String, String)]| {
             let shown = opts.iter().find(|o| o.0 == *cur).map_or(any, |o| o.1.as_str());
-            let r = egui::ComboBox::from_id_salt(name).selected_text(format!("{name}: {}", clean_to(shown, 24))).show_ui(ui, |ui| {
+            let r = crate::kit::dropdown(ui, name, |ui, combo| combo.selected_text(format!("{name}: {}", clean_to(shown, 24))).show_ui(ui, |ui| {
                 ui.selectable_value(cur, String::new(), any);
                 for (id, label) in opts {
                     ui.selectable_value(cur, id.clone(), clean_to(label, 40));
                 }
-            });
+            }));
             crate::a11y::name(&r.response, name);
         };
         if d.saved {
@@ -210,16 +210,16 @@ fn filters(ui: &mut egui::Ui, d: &mut ListDlg, cache: &Cache) {
                 *flag = !*flag;
             }
         }
-        let date = egui::ComboBox::from_id_salt("Date").selected_text(Age::ALL.iter().find(|a| a.0 == d.f.age).map_or("", |a| a.1)).show_ui(ui, |ui| {
+        let date = crate::kit::dropdown(ui, "Date", |ui, combo| combo.selected_text(Age::ALL.iter().find(|a| a.0 == d.f.age).map_or("", |a| a.1)).show_ui(ui, |ui| {
             for (age, name) in Age::ALL {
                 ui.selectable_value(&mut d.f.age, age, name);
             }
-        });
+        }));
         crate::a11y::name(&date.response, "Date");
-        let sort = egui::ComboBox::from_id_salt("Sort").selected_text(if d.f.sort == Sort::Newest { "Newest first" } else { "Oldest first" }).show_ui(ui, |ui| {
+        let sort = crate::kit::dropdown(ui, "Sort", |ui, combo| combo.selected_text(if d.f.sort == Sort::Newest { "Newest first" } else { "Oldest first" }).show_ui(ui, |ui| {
             ui.selectable_value(&mut d.f.sort, Sort::Newest, "Newest first");
             ui.selectable_value(&mut d.f.sort, Sort::Oldest, "Oldest first");
-        });
+        }));
         crate::a11y::name(&sort.response, "Order");
         if d.f.active() && ui.button("Clear filters").clicked() {
             d.f.clear();
@@ -583,8 +583,7 @@ impl App {
                 let more = if d.more { "+" } else { "" };
                 let count = format!("{} of {}{more}", rows.len(), cache.total);
                 let w = (ui.available_width() - 110.0).max(120.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut d.f.query).id(search_id).hint_text("Search text, people, channels, file names").char_limit(QUERY_CHARS).desired_width(w));
-                crate::a11y::name(&r, "Search text, people, channels, file names");
+                let r = ui.allocate_ui(egui::vec2(w, crate::kit::CONTROL_H), |ui| crate::kit::search_field(ui, search_id, &mut d.f.query, "Search text, people, channels, file names", QUERY_CHARS)).inner;
                 if std::mem::take(&mut d.focus_search) || cmd_f {
                     r.request_focus();
                 }

@@ -62,7 +62,12 @@ impl Device {
             self.app.drain();
             std::thread::sleep(Duration::from_millis(5));
         }
-        until(std::slice::from_mut(self), "channels, settings and connection", |d| !d[0].app.channels.is_empty() && d[0].app.dsync.prefs_known && d[0].app.missed.status_known);
+        while self.app.channels.is_empty() || !self.app.dsync.prefs_known || !self.app.missed.status_known {
+            let a = &self.app;
+            assert!(start.elapsed() < Duration::from_secs(100), "not ready: {} channels, settings {}, connection {}, status {:?}", a.channels.len(), a.dsync.prefs_known, a.missed.status_known, a.status);
+            drop(self.frame(vec![]));
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// One frame of the window: what was drawn.
@@ -208,7 +213,7 @@ pub(crate) fn until(all: &mut [Device], what: &str, is: impl Fn(&[Device]) -> bo
 pub(crate) fn within(secs: u64, all: &mut [Device], what: &str, is: impl Fn(&[Device]) -> bool) {
     let start = Instant::now();
     while !is(all) {
-        assert!(start.elapsed() < Duration::from_secs(secs), "no {what}; status: {:?}", all.iter().map(|d| (&d.app.status, &d.app.draft)).collect::<Vec<_>>());
+        assert!(start.elapsed() < Duration::from_secs(secs), "no {what}; status: {:?}; uploads in flight: {}, attached: {:?}", all.iter().map(|d| (&d.app.status, &d.app.draft)).collect::<Vec<_>>(), crate::attach::IN_FLIGHT.load(std::sync::atomic::Ordering::Relaxed), all.iter().flat_map(|d| d.app.all_atts().map(|a| (&a.name, &a.up))).collect::<Vec<_>>());
         all.iter_mut().for_each(|d| drop(d.frame(vec![])));
         std::thread::sleep(Duration::from_millis(10));
     }

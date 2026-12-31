@@ -1074,3 +1074,44 @@ fn dm_other_picks_the_other_user() {
     assert_eq!(dm_other("aaa__aaa", "aaa"), Some("aaa")); // note to self
     assert_eq!(dm_other("not-a-dm", "aaa"), None);
 }
+
+#[test]
+fn a_window_that_has_the_keyboard_is_focused_even_if_no_event_said_so() {
+    let ctx = egui::Context::default();
+    let mut app = demo::app(&ctx, "main");
+    for (window, event, want) in [(Some(true), false, true), (Some(false), false, false), (None, true, true)] {
+        let mut raw = egui::RawInput { focused: event, ..Default::default() };
+        raw.viewports.entry(raw.viewport_id).or_default().focused = window;
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
+        assert_eq!(raw.focused, want, "window: {window:?}, event: {event}");
+    }
+}
+
+/// Settings is tied to the gear that opens it, at the default window size and at every text size, and never covers it.
+#[test]
+fn settings_stands_beside_its_lit_gear_and_off_it_at_every_text_size() {
+    use crate::settings::TextSize;
+    let ctx = egui::Context::default();
+    let mut app = demo::app(&ctx, "main");
+    for _ in 0..8 {
+        crate::demo::frame(&mut app, vec![]);
+    }
+    app.settings_open = Some(Default::default());
+    for size in [TextSize::Default, TextSize::ExtraLarge, TextSize::Small, TextSize::Default] {
+        app.settings.text_size = size;
+        for _ in 0..30 {
+            crate::demo::frame(&mut app, vec![]);
+        }
+        icons::SEEN.with(|s| s.borrow_mut().clear());
+        crate::demo::frame(&mut app, vec![]);
+        let seen = icons::SEEN.with(|s| s.borrow().clone());
+        let find = |name: &str| seen.iter().rev().find(|(n, _)| n == name).map(|(_, r)| *r);
+        assert!(find("preview").is_some(), "{:?}: the preview is beside the page or heads it", size.zoom());
+        let (card, gear) = (find("card settings").expect("drawn"), find("Settings").expect("the gear"));
+        assert!(!card.intersects(gear), "{:?}: the card {card:?} covers the gear {gear:?}", size.zoom());
+        assert!(ctx.content_rect().expand(1.0).contains_rect(card), "{:?}: off the window: {card:?}", size.zoom());
+        if size == TextSize::Default {
+            assert!(find("lit settings").is_some_and(|l| l.contains_rect(gear)), "the gear is lit: {seen:?}");
+        }
+    }
+}

@@ -446,6 +446,7 @@ fn sessions_page(ui: &mut egui::Ui, w: &mut Window, View { server, on, h12, .. }
     ui.label(crate::kit::muted("Places signed in to your account. The server does not say which one is this app."));
     for s in w.sessions.iter().flatten().flatten().take(shown) {
         ui.add_space(6.0);
+        let top = ui.cursor().top();
         ui.label(RichText::new(&s.label).strong().color(pal().text));
         ui.label(crate::kit::caption(&format!("Last active {} · signed in {}", date(s.active, h12), date(s.created, h12))));
         if s.token {
@@ -453,11 +454,12 @@ fn sessions_page(ui: &mut egui::Ui, w: &mut Window, View { server, on, h12, .. }
         } else {
             crate::kit::in_row(ui, &s.label, |ui| {
                 if crate::kit::secondary(ui, "Sign out…", on) {
-                    let c = Confirm::new(server, "Sign out", &format!("the session \"{}\"", s.label), &format!("Last active {}. That device must sign in again.", date(s.active, h12))).button("Sign out").risk("If it is the one this app uses, you are signed out here.");
+                    let c = Confirm::new(server, "Sign out", &format!("the session \"{}\"", s.label), &format!("Last active {}. That device must sign in again.", date(s.active, h12))).button("Sign out").risk("If it is the one this app uses, you are signed out here.").target(crate::tether::key("session", &s.id));
                     w.confirm = Some((c, Act::Revoke(s.id.clone())));
                 }
             });
         }
+        crate::tether::mark(ui, "session", &s.id, egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top() - ui.spacing().item_spacing.y));
     }
     rest(ui, w.sessions.iter().flatten().map(Vec::len).sum(), shown, &mut w.more);
 }

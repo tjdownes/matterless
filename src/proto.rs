@@ -52,6 +52,8 @@ pub(crate) enum Cmd {
     Around { channel: String, post: String },
     Newer { channel: String, after: String },
     Media(Key),
+    /// The viewer's sharp copy of the picture it shows (`Evt::Sharp`).
+    Sharp(crate::mediathreads::Sharp),
     /// Fetch the whole video or sound file (or take it from the cache) for the player.
     PlayVideo { id: String, size: u64, burn: bool, closed: Arc<crate::api::Cancel> },
     /// The messages of these files burned or were deleted: forget their videos.
@@ -264,6 +266,8 @@ pub(crate) enum Cmd {
 pub(crate) type CompRows = Vec<(String, String)>;
 
 pub(crate) enum Evt {
+    /// The sharp copy of the viewer's picture, by file id; None: there is none.
+    Sharp(String, Option<eframe::egui::ColorImage>),
     /// The update check ended (spec 072): `manual` when the user asked from About. Needs no sign-in.
     Update { manual: bool, result: Result<update_core::Answer, String> },
     /// The download and checks of an update ended; the flag says which request (a cancelled one's answer is dropped).
