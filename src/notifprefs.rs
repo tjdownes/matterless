@@ -969,6 +969,22 @@ mod tests {
     }
 
     #[test]
+    fn a_server_with_statuses_off_does_not_hold_notifications_for_ever() {
+        let mut app = two_teams();
+        let (me, for_me) = (app.my_id().to_string(), named(&app));
+        app.who.presence.insert(me.clone(), crate::sidebar::Presence::Dnd); // from before they were switched off
+        app.on_resync();
+        told(&mut app, said("ops1", "hi", for_me));
+        assert_eq!(app.missed.held.len(), 1);
+        // such a server answers with an empty list
+        let base = crate::api::tests::serve(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]".to_vec());
+        let c = crate::api::Client::from_token(&base, "t").unwrap();
+        app.on_statuses(c.statuses(std::slice::from_ref(&me)));
+        assert!(app.missed.status_known && !app.who.presence.contains_key(&me));
+        assert_eq!(app.released().len(), 1);
+    }
+
+    #[test]
     fn the_summary_of_threads_follows_desktop_threads() {
         let mut app = two_teams();
         let channel = app.channels.iter().find(|c| c.kind == "O").unwrap().id.clone();

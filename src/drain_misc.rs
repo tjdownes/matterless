@@ -62,7 +62,9 @@ impl App {
                 self.cstat.away_office = status == "ooo";
                 self.cstat.dnd_until = custom_status::dnd_end_after(&status, end); // the server's word: never a stale end
             }
-            if polled || self.who.presence.len() < 2000 || self.who.presence.contains_key(&user) {
+            if status.is_empty() {
+                self.who.presence.remove(&user); // no status there: no entry, so no Do Not Disturb from before
+            } else if polled || self.who.presence.len() < 2000 || self.who.presence.contains_key(&user) {
                 self.who.presence.insert(user, Presence::parse(&status));
             }
         }
