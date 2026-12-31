@@ -663,12 +663,9 @@ impl App {
                                     }
                                 });
                                 row.text(ui, |ui| {
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                        let head = format!("{mark}{who}  ·  {chan}  ·  {replies}  ·  {time}{}", if draft { "  ·  Draft" } else { "" });
-                                        ui.add(egui::Label::new(RichText::new(head).size(crate::kit::CAPTION).color(if r.unread > 0 { pal().accent } else { pal().muted })).truncate());
-                                        ui.add(egui::Label::new(RichText::new(&r.text).color(pal().text)).truncate());
-                                    });
+                                    let head = format!("{mark}{who}  ·  {chan}  ·  {replies}  ·  {time}{}", if draft { "  ·  Draft" } else { "" });
+                                    let head = RichText::new(head).size(crate::kit::CAPTION).color(if r.unread > 0 { pal().accent } else { pal().muted });
+                                    crate::kit::lines(ui, 2.0, head, Some(RichText::new(&r.text).color(pal().text)));
                                 });
                             });
                             if on && moved {

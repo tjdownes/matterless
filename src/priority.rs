@@ -622,6 +622,11 @@ pub fn buttons(ui: &mut egui::Ui, caps: &Caps, o: &mut SendOpts, box_top: f32) {
 /// The popover: Standard, Important, Urgent, then the switches. Changes apply at once (click outside or Esc to close).
 fn popover(ui: &mut egui::Ui, caps: &Caps, p: &mut Prio) {
     ui.set_width(270.0);
+    // a menu's layout justifies, which spreads the letters of the explanations
+    ui.vertical(|ui| popover_lines(ui, caps, p));
+}
+
+fn popover_lines(ui: &mut egui::Ui, caps: &Caps, p: &mut Prio) {
     ui.label(egui::RichText::new("Message priority").strong());
     ui.add_space(4.0);
     for l in [Level::Standard, Level::Important, Level::Urgent] {

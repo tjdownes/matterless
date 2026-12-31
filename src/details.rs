@@ -653,11 +653,14 @@ impl App {
         let sub = format!("{}{count}", kind_text(&ch.kind));
         let dirty = editable && (patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose).is_some() || matches!(crate::channels::rename_body(&d.orig_display, &d.orig_name, &d.display, &d.name), Ok(Some(_))));
         let dirty = dirty || !d.group.name.trim().is_empty();
-        let resp = crate::dialog::Dialog::new("details", &title).keep_on_backdrop().dirty(dirty).subtitle(&sub).size(crate::dialog::Size::Large).show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, area| {
-                egui::ScrollArea::vertical().max_height(area.y).auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_width(area.x - 12.0);
-                header_part(ui, &mut d, &v, &mut a);
+        let mut frame = crate::dialog::Dialog::new("details", &title).keep_on_backdrop().dirty(dirty).subtitle(&sub).size(crate::dialog::Size::Large).grow(true);
+        if editable {
+            // Save is in the footer: not the answer to an Enter in a field, and not focused on opening
+            frame = frame.actions().no_default();
+        }
+        let resp = frame.show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
+                header_part(ui, &mut d, &v);
                 members_part(ui, &d, &v, &mut a);
                 if may_group {
                     group_part(ui, &mut d, &mut a);
@@ -672,13 +675,14 @@ impl App {
                     (a.confirm_manage, a.cancel_manage) = question(ui, manage_question(m, &ch), !d.saving);
                 }
                 add_part(ui, &mut d, &v, &mut a);
-                crate::a11y::reveal(ui);
                 if !d.member_error.is_empty() {
                     crate::kit::banner(ui, crate::kit::Tone::Error, &d.member_error);
                 }
                 ui.label(crate::kit::caption(if v.editable { "Editing, adding and removing people need permission in this channel; if the server refuses, its reason is shown." } else { "The people of a direct or group message cannot be changed here." }));
-                });
             });
+            if editable {
+                dlg.footer(ui, |ui| save_part(ui, &d, &mut a));
+            }
         });
         self.details_acts(ui, d, a, &ch, resp.close);
     }
@@ -798,20 +802,23 @@ struct Acts {
     confirm_manage: bool,
 }
 
-/// Header and purpose, with Save where they can be changed.
-fn header_part(ui: &mut egui::Ui, d: &mut Details, v: &View, a: &mut Acts) {
+/// The footer: Save for the header and purpose, and how the last save went.
+fn save_part(ui: &mut egui::Ui, d: &Details, a: &mut Acts) {
+    let changed = patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose).is_some();
+    a.save = crate::kit::primary(ui, if d.saving { "Working…" } else { "Save" }, changed && !d.saving);
+    let (note, color) = match &d.edit_note {
+        Ok(t) => (t, pal().muted),
+        Err(e) => (e, pal().error),
+    };
+    ui.add(egui::Label::new(RichText::new(note).size(crate::kit::CAPTION).color(color)).truncate()); // one line in the fixed footer; all of it on hover
+}
+
+/// Header and purpose.
+fn header_part(ui: &mut egui::Ui, d: &mut Details, v: &View) {
     if v.editable {
         let can_edit = d.edit_ready && !d.saving;
         crate::kit::Field::new("Header", &mut d.header).max(HEADER_MAX).rows(3).hint("No header").enabled(can_edit).show(ui);
         crate::kit::Field::new("Purpose", &mut d.purpose).max(PURPOSE_MAX).hint("No purpose").enabled(can_edit).show(ui);
-        ui.horizontal(|ui| {
-            let changed = patch_body(&d.orig_header, &d.orig_purpose, &d.header, &d.purpose).is_some();
-            a.save = crate::kit::primary(ui, if d.saving { "Working…" } else { "Save" }, changed && !d.saving);
-            match &d.edit_note {
-                Ok(t) => drop(ui.label(crate::kit::caption(t))),
-                Err(e) => drop(ui.label(RichText::new(e).size(crate::kit::CAPTION).color(pal().error))),
-            }
-        });
     } else {
         let h = one_line(&v.ch.header, 400);
         ui.label(RichText::new(if h.is_empty() { "No header".to_string() } else { h }).color(pal().body));
@@ -992,6 +999,63 @@ mod tests {
     use super::*;
 
     /// The window of a channel with all the members it lists, and a reload of them (at most every `RELOAD_EVERY`).
+    #[test]
+    fn opening_the_window_focuses_nothing_and_enter_in_a_field_does_not_save() {
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "details");
+        let mut time = 0.0;
+        let mut frame = |app: &mut App, events| {
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            time += 0.2; // past the window's rise
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0)));
+            ctx.run_ui(egui::RawInput { events, time: Some(time), screen_rect, ..Default::default() }, |ui| app.main_ui(ui)).textures_delta.clear();
+            app.demo_tick(&ctx);
+            crate::icons::SEEN.with(|s| s.borrow().clone())
+        };
+        (0..8).for_each(|_| drop(frame(&mut app, vec![])));
+        let seen = frame(&mut app, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), None);
+        let at = |seen: &[(String, egui::Rect)], what: &str| seen.iter().find(|(l, _)| l == what).unwrap_or_else(|| panic!("no {what}")).1.center();
+        let click = |pos| {
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)]]
+        };
+        for events in click(at(&seen, "field Purpose")) {
+            frame(&mut app, events);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = tx;
+        frame(&mut app, vec![egui::Event::Text("more".into())]);
+        let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        frame(&mut app, vec![key(true), key(false)]);
+        let seen = frame(&mut app, vec![]);
+        assert!(!rx.try_iter().any(|c| matches!(c, Cmd::Patch { .. })));
+        for events in click(at(&seen, "button Save")) {
+            frame(&mut app, events);
+        }
+        assert!(rx.try_iter().any(|c| matches!(c, Cmd::Patch { .. })), "the footer's Save still saves");
+    }
+
+    #[test]
+    fn a_long_save_error_stays_on_one_line_in_the_footer() {
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "details");
+        let error = "the server said no ".repeat(13);
+        let (mut time, mut rows) = (0.0, vec![]);
+        for n in 0..16 {
+            if n == 12 {
+                app.details.as_mut().unwrap().edit_note = Err(error.clone());
+            }
+            time += 0.2;
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 600.0)));
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(time), screen_rect, ..Default::default() }, |ui| app.main_ui(ui));
+            out.textures_delta.clear();
+            app.demo_tick(&ctx);
+            rows = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == error).then(|| t.galley.rows.len()) } else { None }).collect();
+        }
+        assert_eq!(rows, [1]);
+    }
+
     #[test]
     #[ignore = "measurement, run by hand (see docs/audits/README.md)"]
     fn perf_details() {

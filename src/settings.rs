@@ -1072,7 +1072,7 @@ fn picture_hosts_box(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     note(ui, "Exact host names, separated by commas (img.example.com does not include example.com). Pictures from them load without a click, through your server if it has an image proxy; if not, those sites see your address.");
     let id = ui.make_persistent_id("picture_hosts_buf");
     let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| s.picture_hosts.clone());
-    let r = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(320.0).char_limit(HOSTS_CHARS).hint_text("for example: img.example.com"));
+    let r = kit::boxed(ui, false, |ui| ui.add(egui::TextEdit::singleline(&mut buf).desired_width(320.0).margin(kit::BOX_MARGIN).char_limit(HOSTS_CHARS).hint_text("for example: img.example.com")));
     crate::a11y::name(&r, "Always load pictures from these hosts");
     if r.changed() {
         ui.data_mut(|d| d.insert_temp(id, buf.clone()));
@@ -1081,7 +1081,7 @@ fn picture_hosts_box(ui: &mut egui::Ui, s: &mut Settings, o: &mut Outcome) {
     if !bad.is_empty() {
         note(ui, &format!("Not a host name, or more than {HOSTS_MAX}: {}", crate::clean_to(&bad.join(", "), 120)));
     }
-    if ui.add_enabled(bad.is_empty() && buf != s.picture_hosts, egui::Button::new("Save hosts")).clicked() {
+    if kit::secondary(ui, "Save hosts", bad.is_empty() && buf != s.picture_hosts) {
         s.picture_hosts = hosts.join(", ");
         o.changed = true;
         ui.data_mut(|d| d.remove_temp::<String>(id)); // shows what was saved: the names as addresses hold them
@@ -1177,7 +1177,10 @@ pub fn shell_sized(host: &egui::Ui, id: &'static str, title: &str, size: crate::
 
 /// The left menu column of a `shell` body (`width` wide, as tall as the body).
 pub fn side_pane(ui: &mut egui::Ui, area: egui::Vec2, width: f32, add: impl FnOnce(&mut egui::Ui)) {
-    ui.allocate_ui_with_layout(egui::vec2(width, area.y), egui::Layout::top_down_justified(egui::Align::Min), add);
+    ui.allocate_ui_with_layout(egui::vec2(width, area.y), egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+        ui.spacing_mut().interact_size.y = 28.0; // the least a target may be
+        add(ui);
+    });
 }
 
 /// The right-hand page of a `shell` body: a separator, then one scrolling page (the scroll position is kept per `salt`).

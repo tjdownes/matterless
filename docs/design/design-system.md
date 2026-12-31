@@ -12,14 +12,14 @@ the layout is wrong.
 | Token | Value | Use |
 |---|---|---|
 | Radius: dialog | 20, one corner 4 | the dialog frame; the sharp corner points at the target (top left when centred) |
-| Radius: control | 6 | buttons, fields, rows, chips |
-| Radius: pill | 999 | switches, badges |
+| Radius: control | 6 | fields, dropdowns, rows, chips |
+| Radius: pill | 999 | buttons, segments, switches, badges |
 | Type: title | 20, strong | dialog title |
 | Type: section | 14, strong | section header inside a dialog |
 | Type: body | the egui Body size | everything else |
 | Type: caption | 12, muted | subtitles, helper text, hints, meta |
 | Icon | 16 / 20 / 24 | inline / button / empty state |
-| Control height | 28 / 32 / 36 | compact row action / button and field / primary form button |
+| Control height | 28 / 32 / 36 | compact row action / button and field / footer button |
 | Hit area | at least 28 x 28 | every clickable thing (icon buttons are 28 square) |
 
 Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in dialogs. Semantic roles:
@@ -66,10 +66,14 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 - **Footer.** Present when the dialog has a decision to make. Order, left to right: hint (caption, optional), secondary (Cancel),
   primary or danger. The primary is always last (rightmost). One primary per dialog. A dialog that applies changes at once (Settings, Saved,
   lists) has no footer.
-- **Sizes.** Small 420 wide (confirms, status, notifications), Medium 560 wide (forms, lists; the web client's are about 525), Large 720 x 560 fixed (Settings,
-  Browse channels), Xl 1000 x 760 fixed (Saved, Pinned). Small and Medium are as high as their content up to the window (minus 40), or fixed
-  with `.height(h)` when the content changes (tabs, loading lists). All sizes shrink to a small window (never narrower than 420; a fixed height may shrink to 200 so the footer stays on screen and the body scrolls) and are
+- **Sizes.** Small 420 wide (confirms, status, notifications), Medium 560 wide (forms, lists; the web client's are about 525), Large 720 x 560, Xl 1000 x 760 fixed (Saved,
+  Pinned, Files). Small and Medium are as high as their content up to the window (minus 40). All sizes shrink to a small window (never narrower than 420; a fixed height may shrink to 200 so the footer stays on screen and the body scrolls) and are
   measured in the units of the default text size, so the Text size setting does not resize them.
+- **Height.** Fixed (`.height(h)`, or Large and Xl) where there are tabs or a browser: Settings, Security, Browse channels, Saved, Pinned,
+  Files, team settings, invite, Threads, the emoji picker. Content that is stable once open is sized by it. A list that loads or filters
+  takes `.grow(true)`: the fixed height is then the most, the window grows with the list and never gets lower while open. It stays centred, so growing does move its top up and its footer down. A list inside must shrink to its rows (`auto_shrink([false, true])`).
+- **Scroll edges.** An edge with more behind it fades into the panel (egui's scroll fade at full strength, set by the dialog frame). Nothing
+  to click or repaint. `a11y::reveal` and `kit` rows bring a focused control clear of it.
 - **Behaviour.** Esc closes (and cancels: it never saves). A click on the backdrop closes unless the dialog holds editable input or unsaved text
   (`.keep_on_backdrop()`: channel details, Create channel, profile edit, custom status, category name, typed-name confirms, Notification preferences). Enter triggers the default action only when it is safe: never for a destructive action, and in a text field only
   where the field is the whole question (status text, search). Initial focus: the first text field, or nothing for confirms (so a stray
@@ -79,12 +83,15 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 
 ## Parts (`kit.rs`)
 
-- **Buttons**: `primary` (accent, 32 high, min width 72), `secondary` (raised fill), `danger` (`badge_bg`). Disabled while busy.
+- **Buttons**: pills without a border: `primary` (accent, 32 high, 36 in a footer, min width 72), `secondary` (raised fill), `danger` (`badge_bg`). Disabled while busy. A footer holds actions only, never a way to another window.
+- **Check boxes and radios**: inside `kit::outlined` (an outline at 3:1 in every theme, the mark in the link colour).
+- **Dropdown**: `kit::dropdown`, styled like a field, its popup too.
+- **A two-line row's text**: `kit::lines`, centred beside the row's button.
 - **Confirm** (`kit::confirm`): a question with one action and Cancel; every plain yes/no dialog uses it.
-- **Field**: label above (caption, muted), box 32 high with outline, optional helper line below (caption), or an error line instead of it
+- **Field** (any other text box in a dialog goes in `kit::boxed`): label above (caption, muted), box 32 high with outline, optional helper line below (caption), or an error line instead of it
   (error colour, with the field outlined in the error colour). Placeholder is a hint, never the label.
 - **Switch row**: label, optional description (caption), a 36 x 20 switch on the right; the whole row is the hit area; role CheckBox.
-- **Segmented control**: a few options in a raised capsule (it wraps when they are wider than the dialog), the selected one filled with `accent` at 22 percent.
+- **Segmented control**: a few options in a raised capsule (it wraps when they are wider than the dialog), the selected one solid `accent` with `on_accent` text.
 - **Search field**: field with a leading search icon and a trailing clear button (shown when not empty).
 - **Tabs**: underline style: text, the selected tab in `text` colour with a 2 pt accent underline, others `muted`; 36 high.
 - **List row**: 44 pt (two lines) or 36 pt (one line); hover fill `strong` 8 percent, selected fill `accent` 18 percent, leading avatar or

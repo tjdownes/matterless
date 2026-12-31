@@ -94,9 +94,9 @@ impl Confirm {
         format!("{} {}?", self.verb, self.object)
     }
 
-    /// The lines under the title.
-    pub fn lines(&self) -> [String; 3] {
-        [format!("Server: {}", self.server), format!("Object: {}", self.object), format!("Effect: {}", self.effect)]
+    /// The lines under the title, which names the object: what happens, and on which server.
+    pub fn lines(&self) -> [String; 2] {
+        [self.effect.clone(), format!("It happens on the server {}.", self.server)]
     }
 
     #[cfg(test)]
@@ -124,9 +124,9 @@ impl Confirm {
         let out = d.show(host, |ui, dlg| {
             let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
-                for l in self.lines() {
-                    ui.label(RichText::new(l).color(pal().body));
-                }
+                let [effect, on] = self.lines();
+                ui.label(RichText::new(effect).color(pal().body));
+                ui.label(crate::kit::muted(&on));
                 for l in &self.details {
                     ui.add(egui::Label::new(RichText::new(l).color(pal().body)).wrap());
                 }
@@ -164,9 +164,8 @@ mod tests {
         let c = Confirm::new("chat.example.com", "Deactivate", "user alice", "They are signed out and cannot log in.");
         assert_eq!(c.title(), "Deactivate user alice?");
         let l = c.lines();
-        assert_eq!(l[0], "Server: chat.example.com");
-        assert_eq!(l[1], "Object: user alice");
-        assert!(l[2].contains("cannot log in"));
+        assert!(l[0].contains("cannot log in"));
+        assert_eq!(l[1], "It happens on the server chat.example.com.");
         assert!(c.ready() && c.prompt().is_none());
     }
 
