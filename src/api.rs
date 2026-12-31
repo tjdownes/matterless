@@ -8,7 +8,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::net::TcpStream;
-use std::{collections::HashMap, error::Error, io, time::{Duration, Instant}};
+use std::{collections::{HashMap, HashSet}, error::Error, io, time::{Duration, Instant}};
 use tungstenite::{Message, stream::MaybeTlsStream};
 
 mod live;
@@ -477,13 +477,21 @@ impl Client {
     }
 
     /// Presence of these users: (user id, status text), asked 100 at a time. Ids that are not valid are skipped (one odd id must not cost everyone
-    /// their dot); a request that fails just leaves out its part.
+    /// their dot); a request that fails just leaves out its part. Someone an answer leaves out has an empty status: a server with statuses switched
+    /// off answers with an empty list, and that is an answer too (notifications wait for mine).
     pub fn statuses(&self, ids: &[String]) -> Vec<(String, String, Option<i64>)> {
         let ids: Vec<&str> = ids.iter().filter_map(|i| safe_id(i).ok()).collect();
         let mut out = Vec::new();
         for chunk in ids.chunks(100) {
             match self.post::<Value>("/users/status/ids", json!(chunk)) {
-                Ok(v) => out.extend(v.as_array().into_iter().flatten().filter_map(|s| Some((s["user_id"].as_str()?.to_string(), s["status"].as_str()?.chars().take(16).collect::<String>(), s["dnd_end_time"].as_i64())))),
+                Ok(v @ (Value::Array(_) | Value::Null)) => {
+                    let a = v.as_array().map_or(&[][..], Vec::as_slice);
+                    let from = out.len();
+                    out.extend(a.iter().filter_map(|s| Some((s["user_id"].as_str()?.to_string(), s["status"].as_str()?.chars().take(16).collect::<String>(), s["dnd_end_time"].as_i64()))));
+                    let known: HashSet<String> = out[from..].iter().map(|s| s.0.clone()).collect();
+                    out.extend(chunk.iter().filter(|i| !known.contains(**i)).map(|i| (i.to_string(), String::new(), None)));
+                }
+                Ok(_) => {}
                 Err(e) if e.is::<RateLimited>() => break, // do not keep hammering: the next poll asks again
                 Err(_) => {}
             }

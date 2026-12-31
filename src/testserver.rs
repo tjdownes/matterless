@@ -1120,7 +1120,7 @@ fn thread_preference_and_statuses_off() {
     let s = Server::get();
     let (admin, alice, carol) = (s.login("admin"), s.login("alice"), person(&s));
     let me = &carol.c;
-    alone(); // statuses off: no app that starts meanwhile would be ready
+    alone(); // statuses off: other tests read them
     // (for everyone who chose nothing the same as before, so other tests may run)
     let _undo = set(&admin, "ServiceSettings.CollapsedThreads", "default_on");
     let mine = || me.get_value("/users/me/preferences/display_settings/name/collapsed_reply_threads").map_err(|e| e.to_string());
@@ -1146,6 +1146,8 @@ fn thread_preference_and_statuses_off() {
     statuses(false).unwrap();
     assert!(refused(me.get_value(&format!("/users/{}/status", carol.id)), "404"));
     assert_eq!(me.my_status(&carol.id).unwrap(), (String::new(), None));
+    // the app on screen holds notifications until it hears about my status: "none" must be an answer
+    assert_eq!(me.statuses(std::slice::from_ref(&carol.id)), [(carol.id.clone(), String::new(), None)]);
 
     // it still counts, replies as messages of their channel, and announces: no status is no Do Not Disturb
     let dm = alice.direct(&carol.id).unwrap().id;

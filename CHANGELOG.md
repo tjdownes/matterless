@@ -4,6 +4,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Fixed: no desktop notifications on a server with user statuses switched off.** Messages waited for your status, which such a server never gives, so no notification and no "While you were offline" summary was shown for the server on screen.
 - Fixed: while a question was open over a window with a search box (for example removing someone in Manage members), typed text could still go into that box.
 - **Settings has a new layout:** it opens out of the gear, with a rail of round section buttons, and the Display page shows a live preview of messages.
 - **New dialog design ("Tether").** Every window has a new frame, and a question about a message, channel, team, server, category, member, emoji, session or scheduled message keeps that thing lit, with a line to the question. Renaming and removing a server now use the same window as everything else.
