@@ -146,6 +146,8 @@ pub struct Edit {
     pub seen: HashMap<String, i64>,
     /// The message a confirmation is open about: with a text, "save this over someone's message?"; without, "delete it?".
     pub confirm: Option<(String, Option<String>)>,
+    /// `confirm` was asked in the thread panel: set wherever `confirm` is.
+    pub confirm_in_thread: bool,
 }
 
 impl App {

@@ -330,6 +330,8 @@ pub(crate) struct PostAction {
     pub(crate) history: Option<String>,
     /// Ask before deleting this message.
     pub(crate) delete: Option<String>,
+    /// The row is in the thread panel (the channel list may show the same message).
+    pub(crate) in_thread: bool,
     /// Toggle my reaction: (post id, emoji name).
     pub(crate) react: Option<(String, String)>,
     /// Open the emoji picker for this post.
@@ -791,6 +793,11 @@ fn post_body(ui: &mut egui::Ui, p: &Post, v: &PostView, ask: &mut Vec<String>, (
     (threads && thread_chip(ui, p, v)).then(|| thread_root(p).to_string())
 }
 
+/// The `tether` kind of a message row: each list has its own, so the copy that was asked in is the one lit.
+pub(crate) fn post_kind(in_thread: bool) -> &'static str {
+    if in_thread { "thread-post" } else { "post" }
+}
+
 /// Draw one message. With `threads`, show the "N replies" chip and a Reply button on hover; returns the thread to open if one was clicked.
 /// Ids whose names are unknown are pushed to `ask`.
 pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView, ask: &mut Vec<String>, threads: bool) -> PostAction {
@@ -803,7 +810,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
     let as_name = p.props.bot.name(v.caps);
     let name = as_name.or(name);
     let mut open = None;
-    let mut action = PostAction::default();
+    let mut action = PostAction { in_thread: !threads, ..Default::default() };
     let width = ui.available_width();
     let editing_this = !v.lean && v.editing.borrow().as_ref().is_some_and(|(id, ..)| *id == p.id);
     let mut who_clicked = None;
@@ -873,7 +880,7 @@ pub(crate) fn draw_post(ui: &mut egui::Ui, p: &Post, grouped: bool, v: &PostView
         ui.horizontal_top(content).response.rect
     });
     action.profile = who_clicked;
-    crate::tether::mark(ui, "post", &p.id, row.response.rect.expand2(vec2(8.0, 3.0)));
+    crate::tether::mark(ui, post_kind(!threads), &p.id, row.response.rect.expand2(vec2(8.0, 3.0)));
     if v.reveal.is_some_and(|(a, b)| p.id == a || p.id == b) {
         ui.painter().rect_filled(row.inner.expand2(vec2(8.0, 3.0)), CornerRadius::same(6), pal().accent.gamma_multiply(0.16));
     }
@@ -1293,7 +1300,7 @@ mod tests {
             theme(&ctx);
             let tall = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 4000.0))), ..Default::default() };
             ctx.run_ui(tall, |ui| {
-                draw_post(ui, &post, false, &view, &mut vec![], false);
+                assert!(draw_post(ui, &post, false, &view, &mut vec![], false).in_thread, "a row drawn without thread chips is the panel's");
             })
             .textures_delta
             .clear();

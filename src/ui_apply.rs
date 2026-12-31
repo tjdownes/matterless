@@ -41,12 +41,14 @@ impl App {
                 let theirs = self.posts.iter().chain(self.thread.iter().flat_map(|t| t.posts.iter())).any(|p| p.id == id && p.user_id != me && !text.trim().is_empty() && p.message != text);
                 if theirs {
                     self.edit.confirm = Some((id, Some(text))); // the editor stays open until the answer
+                    self.edit.confirm_in_thread = a.in_thread;
                 } else {
                     self.finish_edit(id, text);
                 }
             }
             if let Some(id) = a.delete.or(a.burn) {
                 self.edit.confirm = Some((id, None));
+                self.edit.confirm_in_thread = a.in_thread;
             }
             if let Some(id) = a.history {
                 self.open_history(id);

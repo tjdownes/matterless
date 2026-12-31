@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- Fixed: deleting a message from the thread panel now lights the copy in the panel, not the one in the channel list.
+- Fixed: with two questions or windows open at once, each stays tied to its own thing (one lost its line and jumped to the middle).
+
 ## 0.6.2 (2026-12-30)
 
 - Linux: a security fix for two D-Bus library flaws that another program on the desktop bus could use. Update.
