@@ -856,7 +856,7 @@ impl App {
         let team = self.team_id().map(str::to_string);
         let title = if c.archive { format!("Archive # {} for everyone?", c.name) } else { format!("Leave {} channel # {}?", if c.private { "private" } else { "public" }, c.name) };
         let label = if c.archive { "Archive channel" } else { "Leave channel" };
-        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_chan", &title).keep_on_backdrop(), label, true, |ui| {
+        let answer = kit::confirm(ui, dialog::Dialog::new("confirm_chan", &title).keep_on_backdrop().target(crate::tether::key("channel", &c.id)), label, true, |ui| {
             if c.archive {
                 ui.label(kit::muted("Nobody can post in it any more and it leaves everyone's sidebar. This cannot be undone from here."));
                 let prompt = format!("Type {} to confirm", confirm_word(&c.name));

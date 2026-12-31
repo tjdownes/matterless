@@ -445,3 +445,11 @@
 - **Offline copy on Windows keeps its documented limit (owner):** no owner or access-list check; no helper crate and no unmaintained library.
 - **The tray icon and "closing keeps the app running" stay off by default (owner).**
 - **RUSTSEC-2026-0740 and -0741 (zbus, zvariant; published 2026-12-29, hours after 0.6.1):** fixed on `next` by `cargo update` (zbus 5.19.2 and 6.10.0, zvariant 5.15.2). 0.6.1 ships the affected versions on Linux; whether to release 0.6.2 for it is the owner's call.
+
+## 2026-12-30, Tether dialogs (mtl-o0mq.1, spec 080)
+
+- **The dialog names its target by id and the row that draws it answers (`tether::mark`):** no click positions (Delete comes from a menu) and no map of all rows. A first ask runs the frame twice (`request_discard`), since rows are drawn before dialogs. Undo: drop the `.target(…)` calls.
+- **The veil is painted by the app, egui's backdrop is clear:** it needs a hole. Input blocking and closing by a click outside are egui's, unchanged.
+- **The card stays put while its line still reaches:** new messages push the target up, and buttons should not follow them under the pointer. When it can no longer reach, the card moves.
+- **Admin console and access token questions are not tied yet:** they stay centred.
+- **Settings (mtl-o0mq.2):** icon-only rail as in the mockup, with a sixth node for Keyboard shortcuts (Cmd+/ opens it directly); the section name is the header caption. The preview is on Display only, since the other pages change nothing it could show. The controls themselves are restyled in slice 3.

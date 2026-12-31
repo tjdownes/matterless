@@ -256,7 +256,9 @@ impl App {
                 if icons::toggle(ui, if self.alerts { Icon::Bell } else { Icon::BellOff }, "Desktop alerts", &tip, self.alerts, egui::Role::CheckBox).clicked() {
                     fa.toggle_alerts = true;
                 }
-                if icons::action(ui, Icon::Gear, "Settings", &format!("Settings ({}+,)", icons::MOD)).clicked() {
+                let gear = icons::action(ui, Icon::Gear, "Settings", &format!("Settings ({}+,)", icons::MOD));
+                crate::tether::mark(ui, "gear", "", gear.rect);
+                if gear.clicked() {
                     self.settings_open = Some(settings::Tab::default());
                 }
                 if icons::action(ui, Icon::SignOut, "Sign out", "Sign out").clicked() {

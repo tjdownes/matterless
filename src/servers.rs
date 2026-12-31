@@ -6,6 +6,7 @@
 
 use crate::sync::lock;
 use super::*;
+use dialog::Dialog;
 use std::{collections::VecDeque, mem::{replace, take}, sync::{Mutex, atomic::{AtomicU8, Ordering}, mpsc}, time::Duration};
 use store::{Config, Profile};
 
@@ -585,6 +586,7 @@ impl App {
             _ => "Servers".into(),
         };
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, &tip));
+        tether::mark(ui, "server", "", rect);
         kit::focus_ring(ui, &resp);
         let resp = resp.on_hover_text(&tip);
         egui::Popup::menu(&resp).id(egui::Id::NULL.with("rail_servers")).show(|ui| self.server_menu(ui));
@@ -627,46 +629,43 @@ impl App {
         }
     }
 
-    pub(crate) fn server_dialog(&mut self, ctx: &egui::Context) {
+    pub(crate) fn server_dialog(&mut self, ui: &mut egui::Ui) {
         let Some(mut dlg) = self.servers.dlg.take() else { return };
-        let (mut done, mut ok) = (false, false);
-        let r = motion::modal(ctx, egui::Id::NULL.with("server_dlg")).show(ctx, |ui| {
-            ui.set_width(340.0);
-            crate::a11y::window(ui, if matches!(dlg, Dlg::Rename(_)) { "Rename this server" } else { "Remove a server" });
-            let action = match &mut dlg {
-                Dlg::Rename(name) => {
-                    ui.label(RichText::new("Name of this server").strong());
-                    let r = ui.add(egui::TextEdit::singleline(name).char_limit(NAME_MAX).desired_width(f32::INFINITY));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Name of this server"));
-                    ok = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if !ok && ui.memory(|m| m.focused().is_none()) {
-                        r.request_focus();
-                    }
-                    "Save"
-                }
-                Dlg::Remove(server) => {
-                    let name = self.servers.others.iter().find(|p| p.server == *server).map_or_else(String::new, |p| label(&p.name, &p.server));
-                    ui.label(RichText::new(format!("Remove {name}?")).strong());
-                    ui.label(format!("You are signed out of {server} on this computer and its unsent drafts are deleted."));
-                    "Remove"
-                }
-            };
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                done = kit::secondary(ui, "Cancel", true);
-                ok |= if action == "Remove" { kit::danger(ui, action, true) } else { kit::primary(ui, action, true) };
-            });
-        });
-        if ok {
-            match dlg {
-                Dlg::Rename(name) => {
-                    self.servers.name = clean_to(name.trim(), NAME_MAX);
-                    self.save_settings();
-                }
-                Dlg::Remove(server) => self.remove_server(&server, store::token_get, store::token_clear),
+        let answer = match &mut dlg {
+            Dlg::Rename(name) => {
+                let dirty = *name != label(&self.servers.name, &self.server);
+                let (mut save, mut cancel) = (false, false);
+                let out = Dialog::new("server_rename", "Rename this server").keep_on_backdrop().dirty(dirty).actions().show(ui, |ui, d| {
+                    let first = d.first_frame;
+                    d.body(ui, |ui, _| {
+                        let r = kit::Field::new("Name of this server", name).max(NAME_MAX).show(ui);
+                        kit::focus_open(ui, &r, first);
+                    });
+                    d.footer(ui, |ui| {
+                        save = kit::primary(ui, "Save", true);
+                        cancel = kit::secondary(ui, "Cancel", true);
+                    });
+                });
+                if save { Some(true) } else { (cancel || out.close).then_some(false) }
             }
-        } else if !done && !r.should_close() {
-            self.servers.dlg = Some(dlg);
+            Dlg::Remove(server) => {
+                let name = self.servers.others.iter().find(|p| p.server == *server).map_or_else(String::new, |p| label(&p.name, &p.server));
+                let title = format!("Remove {name}?");
+                let d = Dialog::new("server_remove", &title).target(tether::key("server", ""));
+                kit::confirm(ui, d, "Remove", true, |ui| {
+                    ui.label(kit::muted(&format!("You are signed out of {server} on this computer and its unsent drafts are deleted.")));
+                    true
+                })
+            }
+        };
+        match (answer, dlg) {
+            (Some(true), Dlg::Rename(name)) => {
+                self.servers.name = clean_to(name.trim(), NAME_MAX);
+                self.save_settings();
+            }
+            (Some(true), Dlg::Remove(server)) => self.remove_server(&server, store::token_get, store::token_clear),
+            (Some(false), _) => {}
+            (None, dlg) => self.servers.dlg = Some(dlg),
         }
     }
 

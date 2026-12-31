@@ -75,6 +75,7 @@ mod osprefs;
 mod outbox;
 mod settings;
 mod sidebar;
+mod tether;
 mod serverprefs;
 mod servers;
 mod servers_live;

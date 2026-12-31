@@ -24,6 +24,7 @@ impl App {
                                 Some((_, PicState::Ready(tex))) => Some(tex),
                                 _ => None,
                             };
+                            tether::mark(ui, "team", &t.id, rect);
                             ui.painter().rect_filled(rect, CornerRadius::same(10), if active { pal().raised } else { pal().panel });
                             let hovered = resp.hovered();
                             match icon {
@@ -111,6 +112,6 @@ impl App {
                     });
                 });
         });
-        self.server_dialog(ui.ctx());
+        self.server_dialog(ui);
     }
 }

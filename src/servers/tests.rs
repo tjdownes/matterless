@@ -933,3 +933,43 @@ fn the_rail_and_the_login_form_draw_the_list() {
     ctx.run_ui(input, |ui| app.main_ui(ui)).textures_delta.clear();
     assert!(app.servers.act.is_none());
 }
+
+/// Opens `dlg` and draws it until it has settled.
+fn server_window(dlg: Dlg) -> App {
+    let mut app = on_a();
+    app.servers.dlg = Some(dlg);
+    for _ in 0..4 {
+        crate::demo::frame(&mut app, vec![]);
+    }
+    app
+}
+
+fn tap(app: &mut App, key: egui::Key) {
+    for pressed in [true, false] {
+        crate::demo::frame(app, vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
+    }
+}
+
+#[test]
+fn enter_in_the_rename_box_saves_the_name() {
+    let mut app = server_window(Dlg::Rename("Work".into()));
+    tap(&mut app, egui::Key::Enter);
+    assert!(app.servers.dlg.is_none() && app.servers.name == "Work", "{:?}", app.servers.name);
+}
+
+#[test]
+fn escape_on_a_changed_name_asks_before_dropping_it() {
+    let mut app = server_window(Dlg::Rename("Work".into()));
+    crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+    tap(&mut app, egui::Key::Escape);
+    assert!(matches!(&app.servers.dlg, Some(Dlg::Rename(n)) if n == "Work") && app.servers.name.is_empty());
+    assert!(crate::icons::SEEN.with(|s| s.borrow().iter().any(|(n, _)| n == "card discard_changes")));
+}
+
+#[test]
+fn remove_focuses_nothing_and_enter_does_not_remove() {
+    let mut app = server_window(Dlg::Remove("https://b.test".into()));
+    assert_eq!(app.ctx.memory(|m| m.focused()), None);
+    tap(&mut app, egui::Key::Enter);
+    assert!(matches!(app.servers.dlg, Some(Dlg::Remove(_))) && app.servers.removing.is_none() && app.servers.others.len() == two().others.len());
+}
