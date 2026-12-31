@@ -558,9 +558,7 @@ impl App {
         self.pics.seen_files.borrow_mut().retain(|x| x != id);
         self.pics.want_files.borrow_mut().retain(|(x, _)| x != id);
         if self.media.viewer.as_ref().is_some_and(|v| v.id == id) {
-            self.media.viewer = None;
-            self.fl.zoom = Default::default(); // the sharp copy too
-            self.close_pdf(); // not at the next frame: a hidden window may not draw one for a long time
+            self.close_viewer();
         }
         if self.media.player.as_ref().is_some_and(|pl| pl.file_id() == id) {
             self.media.player = None;

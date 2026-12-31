@@ -380,6 +380,18 @@ mod tests {
     }
 
     #[test]
+    fn the_viewers_copy_is_turned_as_the_camera_was_held() {
+        let mut jpeg = Cursor::new(Vec::new());
+        image::RgbImage::new(20, 10).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        let mut jpeg = jpeg.into_inner();
+        // an EXIF segment with one entry: orientation (0x112) 6, a quarter turn
+        let exif = b"\xff\xe1\0\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        jpeg.splice(2..2, exif.iter().copied());
+        let p = decode_large(&jpeg, 8192).unwrap();
+        assert_eq!((p.width, p.height), (10, 20));
+    }
+
+    #[test]
     fn a_progressive_jpeg_counts_the_coefficients_the_decoder_keeps() {
         let jpeg = |kind: u8, sampling: u8| {
             let mut b = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff]; // start, one other segment, a padding byte

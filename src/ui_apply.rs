@@ -219,8 +219,7 @@ impl App {
 
     /// Open the player on a video or a sound file.
     pub(crate) fn play_media(&mut self, ctx: &egui::Context, f: &FileInfo) {
-        self.media.viewer = None;
-        self.fl.zoom = Default::default(); // and ends its download
+        self.close_viewer();
         ctx.memory_mut(|m| {
             if let Some(id) = m.focused() {
                 m.surrender_focus(id); // the message box must not take the space bar meant for the player

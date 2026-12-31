@@ -653,6 +653,9 @@ impl App {
             None => {
                 self.drop_editor();
                 self.close_thread();
+                self.close_viewer(); // nothing of a channel that is gone stays on screen or playing
+                self.media.player = None;
+                self.close_youtube();
                 (self.current, self.comp.open) = (None, None);
                 (self.details, self.jump) = (None, None);
                 self.fl.close();
