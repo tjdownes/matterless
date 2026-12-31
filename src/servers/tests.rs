@@ -209,7 +209,7 @@ fn app_fields(app: &App) -> Vec<(String, String)> {
     part("last", fields!(store::Last of &app.last => team, channels, restore, dirty, saved_at, warned));
     part("team_state", fields!(teams::State of &app.team_state => browse, confirm, dlg, seq, admin, unread, unread_asked, unread_soon, unread_moved, read_there, muted, order, order_pending, open_after));
     part("attach", fields!(attach::State of &app.attach => open, stash, threads, pickers));
-    part("edit", fields!(history::Edit of &app.edit => open, backup, stash, seen, confirm));
+    part("edit", fields!(history::Edit of &app.edit => open, backup, stash, seen, confirm, confirm_in_thread));
     part("media", fields!(viewers::State of &app.media => viewer, player, prefs, yt, web, inline, placed));
     part("chan", fields!(channels::State of &app.chan => dlg, confirm, owed, server, converting, fetched_at, unknown, refresh, refreshed_at));
     part("list", fields!(around::List of &app.list => more, loading_older, known, window, cap, heights, anchor, at_bottom, fresh, counted));

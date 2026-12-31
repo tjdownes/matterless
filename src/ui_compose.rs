@@ -66,6 +66,7 @@ impl App {
                     ui.colored_label(pal().error, "The server did not apply burn-on-read: your last message is a normal message.");
                     if kit::danger(ui, "Delete message", true) {
                         self.edit.confirm = Some((id, None));
+                        self.edit.confirm_in_thread = false;
                     }
                     if kit::secondary(ui, "Dismiss", true) {
                         self.burn.unburned = None;

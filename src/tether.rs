@@ -22,6 +22,7 @@ pub fn key(kind: &str, id: &str) -> Id {
     Id::NULL.with(("tether", kind, id))
 }
 
+// (one slot per target, so two tied dialogs do not take each other's; `wanted_id` alone says whether any dialog asks)
 #[derive(Clone, Copy)]
 struct Wanted {
     key: Id,
@@ -30,7 +31,6 @@ struct Wanted {
 
 #[derive(Clone, Copy)]
 struct Seen {
-    key: Id,
     pass: u64,
     rect: Rect,
     layer: LayerId,
@@ -40,22 +40,25 @@ fn wanted_id() -> Id {
     Id::NULL.with("tether-wanted")
 }
 
-fn seen_id() -> Id {
-    Id::NULL.with("tether-seen")
+fn seen_id(key: Id) -> Id {
+    key.with("tether-seen")
 }
 
 /// Called by whatever draws `(kind, id)`, with where it drew it. Costs one lookup while no dialog asks for a target.
 pub fn mark(ui: &egui::Ui, kind: &str, id: &str, rect: Rect) {
     let pass = ui.ctx().cumulative_pass_nr();
-    let Some(w) = ui.ctx().data(|d| d.get_temp::<Wanted>(wanted_id())) else { return };
-    if w.pass + 1 < pass || w.key != key(kind, id) {
+    if ui.ctx().data(|d| d.get_temp::<u64>(wanted_id())).is_none_or(|asked| asked + 1 < pass) {
+        return;
+    }
+    let key = key(kind, id);
+    if ui.ctx().data(|d| d.get_temp::<u64>(key)).is_none_or(|asked| asked + 1 < pass) {
         return;
     }
     // only what is really in view: a sliver at the edge of a list is no target
     let shown = rect.intersect(ui.clip_rect());
     if shown.height() >= rect.height().min(20.0) && shown.width() >= rect.width().min(20.0) {
-        let seen = Seen { key: w.key, pass, rect: shown, layer: ui.layer_id() };
-        ui.ctx().data_mut(|d| d.insert_temp(seen_id(), seen));
+        let seen = Seen { pass, rect: shown, layer: ui.layer_id() };
+        ui.ctx().data_mut(|d| d.insert_temp(seen_id(key), seen));
     }
 }
 
@@ -66,13 +69,14 @@ pub fn want(ctx: &egui::Context, key: Id, own: LayerId) -> Option<Rect> {
     let new = ctx.data_mut(|d| {
         let new = d.get_temp::<Wanted>(asked).is_none_or(|w| w.key != key || w.pass + 1 < pass);
         d.insert_temp(asked, Wanted { key, pass });
-        d.insert_temp(wanted_id(), Wanted { key, pass });
+        d.insert_temp(wanted_id(), pass);
+        d.insert_temp(key, pass);
         new
     });
     if new {
         ctx.request_discard("tether target"); // the rows are drawn before the dialog: run the frame again so they can answer
     }
-    let s = ctx.data(|d| d.get_temp::<Seen>(seen_id())).filter(|s| s.key == key && s.pass == pass)?;
+    let s = ctx.data(|d| d.get_temp::<Seen>(seen_id(key))).filter(|s| s.pass == pass)?;
     (!covered(ctx, s.rect.center(), own, s.layer)).then_some(s.rect)
 }
 
@@ -377,4 +381,49 @@ mod tests {
         assert!(find("lit confirm_delete").is_none() && find("card confirm_delete").is_some());
     }
 
+    #[test]
+    fn two_tied_dialogs_each_keep_their_target() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(screen(1280.0, 800.0)), ..Default::default() };
+        for _ in 0..8 {
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            ctx.run_ui(input.clone(), |ui| {
+                mark(ui, "post", "a", Rect::from_min_size(pos2(40.0, 40.0), vec2(100.0, 30.0)));
+                mark(ui, "gear", "", Rect::from_min_size(pos2(40.0, 740.0), vec2(30.0, 30.0)));
+                for (id, on) in [("first", key("post", "a")), ("second", key("gear", ""))] {
+                    crate::dialog::Dialog::new(id, id).height(100.0).target(on).show(ui, |ui, d| d.body(ui, |_, _| {}));
+                }
+            })
+            .textures_delta
+            .clear();
+        }
+        let lit = |what: &str| crate::icons::SEEN.with(|s| s.borrow().iter().any(|(n, _)| n == what));
+        assert!(lit("lit first") && lit("lit second"), "{} {}", lit("lit first"), lit("lit second"));
+    }
+
+    /// A thread's first message is drawn in both lists: the one that was asked in stays lit.
+    #[test]
+    fn a_delete_asked_in_the_thread_panel_lights_the_copy_there() {
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(&ctx, "main");
+        for _ in 0..8 {
+            crate::demo::frame(&mut app, vec![]);
+        }
+        // the newest message, so that the channel list shows it too
+        let root = app.posts.iter().rev().find(|p| !p.is_system() && !p.message.is_empty()).cloned().unwrap();
+        app.open_thread(root.id.clone());
+        app.thread.as_mut().unwrap().posts = vec![root.clone()];
+        for _ in 0..30 {
+            crate::demo::frame(&mut app, vec![]);
+        }
+        let mut fa = crate::FrameActs::default();
+        fa.actions.push(crate::post_view::PostAction { delete: Some(root.id), in_thread: true, ..Default::default() });
+        app.apply_post_actions(&mut fa);
+        for _ in 0..30 {
+            crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+            crate::demo::frame(&mut app, vec![]);
+        }
+        let lit = crate::icons::SEEN.with(|s| s.borrow().iter().rev().find(|(n, _)| n == "lit confirm_delete").map(|(_, r)| *r)).expect("tied");
+        assert!(lit.left() >= ctx.content_rect().right() - 381.0 - 12.0, "{lit:?} in {:?}", ctx.content_rect());
+    }
 }
