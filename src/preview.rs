@@ -238,6 +238,85 @@ impl App {
         self.close_pdf();
     }
 
+    /// Asks for what the viewer shows, when it is not here or on its way.
+    fn viewer_fetch(&mut self, f: &FileInfo, picture: bool, pdf: bool) {
+        if picture {
+            self.fl.preview = None;
+            if !self.pics.files.contains_key(&f.id) {
+                let animated = is_gif(f) && f.size <= media::GIF_MAX_BYTES as i64;
+                self.pics.want_files.borrow_mut().push((f.id.clone(), if animated { Want::Gif } else { Want::Picture }));
+            }
+            self.pics.seen_files.borrow_mut().push(f.id.clone());
+        } else if pdf {
+            self.fl.preview = None;
+            self.fl.pdf.get_or_insert_with(|| crate::pdf_view::View::new(&f.id));
+        } else if self.fl.preview.as_ref().is_none_or(|t| t.id != f.id) {
+            let ok = can_text(f);
+            self.fl.preview = Some(Text { id: f.id.clone(), lines: (!ok).then(|| Err("This file cannot be shown here.".into())) });
+            if ok {
+                self.cmd(Cmd::FileText { id: f.id.clone(), life: self.fl.life });
+            }
+        }
+    }
+
+    /// The picture as it is drawn now: the copy to draw, its real size, the zoom that fits it, and whether to ask for the sharp copy.
+    fn viewer_shown(&self, ui: &egui::Ui, f: &FileInfo, picture: bool, zoom: &Zoomed, body: egui::Vec2) -> Option<(egui::TextureId, egui::Vec2, f32, bool)> {
+        let shown = match self.pics.files.get(&f.id).filter(|_| picture) {
+            Some(PicState::Animated(a)) => {
+                let (t, wait) = a.at(self.now);
+                if let Some(wait) = wait {
+                    ui.ctx().request_repaint_after(wait);
+                }
+                Some(t)
+            }
+            Some(PicState::Ready(t)) => Some(t),
+            _ => None,
+        };
+        shown.map(|t| {
+            let large = match &zoom.large {
+                Some(PicState::Ready(large)) => Some(large),
+                _ => None,
+            };
+            let small = t.resolution_vec2();
+            // (a size nobody told is the sharp copy's, once that is here)
+            let natural = large.filter(|_| f.width <= 0).map_or_else(|| real_size(f, small), |l| l.resolution_vec2());
+            let fit = (body.x / natural.x).min(body.y / natural.y).clamp(0.01, 2.0); // a small picture is enlarged at most 2x
+            let side = small.max_elem();
+            let px = natural.max_elem() * zoom.percent.map_or(fit, |p| p / 100.0) * ui.ctx().pixels_per_point();
+            // the small copy is what is drawn until it would be stretched (the large one, shrunk that far, shimmers)
+            let copy = large.filter(|_| px > side + 1.0).unwrap_or(t);
+            // fetched once the user zooms in, and only when the picture is, or may be, larger than the small copy
+            let sharpen = zoom.percent.is_some_and(|p| p / 100.0 > fit) && zoom.large.is_none() && !is_gif(f) && side >= media::PICTURE.out_side as f32 && (f.width <= 0 || natural.max_elem() > side + 1.0);
+            (copy.id(), natural, fit, sharpen)
+        })
+    }
+
+    /// The viewer's buttons; `fit` is there once a picture is. What was pressed: save, save as, copy link, close.
+    fn viewer_toolbar(&mut self, ui: &mut egui::Ui, zoom: &mut Zoomed, fit: Option<f32>, picture: bool, burn: bool) -> [bool; 4] {
+        let [mut save, mut save_as, mut link, mut close] = [false; 4];
+        if picture {
+            let percent = fit.map(|fit| zoom.percent.unwrap_or(fit * 100.0));
+            if let Some(to) = crate::pdf_view::zoom_buttons(ui, percent, f32::MAX) {
+                zoom.percent = Some(to);
+            }
+            let (ready, free) = (fit.is_some(), !ui.ctx().text_edit_focused());
+            if crate::icons::button(ui, Icon::FitPage, "Fit to window", "Fit to window (0)", ready && zoom.percent.is_none(), ready).clicked() || ready && free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Num0)) {
+                zoom.percent = None;
+            }
+            ui.separator();
+        } else if let Some(v) = self.fl.pdf.as_mut() {
+            v.zoom_bar(ui);
+            ui.separator();
+        }
+        if !burn {
+            save = crate::icons::action(ui, Icon::Download, "Save", "Save to your Downloads folder").clicked();
+            save_as = crate::icons::action(ui, Icon::SaveAs, "Save as…", "Save as…: choose where to save it").clicked();
+            link = self.caps.public_link && crate::icons::action(ui, Icon::Link, "Copy public link", &format!("Copy public link. {LINK_HINT}")).clicked();
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = crate::icons::action(ui, Icon::Close, "Close", "Close (Esc)").clicked());
+        [save, save_as, link, close]
+    }
+
     /// The viewer: a window over everything, Esc or a click outside closes it. It is as large for every file and state.
     pub(crate) fn show_viewer(&mut self, ui: &mut egui::Ui) {
         let Some(f) = self.media.viewer.clone() else {
@@ -253,24 +332,7 @@ impl App {
         if self.fl.pdf.as_ref().is_some_and(|v| !pdf || v.id != f.id) {
             self.close_pdf();
         }
-        // ask for what is shown, when it is not here or on its way
-        if picture {
-            self.fl.preview = None;
-            if !self.pics.files.contains_key(&f.id) {
-                let animated = is_gif(&f) && f.size <= media::GIF_MAX_BYTES as i64;
-                self.pics.want_files.borrow_mut().push((f.id.clone(), if animated { Want::Gif } else { Want::Picture }));
-            }
-            self.pics.seen_files.borrow_mut().push(f.id.clone());
-        } else if pdf {
-            self.fl.preview = None;
-            self.fl.pdf.get_or_insert_with(|| crate::pdf_view::View::new(&f.id));
-        } else if self.fl.preview.as_ref().is_none_or(|t| t.id != f.id) {
-            let ok = can_text(&f);
-            self.fl.preview = Some(Text { id: f.id.clone(), lines: (!ok).then(|| Err("This file cannot be shown here.".into())) });
-            if ok {
-                self.cmd(Cmd::FileText { id: f.id.clone(), life: self.fl.life });
-            }
-        }
+        self.viewer_fetch(&f, picture, pdf);
         let burn = self.is_burn_file(&f.id); // view only
         let near = if picture { self.picture_neighbours(&f.id) } else { None };
         // Shift first: a plain arrow would also take it
@@ -297,7 +359,7 @@ impl App {
         }
         let text = self.fl.preview.take();
         let mut zoom = std::mem::take(&mut self.fl.zoom);
-        let (mut save, mut save_as, mut link, mut close) = (false, false, false, false);
+        let [mut save, mut save_as, mut link, mut close] = [false; 4];
         let mut notes: (bool, bool, bool) = Default::default();
         let mut sharpen = false;
         let resp = crate::motion::modal(ui.ctx(), ui.make_persistent_id("picture_viewer"))
@@ -311,58 +373,10 @@ impl App {
                 // the save lines get their room below: what is shown shrinks for them, and they scroll when even that is not enough
                 let notes_room = files::notes_height(&self.fl, ui).min((rest - GAP - VIEWER_LEAST).max(0.0));
                 let body = egui::vec2(size.x, rest - if notes_room > 0.0 { notes_room + GAP } else { 0.0 });
-                let shown = match self.pics.files.get(&f.id).filter(|_| picture) {
-                    Some(PicState::Animated(a)) => {
-                        let (t, wait) = a.at(self.now);
-                        if let Some(wait) = wait {
-                            ui.ctx().request_repaint_after(wait);
-                        }
-                        Some(t)
-                    }
-                    Some(PicState::Ready(t)) => Some(t),
-                    _ => None,
-                };
-                let shown = shown.map(|t| {
-                    let large = match &zoom.large {
-                        Some(PicState::Ready(large)) => Some(large),
-                        _ => None,
-                    };
-                    let small = t.resolution_vec2();
-                    // (a size nobody told is the sharp copy's, once that is here)
-                    let natural = large.filter(|_| f.width <= 0).map_or_else(|| real_size(&f, small), |l| l.resolution_vec2());
-                    let fit = (body.x / natural.x).min(body.y / natural.y).clamp(0.01, 2.0); // a small picture is enlarged at most 2x
-                    let side = small.max_elem();
-                    let px = natural.max_elem() * zoom.percent.map_or(fit, |p| p / 100.0) * ui.ctx().pixels_per_point();
-                    // the small copy is what is drawn until it would be stretched (the large one, shrunk that far, shimmers)
-                    let copy = large.filter(|_| px > side + 1.0).unwrap_or(t);
-                    // fetched once the user zooms in, and only when the picture is, or may be, larger than the small copy
-                    sharpen = zoom.percent.is_some_and(|p| p / 100.0 > fit) && zoom.large.is_none() && !is_gif(&f) && side >= media::PICTURE.out_side as f32 && (f.width <= 0 || natural.max_elem() > side + 1.0);
-                    (copy.id(), natural, fit)
-                });
+                let shown = self.viewer_shown(ui, &f, picture, &zoom, body);
+                sharpen = shown.is_some_and(|s| s.3);
                 let mut bar = slot(ui, egui::vec2(size.x, TOOLBAR_H), egui::Layout::left_to_right(egui::Align::Center));
-                {
-                    let ui = &mut bar;
-                    if picture {
-                        let percent = shown.map(|(_, _, fit)| zoom.percent.unwrap_or(fit * 100.0));
-                        if let Some(to) = crate::pdf_view::zoom_buttons(ui, percent, f32::MAX) {
-                            zoom.percent = Some(to);
-                        }
-                        let (ready, free) = (shown.is_some(), !ui.ctx().text_edit_focused());
-                        if crate::icons::button(ui, Icon::FitPage, "Fit to window", "Fit to window (0)", ready && zoom.percent.is_none(), ready).clicked() || ready && free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Num0)) {
-                            zoom.percent = None;
-                        }
-                        ui.separator();
-                    } else if let Some(v) = self.fl.pdf.as_mut() {
-                        v.zoom_bar(ui);
-                        ui.separator();
-                    }
-                    if !burn {
-                        save = crate::icons::action(ui, Icon::Download, "Save", "Save to your Downloads folder").clicked();
-                        save_as = crate::icons::action(ui, Icon::SaveAs, "Save as…", "Save as…: choose where to save it").clicked();
-                        link = self.caps.public_link && crate::icons::action(ui, Icon::Link, "Copy public link", &format!("Copy public link. {LINK_HINT}")).clicked();
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = crate::icons::action(ui, Icon::Close, "Close", "Close (Esc)").clicked());
-                }
+                [save, save_as, link, close] = self.viewer_toolbar(&mut bar, &mut zoom, shown.map(|s| s.2), picture, burn);
                 let mut middle = slot(ui, body, egui::Layout::top_down(egui::Align::Center));
                 {
                     let ui = &mut middle;
@@ -371,7 +385,7 @@ impl App {
                         ui.label(RichText::new(t).color(pal().muted))
                     };
                     if picture {
-                        if let Some((texture, natural, fit)) = shown {
+                        if let Some((texture, natural, fit, _)) = shown {
                             let k = zoom.percent.map_or(fit, |p| p / 100.0);
                             picture_ui(ui, &mut zoom, texture, natural, k, pan, &clean_name(&f.name));
                         } else {
