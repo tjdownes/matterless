@@ -42,7 +42,7 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 
 ```
 +--------------------------------------------+
-| Title                                  [x] |   header: 16 pad, title 18 strong, optional caption under it, close icon top right
+| Title                                  [x] |   header: 16 pad, title 20 strong, optional caption under it, close icon top right
 | caption                                    |
 +--------------------------------------------+   1 pt separator (fixed sizes only)
 | body (scrolls when it does not fit)        |   16 pad (4 on top without a separator), SP_3 between blocks
@@ -57,7 +57,8 @@ Colours come only from `pal()` (`settings::Palette`); no `Color32` literals in d
 - **Target (Tether).** A dialog that acts on something drawn on screen names it (`.target(tether::key(kind, id))`). It stays lit
   with a 2 pt ring, and a line with a dot at each end ties it to the card, which stands 36 pt beside, below or above it (a narrow target is
   answered sideways, a wide one up or down) and never over it. Out of view, deleted or no room: centred, no line, nothing lit. The lit
-  thing cannot be clicked: a click there is a click outside.
+  thing cannot be clicked: a click there is a click outside. A destructive card does not move once it has opened (messages coming
+  in cannot shift Delete under the pointer): only the line and the lit thing go when they can no longer be drawn.
 - **Header.** Title and optional caption on the left, the icon close button (`icons::Icon::Close`, accessible name "Close", tooltip
   "Close (Esc)") in the top right corner. No text "Close" buttons, no "Esc to close" lines.
 - **Body.** Scrolls inside the frame when the content is taller than the window; it never pushes the footer off screen. Fixed size

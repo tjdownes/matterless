@@ -1175,7 +1175,7 @@ pub fn shell_sized(host: &egui::Ui, id: &'static str, title: &str, size: crate::
     (out.close, out.rect.size())
 }
 
-/// The left menu column of a `shell` body (`width` wide, as tall as the body).
+/// The left menu column of a `shell_sized` body (`width` wide, as tall as the body).
 pub fn side_pane(ui: &mut egui::Ui, area: egui::Vec2, width: f32, add: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(egui::vec2(width, area.y), egui::Layout::top_down_justified(egui::Align::Min), |ui| {
         ui.spacing_mut().interact_size.y = 28.0; // the least a target may be
@@ -1183,7 +1183,7 @@ pub fn side_pane(ui: &mut egui::Ui, area: egui::Vec2, width: f32, add: impl FnOn
     });
 }
 
-/// The right-hand page of a `shell` body: a separator, then one scrolling page (the scroll position is kept per `salt`).
+/// The right-hand page of a `shell_sized` body: a separator, then one scrolling page (the scroll position is kept per `salt`).
 pub fn page_pane(ui: &mut egui::Ui, area: egui::Vec2, side_width: f32, salt: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut egui::Ui)) {
     ui.separator();
     let page = egui::vec2(area.x - side_width - 16.0, area.y);

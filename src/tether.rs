@@ -115,7 +115,7 @@ fn overlap(a0: f32, a1: f32, b0: f32, b1: f32, want: f32) -> Option<f32> {
 }
 
 /// The straight line from `target` to a `card` that stands clear of it on one side; None if it does not, or not within reach.
-fn link(target: Rect, card: Rect) -> Option<Place> {
+pub fn link(target: Rect, card: Rect) -> Option<Place> {
     let gap = |d: f32| (GAP / 2.0..=GAP * 3.0).contains(&d);
     let under = card.top() >= target.bottom();
     if under || card.bottom() <= target.top() {
@@ -267,6 +267,33 @@ mod tests {
         let next = place(far, CARD, s, Some(first.card)).unwrap();
         assert_ne!(next.card, first.card);
         sound(far, s, next);
+    }
+
+    #[test]
+    fn a_destructive_card_stays_where_it_is_while_its_target_moves() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(screen(1280.0, 800.0)), ..Default::default() };
+        let find = |what: &str| crate::icons::SEEN.with(|s| s.borrow().iter().rev().find(|(n, _)| n == what).map(|(_, r)| *r));
+        let draw = |y: f32| {
+            for _ in 0..30 {
+                crate::icons::SEEN.with(|s| s.borrow_mut().clear());
+                ctx.run_ui(input.clone(), |ui| {
+                    mark(ui, "post", "p", Rect::from_min_size(pos2(330.0, y), vec2(900.0, 48.0)));
+                    crate::dialog::Dialog::new("q", "Delete?").height(200.0).destroys().target(key("post", "p")).show(ui, |ui, d| d.body(ui, |_, _| {}));
+                })
+                .textures_delta
+                .clear();
+            }
+            (find("card q").unwrap(), find("lit q"))
+        };
+        let (first, lit) = draw(600.0);
+        assert!(lit.is_some_and(|l| first.bottom() < l.top()), "{first:?} {lit:?}");
+        // moved a little (the line still reaches), far up, and under the card: the card never moves, and the line goes when it cannot be drawn
+        for (y, tied) in [(640.0, true), (80.0, false), (first.center().y, false)] {
+            let (card, lit) = draw(y);
+            assert_eq!(card, first, "target at {y}");
+            assert_eq!(lit.is_some(), tied, "target at {y}");
+        }
     }
 
     #[test]

@@ -709,6 +709,14 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_held_upright_swaps_the_servers_width_and_height() {
+        let f = FileInfo { width: 400, height: 300, ..file("a", "a.jpg", "image/jpeg", true) };
+        assert_eq!(real_size(&f, egui::vec2(90.0, 120.0)), egui::vec2(300.0, 400.0));
+        assert_eq!(real_size(&f, egui::vec2(120.0, 90.0)), egui::vec2(400.0, 300.0));
+        assert_eq!(real_size(&file("a", "a.jpg", "image/jpeg", true), egui::vec2(90.0, 120.0)), egui::vec2(90.0, 120.0));
+    }
+
+    #[test]
     fn the_viewer_fetches_a_sharp_copy_of_the_one_picture_it_shows() {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(2.0);
@@ -744,6 +752,16 @@ mod tests {
         assert!(!jobs[0].closed.is_on());
         app.open_channel(app.channels[0].id.clone());
         assert!(app.fl.zoom.large.is_none() && jobs[0].closed.is_on(), "dropped and ended with the viewer, before any frame");
+        // a burn-on-read picture is never downloaded whole, only the server's preview of it
+        app.burn.files.borrow_mut().insert("c".into());
+        app.pics.files.insert("c".into(), PicState::Ready(ctx.load_texture("c", egui::ColorImage::filled([512, 1024], egui::Color32::BLACK), Default::default())));
+        app.media.viewer = Some(FileInfo { width: 800, height: 1600, ..file("c", "c.png", "image/png", true) });
+        draw(&mut app, vec![]);
+        for _ in 0..6 {
+            draw(&mut app, key(egui::Key::Plus, egui::Modifiers::NONE));
+        }
+        assert_eq!(asked().iter().map(|j| (j.id.as_str(), j.original)).collect::<Vec<_>>(), [("c", false)]);
+        app.open_channel(app.channels[0].id.clone());
         // a size nobody told (the Files window) is the sharp copy's when it comes, and the picture stays as large as it is
         app.media.viewer = Some(file("a", "a.png", "image/png", true));
         draw(&mut app, vec![]);

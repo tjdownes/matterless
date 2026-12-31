@@ -191,7 +191,23 @@ impl<'a> Dialog<'a> {
         let tied = self.target.filter(|_| !self.floating).and_then(|key| tether::want(ctx, key, layer)).map(|r| r.expand(3.0));
         let was_key = id.with("card-was");
         let was: Option<egui::Rect> = ctx.data(|d| d.get_temp(was_key)).filter(|_| t >= 1.0);
-        let tied = tied.zip(measured).and_then(|(hole, card)| Some((hole, tether::place(hole, card, window, was)?)));
+        // a destructive card, once settled, stays where it is while open: a click meant for Cancel must not land on the action
+        let held = self.target.filter(|_| self.destroys && !self.floating);
+        let pin_key = id.with("card-pin");
+        let pin = held.filter(|_| !first_frame).and_then(|key| {
+            let (at_key, at_window, at) = ctx.data(|d| d.get_temp::<(egui::Id, egui::Rect, egui::Pos2)>(pin_key))?;
+            (at_key == key && at_window == window).then_some(at)
+        });
+        if first_frame {
+            ctx.data_mut(|d| d.remove::<(egui::Id, egui::Rect, egui::Pos2)>(pin_key));
+        }
+        let tied = tied.zip(measured).and_then(|(hole, card)| {
+            let place = match pin {
+                Some(at) => Some(egui::Rect::from_min_size(at, card)).filter(|r| window.contains_rect(*r)).and_then(|r| tether::link(hole, r)), // None: pushed off its pin, covered or out of reach
+                None => tether::place(hole, card, window, was),
+            };
+            Some((hole, place?))
+        });
         ctx.data_mut(|d| match &tied {
             Some((_, at)) => drop(d.insert_temp(was_key, at.card)),
             None => d.remove::<egui::Rect>(was_key),
@@ -202,8 +218,8 @@ impl<'a> Dialog<'a> {
         let shadow = egui::Shadow { offset: [0, 18], blur: 48, spread: 0, color: egui::Color32::from_black_alpha(if dark { 160 } else { 60 }) };
         let frame = egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.0, p.border_strong)).corner_radius(corner).shadow(shadow);
         let area = egui::Modal::default_area(id);
-        let area = match at {
-            Some(a) => area.anchor(egui::Align2::LEFT_TOP, a.card.min - window.min + tether::slide(at, t)),
+        let area = match pin.or(at.map(|a| a.card.min)) {
+            Some(min) => area.anchor(egui::Align2::LEFT_TOP, min - window.min + tether::slide(at, t)),
             None => area.anchor(egui::Align2::CENTER_CENTER, tether::slide(None, t)),
         };
         // the veil is painted here, not by egui: it has a hole. egui's own backdrop stays, clear, so nothing under it can be reached
@@ -284,6 +300,9 @@ impl<'a> Dialog<'a> {
             if self.target.is_some() || grows {
                 ctx.request_repaint(); // it is placed again with the size it has now
             }
+        }
+        if let Some(key) = held.filter(|_| pin.is_none() && !first_frame && t >= 1.0 && measured == Some(shown.size())) {
+            ctx.data_mut(|d| d.insert_temp(pin_key, (key, window, shown.min)));
         }
         #[cfg(test)]
         {
