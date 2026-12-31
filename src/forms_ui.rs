@@ -101,7 +101,7 @@ impl Menu<'_> {
     pub fn show(&self, ui: &mut egui::Ui, lists: Lists, name: &str) -> Option<Choice> {
         let text = self.chosen.iter().take(3).filter_map(|v| self.label_of(v, lists)).collect::<Vec<_>>().join(", ");
         let text = if text.is_empty() { self.hint.to_string() } else { clean_to(&text, 60) };
-        let r = egui::ComboBox::from_id_salt(self.salt).selected_text(text).width(220.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).height(280.0).show_ui(ui, |ui| self.list(ui, lists));
+        let r = crate::kit::dropdown(ui, self.salt, |ui, combo| combo.selected_text(text).width(220.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).height(280.0).show_ui(ui, |ui| self.list(ui, lists)));
         crate::a11y::name(&r.response, name);
         r.inner.flatten()
     }
@@ -110,7 +110,8 @@ impl Menu<'_> {
         let fid = filter_id(self.salt);
         let mut filter: String = ui.data(|d| d.get_temp(fid)).unwrap_or_default();
         if !matches!(self.source, Source::Options(o) if o.len() <= 8) {
-            crate::a11y::name(&ui.add(egui::TextEdit::singleline(&mut filter).id(fid).hint_text("Filter").char_limit(64)), "Filter");
+            let r = crate::kit::boxed(ui, false, |ui| ui.add(egui::TextEdit::singleline(&mut filter).id(fid).hint_text("Filter").char_limit(64).margin(crate::kit::BOX_MARGIN)));
+            crate::a11y::name(&r, "Filter");
             ui.data_mut(|d| d.insert_temp(fid, filter.clone()));
         }
         let query = filter.trim();
@@ -304,7 +305,7 @@ impl Pen<'_> {
         let (area, password) = if let Kind::Text { area, password, .. } = x.kind { (area, password) } else { (false, false) };
         let edit = if area { egui::TextEdit::multiline(t).desired_rows(4) } else { egui::TextEdit::singleline(t) }.password(password);
         let max = if let Kind::When(_) = x.kind { 16 } else { x.max };
-        let r = crate::kit::outlined(ui, |ui| ui.add(edit.id_salt(("field", &x.name)).char_limit(max).hint_text(&x.hint).desired_width(f32::INFINITY))).labelled_by(label);
+        let r = crate::kit::boxed(ui, false, |ui| ui.add(edit.id_salt(("field", &x.name)).char_limit(max).hint_text(&x.hint).desired_width(f32::INFINITY).margin(crate::kit::BOX_MARGIN))).labelled_by(label);
         if self.grab {
             crate::kit::focus_open(ui, &r, std::mem::take(&mut self.focus));
         }

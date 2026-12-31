@@ -453,3 +453,12 @@
 - **The card stays put while its line still reaches:** new messages push the target up, and buttons should not follow them under the pointer. When it can no longer reach, the card moves.
 - **Admin console and access token questions are not tied yet:** they stay centred.
 - **Settings (mtl-o0mq.2):** icon-only rail as in the mockup, with a sixth node for Keyboard shortcuts (Cmd+/ opens it directly); the section name is the header caption. The preview is on Display only, since the other pages change nothing it could show. The controls themselves are restyled in slice 3.
+
+## 2026-12-30, Tether controls (mtl-o0mq.3, spec 080 slice 3)
+
+- **Height rule:** fixed with tabs or a browser; content-high otherwise; a list that loads or filters grows (`Dialog::grow`) up to its old height and never shrinks while open. The card is centred, so when it grows its top moves up and its footer down (half the growth each); it only never moves back. Undo: drop the `.grow(true)` calls.
+- **Create channel keeps one size, from the + menu too:** sizing the form to its content would move the buttons when an error line or "Edit" appears, or on the way to the list.
+- **"Back to browse" stays in the Create footer:** it is the form's step back, not a way to another window. "Direct messages..." is gone; the + menu and Cmd+Shift+K offer it.
+- **Manage members grows** too: its list loads and filters.
+- **The scroll fade is egui's own** at full strength, set once by the dialog frame; no painting code of ours.
+- **Buttons are pills everywhere `kit` draws them** (login and admin included); the admin console's own stock buttons and inputs are unchanged.

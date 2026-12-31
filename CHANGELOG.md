@@ -4,6 +4,9 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Dialogs have one control style:** pill buttons, the chosen segment filled with the accent colour, matching text boxes, dropdowns, check boxes and radio buttons. A list that scrolls fades at the edge with more behind it.
+- Channel details, Direct Messages, Search, Custom emoji, edit history and Manage members are only as high as what they show; they grow as their list loads and never shrink while open.
+- Channel details has **Save** at the bottom. The forward preview and an integration form's introduction show plain text (a link keeps its address). Browse channels no longer has a "Direct messages..." button (use the **+** menu or Cmd+Shift+K), and it says "Create channel" everywhere. The admin console's questions are written as sentences. Small fixes to the priority menu, the About window and list rows.
 - Fixed: while a question was open over a window with a search box (for example removing someone in Manage members), typed text could still go into that box.
 - **Settings has a new layout:** it opens out of the gear, with a rail of round section buttons, and the Display page shows a live preview of messages.
 - **New dialog design ("Tether").** Every window has a new frame, and a question about a message, channel, team, server, category, member, emoji, session or scheduled message keeps that thing lit, with a line to the question. Renaming and removing a server now use the same window as everything else.

@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(person(" Ann \n Lee\u{202E} "), "@ann  Ann Lee");
         assert_eq!(person(&"é".repeat(90)), format!("@ann  {}", "é".repeat(40)));
         let c = crate::admin::Confirm::new(&"s".repeat(130), "Delete\n", "a\u{200B}  b\u{202E}", "x\ty");
-        assert_eq!((c.title().as_str(), c.lines()), ("Delete a  b?", [format!("Server: {}", "s".repeat(120)), "Object: a  b".into(), "Effect: xy".into()]));
+        assert_eq!((c.title().as_str(), c.lines()), ("Delete a  b?", ["xy".into(), format!("It happens on the server {}.", "s".repeat(120))]));
         #[derive(serde::Deserialize)]
         struct N(#[serde(deserialize_with = "de_name")] String);
         let long = format!("\"a\\n b\\u202e{}\"", "c".repeat(5000));

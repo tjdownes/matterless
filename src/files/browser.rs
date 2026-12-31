@@ -532,20 +532,20 @@ impl App {
             let kinds = [(None, "All"), (Some(Kind::Picture), "Pictures"), (Some(Kind::Video), "Video"), (Some(Kind::Sound), "Audio"), (Some(Kind::Document), "Documents"), (Some(Kind::Other), "Other")];
             crate::kit::in_row(ui, "Kind", |ui| _ = crate::kit::segmented(ui, &mut l.filter.kind, &kinds));
             let who = l.people.iter().find(|p| p.0 == l.filter.person).map_or("anyone", |p| p.1.as_str()).to_string();
-            let from = egui::ComboBox::from_id_salt("files-person").selected_text(format!("From {who}")).width(170.0).show_ui(ui, |ui| {
+            let from = crate::kit::dropdown(ui, "files-person", |ui, combo| combo.selected_text(format!("From {who}")).width(170.0).show_ui(ui, |ui| {
                 ui.selectable_value(&mut l.filter.person, String::new(), "Anyone");
                 for (id, name) in &l.people {
                     ui.selectable_value(&mut l.filter.person, id.clone(), name);
                 }
-            });
+            }));
             from.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Sent by: {who}")));
             let sorts = [(Sort::Newest, "Newest first"), (Sort::Name, "By name"), (Sort::Size, "Largest first")];
             let now = sorts.iter().find(|s| s.0 == l.filter.sort).map_or("", |s| s.1);
-            let sort = egui::ComboBox::from_id_salt("files-sort").selected_text(now).width(120.0).show_ui(ui, |ui| {
+            let sort = crate::kit::dropdown(ui, "files-sort", |ui, combo| combo.selected_text(now).width(120.0).show_ui(ui, |ui| {
                 for (s, label) in sorts {
                     ui.selectable_value(&mut l.filter.sort, s, label);
                 }
-            });
+            }));
             sort.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Sort: {now}")));
         });
         l.filter != before

@@ -395,7 +395,7 @@ impl App {
             }
         }
         let sub = format!("{} of {PICK_MAX} people picked", d.chosen.len());
-        let resp = crate::dialog::Dialog::new("dm-dialog", "Direct Messages").subtitle(&sub).size(crate::dialog::Size::Medium).height(520.0).actions().show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("dm-dialog", "Direct Messages").subtitle(&sub).size(crate::dialog::Size::Medium).height(520.0).grow(true).actions().show(ui, |ui, dlg| {
             let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
                 remove = chosen_chips(ui, &d.chosen);

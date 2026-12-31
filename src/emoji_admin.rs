@@ -185,7 +185,7 @@ impl App {
         };
         let (mut choose, mut upload, mut ask_delete, mut unknown) = (false, false, None, Vec::new());
         let mut query = m.query.clone();
-        let resp = crate::dialog::Dialog::new("custom_emoji", "Custom emoji").width(440.0).height((screen.y * 0.7).clamp(280.0, 560.0)).keep_on_backdrop().show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("custom_emoji", "Custom emoji").width(440.0).height((screen.y * 0.7).clamp(280.0, 560.0)).grow(true).keep_on_backdrop().show(ui, |ui, dlg| {
             dlg.body(ui, |ui, _| {
                 if add {
                     crate::kit::Field::new("Name of a new emoji", &mut m.name).hint("party_parrot").max(66).error(error.unwrap_or("")).help("PNG, GIF or JPEG, up to 511 KB and 1028 x 1028 pixels.").show(ui);
@@ -220,7 +220,7 @@ impl App {
                     };
                     ui.label(RichText::new(why).color(pal().muted));
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW_H, found.len(), |ui, range| {
+                egui::ScrollArea::vertical().auto_shrink([false, true]).show_rows(ui, ROW_H, found.len(), |ui, range| {
                     for e in &found[range] {
                         let drawn = ui.horizontal(|ui| {
                             ui.set_height(ROW_H);

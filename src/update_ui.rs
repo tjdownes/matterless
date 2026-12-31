@@ -264,9 +264,8 @@ impl App {
     pub(crate) fn about_update_ui(&mut self, ui: &mut egui::Ui) -> bool {
         let u = &self.update;
         let mut check = false;
-        ui.add_space(4.0);
+        crate::kit::section_header(ui, "Updates");
         ui.horizontal(|ui| {
-            ui.label(crate::kit::caption("Updates"));
             let shown = if !u.active { "off in this build (no update key)".to_string() } else if self.settings.no_update_check { "off (Settings > Advanced)".to_string() } else {
                 let signed = u.seen.get(..10).map(|day| format!("; update information signed {day}")).unwrap_or_default();
                 format!("last checked {}{signed}", update::age(u.last_check, crate::store::unix_now()))
@@ -275,6 +274,8 @@ impl App {
         });
         let step = u.step().filter(|_| !u.checking); // its title says what "matterless X is available." says
         let busy = matches!(u.install, Install::Busy(_));
+        // as high as a button from the start, so that the words beside one are centred on it
+        ui.spacing_mut().interact_size.y = crate::kit::CONTROL_H;
         ui.horizontal(|ui| {
             check = crate::kit::secondary(ui, "Check for updates", !u.checking);
             if step.is_none() && !u.line.is_empty() {

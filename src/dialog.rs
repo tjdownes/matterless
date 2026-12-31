@@ -31,8 +31,8 @@ impl Size {
     }
 }
 
-/// A fixed-height footer: 12 above and below a 32 high button.
-const FOOT_H: f32 = 56.0;
+/// A fixed-height footer: 12 above and below a 36 high button.
+const FOOT_H: f32 = 60.0;
 /// Window margin kept free around the dialog.
 const SCREEN_GAP: f32 = 40.0;
 const MIN: Vec2 = vec2(420.0, 320.0);
@@ -60,6 +60,7 @@ pub struct Dialog<'a> {
     destroys: bool,
     target: Option<egui::Id>,
     side: f32,
+    grow: bool,
 }
 
 /// What a dialog frame reports: it was closed (close button, Esc or, unless kept, a click outside), and where its content is.
@@ -71,7 +72,7 @@ pub struct Outcome {
 
 impl<'a> Dialog<'a> {
     pub fn new(id: &'static str, title: &'a str) -> Self {
-        Self { id, title, subtitle: "", size: Size::Small, height: None, keep_on_backdrop: false, actions: false, width: None, dirty: false, no_default: false, floating: false, destroys: false, target: None, side: 0.0 }
+        Self { id, title, subtitle: "", size: Size::Small, height: None, keep_on_backdrop: false, actions: false, width: None, dirty: false, no_default: false, floating: false, destroys: false, target: None, side: 0.0, grow: false }
     }
     pub fn size(mut self, s: Size) -> Self {
         self.size = s;
@@ -90,6 +91,13 @@ impl<'a> Dialog<'a> {
     /// A fixed height for a Small or Medium dialog whose content changes (tabs, a list that loads).
     pub fn height(mut self, h: f32) -> Self {
         self.height = Some(h);
+        self
+    }
+    /// Its height (the size class's, or `height`) is the most it may have: it is as high as its content, grows as a list loads and never
+    /// gets lower while it is open.
+    /// shortcut: the card stays centred, so growing moves its top up and its footer down by half each; pin the top edge if that gets in anyone's way.
+    pub fn grow(mut self, on: bool) -> Self {
+        self.grow = on;
         self
     }
     /// A click outside does not close it (it holds edits that would be lost). Esc and the close button still do.
@@ -152,7 +160,15 @@ impl<'a> Dialog<'a> {
         let screen = ctx.content_rect().size();
         let want = self.size.dims();
         let size = fit(vec2(self.width.unwrap_or(want.x), if want.y > 0.0 { want.y } else { self.height.unwrap_or(0.0) }), screen * zoom) / zoom;
-        let max_h = (screen.y * zoom - SCREEN_GAP).max(MIN_H) / zoom;
+        let mut max_h = (screen.y * zoom - SCREEN_GAP).max(MIN_H) / zoom;
+        // a growing one is content-high, up to the height it would have had
+        let grows = self.grow && size.y > 0.0;
+        let size = if grows {
+            max_h = max_h.min(size.y);
+            vec2(size.x, 0.0)
+        } else {
+            size
+        };
         let mut close = false;
         let mut got = egui::Rect::NOTHING;
         let first_frame = opening(ctx, self.id);
@@ -203,6 +219,8 @@ impl<'a> Dialog<'a> {
         let draw = |ui: &mut egui::Ui| {
             crate::a11y::window(ui, self.title);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0); // the chrome sits flush; the body and footer set their own gaps
+            // every scroll area in a dialog fades into the panel where there is more to see (egui's fade, at full strength)
+            ui.spacing_mut().scroll.fade.strength = 1.0;
             ui.set_width(size.x);
             let width = size.x - self.side;
             let strip = egui::Rect::from_min_size(ui.cursor().min, vec2(self.side, size.y));
@@ -236,7 +254,7 @@ impl<'a> Dialog<'a> {
             if fixed { crate::kit::rule(ui, width) } else { ui.add_space(1.0) }
             let foot_h = if self.actions { FOOT_H + 1.0 } else { 0.0 };
             let body_h = if fixed { size.y - head.response.rect.height() - foot_h - 1.0 } else { max_h - head.response.rect.height() - foot_h - 1.0 };
-            content(ui, &Parts { id: self.id, first_frame, no_default: self.no_default, width, body_h, fixed, side: strip });
+            content(ui, &Parts { id: self.id, first_frame, no_default: self.no_default, width, body_h, fixed, side: strip, grow: grows });
             };
             if self.side > 0.0 {
                 ui.horizontal_top(|ui| {
@@ -263,7 +281,7 @@ impl<'a> Dialog<'a> {
         let shown = resp.response.rect;
         if measured != Some(shown.size()) {
             ctx.data_mut(|d| d.insert_temp(size_key, shown.size()));
-            if self.target.is_some() {
+            if self.target.is_some() || grows {
                 ctx.request_repaint(); // it is placed again with the size it has now
             }
         }
@@ -353,6 +371,7 @@ pub struct Parts {
     body_h: f32,
     fixed: bool,
     side: egui::Rect,
+    grow: bool,
 }
 
 impl Parts {
@@ -378,14 +397,29 @@ impl Parts {
         } else {
             // the bottom padding is outside the scroll area: a body that is not as tall as it measured itself is never cut flush
             let top = egui::Frame::new().inner_margin(Margin { left: sp::S4 as i8, right: sp::S4 as i8, top: sp::S1 as i8, bottom: 0 }); // no rule above: the title's padding is enough
-            crate::kit::scroll_top(egui::ScrollArea::vertical().id_salt((self.id, "body")).max_height(self.body_h - sp::S4).auto_shrink([false, true]), self.first_frame).show(ui, |ui| {
+            // egui offers an area no more room than it took the last time, which would keep a list that has loaded as low as "Loading…" was
+            let room = egui::Rect::from_min_size(ui.cursor().min, vec2(self.width, self.body_h - sp::S4));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
+            let grown = egui::Id::NULL.with(("dialog-grown", self.id));
+            if self.first_frame {
+                child.ctx().data_mut(|d| d.remove::<f32>(grown));
+            }
+            crate::kit::scroll_top(egui::ScrollArea::vertical().id_salt((self.id, "body")).max_height(self.body_h - sp::S4).auto_shrink([false, true]), self.first_frame).show(&mut child, |ui| {
                 top.show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(sp::S2, sp::S2);
                     ui.set_width(area.x);
+                    let kept = if self.grow { ui.ctx().data(|d| d.get_temp::<f32>(grown)).unwrap_or(0.0) } else { 0.0 };
+                    let top = ui.cursor().top();
                     add(ui, area);
+                    if self.grow && !ui.is_sizing_pass() {
+                        let kept = kept.max(ui.min_rect().bottom() - top).min(self.body_h - sp::S4 - sp::S1);
+                        ui.ctx().data_mut(|d| d.insert_temp(grown, kept));
+                        ui.expand_to_include_y(top + kept);
+                    }
                 });
                 crate::a11y::reveal(ui);
             });
+            ui.allocate_rect(child.min_rect(), egui::Sense::hover());
             ui.add_space(sp::S4);
         }
     }
@@ -397,6 +431,8 @@ impl Parts {
         let (rect, _) = ui.allocate_exact_size(vec2(self.width, FOOT_H), egui::Sense::hover());
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(sp::S4, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
         child.spacing_mut().item_spacing.x = sp::S2;
+        // the footer's buttons are the large ones
+        (child.spacing_mut().interact_size.y, child.spacing_mut().button_padding.x) = (36.0, 20.0);
         let ctx = ui.ctx();
         // a held Enter or Space must not press the button the dialog has just focused (egui counts key repeats as presses)
         ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, repeat: true, .. })));
@@ -458,6 +494,58 @@ impl Parts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dialog_fades_only_an_edge_with_more_behind_it() {
+        let ctx = egui::Context::default();
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 800.0)));
+        let fades = |id: &'static str, rows: usize| {
+            let mut shapes = vec![];
+            for n in 0..4 {
+                let time = Some(f64::from(n) + if id == "long" { 10.0 } else { 0.0 }); // the card has arrived
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, time, ..Default::default() }, |ui| {
+                    Dialog::new(id, "T").show(ui, |ui, d| d.body(ui, |ui, _| (0..rows).for_each(|i| drop(ui.label(format!("row {i}"))))));
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            // the fade is the only untextured mesh with the panel's colour at one edge
+            shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Mesh(m) if m.texture_id == Default::default() && m.vertices.iter().any(|v| v.color.a() > 200))).count()
+        };
+        assert_eq!((fades("short", 3), fades("long", 200)), (0, 1), "nothing above yet, more below");
+    }
+
+    #[test]
+    fn a_growing_dialog_grows_with_its_list_to_its_height_and_never_gets_lower_while_open() {
+        let ctx = egui::Context::default();
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 800.0)));
+        let run = |rows: Option<usize>| {
+            let mut h = 0.0;
+            for _ in 0..4 {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                    let Some(rows) = rows else { return };
+                    h = Dialog::new("g", "Grows").size(Size::Medium).height(500.0).grow(true).actions().show(ui, |ui, d| {
+                        d.body(ui, |ui, _| {
+                            let list = egui::ScrollArea::vertical().max_height(crate::kit::list_height(ui, 0.0)).auto_shrink([false, true]);
+                            list.show(ui, |ui| (0..rows).for_each(|i| drop(ui.label(format!("row {i}")))));
+                        });
+                        d.footer(ui, |ui| { crate::kit::primary(ui, "Go", true); });
+                    })
+                    .rect
+                    .height();
+                });
+                out.textures_delta.clear();
+            }
+            h
+        };
+        let (loading, loaded, full, filtered) = (run(Some(1)), run(Some(8)), run(Some(80)), run(Some(1)));
+        assert!(loading < loaded && loaded < full, "{loading} {loaded} {full}");
+        assert!((full - 500.0).abs() < 4.0, "its height is the most: {full}");
+        assert_eq!(filtered, full, "it never gets lower while it is open");
+        run(None);
+        run(None);
+        assert_eq!(run(Some(1)), loading, "opened again, it is as low as its content");
+    }
 
     #[test]
     fn a_small_window_shrinks_a_dialog_but_never_below_the_minimum() {

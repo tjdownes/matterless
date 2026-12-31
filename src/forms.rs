@@ -316,7 +316,7 @@ impl Form {
 pub fn form(d: &Value) -> Form {
     let mut f = Form {
         title: shown(&d["title"], 80),
-        intro: commands::notice_text(&d["introduction_text"].as_str().unwrap_or("").chars().take(4000).collect::<String>()).unwrap_or_default(),
+        intro: commands::notice_text(&crate::markdown::readable(&d["introduction_text"].as_str().unwrap_or("").chars().take(4000).collect::<String>())).unwrap_or_default(),
         submit_label: shown(&d["submit_label"], 30),
         notify_cancel: d["notify_on_cancel"].as_bool() == Some(true),
         source_url: echoed(&d["source_url"], URL_MAX).unwrap_or_default(),
