@@ -153,7 +153,7 @@ impl App {
                 self.run_search(&mut s, 0);
             }
         }
-        let resp = crate::dialog::Dialog::new("post-search", "Search messages").size(crate::dialog::Size::Large).show(ui, |ui, dlg| {
+        let resp = crate::dialog::Dialog::new("post-search", "Search messages").size(crate::dialog::Size::Large).grow(true).show(ui, |ui, dlg| {
             let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
                 let r = crate::kit::search_field(ui, edit_id, &mut s.query, "Search messages", 512);

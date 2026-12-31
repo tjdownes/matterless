@@ -102,9 +102,11 @@ pub fn reveal(ui: &egui::Ui) -> Option<f32> {
     let (view, mine) = (ui.clip_rect().y_range(), r.layer_id == ui.layer_id() && ui.min_rect().expand(1.0).contains_rect(r.rect));
     let mine = mine && r.sense.senses_click(); // (a message row: `follow` did it)
     let mine = mine && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
-    let hidden = mine && r.gained_focus() && !(view.contains(r.rect.top()) && view.contains(r.rect.bottom()));
+    // in a dialog the edges with more behind them fade (`Dialog`): the control comes clear of that too
+    let edge = if ui.layer_id().order == egui::Order::Foreground { ui.spacing().scroll.fade.size } else { 0.0 };
+    let hidden = mine && r.gained_focus() && !(view.contains(r.rect.top() - edge) && view.contains(r.rect.bottom() + edge));
     if hidden {
-        ui.scroll_to_rect_animation(r.rect.expand2(egui::vec2(0.0, 8.0)), None, egui::style::ScrollAnimation::none());
+        ui.scroll_to_rect_animation(r.rect.expand2(egui::vec2(0.0, edge.max(8.0))), None, egui::style::ScrollAnimation::none());
     }
     hidden.then_some(r.rect.top())
 }
@@ -298,6 +300,33 @@ pub mod tests {
         let without = run("");
         assert_eq!(without, run("Alice: a fairly long message that must not wrap into a tall column"));
         assert_eq!(without, run(""));
+    }
+
+    /// Check boxes and radio circles (`kit::outlined`) and the chosen choice of `kit::segmented`, in every theme and in a pasted one whose
+    /// links are the colour of its background.
+    #[test]
+    fn check_boxes_and_the_chosen_segment_stand_out_in_every_theme() {
+        let ctx = egui::Context::default();
+        let hostile: crate::custom_theme::Custom = serde_json::from_value(serde_json::json!({"centerChannelBg": "#ffffff", "linkColor": "#ffffff"})).unwrap();
+        let presets = [Theme::Dark, Theme::Light, Theme::Denim, Theme::Sapphire, Theme::Quartz, Theme::Indigo, Theme::Onyx];
+        let schemes = presets.iter().flat_map(|t| [false, true].map(|light| (format!("{t:?} light {light}"), t.scheme(light), light))).chain([("hostile".into(), hostile.scheme(), true)]);
+        let mut failed = vec![];
+        for (name, scheme, light) in schemes {
+            let (p, mut drawn) = (scheme.main, None);
+            ctx.all_styles_mut(|s| s.visuals = scheme.visuals(light));
+            let mut out = ctx.run_ui(Default::default(), |ui| crate::kit::outlined(ui, |ui| drawn = Some(ui.visuals().widgets.inactive)));
+            out.textures_delta.clear();
+            let w = drawn.unwrap();
+            let (edge, mark, fill) = (w.bg_stroke.color, w.fg_stroke.color, w.bg_fill);
+            let pairs = [("outline on panel", edge, p.panel, 3.0), ("outline on raised", edge, p.raised, 3.0), ("check mark in its box", mark, fill, 3.0), ("chosen segment on the capsule", p.accent, p.raised, 3.0), ("its words", p.on_accent, p.accent, 4.5)];
+            for (what, fg, bg, min) in pairs {
+                let r = contrast(fg, bg);
+                if r < min {
+                    failed.push(format!("{name}: {what} is {r:.2}:1, needs {min}:1"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# 080: Tether dialogs (slice 1)
+# 080: Tether dialogs
 
 Bead mtl-o0mq.1. Mockups: `docs/design/tether/c-tether-*.html`. Rules: `docs/design/design-system.md`.
 
@@ -34,6 +34,13 @@ round nodes down the whole left side (`Dialog::side`), Up and Down move along it
 live preview of two messages (clock, spacing, time on every message); it heads the page when there is no room beside it. A small target
 in a corner gets the card above or below it (`tether::place`).
 
-## Later slices
+## Slice 3: controls, heights, scroll edges (mtl-o0mq.3)
 
-Control restyling.
+- One control style in dialogs: pill buttons (36 in the footer), a solid accent segment in a rounded capsule, one boxed text input
+  (`kit::boxed`), one dropdown (`kit::dropdown`), outlined check boxes and radios.
+- Height: fixed where there are tabs or a browser; otherwise content-high, and a window whose list loads or filters uses
+  `Dialog::grow` (grows up to its old height, never gets lower while open).
+- Every scroll area in a dialog fades at an edge with more behind it.
+- Audit fixes: priority popover alignment, 28 pt side rows, Markdown as plain text in the forward preview and an integration's intro,
+  no navigation in the Browse and Create footers, centred two-line rows, About headings, Save in the Channel details footer, the admin
+  confirm in sentences.

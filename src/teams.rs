@@ -736,15 +736,7 @@ impl App {
                                         join = Some(r.id.clone());
                                     }
                                 });
-                                row.text(ui, |ui| {
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 0.0;
-                                        ui.add(egui::Label::new(RichText::new(&r.title).strong().color(pal().text)).truncate());
-                                        if !r.about.is_empty() {
-                                            ui.add(egui::Label::new(crate::kit::caption(&r.about)).truncate());
-                                        }
-                                    });
-                                });
+                                row.text(ui, |ui| crate::kit::lines(ui, 0.0, RichText::new(&r.title).strong().color(pal().text), (!r.about.is_empty()).then(|| crate::kit::caption(&r.about))));
                             });
                         }
                     }

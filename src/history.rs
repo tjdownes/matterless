@@ -203,27 +203,24 @@ impl App {
     pub(crate) fn show_history(&mut self, ui: &mut egui::Ui) {
         let Some(h) = self.history.open.as_ref() else { return };
         let twelve = self.settings.is_12h(&self.lang);
-        let out = dialog::Dialog::new("edit_history", "Edit history").subtitle("Earlier versions, newest first").size(dialog::Size::Large).show(ui, |ui, dlg| {
-            dlg.body(ui, |ui, area| {
+        let out = dialog::Dialog::new("edit_history", "Edit history").subtitle("Earlier versions, newest first").size(dialog::Size::Large).grow(true).show(ui, |ui, dlg| {
+            dlg.body(ui, |ui, _| {
                 let note = |ui: &mut egui::Ui, text: &str| drop(ui.label(kit::muted(text)));
                 match &h.load {
                     None => note(ui, "Loading…"),
                     Some(Err(e)) if crate::api::status(e) != Some(404) => kit::banner(ui, kit::Tone::Error, &format!("Could not load the history: {}", clean_to(e, 200))),
                     Some(Ok(list)) if !list.is_empty() => {
-                        egui::ScrollArea::vertical().id_salt("versions").max_height(area.y).auto_shrink([false, false]).show(ui, |ui| {
-                            for (n, v) in list.iter().enumerate() {
-                                if n > 0 {
-                                    ui.separator();
-                                }
-                                ui.label(kit::caption(&when(v.at).map(|d| settings::format_date_time(&d, twelve, true)).unwrap_or_default()));
-                                if v.text.is_empty() {
-                                    note(ui, "(no text)");
-                                } else {
-                                    ui.add(egui::Label::new(egui::RichText::new(&v.text).color(settings::pal().body)).wrap());
-                                }
+                        for (n, v) in list.iter().enumerate() {
+                            if n > 0 {
+                                ui.separator();
                             }
-                            crate::a11y::reveal(ui);
-                        });
+                            ui.label(kit::caption(&when(v.at).map(|d| settings::format_date_time(&d, twelve, true)).unwrap_or_default()));
+                            if v.text.is_empty() {
+                                note(ui, "(no text)");
+                            } else {
+                                ui.add(egui::Label::new(egui::RichText::new(&v.text).color(settings::pal().body)).wrap());
+                            }
+                        }
                     }
                     _ => note(ui, "No earlier versions are available."),
                 }

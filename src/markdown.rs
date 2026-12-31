@@ -82,6 +82,65 @@ pub fn text_of(text: &str) -> String {
     out
 }
 
+/// A message as plain text that keeps its lines, lists and quotes and says where each link and picture goes: "Build (https://…)".
+/// Strikethrough, task boxes and definition lists stay as typed (their marks carry meaning).
+pub fn readable(text: &str) -> String {
+    let (mut out, mut links, mut lists, mut quote) = (String::new(), vec![], Vec::<Option<u64>>::new(), 0);
+    let new_line = |out: &mut String| {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+    };
+    for e in Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES) {
+        if matches!(e, Event::Text(_) | Event::Code(_) | Event::Html(_) | Event::InlineHtml(_) | Event::FootnoteReference(_) | Event::Start(Tag::Link { .. } | Tag::Image { .. })) && (out.is_empty() || out.ends_with('\n')) {
+            out.push_str(&"> ".repeat(quote.min(8)));
+        }
+        match e {
+            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => links.push((out.len(), dest_url)),
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                if let Some((at, to)) = links.pop()
+                    && out[at..] != *to
+                {
+                    out.push_str(&format!(" ({to})"));
+                }
+            }
+            Event::Start(Tag::List(first)) => lists.push(first),
+            Event::End(TagEnd::List(_)) => drop(lists.pop()),
+            Event::Start(Tag::CodeBlock(_) | Tag::Heading { .. }) => new_line(&mut out),
+            Event::Start(Tag::BlockQuote(_)) => {
+                new_line(&mut out);
+                quote += 1;
+            }
+            Event::End(TagEnd::BlockQuote(_)) => quote -= 1,
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                new_line(&mut out);
+                out.push_str(&format!("[^{label}]: "));
+            }
+            Event::FootnoteReference(label) => out.push_str(&format!("[^{label}]")),
+            Event::Rule => {
+                new_line(&mut out);
+                out.push_str("---\n");
+            }
+            Event::Start(Tag::Item) => {
+                new_line(&mut out);
+                out.push_str(&"> ".repeat(quote.min(8)));
+                match lists.last_mut() {
+                    Some(Some(n)) => {
+                        out.push_str(&format!("{n}. "));
+                        *n = n.saturating_add(1);
+                    }
+                    _ => out.push_str("• "),
+                }
+            }
+            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => out.push_str(&t),
+            Event::End(TagEnd::TableCell) => out.push(' '),
+            Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableHead | TagEnd::TableRow) if !out.ends_with('\n') => out.push('\n'),
+            _ => {}
+        }
+    }
+    out.trim_end().to_string()
+}
+
 /// The text of a prepared message on one line, in pieces: (text, where it links to, "" for none). Runs of spaces and line breaks are one space.
 pub fn pieces(prepared: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
@@ -784,6 +843,28 @@ mod tests {
     fn a_header_is_reduced_to_its_text() {
         assert_eq!(text_of("Status: [**Build** ok](https://ci.example/a_b) | `v1.2`\n- one\n- two").split_whitespace().collect::<Vec<_>>().join(" "), "Status: Build ok | v1.2 one two");
         assert_eq!(text_of("a_b <b> 5 < 6 https://x.example/a_b").trim(), "a_b <b> 5 < 6 https://x.example/a_b", "nothing typed is lost");
+    }
+
+    #[test]
+    fn readable_text_drops_the_marks_and_never_a_destination() {
+        assert_eq!(readable("**Open** a [ticket](https://t.example/new)\nnow\n\n3. one\n4. `two`\n\n![logo](https://i.example/a.png)"), "Open a ticket (https://t.example/new)\nnow\n3. one\n4. two\nlogo (https://i.example/a.png)");
+        assert_eq!(readable("see https://x.example/a_b and <https://y.example/>"), "see https://x.example/a_b and https://y.example/", "an address is not said twice");
+        assert_eq!(readable("[https://good.example](https://evil.example)"), "https://good.example (https://evil.example)");
+    }
+
+    #[test]
+    fn readable_text_keeps_what_would_change_the_meaning() {
+        for typed in ["Status\n: approved", "~~not~~ approved", "[x] done [ ] open", "Signed[^1]\n[^1]: not by me", "> I approve\n> [this](https://a.example)", "> - one", "a\n---\nb"] {
+            let want = match typed {
+                "> I approve\n> [this](https://a.example)" => "> I approve\n> this (https://a.example)",
+                "> - one" => "> • one",
+                "a\n---\nb" => "a\nb", // a heading, not a rule
+                t => t,
+            };
+            assert_eq!(readable(typed), want, "{typed:?}");
+        }
+        assert_eq!(readable("- [x] ship\n- [ ] tell"), "• [x] ship\n• [ ] tell");
+        assert_eq!(readable("a\n\n***\n\nb"), "a\n---\nb");
     }
 
     #[test]

@@ -402,7 +402,7 @@ fn every_team_window_fits_the_window_it_opens_in() {
         let one = draw(screen, |ui| members_ui_rect(ui, &mut m));
         fits(one, "members");
         let mut few = Members { rows: dummy_rows(1), loaded: true, ..Default::default() };
-        assert_eq!(draw(screen, |ui| members_ui_rect(ui, &mut few)).size(), one.size(), "a fixed-size window never resizes with its rows");
+        assert!(draw(screen, |ui| members_ui_rect(ui, &mut few)).height() <= one.height(), "a few members make a window no higher than many");
     }
 }
 

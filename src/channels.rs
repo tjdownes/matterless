@@ -81,7 +81,7 @@ pub enum Plus {
 impl Plus {
     fn label(self) -> &'static str {
         match self {
-            Self::NewChannel => "Create new channel",
+            Self::NewChannel => "Create channel",
             Self::Browse => "Browse channels",
             Self::DirectMessage => "Open a direct message",
             Self::NewCategory => "Create new category",
@@ -317,7 +317,7 @@ enum Mode {
     Create,
 }
 
-/// The "Browse channels" window: the list and the "Create New Channel" form sharing one state.
+/// The "Browse channels" window: the list and the "Create channel" form sharing one state.
 #[derive(Default)]
 pub struct ChanDlg {
     mode: Mode,
@@ -444,7 +444,7 @@ impl App {
         self.chan.dlg = Some(ChanDlg { focus: true, win: next_seq(), ..Default::default() });
     }
 
-    /// The window on its Create New Channel form (the sidebar's "+" menu and the Add Channels row).
+    /// The window on its "Create channel" form (the sidebar's "+" menu and the Add Channels row).
     pub fn open_chans_create(&mut self) {
         self.chan.dlg = Some(ChanDlg { focus: true, mode: Mode::Create, win: next_seq(), ..Default::default() });
     }
@@ -502,7 +502,7 @@ impl App {
         }
     }
 
-    /// Screenshot scenes: the window on its Create New Channel form (`taken`: web name refused; `cat`: with a category chosen) or listing the Archived type.
+    /// Screenshot scenes: the window on its "Create channel" form (`taken`: web name refused; `cat`: with a category chosen) or listing the Archived type.
     #[cfg(any(test, feature = "demo"))]
     pub(crate) fn demo_chans(&mut self, scene: &str) {
         self.open_chans();
@@ -752,8 +752,13 @@ impl App {
         let n = NewChan { taken: &taken, can_pub, can_priv, cats: &cats, home, team_name: &team_name, server: &server };
         let v = Browse { joined: &joined, can_restore, now };
         let dirty = d.mode == Mode::Create && !(d.name.trim().is_empty() && d.purpose.trim().is_empty());
-        let title = if d.mode == Mode::Create { "Create a new channel" } else { "Browse channels" };
-        let resp = crate::dialog::Dialog::new("chans", title).keep_on_backdrop().dirty(dirty).size(crate::dialog::Size::Medium).height(580.0).actions().show(ui, |ui, dlg| {
+        let title = if d.mode == Mode::Create { "Create channel" } else { "Browse channels" };
+        // one height for the list and the form: switching, loading and error lines move nothing
+        let mut frame = crate::dialog::Dialog::new("chans", title).keep_on_backdrop().dirty(dirty).size(crate::dialog::Size::Medium).height(580.0);
+        if d.mode == Mode::Create || can_pub || can_priv {
+            frame = frame.actions();
+        }
+        let resp = frame.show(ui, |ui, dlg| {
             let first = dlg.first_frame;
             dlg.body(ui, |ui, _| {
                 let focus = std::mem::take(&mut d.focus);
@@ -762,6 +767,9 @@ impl App {
                     Mode::Create => create_part(ui, &mut d, &n, first || focus, &mut a),
                 }
             });
+            if !(d.mode == Mode::Create || can_pub || can_priv) {
+                return;
+            }
             dlg.footer(ui, |ui| {
                 let before = d.mode;
                 if d.mode == Mode::Create {
@@ -771,7 +779,7 @@ impl App {
                     if crate::kit::secondary(ui, "Back to browse", true) {
                         d.mode = Mode::Browse;
                     }
-                } else if (can_pub || can_priv) && crate::kit::primary(ui, "Create New Channel", true) {
+                } else if crate::kit::primary(ui, "Create channel", true) {
                     d.mode = Mode::Create;
                 }
                 if d.mode != before {
@@ -781,8 +789,6 @@ impl App {
                     }
                     d.arch_asked.clear(); // and the archived one is read again
                 }
-                // the old "New group message" tab: people are picked in the Direct Messages window now
-                a.to_dm = crate::kit::secondary(ui, "Direct messages…", true);
             });
         });
         self.chans_acts(ui, d, a, team, resp.close);
@@ -839,9 +845,7 @@ impl App {
         if a.act.is_some() {
             (d.busy, d.error) = (true, String::new());
         }
-        if a.to_dm {
-            self.open_dm();
-        } else if let Some(act) = a.go {
+        if let Some(act) = a.go {
             self.row_apply(ui.ctx(), act); // closes this window: the channel opens with its details, where people are added
         } else if let Some(id) = a.open {
             self.open_channel(id);
@@ -889,7 +893,7 @@ struct Browse<'a> {
     now: f64,
 }
 
-/// What the "Create a new channel" form needs to know besides the window's own state.
+/// What the "Create channel" form needs to know besides the window's own state.
 struct NewChan<'a> {
     /// Web names in use, as far as this app knows.
     taken: &'a [&'a str],
@@ -907,7 +911,6 @@ struct NewChan<'a> {
 struct Acts {
     act: Option<ChanAct>,
     join_id: String,
-    to_dm: bool,
     want_more: bool,
     ask_restore: Option<String>,
     cancel_restore: bool,
@@ -1010,15 +1013,7 @@ fn browse_row(ui: &mut egui::Ui, d: &ChanDlg, r: &ChanRow, v: &Browse, a: &mut A
                 (a.act, a.join_id) = (Some(ChanAct::Join), r.id.clone());
             }
         });
-        row.text(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add(egui::Label::new(RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text)).truncate());
-                if !note.is_empty() {
-                    ui.add(egui::Label::new(crate::kit::caption(&note)).truncate());
-                }
-            });
-        });
+        row.text(ui, |ui| crate::kit::lines(ui, 0.0, RichText::new(format!("{} {}", if r.private { "🔒" } else { "#" }, r.title)).strong().color(pal().text), (!note.is_empty()).then(|| crate::kit::caption(&note))));
     })
     .clicked();
     if clicked && in_it {
@@ -1109,13 +1104,13 @@ fn create_part(ui: &mut egui::Ui, d: &mut ChanDlg, n: &NewChan, focus: bool, a: 
             let shown = n.cats.iter().find(|(id, _)| Some(*id) == pick.as_deref()).map_or("Channels", |(_, n)| *n);
             ui.add_space(crate::kit::sp::S1);
             ui.label(crate::kit::caption("Add to category"));
-            let r = egui::ComboBox::from_id_salt("chan-cat").selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
+            let r = crate::kit::dropdown(ui, "chan-cat", |ui, combo| combo.selected_text(shown).width(ui.available_width()).show_ui(ui, |ui| {
                 for (id, name) in n.cats {
                     if ui.selectable_label(Some(*id) == pick.as_deref(), *name).clicked() {
                         d.cat = Some(id.to_string());
                     }
                 }
-            });
+            }));
             crate::a11y::name(&r.response, "Add to category");
         }
         if (d.name.clone(), d.url.clone(), d.private) != before {
