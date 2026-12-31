@@ -330,6 +330,24 @@ mod tests {
     }
 
     #[test]
+    fn an_original_that_is_no_picture_leaves_the_servers_preview() {
+        let url = crate::testhttp::serve(2, |r| {
+            let mut body = std::io::Cursor::new(b"not a picture".to_vec());
+            if r.line.ends_with("/preview") {
+                body = Default::default();
+                image::RgbaImage::new(3, 2).write_to(&mut body, image::ImageFormat::Png).unwrap();
+            }
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.get_ref().len());
+            [head.as_bytes(), body.get_ref()].concat()
+        });
+        let (tx, rx) = std::sync::mpsc::sync_channel(9);
+        let sharp = spawn_sharp_thread(Client::from_token(&url, "t").unwrap(), Out(tx, eframe::egui::Context::default(), None), Arc::default());
+        sharp.send(Sharp { id: "a".into(), original: true, side: 2048, closed: Arc::default() }).unwrap();
+        let Ok(Evt::Sharp(_, Some(picture))) = rx.recv_timeout(std::time::Duration::from_secs(20)) else { panic!("nothing came") };
+        assert_eq!(picture.resolution(), [3, 2]);
+    }
+
+    #[test]
     fn a_video_whose_message_is_gone_is_forgotten_and_not_kept_again() {
         let cache = VideoCache::default();
         let kept = || cache.lock().unwrap().kept.iter().map(|k| k.0.clone()).collect::<Vec<_>>();
