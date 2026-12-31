@@ -52,6 +52,22 @@ fn used() -> libc::rusage {
     }
 }
 
+/// The most physical memory this process has had, as macOS charges it: compressed pages count too. 0 if it does not say.
+#[cfg(target_os = "macos")]
+fn footprint() -> u64 {
+    // SAFETY: V4 fills one `rusage_info_v4`, a struct of plain numbers; the pointer type in the signature is only nominal
+    unsafe {
+        let mut u: libc::rusage_info_v4 = std::mem::zeroed();
+        let ok = libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut u).cast()) == 0;
+        if ok { u.ri_lifetime_max_phys_footprint } else { 0 }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn footprint() -> u64 {
+    0
+}
+
 /// The processor time of this process so far.
 pub fn time_used() -> Duration {
     let u = used();
@@ -61,7 +77,8 @@ pub fn time_used() -> Duration {
 /// Before each step.
 pub fn renew() -> Result<(), String> {
     let used = used();
-    if used.ru_maxrss as u64 > MEMORY {
+    // the larger of the two: the peak of resident memory misses what the system has compressed
+    if footprint().max(used.ru_maxrss as u64) > MEMORY {
         return Err("it needs too much memory".into());
     }
     limit(libc::RLIMIT_CPU as _, (used.ru_utime.tv_sec + used.ru_stime.tv_sec) as u64 + 1 + STEP, libc::RLIM_INFINITY)
@@ -121,6 +138,7 @@ mod tests {
         // Wired: else a busy system compresses some of it before all is there, and the peak of resident memory stays under the limit.
         // SAFETY: the pages of `v`, which lives until the process ends the test
         assert_eq!(unsafe { libc::mlock(v.as_ptr().cast(), v.len()) }, 0, "{}", std::io::Error::last_os_error());
+        assert!(footprint() > MEMORY, "the sandbox does not let it ask: {}", footprint());
         assert!(renew().is_err_and(|e| e.contains("memory")));
         std::hint::black_box(v);
     }
