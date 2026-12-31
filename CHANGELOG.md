@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- The video player's memory limit (Mac) now also counts memory the system has compressed, so a hostile file cannot slip under it on a busy machine.
+
 - Fixed: deleting a message from the thread panel now lights the copy in the panel, not the one in the channel list.
 - Fixed: with two questions or windows open at once, each stays tied to its own thing (one lost its line and jumped to the middle).
 - Fixed: a file left open in the viewer, or a video playing, no longer stays when you lose your last channel.
