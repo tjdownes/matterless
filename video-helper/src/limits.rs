@@ -117,8 +117,12 @@ mod tests {
     #[ignore = "run by the_limits_hold"]
     fn takes_too_much() {
         set().unwrap();
-        std::hint::black_box(vec![1u8; MEMORY as usize]);
+        let v = vec![1u8; MEMORY as usize];
+        // Wired: else a busy system compresses some of it before all is there, and the peak of resident memory stays under the limit.
+        // SAFETY: the pages of `v`, which lives until the process ends the test
+        assert_eq!(unsafe { libc::mlock(v.as_ptr().cast(), v.len()) }, 0, "{}", std::io::Error::last_os_error());
         assert!(renew().is_err_and(|e| e.contains("memory")));
+        std::hint::black_box(v);
     }
 
     #[test]
