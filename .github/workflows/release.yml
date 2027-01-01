@@ -38,12 +38,14 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: tools/check-tag.sh
       - name: FFmpeg for the video helper
-        run: brew install ffmpeg pkgconf
-      - name: FFmpeg is the version in THIRD-PARTY-FFMPEG.md (Homebrew only installs its newest; docs/releasing.md, "Pinned tools")
+        run: brew update && brew install ffmpeg pkgconf openssl@4 xz # the image's formula list can be weeks old; name what it preinstalls, so that is upgraded too
+      - name: FFmpeg and dav1d are the versions in THIRD-PARTY-FFMPEG.md (Homebrew only installs its newest; docs/releasing.md, "Pinned tools")
         run: |
-          want=$(sed -n 's/^| ffmpeg | \([^ ]*\) |.*/\1/p' THIRD-PARTY-FFMPEG.md)
-          have=$(brew list --versions ffmpeg | awk '{print $2}')
-          [ -n "$want" ] && [ "$have" = "$want" ] || { echo "Homebrew installed FFmpeg $have, the repository was reviewed with '$want'"; exit 1; }
+          for f in ffmpeg dav1d; do
+            want=$(sed -n "s/^| $f | \([^ ]*\) |.*/\1/p" THIRD-PARTY-FFMPEG.md)
+            have=$(brew list --versions "$f" | awk '{print $NF}') # the newest, if several are installed
+            [ -n "$want" ] && [ "$have" = "$want" ] || { echo "Homebrew installed $f $have, the repository was reviewed with '$want'"; exit 1; }
+          done
       - name: Build the app (no secret exists yet, dependency build scripts run here)
         run: tools/bundle-macos.sh
       - name: Fetch the corresponding source of the bundled libraries (GPL source offer, no secret exists yet)

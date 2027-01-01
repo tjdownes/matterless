@@ -27,6 +27,7 @@ All notable changes. Newest first. Update this in every commit that changes beha
 - Deleting a message from the thread panel now lights the copy in the panel, not the one in the channel list.
 - With two questions or windows open at once, each stays tied to its own thing (one lost its line and jumped to the middle).
 - A file left open in the viewer, or a video playing, no longer stays when you lose your last channel.
+- The Mac app now bundles dav1d 1.6.0 (the AV1 video decoder), up from 1.5.5.
 
 ## 0.6.2 (2026-12-30)
 

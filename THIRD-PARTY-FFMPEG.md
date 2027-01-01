@@ -8,7 +8,7 @@ The macOS app (`matterless.app`, in the dmg) contains, in `Contents/Frameworks`,
 
 | Package (Homebrew formula) | Version | Licence (SPDX, as Homebrew declares it) | Upstream | Libraries in the app |
 |---|---|---|---|---|
-| dav1d | 1.5.5 | BSD-2-Clause | https://code.videolan.org/videolan/dav1d | libdav1d.7.dylib |
+| dav1d | 1.6.0 | BSD-2-Clause | https://code.videolan.org/videolan/dav1d | libdav1d.7.dylib |
 | ffmpeg | 9.1_1 | GPL-3.0-or-later | https://ffmpeg.org/ | libavcodec.63.dylib, libavformat.63.dylib, libavutil.61.dylib, libswresample.7.dylib, libswscale.10.dylib |
 | lame | 4.1 | LGPL-2.0-or-later | https://lame.sourceforge.io/ | libmp3lame.0.dylib |
 | libvpx | 1.17.0 | BSD-3-Clause | https://www.webmproject.org/code/ | libvpx.12.dylib |
