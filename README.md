@@ -149,17 +149,17 @@ Features newer than the last release are listed under Unreleased in the changelo
 
 ## The numbers
 
-Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-30 at commit `9323f2df`. Run it to refresh them.
+Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-31 at commit `fa8e8df5`. Run it to refresh them.
 
 | What | Value |
 |---|---|
-| Lines of Rust (all crates of the project) | 119,393 in 233 files |
-| Unit tests (`cargo test --workspace`) | 1,971 |
-| Commits | 1,591 |
+| Lines of Rust (all crates of the project) | 119,599 in 244 files |
+| Unit tests (`cargo test --workspace`) | 1,976 |
+| Commits | 1,610 |
 | Feature specs (`specs/`) | 80 |
-| Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 692 |
+| Crates in `Cargo.lock` (the project's own included; some only build on other systems) | 691 |
 | Release binary (`target/release/matterless`, stripped) | 26 MB |
-| macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
+| macOS bundle (`tools/bundle-macos.sh`) | 79 MB (2026-12-30) |
 | Screenshots (`docs/screenshots/`) | 34 |
 | Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | none; 4 "unmaintained" notices (older releases have more on Linux: 0.6.2 RUSTSEC-2026-0752, 0.6.1 also -0740 and -0741, 0.6.0 also RUSTSEC-2026-0724; see the [changelog](CHANGELOG.md)); see [docs/audits](docs/audits/) |
 

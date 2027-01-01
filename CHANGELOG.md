@@ -4,13 +4,29 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+## 0.6.3 (2026-12-31)
+
+- Linux: fixes a D-Bus library flaw that let another program freeze the tray and screen reader services. Update.
+- Mac: the video player's memory limit now also counts compressed memory.
+- Fixed: deleting from the thread panel lights the message in the panel.
+- Fixed: two open questions or windows each stay tied to their own thing.
+- Fixed: a file left open in the viewer no longer stays after you lose your last channel.
+- Upgrading from 0.6.2 keeps your settings and saved sign-in.
+
+### Upgrade notes and known gaps
+
+- The helper programs for video, PDF and formulas have not been tried on macOS 11, the oldest the app names.
+- The new Linux D-Bus library was not tried on a real desktop.
+- The FFmpeg libraries in the `.dmg` are built for macOS 26, so video and sound may not work on an older macOS (not tried).
+- On Windows the app does not check who may access the offline copy's folder, and the formula helper has no sandbox.
+
+### Details
+
 - **Security (Linux):** updated the D-Bus library for a freeze published on 2026-12-31 (RUSTSEC-2026-0752): another program could stop the app's D-Bus services (tray, screen reader) from answering. 0.6.2 has the old version.
-
-- The video player's memory limit (Mac) now also counts memory the system has compressed, so a hostile file cannot slip under it on a busy machine.
-
-- Fixed: deleting a message from the thread panel now lights the copy in the panel, not the one in the channel list.
-- Fixed: with two questions or windows open at once, each stays tied to its own thing (one lost its line and jumped to the middle).
-- Fixed: a file left open in the viewer, or a video playing, no longer stays when you lose your last channel.
+- The video helper's own memory limit (Mac) now also counts memory the system has compressed. It is checked between decoding steps.
+- Deleting a message from the thread panel now lights the copy in the panel, not the one in the channel list.
+- With two questions or windows open at once, each stays tied to its own thing (one lost its line and jumped to the middle).
+- A file left open in the viewer, or a video playing, no longer stays when you lose your last channel.
 
 ## 0.6.2 (2026-12-30)
 
