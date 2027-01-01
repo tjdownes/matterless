@@ -132,7 +132,7 @@ A new row in a matrix gets its line here in the same commit; a renamed test is r
 | Automatic Away after inactivity | cannot be here | needs a computer nobody touches |
 | Desktop notification for DMs and mentions | server-tested | `only_what_i_asked_for_is_told` (up to what the system is handed) |
 | Rules: keywords, first name, @channel, thread replies, levels | server-tested | `only_what_i_asked_for_is_told` (without the first name) |
-| Per-channel notification level | server-tested | `the_notification_settings_of_a_channel_reach_the_server_and_another_device`, `only_what_i_asked_for_is_told` |
+| Per-channel notification level | server-tested | `the_notification_settings_of_a_channel_reach_the_server_and_another_device`, `only_what_i_asked_for_is_told`, `a_channels_notification_setting_changes_what_notifies` |
 | Sound | cannot be here | needs a person's ears |
 | Click opens the channel | cannot be here | the system's notification has to be clicked |
 | Dock, taskbar, launcher and title unread badge | cannot be here | needs a person's eyes (Dock, taskbar) |

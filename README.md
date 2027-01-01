@@ -50,7 +50,7 @@ Installers are on the [GitHub Releases page](https://github.com/tjdownes/matterl
 
 | Platform | Download | Install |
 |---|---|---|
-| macOS (Apple silicon only) | `matterless-<version>-arm64.dmg` | Signed and notarized. Open it and drag matterless to Applications. |
+| macOS (Apple silicon only) | `matterless-<version>-arm64.dmg` | Signed and notarized. Open it and drag matterless to Applications. The FFmpeg libraries inside are built for macOS 26, so video and sound may not work on an older macOS (not tried). |
 | Windows (x86_64) | `matterless-<version>-windows-x86_64.msi`, or the portable `.zip` | The `.msi` installs for your user and needs no administrator. **Neither file is signed, so SmartScreen warns**: choose **More info**, then **Run anyway**, after checking the file (below). |
 | Debian, Ubuntu (x86_64, Ubuntu 22.04 or newer) | `matterless_<version>_amd64.deb` | `sudo apt install ./matterless_<version>_amd64.deb` |
 | Other Linux (x86_64, glibc 2.35 or newer) | `matterless-<version>-x86_64.AppImage` | `chmod +x` it and run it. It needs FUSE 2; without that, add `--appimage-extract-and-run`. Single sign-on also needs your distribution's WebKitGTK 4.1. |

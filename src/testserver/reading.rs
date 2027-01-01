@@ -145,3 +145,34 @@ fn replies_missed_on_a_bad_connection_are_told_once() {
         assert_eq!(SHOWN.with(|s| s.borrow().clone()), [("While you were offline".to_string(), text.to_string())]);
     }
 }
+
+#[test]
+#[ignore = "needs the local test server"]
+fn a_channels_notification_setting_changes_what_notifies() {
+    let s = Server::get();
+    let (alice, bob, me) = (s.login("alice"), s.login("bob"), person(&s));
+    let rooms: Vec<_> = (0..4).map(|_| room(&alice, &bob).1).collect();
+    rooms.iter().for_each(|r| drop(me.c.join_channel(&r.id).unwrap()));
+    let [all, nothing, muted, usual] = [0, 1, 2, 3].map(|i| rooms[i].id.clone());
+    for (channel, desktop) in [(&all, "all"), (&nothing, "none")] {
+        me.c.set_notify_props(channel, &json!({"desktop": desktop})).unwrap();
+    }
+    me.c.set_muted(&muted, true).unwrap();
+    let mut d = [Device::with(&s.url, &me.c, Config { notifications: true, ..Default::default() })];
+    until(&mut d, "the channels and their settings", |d| {
+        let a = &d[0].app;
+        a.props_of(&nothing).desktop == Notify::Nothing && a.props_of(&all).desktop == Notify::All && a.fav.muted.contains(&muted) && a.missed.status_known
+    });
+    rest(&mut d, 1.0);
+    SHOWN.with(|s| s.borrow_mut().clear());
+    let mention = format!("@{} mention", me.name);
+    send(&alice, &nothing, "", &mention);
+    send(&alice, &muted, "", &mention);
+    send(&alice, &all, "", "no mention, everything is wanted");
+    send(&alice, &usual, "", "no mention, the usual setting");
+    // (last: once this one is told, the earlier events have been dealt with)
+    send(&alice, &usual, "", &mention);
+    until(&mut d, "the last one", |_| SHOWN.with(|s| s.borrow().iter().any(|(_, body)| *body == mention)));
+    let bodies: Vec<String> = SHOWN.with(|s| s.borrow().iter().map(|(_, body)| body.clone()).collect());
+    assert_eq!(bodies, ["no mention, everything is wanted".to_string(), mention]);
+}
