@@ -1,6 +1,6 @@
 [package]
 name = "signin-helper"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2024"
 description = "The Linux single sign-on window of matterless (a separate process, not linked into the app)"
 license = "GPL-3.0-or-later"

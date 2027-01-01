@@ -1,6 +1,6 @@
 [package]
 name = "update-core"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2024"
 description = "The signed update manifest: parse, verify, compare versions, allow-list URLs. Shared by the app and update-tool."
 rust-version = "1.96"
