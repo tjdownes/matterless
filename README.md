@@ -161,7 +161,7 @@ Measured by [`tools/stats.sh`](tools/stats.sh) on 2026-12-30 at commit `9323f2df
 | Release binary (`target/release/matterless`, stripped) | 26 MB |
 | macOS bundle (`tools/bundle-macos.sh`) | 79 MB |
 | Screenshots (`docs/screenshots/`) | 34 |
-| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | none; 4 "unmaintained" notices (older releases have more on Linux: 0.6.1 RUSTSEC-2026-0740 and -0741, 0.6.0 also RUSTSEC-2026-0724; see the [changelog](CHANGELOG.md)); see [docs/audits](docs/audits/) |
+| Known vulnerabilities (`cargo audit`, per the security audit in `docs/audits`) | none; 4 "unmaintained" notices (older releases have more on Linux: 0.6.2 RUSTSEC-2026-0752, 0.6.1 also -0740 and -0741, 0.6.0 also RUSTSEC-2026-0724; see the [changelog](CHANGELOG.md)); see [docs/audits](docs/audits/) |
 
 ## Security and privacy
 

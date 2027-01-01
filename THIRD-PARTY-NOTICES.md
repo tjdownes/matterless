@@ -671,7 +671,7 @@ http://creativecommons.org/publicdomain/zero/1.0/
 
 The logo files are GPL-3.0-or-later like the program (see `assets/logo/README.md`).
 
-## Rust crates in the binaries (544)
+## Rust crates in the binaries (543)
 
 Everything reachable through normal dependencies of the programs each installer ships: macOS (Apple silicon: `matterless`, `video-helper`, `matterless-latex`, `matterless-pdf`), Linux (x86_64: `matterless`, `matterless-signin`, `matterless-latex`, `matterless-pdf`) and Windows (x86_64: `matterless`, `matterless-latex`). The last column says which; this one file is in every installer. WebKitGTK and GTK themselves are the system's libraries and are not bundled. Build-only and test-only crates are listed in the next section.
 
@@ -1192,15 +1192,15 @@ Everything reachable through normal dependencies of the programs each installer 
 | yeslogic-fontconfig-sys | 6.0.2 | MIT | Linux |
 | yoke | 0.8.4 | Unicode-3.0 | macOS, Linux, Windows |
 | yoke-derive | 0.8.4 | Unicode-3.0 | macOS, Linux, Windows |
-| zbus | 5.19.2 | MIT | Linux |
-| zbus | 6.10.0 | MIT | Linux |
+| zbus | 5.19.3 | MIT | Linux |
+| zbus | 6.12.0 | MIT | Linux |
 | zbus-lockstep | 0.5.2 | MIT | Linux |
 | zbus-lockstep-macros | 0.5.2 | MIT | Linux |
 | zbus-secret-service-keyring-store | 1.0.1 | MIT OR Apache-2.0 | Linux |
-| zbus_macros | 5.19.2 | MIT | Linux |
-| zbus_macros | 6.11.0 | MIT | Linux |
+| zbus_macros | 5.19.3 | MIT | Linux |
+| zbus_macros | 6.12.0 | MIT | Linux |
 | zbus_names | 4.3.5 | MIT | Linux |
-| zbus_utils | 6.2.1 | MIT | Linux |
+| zbus_utils | 6.3.0 | MIT | Linux |
 | zbus_xml | 5.2.1 | MIT | Linux |
 | zcheapstr | 1.4.0 | MIT | Linux |
 | zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | macOS, Linux, Windows |
@@ -1213,7 +1213,6 @@ Everything reachable through normal dependencies of the programs each installer 
 | zerovec-derive | 0.11.7 | Unicode-3.0 | macOS, Linux, Windows |
 | zlib-rs | 0.6.10 | Zlib | macOS, Linux, Windows |
 | zmij | 1.0.23 | MIT | macOS, Linux, Windows |
-| zocket | 0.2.1 | MIT | Linux |
 | zocket | 0.3.0 | MIT | Linux |
 | zruntime | 0.3.1 | MIT | Linux |
 | zune-core | 0.5.5 | MIT OR Apache-2.0 OR Zlib | macOS, Linux, Windows |
@@ -19505,7 +19504,7 @@ SOFTWARE.
 
 ### Text 287
 
-Used by: zbus 5.19.2, zbus 6.10.0, zbus_macros 5.19.2, zbus_macros 6.11.0, zbus_names 4.3.5, zbus_utils 6.2.1, zbus_xml 5.2.1, zvariant 5.15.2, zvariant_derive 5.15.1
+Used by: zbus 5.19.3, zbus 6.12.0, zbus_macros 5.19.3, zbus_macros 6.12.0, zbus_names 4.3.5, zbus_utils 6.3.0, zbus_xml 5.2.1, zvariant 5.15.2, zvariant_derive 5.15.1
 
 ```text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
@@ -19898,7 +19897,7 @@ freely, subject to the following restrictions:
 
 ### Text 294
 
-Used by: zocket 0.2.1, zocket 0.3.0
+Used by: zocket 0.3.0
 
 ```text
 Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors

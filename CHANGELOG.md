@@ -4,6 +4,8 @@ All notable changes. Newest first. Update this in every commit that changes beha
 
 ## Unreleased
 
+- **Security (Linux):** updated the D-Bus library for a freeze published on 2026-12-31 (RUSTSEC-2026-0752): another program could stop the app's D-Bus services (tray, screen reader) from answering. 0.6.2 has the old version.
+
 - The video player's memory limit (Mac) now also counts memory the system has compressed, so a hostile file cannot slip under it on a busy machine.
 
 - Fixed: deleting a message from the thread panel now lights the copy in the panel, not the one in the channel list.
